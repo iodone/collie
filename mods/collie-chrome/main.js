@@ -40,7 +40,7 @@ export default class WorkspaceChrome extends View {
         // (mods/collie-settings) under Collie's mark.
         .child(row("settings", "settings", "Settings", () => run("app.settings"))
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))))
-        .child(row("collie-settings", "dog", "Collie settings", () => openOverlay({ mod: "collie-settings", kind: "dialog", frame: "none", width: 860, height: 0.92 })))
+        .child(row("collie-settings", "dog", "collie", () => openOverlay({ mod: "collie-settings", kind: "dialog", frame: "none", width: 860, height: 0.92 })))
         // Add machine: Herdr's own Add a machine dialog (mods/machine-add).
         .child(row("machine", "plus", "Add machine", () => run("mod.open", { name: "machine-add" })));
     }

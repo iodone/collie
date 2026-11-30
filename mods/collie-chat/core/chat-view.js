@@ -181,7 +181,7 @@ export function senderName(from, text = null, { find = () => null, machine = nul
   const at = local ? null : full.includes("/") ? full.split("/")[0] : null;
   const away = at !== machine && (at ?? here) ? ` on ${machineName(at ?? here) || (at ?? here)}` : "";
   if (l["herdr.role"] === "reviewer" || /\breview/i.test(name)) return "Reviewer";
-  if (l["herdr.role"] === "coordinator" || /^(herdr-)?(assistant|coordinator)\b/.test(k?.template ?? "") || /^coord/i.test(name)) return `Assistant${away}`;
+  if (l["herdr.role"] === "coordinator" || /^(herdr-)?coordinator\b/.test(k?.template ?? "") || /^coord/i.test(name)) return `Assistant${away}`;
   const task = taskOf(full) ?? (local ? taskOf(local) : null) ?? /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/i.exec(name)?.slice(1, 3).join("-").toUpperCase();
   if (task) return `${task}${away}`;
   if (!name && signed && / on /.test(signed)) return signed;

@@ -17,7 +17,7 @@ AGENTS = {"claude": ["claude"], "codex": ["codex", "--no-daemon"]}
 SETTINGS = os.environ.get("COLLIE_TASK_SETTINGS") or os.path.join(HOME, ".config", "collie", "settings.json")
 # The role instructions are herdr-core templates (`hc templates` lists them).
 TEMPLATES = os.environ.get("COLLIE_TASK_TEMPLATES") or os.path.join(HOME, ".config", "herdr-core", "templates")
-ASSISTANT_TEMPLATES = ("assistant", "coordinator")  # "coordinator": the Collie Coordinator role
+ASSISTANT_TEMPLATES = ("coordinator",)
 DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "worktrees": True, "start_notes": "", "finish_notes": "",
                       "archive_after": 7, "base": "", "branch": ""},
             "automations": {"enabled": True}, "driver": {}, "worker": {}, "coordinator": {}, "backup": {},

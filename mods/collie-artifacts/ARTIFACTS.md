@@ -6,14 +6,14 @@ that one file: in the window, and in the web app on the person's phone. The pers
 the Artifacts tab of the right sidebar and in your chat.
 
 ```sh
-collie-artifact new ./my-report          # writes a starting recipe.json
-collie-artifact publish ./my-report --title "Coverage by package"     # prints its id
-collie-artifact update <id> ./my-report --note "adds the API package" # a new version, same artifact
-collie-artifact list                     # this folder's artifacts
-collie-artifact rm <id>
-collie-artifact open <id>                # show it to the person where they are, and print its link
-collie-artifact link <id>                # only its link in the web app
-collie-artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>
+collie artifact new ./my-report          # writes a starting recipe.json
+collie artifact publish ./my-report --title "Coverage by package"     # prints its id
+collie artifact update <id> ./my-report --note "adds the API package" # a new version, same artifact
+collie artifact list                     # this folder's artifacts
+collie artifact rm <id>
+collie artifact open <id>                # show it to the person where they are, and print its link
+collie artifact link <id>                # only its link in the web app
+collie artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>
 ```
 
 - **Store**: artifacts live in `$COLLIE_ARTIFACTS_HOME` (default `~/.local/share/collie/artifacts`):
@@ -76,7 +76,7 @@ Blocks, top to bottom (each may carry an `"id"`; the person's notes point at blo
 - **Forms and answers**: a `choice`, a `form` or a `button` sends the person's words to you as
   `<hc from="artifact" id=… version=… title=…>Ship it?: Ship</hc>`, in the window and on the web
   alike.
-- **Update**: change recipe.json (and pictures), then `collie-artifact update <id> <dir> --note
+- **Update**: change recipe.json (and pictures), then `collie artifact update <id> <dir> --note
   "what changed"`. Each version is kept with its note.
 - **Mark up**: the person can point at a block (or a spot) and write what should change. It
   reaches you as `<hc from="artifact" id=… version=… title=… on="the table “Coverage”">note</hc>`,
@@ -91,7 +91,7 @@ Blocks, top to bottom (each may carry an `"id"`; the person's notes point at blo
 A proof is a recipe, always (the person accepts tasks from their phone too): titled "<the task's
 full title> · Proof"; a `text` block saying what changed in one to three plain lines; then each
 proof as an `image`, `pair` or `code` block with a one-line `caption` (or a `text` line above it);
-then a `heading` "Not proven" and a `list`. `collie-artifact publish` refuses a proof that isn't a
+then a `heading` "Not proven" and a `list`. `collie artifact publish` refuses a proof that isn't a
 recipe.
 
 ## A custom panel, only when a recipe truly can't
@@ -102,8 +102,8 @@ Herdr mod (`main.js` in GPUI) that only the window can run. The web app shows ju
 it, taken when the window last showed it, and "open it in the Herdr window". So:
 
 ```sh
-collie-artifact new ./my-tool --custom   # a starting main.js
-collie-artifact publish ./my-tool --title "Tic-tac-toe" --custom      # --custom on every publish and update
+collie artifact new ./my-tool --custom   # a starting main.js
+collie artifact publish ./my-tool --title "Tic-tac-toe" --custom      # --custom on every publish and update
 ```
 
 Read `~/.config/herdr-app/AGENTS.md` (Mods, UI, the `herdr` module) and the type files

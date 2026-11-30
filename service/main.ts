@@ -6,8 +6,8 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyDecision, type CoordinateOptions } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
-import { runHerdrTask, waitForHerdrReceipt, runningHerdrTasks, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
-import { answerHerdrCard, type ChannelRunner } from "../plugins/channel/herdr.ts";
+import { runHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
+import { answerHerdrCard } from "../plugins/channel/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
@@ -17,7 +17,29 @@ import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig } from "../plugins/agent/coordinator.ts";
 import { defaultHelperRunner, enqueueHelperJob, ensureHelper, listCoordinators, runHelperJob, validateProposal, type HelperRunner } from "../plugins/agent/helper.ts";
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { settle } from "../protocol/invariants.mjs";
+
+const execFileAsync = promisify(execFile);
+type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
+const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
+  try {
+    const { stdout } = await execFileAsync(file, args, {
+      maxBuffer: 4 * 1024 * 1024,
+      ...(options?.cwd ? { cwd: options.cwd } : {}),
+      ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
+    });
+    return stdout;
+  } catch (error) {
+    const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
+    const stderr = error && typeof error === "object" && "stderr" in error ? error.stderr : null;
+    const detail = [error instanceof Error ? error.message : String(error),
+      typeof stdout === "string" ? stdout.trim() : "", typeof stderr === "string" ? stderr.trim() : ""]
+      .filter(Boolean).join("\n");
+    throw new Error(detail);
+  }
+};
 
 type Json = Record<string, any>;
 
@@ -37,7 +59,19 @@ export interface CollieServiceOptions {
   helper?: { run?: HelperRunner; timeoutMs?: number; pollIntervalMs?: number; bootWaitMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
+  runtime?: { run?: RuntimeRunner };
 }
+
+const argValue = (args: string[], name: string): string | undefined => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+
+const isoMs = (value: unknown): string => {
+  const time = typeof value === "number" ? value : Date.parse(String(value));
+  if (!Number.isFinite(time)) throw new Error(`invalid timestamp: ${String(value)}`);
+  return new Date(time).toISOString();
+};
 
 export class CollieService {
   readonly ledger: Ledger;
@@ -111,6 +145,72 @@ export class CollieService {
     return (await this.handleEvent(event)).decisions;
   }
 
+  ticketShow(input: { decision?: string; ticket?: string }): Json {
+    const decision = this.ledger.decisions.find((item) =>
+      (input.decision && item.id === input.decision)
+      || (input.ticket && item.run?.task_ref === input.ticket));
+    if (!decision) throw new Error(`no decision for ${input.decision ?? input.ticket}`);
+    return {
+      decision_id: decision.id, state: decision.state, space: decision.space,
+      ticket_ref: decision.run?.task_ref ?? null, project: decision.project ?? null,
+      playbook: decision.playbook?.name ?? null, kind: decision.run?.kind ?? "build", why: decision.why,
+    };
+  }
+
+  receiptList(task?: string): Json[] {
+    const ref = task?.toUpperCase();
+    return this.ledger.receipts
+      .map((receipt, index) => ({ ...receipt, number: index + 1 }))
+      .filter((receipt) => !ref || String(receipt.task?.id ?? "").toUpperCase() === ref)
+      .sort((a, b) => Date.parse(b.received_at) - Date.parse(a.received_at));
+  }
+
+  receiptShow(id: string): Json {
+    const index = this.ledger.receipts.findIndex((item) => item.id === id);
+    if (index < 0) throw new Error(`unknown receipt: ${id}`);
+    return { ...this.ledger.receipts[index], number: index + 1 };
+  }
+
+  async #runtimeJson(file: string, args: string[]): Promise<Json> {
+    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    return JSON.parse(await run(file, args) || "{}");
+  }
+
+  async status(): Promise<Json> {
+    const [core, app, listed] = await Promise.all([
+      this.#runtimeJson("hc", ["server", "status"]).catch(() => null),
+      this.#runtimeJson("herdr-app", ["status"]).catch(() => null),
+      this.#runtimeJson("hc", ["ls", "--json"]).catch(() => ({ terminals: [] })),
+    ]);
+    const coordinators = (listed?.terminals ?? []).filter((terminal: Json) => {
+      const labels = terminal.labels ?? {};
+      return labels["herdr.role"] === "coordinator" || labels["herdr.inbox"] === "true";
+    }).map((terminal: Json) => {
+      const labels = terminal.labels ?? {};
+      return { address: terminal.address, state: terminal.state, space: labels["herdr.coordinator.space"] ?? labels["herdr.space"] };
+    });
+    return {
+      root: this.stateDir,
+      service: { running: true, pid: process.pid, state_dir: this.stateDir },
+      core, app, coordinators,
+    };
+  }
+
+  async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
+    if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
+      throw new Error("local coordinator restart requires a local terminal address");
+    }
+    const script = resolve(new URL("./coordinator_runtime.py", import.meta.url).pathname);
+    const args = [script, input.terminal];
+    if (input.argv) args.push("--argv", JSON.stringify(input.argv));
+    if (input.chat) args.push("--chat", input.chat);
+    if (input.resume) args.push("--resume");
+    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const terminal = (await run("python3", args)).trim();
+    if (!terminal) throw new Error("the agent did not restart");
+    return { terminal };
+  }
+
   /** Event status for ingress clients: the durable Event and every Decision it produced. */
   eventStatus(eventId: string): Json | null {
     const event = this.ledger.events.find((item) => item.id === eventId);
@@ -153,11 +253,14 @@ export class CollieService {
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<Json> {
-    const running = await runningHerdrTasks(dispatch.space, {
+    const tasks = await herdrTaskSnapshot(dispatch.space, {
       ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
-    return coordinate(dispatch, { rolePromptRef: this.#coordinatorPrompt(), ...options, running });
+    return coordinate(dispatch, {
+      rolePromptRef: this.#coordinatorPrompt(), ...options,
+      running: tasks.running, activeTasks: tasks.active,
+    });
   }
 
   #agentOptions(decision: Json): HerdrAgentOptions {
@@ -176,6 +279,7 @@ export class CollieService {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (decision.state !== "open" || !spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
+    if (decision.decision_ref) throw new Error("continuation cannot spawn_task; continue the existing Task");
     const workspace = this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
     const folder = this.#projectFolder(decision.space, decision.project);
@@ -237,7 +341,7 @@ export class CollieService {
     const brief = input.brief;
     if (typeof brief !== "string" || !brief.trim() || brief.length > 200_000) throw new Error("brief must be 1–200000 chars");
     const kind = input.kind ?? "build";
-    if (kind !== "build" && kind !== "review") throw new Error("kind must be build or review");
+    if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     const project = input.project;
     if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
     const projectFolder = this.#projectFolder(space, project);
@@ -269,7 +373,7 @@ export class CollieService {
           kind: "spawn_task", risk_tags: [],
           spawn: {
             title, brief_ref: briefRef, base: "current",
-            access: kind === "review" ? "read" : "edit",
+            access: kind === "build" ? "edit" : "read",
           },
         }],
         run: { kind },
@@ -295,16 +399,22 @@ export class CollieService {
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const decision = input.decision;
     if (!decision || typeof decision !== "object" || Array.isArray(decision)) throw new Error("decision must be an object");
-    const project = input.project ?? decision.project;
+    const continued = typeof decision.decision_ref === "string"
+      ? this.ledger.decisions.find((item) => item.id === decision.decision_ref)
+      : null;
+    const project = input.project ?? decision.project ?? continued?.project;
     if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
     const folder = this.#projectFolder(space, project);
-    const playbook = decision.playbook?.name
-      ? this.collaboration.playbook(decision.playbook.name)
+    const playbookName = decision.playbook?.name ?? continued?.playbook?.name;
+    const playbook = playbookName
+      ? this.collaboration.playbook(playbookName)
       : decision.run?.kind === "review" ? this.collaboration.playbook("review") : this.collaboration.playbook("feature");
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const turnKey = `human:turn:${input.turn_id ?? decision.key ?? "untracked"}`;
-    const existing = this.ledger.decisions.find((item) => item.key === turnKey);
+    const previousCase = this.ledger.cases.find((item) => item.message?.key === turnKey);
+    const existing = this.ledger.decisions.find((item) => item.key === turnKey)
+      ?? (previousCase ? this.ledger.decisions.find((item) => item.case_ref === previousCase.id) : null);
     if (existing) return existing;
     const id = ledgerId("msg");
     const directory = join(this.stateDir, "turns");
@@ -345,19 +455,22 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const taskRef = input.task_ref;
     if (typeof taskRef !== "string" || !taskRef.trim() || taskRef.length > 240) throw new Error("invalid task_ref");
-    const title = input.title;
+    const task = input.folder ? await this.#showTask(taskRef, input.folder) : null;
+    const title = input.title ?? task?.title;
     if (typeof title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(title)) throw new Error("invalid title");
     const kind = input.kind ?? "build";
-    if (kind !== "build" && kind !== "review") throw new Error("kind must be build or review");
+    if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     const existing = this.ledger.decisions.find((decision) => decision.run?.task_ref === taskRef && decision.state !== "settled");
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
-    const brief = typeof input.brief === "string" && input.brief.trim() ? input.brief.slice(0, 200_000) : `# ${title}\n\nAdopted existing task ${taskRef}.`;
+    const brief = typeof input.brief === "string" && input.brief.trim()
+      ? input.brief.slice(0, 200_000)
+      : task?.prompt ?? `# ${title}\n\nAdopted existing task ${taskRef}.`;
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const directory = join(this.stateDir, "tickets");
@@ -562,6 +675,7 @@ export class CollieService {
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
       });
       this.ingress.bindDecision(dispatch.laneKey, decision.id);
+      if (decision.state === "settled") this.ingress.completeLane(dispatch.laneKey);
       this.#projectIngress();
       return this.#executeSpawn(decision, dispatch);
     }
@@ -570,6 +684,144 @@ export class CollieService {
 
   #recordOnly(dispatch: Dispatch): Json {
     return this.ledger.append("decision", recordOnlyDecision(dispatch, (this.#options.now ?? (() => new Date()))().toISOString()));
+  }
+
+  async #taskDecision(task: Json): Promise<Json> {
+    const ref = String(task.ref);
+    const existing = this.ledger.decisions.find((decision) => decision.run?.task_ref === ref && decision.state !== "settled");
+    if (existing) return existing;
+    const adopted = await this.adoptTicket({
+      space: task.space, task_ref: ref, title: task.title ?? ref,
+      brief: task.prompt ?? `Continue ${ref}`, kind: "build",
+    });
+    return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id);
+  }
+
+  async #showTask(ref: string, folder?: string): Promise<Json> {
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
+  }
+
+  async taskCommand(args: string[]): Promise<Json> {
+    const [command, ...rest] = args;
+    if (!["add", "list", "show", "start", "status", "ready", "accept", "done"].includes(command)) {
+      throw new Error("collie task supports only add/list/show/start/status/ready/accept/done");
+    }
+    const machine = argValue(args, "--on");
+    if (machine) {
+      const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
+      const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+      return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
+    }
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    if (["list", "show", "status"].includes(command)) return run(args);
+
+    if (command === "add") {
+      const task = await run(args);
+      const decision = await this.#taskDecision(task);
+      return { ...task, decision_id: decision.id };
+    }
+
+    const ref = rest[0];
+    if (typeof ref !== "string" || !ref) throw new Error(`${command} requires a canonical Task ref`);
+    const folder = argValue(rest, "--folder");
+    const task = await this.#showTask(ref, folder);
+    task.space ??= argValue(rest, "--space");
+    const decision = await this.#taskDecision(task);
+
+    if (command === "start") {
+      const result = await this.#taskCommand(decision, "start", undefined, folder);
+      return { ...result, decision_id: decision.id };
+    }
+
+    if (command === "ready") {
+      if (task.state === "ready") {
+        const changedAt = isoMs(task.ready_at);
+        const existing = this.ledger.receipts.find((receipt) => receipt.task.id === ref && receipt.task.state_changed_at === changedAt);
+        if (existing) return { receipt: existing, decision };
+      } else if (task.state !== "running") {
+        throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
+      } else {
+        await run(args);
+      }
+      const receipt = await waitForHerdrReceipt({
+        ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
+      }, decision, this.#options.agent);
+      const completed = await this.acceptReceipt(decision.id, receipt, folder);
+      return { receipt, decision: completed };
+    }
+
+    await this.#taskCommand(decision, command, "human", folder);
+    const at = (this.#options.now ?? (() => new Date()))().toISOString();
+    const outcome = command === "accept" ? "accepted" : "dropped";
+    return this.#commitDecision(this.#terminalDecision(decision, at, "human", outcome));
+  }
+
+  async artifactCommand(args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
+    const machine = argValue(args, "--on");
+    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    if (machine) {
+      const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
+      const environment = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+      const text = await run("hc", ["exec", "--on", machine, "--", ...(environment.length ? ["env", ...environment] : []), "collie", "artifact", ...remoteArgs]);
+      return { text };
+    }
+    const script = [
+      resolve(new URL("../mods/collie-artifacts/runtime/artifact_adapter.py", import.meta.url).pathname),
+      join(homedir(), ".config", "herdr-app", "mods", "collie-artifacts", "runtime", "artifact_adapter.py"),
+    ].find((path) => existsSync(path));
+    if (!script) throw new Error("Artifact runtime adapter is not installed");
+    return { text: await run("python3", [script, ...args], { cwd, env }) };
+  }
+
+  async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
+    if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
+  }
+
+  async tickTasks(): Promise<Json> {
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const result = await run(["tick", "--json"]);
+    const machines = new Set<string>();
+    try {
+      for (const name of readdirSync(join(homedir(), ".local", "share", "collie", "tasks", ".remote"))) {
+        if (!name.endsWith(".secret")) machines.add(name);
+      }
+    } catch {}
+    try {
+      const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
+      for (const terminal of listed?.terminals ?? []) {
+        const labels = terminal.labels ?? {};
+        if (terminal.state === "live" && String(terminal.address).includes("/")
+          && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
+          machines.add(String(terminal.address).split("/")[0]);
+        }
+      }
+    } catch {}
+    for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    return result;
+  }
+
+  async reconcileReadyReceipts(): Promise<Json[]> {
+    const recovered: Json[] = [];
+    for (const space of Object.keys(this.#options.workspaces ?? {})) {
+      const { active } = await herdrTaskSnapshot(space, {
+        ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+        ...(this.#options.now ? { now: this.#options.now } : {}),
+      });
+      for (const task of active.filter((item) => item.state === "ready")) {
+        const changedAt = isoMs(task.ready_at);
+        const existing = this.ledger.receipts.find((receipt) => receipt.task.id === task.ref && receipt.task.state_changed_at === changedAt);
+        if (existing) continue;
+        const decision = await this.#taskDecision(task);
+        const receipt = await waitForHerdrReceipt({
+          ref: task.ref, folder: task.folder, space: decision.space, previousState: "ready",
+        }, decision, this.#options.agent);
+        recovered.push(await this.acceptReceipt(decision.id, receipt, task.folder));
+      }
+    }
+    return recovered;
   }
 
   async #taskFolder(decision: Json): Promise<string> {
@@ -584,20 +836,36 @@ export class CollieService {
     }
   }
 
-  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human"): Promise<Json> {
+  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human", folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
-    const folder = await this.#taskFolder(decision);
+    const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
       ...(command === "start" ? ["--space", decision.space] : []), "--json"];
     if (doneBy) args.push("--done-by", doneBy);
-    return (this.#options.agent?.run ?? defaultHerdrRunner)(args);
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    try {
+      return await run(args);
+    } catch (error) {
+      if (command === "start") throw error;
+      // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
+      try {
+        const task = await run(["show", taskRef, "--folder", folder, "--json"]);
+        if (typeof task?.error === "string" && task.error.includes(`No task ${taskRef}`)) {
+          return { ref: taskRef, state: "done", missing: true };
+        }
+      } catch (showError) {
+        const message = String(showError instanceof Error ? showError.message : showError);
+        if (message.includes(`No task ${taskRef}`)) return { ref: taskRef, state: "done", missing: true };
+      }
+      throw error;
+    }
   }
 
-  async #watchRework(decision: Json): Promise<Json> {
+  async #watchRework(decision: Json, folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("rework requires Decision.run.task_ref");
-    const folder = await this.#taskFolder(decision);
+    const folder = folderOverride ?? await this.#taskFolder(decision);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
       ...(decision.project ? { project: decision.project } : {}),
@@ -623,6 +891,10 @@ export class CollieService {
 
   async #finalizeAnswer(decision: Json, answered: Json, answer: Json): Promise<Json> {
     if (!decision.run?.task_ref) return answered;
+    if (answer.option === "archive") {
+      await this.#taskCommand(decision, "done", "human");
+      return this.#terminalDecision(answered, answer.at, "human", "archived");
+    }
     if (answer.option === "drop") {
       await this.#taskCommand(decision, "done", "human");
       return this.#terminalDecision(answered, answer.at, "human", "dropped");
@@ -638,12 +910,11 @@ export class CollieService {
     return answered;
   }
 
-  async answerCard(decisionId: string, answer: Json, coordinatorAddress?: string, run?: ChannelRunner): Promise<Json> {
+  async answerCard(decisionId: string, answer: Json): Promise<Json> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    const result = await answerHerdrCard(decision, answer, coordinatorAddress, {
-      ...(run ? { run } : {}),
-      beforeResume: async (answered) => {
+    const result = await answerHerdrCard(decision, answer, {
+      beforeCommit: async (answered) => {
         const finalized = await this.#finalizeAnswer(decision, answered, answer);
         return this.#commitDecision(finalized);
       },
@@ -666,6 +937,51 @@ export class CollieService {
       return { ...result, decision: delivered, delivered: true };
     }
     return result;
+  }
+
+  #budgetTodo(decision: Json): void {
+    if (decision.state !== "open" || !String(decision.why ?? "").startsWith("全局预算 ")) {
+      throw new Error("decision is not a budget-deferred Todo");
+    }
+  }
+
+  async runDecision(decisionId: string): Promise<Json> {
+    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+    if (!decision) throw new Error(`unknown decision: ${decisionId}`);
+    if (decision.state !== "open") throw new Error("decision is not an open Todo");
+    if (decision.run?.task_ref) {
+      await this.#taskCommand(decision, "start");
+      return decision;
+    }
+    this.#budgetTodo(decision);
+    const message = this.ledger.messages.find((item) => item.id === decision.event_ref);
+    if (!message) throw new Error(`missing source Message for budget Todo: ${decisionId}`);
+    const dispatch: Dispatch = {
+      kind: "coordinator",
+      laneKey: message.merge?.lane_key ?? decision.occurrence.object_key,
+      space: decision.space,
+      message,
+    };
+    const result = await this.#coordinate(dispatch, {
+      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+      origin: "event", decisionId,
+      decide: this.#options.decide ?? (this.#options.coordinator
+        ? async (job) => this.#decideWithHelper(job, decision.space)
+        : () => ({ state: "open", why: decision.why, actions: decision.actions ?? [{ kind: "noop", risk_tags: [] }], run: decision.run })),
+      policy: this.#policy(decision.space),
+      ignoreBudget: true,
+      onDecision: () => this.#projectQueue(),
+    });
+    return this.#executeSpawn(result, dispatch);
+  }
+
+  async archiveDecision(decisionId: string): Promise<Json> {
+    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+    if (!decision) throw new Error(`unknown decision: ${decisionId}`);
+    if (decision.state !== "open") throw new Error("decision is not an open Todo");
+    if (decision.run?.task_ref) await this.#taskCommand(decision, "done", "human");
+    const at = (this.#options.now ?? (() => new Date()))().toISOString();
+    return this.#commitDecision(this.#terminalDecision(decision, at, "human", "archived"));
   }
 
   async deliver(decisionId: string): Promise<Json> {
@@ -701,21 +1017,20 @@ export class CollieService {
     return saved;
   }
 
-  async #beforeReceiptCommit(linked: Json, candidate: Json): Promise<Json> {
+  async #beforeReceiptCommit(linked: Json, candidate: Json, folder?: string): Promise<Json> {
     if (candidate.actions.some((action: Json) => action.kind === "spawn_task")) {
       throw new Error("a ready receipt must continue the same task, not spawn another");
     }
     if (candidate.state === "settled") {
-      if (candidate.settled.outcome === "accepted") await this.#taskCommand(linked, "accept", "coordinator");
-      else if (candidate.settled.outcome === "dropped") await this.#taskCommand(linked, "done", "coordinator");
-      else throw new Error(`unsupported ready receipt outcome: ${candidate.settled.outcome}`);
+      if (candidate.settled.outcome === "accepted") await this.#taskCommand(linked, "accept", "coordinator", folder);
+      else await this.#taskCommand(linked, "done", "coordinator", folder);
       return this.#terminalDecision(candidate, candidate.settled.at, "coordinator", candidate.settled.outcome);
     }
-    if (candidate.state === "open") await this.#taskCommand(linked, "start");
+    if (candidate.state === "open") await this.#taskCommand(linked, "start", undefined, folder);
     return candidate;
   }
 
-  async acceptReceipt(decisionId: string, receipt: Json): Promise<Json> {
+  async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<Json> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
@@ -745,8 +1060,8 @@ export class CollieService {
       const question = "任务已 ready，要接受这次交付吗？";
       return {
         state: "waiting", why: "等待人验收 ready 交付",
-        actions: [{ kind: "ask", risk_tags: [], ask: { kind: "accept", question, options: ["accept", "rework", "drop"] } }],
-        card: { kind: "accept", question, options: ["accept", "rework", "drop"], state: "open", created_at: receipt.received_at,
+        actions: [{ kind: "ask", risk_tags: [], ask: { kind: "accept", question, options: ["accept", "rework", "archive"] } }],
+        card: { kind: "accept", question, options: ["accept", "rework", "archive"], state: "open", created_at: receipt.received_at,
           acked_at: null, answer: null, snooze_until: null, closed_at: null },
       };
     };
@@ -760,11 +1075,11 @@ export class CollieService {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
       decisionId, origin: decision.origin, policy: this.#policy(decision.space),
       onDecision: () => this.#projectQueue(),
-      beforeCommit: (candidate) => this.#beforeReceiptCommit(linked, candidate),
+      beforeCommit: (candidate) => this.#beforeReceiptCommit(linked, candidate, folder),
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
-    const completed = saved.state === "open" ? await this.#watchRework(saved) : saved;
+    const completed = saved.state === "open" ? await this.#watchRework(saved, folder) : saved;
     const laneKey = this.ingress.laneForDecision(decisionId);
     if (laneKey) this.ingress.completeLane(laneKey);
     this.#projectIngress();
@@ -826,6 +1141,9 @@ if (import.meta.main) {
   };
   await ensure();
   await service.recoverHelperJobs();
+  await service.reconcileReadyReceipts();
+  await service.tickTasks();
+  setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   setInterval(ensure, 30_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);

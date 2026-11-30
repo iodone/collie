@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -26,14 +27,27 @@ export interface SpawnedTask {
 }
 
 export const defaultHerdrRunner: TaskRunner = async (args) => {
-  const { stdout } = await execFileAsync(process.env.COLLIE_TASK_CLI ?? "collie-task", args, { maxBuffer: 4 * 1024 * 1024 });
-  return JSON.parse(stdout);
+  try {
+    const { stdout } = await execFileAsync(process.env.COLLIE_TASK_CLI ?? join(homedir(), ".config", "herdr-app", "bin", "collie-task"), args, { maxBuffer: 4 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  } catch (error) {
+    const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
+    const stderr = error && typeof error === "object" && "stderr" in error ? error.stderr : null;
+    const detail = [error instanceof Error ? error.message : String(error),
+      typeof stdout === "string" ? stdout.trim() : "",
+      typeof stderr === "string" ? stderr.trim() : ""]
+      .filter(Boolean).join("\n");
+    throw new Error(detail);
+  }
 };
 
-export async function runningHerdrTasks(space: string, options: HerdrAgentOptions = {}): Promise<Json[]> {
+async function readHerdrTasks(options: HerdrAgentOptions): Promise<Json[]> {
   const groups = await (options.run ?? defaultHerdrRunner)(["list", "--all", "--slim", "--json"]);
-  const now = (options.now ?? (() => new Date()))();
-  const tasks = (Array.isArray(groups) ? groups : [groups]).flatMap((group) => Array.isArray(group?.tasks) ? group.tasks : []);
+  return (Array.isArray(groups) ? groups : [groups]).flatMap((group) =>
+    Array.isArray(group?.tasks) ? group.tasks.map((task) => ({ ...task, folder: task.folder ?? group.folder })) : []);
+}
+
+function runningTaskFacts(tasks: Json[], space: string, now: Date): Json[] {
   return tasks.filter((task) => task?.state === "running" && task?.space === space).slice(0, 16).map((task) => {
     if (task.started_at === null || task.started_at === undefined) throw new Error(`running task ${String(task.ref)} has no started_at`);
     const changed = new Date(task.started_at);
@@ -45,6 +59,18 @@ export async function runningHerdrTasks(space: string, options: HerdrAgentOption
       elapsed_seconds: Math.max(0, Math.floor((now.getTime() - changed.getTime()) / 1000)),
     };
   });
+}
+
+export async function runningHerdrTasks(space: string, options: HerdrAgentOptions = {}): Promise<Json[]> {
+  return runningTaskFacts(await readHerdrTasks(options), space, (options.now ?? (() => new Date()))());
+}
+
+export async function herdrTaskSnapshot(space: string, options: HerdrAgentOptions = {}): Promise<{ running: Json[]; active: Json[] }> {
+  const tasks = await readHerdrTasks(options);
+  return {
+    running: runningTaskFacts(tasks, space, (options.now ?? (() => new Date()))()),
+    active: tasks.filter((task) => task?.space === space && task?.state !== "done"),
+  };
 }
 
 const defaultRunner = defaultHerdrRunner;

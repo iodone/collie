@@ -17,7 +17,7 @@ const KEY = "artifacts.markup";
 const MOD = A.dir.slice("mods/".length);
 // The vendored CLI. Notes and screenshots go to the collie store (COLLIE_ARTIFACTS_HOME, else
 // ~/.local/share/collie/artifacts), never to Shepherdr's.
-const CLI = () => `${appHome()}/mods/collie-artifacts/bin/collie-artifact`;
+const CLI = () => `${appHome()}/bin/collie`;
 const NOTES = () => `${home()}/.local/share/collie/artifacts/notes`;
 
 // In the full-screen viewer (an overlay) or a panel (the sidebar, a tab, a window).
@@ -62,7 +62,7 @@ function picture(m, cx) {
     const o = m.origin, s = m.size;
     const dir = NOTES(), file = `${dir}/shot-${Date.now()}.png`;
     exec("sh", ["-c", 'mkdir -p "$1" && exec herdr-app shot "$2"', "shot", dir, file])
-      .then((r) => r.code === 0 && exec(CLI(), ["picture", A.id, "--version", String(A.version), "--shot", file,
+      .then((r) => r.code === 0 && exec(CLI(), ["artifact", "picture", A.id, "--version", String(A.version), "--shot", file,
         "--panel", [o.x, o.y, s.width, s.height].map(Math.round).join(","), "--json", ...(A.machine ? ["--from", A.machine] : [])]))
       .catch(() => {});
   });
@@ -206,7 +206,7 @@ function send(m, cx) {
   cx.spawn(async (cx) => {
     let out = null, err = null;
     try {
-      const r = await exec(CLI(), args);
+      const r = await exec(CLI(), ["artifact", ...args]);
       try { out = JSON.parse(r.stdout.trim().split("\n").pop() || "null"); } catch {}
       if (r.code !== 0 || !out || out.error) err = out?.error || r.stderr.trim() || "That didn't go through. Try again.";
     } catch (e) { err = String(e?.message ?? e); }

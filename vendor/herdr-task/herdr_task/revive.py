@@ -205,7 +205,7 @@ def task_record(k, t):
             "pid": None, "working": t.get("state") == "running", "shell": True}
 
 
-def template_of(name="assistant"):
+def template_of(name="coordinator"):
     """(command, text) of a herdr-core template on this machine."""
     try:
         with open(os.path.join(HOME, ".config", "herdr-core", "templates", f"{name}.md")) as f:
