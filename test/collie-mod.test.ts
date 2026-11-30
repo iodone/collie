@@ -23,6 +23,8 @@ import {
   workingCount,
   taskLifecycle,
   taskTitle,
+  originLabel,
+  coordinatorProgress,
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
 import { taskReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
@@ -117,6 +119,17 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(todoReason({ state: "todo", reason: "10 tasks are running here" }, { why: "x" })).toBe("10 tasks are running here");
     expect(todoReason({ state: "todo", reason: "memory is 92% full" }, { why: "x" })).toBe("memory is 92% full");
     expect(todoReason(null, { why: "why x" })).toBe("why x");
+  });
+
+  test("Event 和 Chat 共用 Origin；thinking Decision 显示 Coordinator 进度而非新状态", () => {
+    const first = { id: "dc_first", state: "open", space: "sp", actions: [], decided_at: "2026-11-13T10:00:00Z", origin_info: { kind: "event", source: "gitlab", occurrences: 2 } };
+    const second = { ...first, id: "dc_second", decided_at: "2026-11-13T10:00:05Z", origin_info: { kind: "human", source: "chat" } };
+    const now = Date.parse("2026-11-13T10:00:12Z");
+    expect(originLabel(first)).toBe("GitLab");
+    expect(originLabel(second)).toBe("Chat");
+    expect(coordinatorProgress(first, [first, second], now)).toBe("Coordinating 12s");
+    expect(coordinatorProgress(second, [first, second], now)).toBe("Coordinator queue #2");
+    expect(coordinatorProgress({ ...first, actions: [{ kind: "noop" }] }, [first], now)).toBeNull();
   });
 
   test("All 固定分为 Needs you / Todo / Working / Settled", () => {
@@ -560,14 +573,6 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
       "mods/collie-chat/secrets.js",
     ]) expect([path, file(path).includes("process.env")]).toEqual([path, false]);
   });
-});
-
-test("Coordinator helper 有活终端时自动拿到 pane，不藏在后台", () => {
-  const source = readFileSync(new URL("../mods/collie-chat/main.js", import.meta.url), "utf8");
-  expect(source).toContain('const live = terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "helper")');
-  expect(source).toContain('if (live && !panes().some((p) => p.terminal === live.address))');
-  expect(source).toContain('this.openHelperTab({ address: live.address, role: "helper", label: "Helper" }, cx)');
-  expect(source).toContain("ensureTerminalTab({ terminal: live.address, name: \"Helper\", focus: true, cx })");
 });
 
 test("Coordinator startup injects the installed Collie CLI skill", () => {

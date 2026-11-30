@@ -58,6 +58,27 @@ export function ticketRef(decision, target = null) {
   return ref ? String(ref).toUpperCase() : String(decision.id);
 }
 
+export function originLabel(decision) {
+  const origin = decision?.origin_info;
+  if (!origin) return null;
+  if (origin.kind === "human" || origin.source === "chat") return "Chat";
+  if (origin.source === "gitlab") return "GitLab";
+  return origin.source ? String(origin.source) : "Event";
+}
+
+// A thinking Decision is the Ticket's Coordinator phase, not another Work state.
+export function coordinatorProgress(decision, decisions, now = Date.now()) {
+  if (decision?.state !== "open" || decision?.run?.task_ref || (decision.actions ?? []).length) return null;
+  const pending = (Array.isArray(decisions) ? decisions : []).filter((item) =>
+    item?.state === "open" && !item?.run?.task_ref && !(item.actions ?? []).length && item.space === decision.space)
+    .sort((a, b) => time(a.decided_at) - time(b.decided_at) || String(a.id).localeCompare(String(b.id)));
+  const position = pending.findIndex((item) => item.id === decision.id) + 1;
+  if (!position) return null;
+  if (position > 1) return `Coordinator queue #${position}`;
+  const elapsed = Math.max(0, Math.floor((now - time(decision.decided_at)) / 1000));
+  return `Coordinating ${elapsed}s`;
+}
+
 // Queue dependencies are metadata on a todo Task, never another Task state.
 export function todoReason(target, decision) {
   if (target?.reason) return target.reason;

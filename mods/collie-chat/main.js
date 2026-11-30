@@ -26,7 +26,6 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
-import { ensureTerminalTab } from "./lib/terminal-tab.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
@@ -240,7 +239,6 @@ export default class Chat extends View {
     this.scroll = VirtualListScrollHandle.new();
     // Its placeholder is drawn by composer(): it changes while a card asks ("Reply instead…").
     this.box = TextareaState.new({ placeholder: "" });
-    cx.timer.after(1200, (cx) => this.autoHelper(cx));
     this.box.set_rows(1);
     // Ctrl+Enter (the textarea's secondary submit): held until the agent is free.
     this.box.on("submit", (e, cx) => { if (!e?.shift) this.enter(cx, Boolean(e?.secondary)); });
@@ -3019,13 +3017,8 @@ export default class Chat extends View {
   background(t, st, rcx) {
     const now = Date.now();
     // its own helper agents in herdr first (SHEP-54: a reviewer it started as its hc child), then the CLI's
-    const space = this.assistant();
     const allKids = shared("collie-chat.helpers") === false || this.phase === "ended" ? [] : subagentsOf(terminals(), this.addr, now).map((k) => ({ ...k, kind: "child", id: `c:${k.address}`, label: k.title }));
-    // A finished Helper is history; while a live Helper exists in this space, that is the row.
-    const liveHelper = space && terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "helper"
-      && (k.labels?.["herdr.job.space"] === space || k.labels?.["herdr.space"] === space));
-    const kids = allKids.filter((k) => !(k.role === "helper" && k.ended && liveHelper));
-    const shown = [...kids, ...(shared("collie-chat.helpers") === false ? [] : this.helpers().map((h) => ({ ...h, kind: "agent" }))), ...this.jobs()];
+    const shown = [...allKids, ...(shared("collie-chat.helpers") === false ? [] : this.helpers().map((h) => ({ ...h, kind: "agent" }))), ...this.jobs()];
     if (!shown.length) return null;
     const ago = (at) => {
       if (!at) return "";
@@ -3125,13 +3118,11 @@ export default class Chat extends View {
           : said.map((w) => div().w_full().pl(8).border_l(2).border_color(t.border).text_size(12).text_color(t.muted).child(w.length > 400 ? w.slice(0, 399) + "…" : w)))
         .when(Boolean(now) || (said !== undefined && !said.length), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(now || "Nothing said yet.")))
         .child((() => {
-          const helper = h.role === "helper";
-          const label = helper ? "Open Helper" : WORDS.subOpen;
+          const label = WORDS.subOpen;
           // Mouse-down as well as click: a row inside the scroll list can swallow click delivery.
           const act = (e, cx) => {
             cx.stop_propagation();
-            if (helper) this.openHelperTab(h, cx);
-            else openOverlay({ mod: "collie-chat", kind: "dialog", width: 760, height: 0.85, props: { terminal: h.address, thread: true, title: h.label } });
+            openOverlay({ mod: "collie-chat", kind: "dialog", width: 760, height: 0.85, props: { terminal: h.address, thread: true, title: h.label } });
             cx.notify();
           };
           return h_flex().id(`sub-open-${h.address}`).h(28).flex_none().gap(6).items_center().rounded(7).cursor_pointer().text_size(12.5).font_medium()
@@ -3141,41 +3132,6 @@ export default class Chat extends View {
         })()));
   }
 
-  // The persistent ingress Helper is part of the Coordinator, not a hidden process. Once it
-  // exists, give it a real pane (a kept terminal can run without one); a person can still park it.
-  autoHelper(cx) {
-    const live = terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "helper");
-    if (live && !panes().some((p) => p.terminal === live.address)) {
-      this.openHelperTab({ address: live.address, role: "helper", label: "Helper" }, cx);
-    }
-    cx.timer.after(5000, (cx) => this.autoHelper(cx));
-  }
-
-  // Open the persistent ingress Helper in its own tab. It is a real terminal; closing that tab parks it
-  // instead of killing it (collie-tabs closeTab), so the session and its queue survive.
-  openHelperTab(h, cx) {
-    const now = Date.now();
-    if (now - (this.helperOpenAt ?? 0) < 600) return;
-    this.helperOpenAt = now;
-    let live = terminals().find((x) => x.address === h.address && x.state === "live");
-    if (!live && h.role === "helper") {
-      const old = terminals().find((x) => x.address === h.address);
-      const space = old?.labels?.["herdr.job.space"] ?? old?.labels?.["herdr.space"];
-      live = terminals().find((x) => x.state === "live" && x.labels?.["herdr.role"] === "helper"
-        && (x.labels?.["herdr.job.space"] === space || x.labels?.["herdr.space"] === space)) ?? null;
-    }
-    if (!live) { toast({ title: "Helper isn't running", body: "Start the Coordinator first.", level: "info" }); return; }
-    toast({ title: "Helper", body: "Opening the Helper tab…", level: "info" });
-    cx.spawn(async (cx) => {
-      try {
-        await ensureTerminalTab({ terminal: live.address, name: "Helper", focus: true, cx });
-        toast({ title: "Helper", body: "Opened the Helper tab.", level: "info" });
-      } catch (e) {
-        toast({ title: "Helper didn't open", body: String(e?.message ?? e), level: "error" });
-      }
-    });
-    cx.notify();
-  }
   // A subagent's last two messages, from its own session log (core/chat-reader.js, as the web's service reads it).
   subagentWords(addr, cx) {
     this.subSaid ??= new Map(); this.subPulling ??= new Set(); this.subAt ??= new Map(); this.subReaders ??= new Map();

@@ -228,7 +228,9 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
 - Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。
 
-Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper 的 live 状态记录在 Herdr terminal 中。
+Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper 的 live 状态记录在 Herdr 中。Inbox 面向 Ticket，不面向某一种消息。`origin_info` 固定来自 Decision 的首个 Case.message：机器 Event 显示原始 source，人工操作显示 Chat，后续 Receipt / Decision revision 不改写来源。thinking Decision 仍属于 Todo，只在行内补充 Coordinator 耗时或同 space 排队位置；Chat 在 CLI 提交前没有额外的 Inbox 阶段。
+
+Ticket 首次创建时，service 在 `notifications/<decision.id>.json` 写一条 pending 通知，Inbox 读取后消费删除。续接、状态转移、刷新、重启和历史扫描都不产生新通知；不维护通知历史或持久去重状态。
 
 ---
 
@@ -238,13 +240,13 @@ Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入 helper job |
+| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
 - `/v1/ingress` 和 `/v1/in/<source>` 是仅有的两个对外 ingress contract；human Message 不走它们。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 生成 waiting Card 让人确认，不静默选边。
 - Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie decision commit` 调用 service 的本地 `/ticket` / `/decision` 路由，不是 ingress。
-- Event 进入 helper；chat 直接进入 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
+- Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
 
 Event 正文只通过 `data_ref` 读取；人的消息不需要伪造 Event。
 
@@ -823,7 +825,7 @@ sequenceDiagram
   participant S as CollieService
   participant I as Ingress
   participant K as coordinate
-  participant H as helper terminal
+  participant R as one-shot Coordinator
   participant L as Ledger
   participant T as task / Inbox
   alt native Event
@@ -837,12 +839,14 @@ sequenceDiagram
   S->>I: ingest(event)
   I-->>S: dispatch(space)
   S->>K: coordinate(Case, origin=event)
-  K->>H: job file + send
-  H-->>K: Decision JSON
+  K->>R: role + Case JSON（fresh CLI）
+  R-->>K: Decision JSON（stdout）
   K->>L: append Case / Decision
   S->>T: spawn_task / project Card
   S-->>C: status + decisions
 ```
+
+每个 Event 使用 `everywhere.coordinator` 与 space 覆盖配置启动一个全新的 headless `claude -p` 或 `codex exec`，同一 space 的 job 串行。它只通过 stdout 返回 Decision，不持有终端、会话页面或持久 job 文件，也不要求交互式 Coordinator 在线。`spawn_task` 仍由 service 自动执行 Task `add + start`；CLI 启动失败、返回无效 Decision 或 120 秒超时生成 waiting Card，不转交人工启动每一个正常 Task。
 
 ### 9.7 Chat 投递序列
 
@@ -872,7 +876,7 @@ sequenceDiagram
   C-->>P: 自然语言回复
 ```
 
-Chat 不经过 helper，也不经过 `/v1/ingress`。它只通过 CLI 落 Decision；事件才由 ingress 进入 helper。两条路径共用 `coordinate()` / Decision / Ledger / Inbox。
+Chat 不经过 `/v1/ingress`。它只通过 CLI 落 Decision；事件由 ingress 交给一次性 Coordinator。两条路径共用 `coordinate()` / Decision / Ledger / Inbox。
 
 ### 9.8 持久化存储
 
@@ -895,8 +899,7 @@ Collie 的状态分三类，不混在同一个文件里：
 | `turns/msg_*.json` | `commitDecision` | Coordinator chat 提交的 Decision 输入 | 人/agent 提供的输入 |
 | `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
-| `helper/<space>/jobs/hj_*.json` | `runHelperJob` | 递给 Coordinator helper 的 Case | 可由 Case 重建；启动时未完成 job 转 waiting Card |
-| `helper/<space>/decisions/hj_*.json` | Coordinator helper | helper 写回的 Decision proposal | service 校验后才进 Ledger |
+| `notifications/<decision.id>.json` | `#notifyNewTicket` | 新 Ticket 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
 | `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
 | `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽进入 Todo；`Run now` 立即执行，`Archive` 完成当前 Task 并结算 Decision，不生成 Needs you 卡 |
 | `service.sock`、`service.log`、`coordinator-runtime.json` | service / 运维 | socket、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |

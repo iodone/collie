@@ -243,7 +243,8 @@ describe("collie ticket adopt", () => {
     expect(agent.calls).toEqual([]);
     const decision = service.ledger.history("decision").filter((item) => item.id === response.body.decision_id).at(-1);
     expect(decision).toMatchObject({ state: "open", actions: [], run: { task_ref: "work-system-weaver#72", kind: "review" } });
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions).toContainEqual(decision);
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions)
+      .toContainEqual({ ...decision, origin_info: expect.any(Object) });
 
     const again = await post(socket, "/ticket/adopt", {
       space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review",

@@ -96,7 +96,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 
 ## Coordinator 与 New / Build
 
-每个 space 有一个 Coordinator chat 和一个常驻 Coordinator helper。外面的 ingress 只进 helper；service 启动时和每 30 秒按 live Coordinator 确保 helper 存在，之后一直复用同一个 kept terminal。配置位于 `$HOME/.config/collie/coordinator.json`：
+每个 space 有一个 Coordinator chat。ingress 的每个 job 使用相同的 Coordinator 配置启动一个全新的 headless agent，同一 space 串行执行；不需要 live Coordinator terminal，也不保留会话或专用页面。配置位于 `$HOME/.config/collie/coordinator.json`：
 
 ```json
 {
@@ -113,13 +113,15 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 ```
 
 `chat` 是 Coordinator chat 的 picker 记住的选择：下一次空 chat 从这里起步，首条消息按它启动。`model: null` 表示
-用 CLI 自己的默认模型（不加 `--model`）。它只属于聊天，和 Coordinator helper 的 `everywhere.coordinator` 相互独立。
+用 CLI 自己的默认模型（不加 `--model`）。它只属于聊天，和一次性 Coordinator 的 `everywhere.coordinator` 相互独立。
 
 space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另一款 agent。CLI 只返回 Decision JSON，spawn、护栏和 delivery 仍由 service 执行。
 
 人的 New / Build、steering、回答 Card 都在 coordinator chat 里说；Coordinator chat 通过公开命令落地 Decision：`collie ticket create` 或 `collie decision commit`，并先通过 `collie roles list` 读取当前 catalog。`collie` 安装在 `.local/bin/collie`。对外 ingress 只有 `/v1/ingress`（native Event）和 `/v1/in/<source>`（vendor webhook）；`/request`、`/message` 与 `collie-request` 已删除。chat 不经过 ingress。`Decision.run.coordinator_ref` 保存会话引用，供 Card answer 恢复。没有配置 coordinator 时，New / Build 会明确报错，不会降级到 shepherdr Assistant。
 
 ## 状态与队列
+
+新 Ticket 首次创建时只通知一次：service 写入 `$HOME/.local/state/collie/notifications/<decision.id>.json`，Inbox 读取后立即消费删除。续接、Todo / Working / Needs you / Settled 状态转移、刷新、重启和历史扫描都不通知；已消费文件不会重放，未消费文件在下次 Inbox 打开时仍可提示。
 
 - Decision 和 Task 是两个持久状态机：Decision 为 `open / waiting / settled`，Task 为 `todo / running / ready / done`。
 - Driver 只能把 Task 推进到 `ready`，并提交 summary / details / proof；service 在 accept 时执行 `collie-task accept`，在 drop 时执行 `collie-task done`，rework 则对同一 Task 执行 `collie-task start`。
@@ -168,9 +170,9 @@ collie-secret names --json                               # 只有名字、why、
 collie-secret rm GITHUB_TOKEN
 ```
 
-- Coordinator pane 只有 `Chat | Terminal`。Coordinator chat 的 Helper 行显示 ingress helper 状态；helper 有活终端但没有 pane 时，chat 会自动 `terminal.keep` 给它一个独立 Helper tab，`Open Helper` 仍可手动聚焦。关闭该 tab 先 `terminal.park`，session 与 ingress 队列继续运行。Settings 不再提供 Helper 配置。
-- helper 的 job / Decision 在 `$HOME/.local/state/collie/helper/<space>/{jobs,decisions}/`；这是交互式 agent 没有 stdout 时的文件 IPC。service 校验 Decision 后写 Ledger，helper 自己不能写 Ledger/policy，也不能直接 spawn。
-- 找不到 Coordinator terminal、helper 启动失败或 120 秒内没有 Decision 时，事件变成 waiting Card；不会退回每个事件起一次 CLI。
+- Coordinator pane 只有 `Chat | Terminal`，没有 ingress 会话或专用页面。
+- 一次性 Coordinator 通过 stdout 返回 Decision JSON，service 校验后写 Ledger；agent 不写 Ledger/policy，也不直接 spawn。
+- CLI 启动失败、Decision 无效或 120 秒内没有结果时，事件变成 waiting Card；正常 `spawn_task` 仍由 service 自动执行 Task `add + start`。
 - `ask` 只把 `collie.secret.ask.NAME=<why>` 留在该终端上；chat 的卡片（`mods/collie-chat/secret-card.js`）保存后回报 agent「Kept: NAME」，agent 再按名字用。
 - 值短于 4 个字符不掩码（否则会把输出里每个字母都替换掉）。
 - 与 shepherdr 的 `herdr-secret` 相比，机器级别（Everywhere / 某台机器 / 某个 space）、远端保管与 FIFO 应答（`serve` / `install --on` / `mark-remote` / `where`）、`env` 子命令都没有移植。
@@ -205,8 +207,6 @@ collie status
 collie service status
 herdr-app ls
 hc get <coordinator>
-hc ls --label herdr.role=helper --label herdr.job.space=<space>
-hc read collie-helper-<space>
 ```
 
 `collie doctor` 只检查安装完整性；`collie status` 才看运行状态。`collie-supervisor` 整个删除，不保留公共命令或内部入口。

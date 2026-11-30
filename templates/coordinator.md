@@ -27,7 +27,7 @@ Event / Human message
 
 你的产物是 Decision。实现、review、verify、task 状态由 driver 和 `collie task` 拥有；你读 task-level 事实，决定下一步。headless 运行器负责提交 Case 的 Decision；交互式 chat 的判断通过启动器注入的 Collie CLI skill 落库。
 
-外部 Event 和人的消息使用同一套 Decision 契约；区别只是 Message 来源。Event 由 ingress 送进 helper，chat 由你直接判断后走 CLI 落库。
+外部 Event 和人的消息使用同一套 Decision 契约；区别只是 Message 来源。Event 由 ingress 交给一次性 Coordinator（你），chat 由交互式 Coordinator 直接判断后走 CLI 落库。
 
 ## 职责
 

@@ -14,8 +14,7 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
-import { coordinatorConfig } from "../plugins/agent/coordinator.ts";
-import { defaultHelperRunner, enqueueHelperJob, ensureHelper, listCoordinators, runHelperJob, validateProposal, type HelperRunner } from "../plugins/agent/helper.ts";
+import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -55,8 +54,7 @@ export interface CollieServiceOptions {
   rolePromptRef?: string;
   workspaces?: Record<string, WorkspaceConfig>;
   delivery?: { gitlab?: DeliveryRunner; github?: DeliveryRunner; im?: DeliveryRunner };
-  coordinator?: { settings?: Json; settingsPath?: string };
-  helper?: { run?: HelperRunner; timeoutMs?: number; pollIntervalMs?: number; bootWaitMs?: number };
+  coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
   runtime?: { run?: RuntimeRunner };
@@ -113,7 +111,38 @@ export class CollieService {
   #projectQueue(): void {
     const path = join(this.stateDir, "queue.json");
     const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ decisions: this.ledger.decisions }), { mode: 0o600 });
+    const cases = new Map(this.ledger.cases.map((item) => [item.id, item]));
+    const initialCases = new Map();
+    for (const revision of this.ledger.history("decision")) {
+      if (!initialCases.has(revision.id)) initialCases.set(revision.id, revision.case_ref);
+    }
+    const decisions = this.ledger.decisions.map((decision) => {
+      const initialCase = cases.get(initialCases.get(decision.id) ?? decision.case_ref);
+      const message = initialCase?.message;
+      const origin_info = message ? {
+        kind: initialCase?.origin ?? decision.origin ?? "event",
+        source: initialCase?.origin === "human" ? "chat" : message.source ?? "event",
+        title: message.title ?? null,
+        received_at: message.received_at ?? null,
+        occurrences: message.occurrences ?? 1,
+      } : null;
+      return { ...decision, origin_info };
+    });
+    writeFileSync(temporary, JSON.stringify({ decisions }), { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  #notifyNewTicket(decision: Json): void {
+    if (decision.decision_ref) return;
+    const message = this.ledger.cases.find((item) => item.id === decision.case_ref)?.message;
+    const spawn = decision.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
+    const source = decision.origin === "human" ? "Chat" : message?.source ?? "Event";
+    const title = spawn?.title ?? message?.title ?? decision.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
+    const directory = join(this.stateDir, "notifications");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${decision.id}.json`);
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ id: decision.id, title: "New ticket", body: `${source} · ${title}` }), { mode: 0o600 });
     renameSync(temporary, path);
   }
 
@@ -385,6 +414,7 @@ export class CollieService {
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     this.#projectQueue();
+    this.#notifyNewTicket(decision);
     const executed = await this.#executeSpawn(decision, dispatch);
     return { decision_id: executed.id, ticket_ref: executed.run?.task_ref ?? null };
   }
@@ -447,6 +477,7 @@ export class CollieService {
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     this.#projectQueue();
+    this.#notifyNewTicket(result);
     return this.#executeSpawn(result, dispatch);
   }
 
@@ -498,140 +529,28 @@ export class CollieService {
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     this.#projectQueue();
+    this.#notifyNewTicket(decision);
     return { decision_id: decision.id, ticket_ref: taskRef, adopted: true };
   }
 
-  /** The helper is the only ingress session: jobs go to one persistent terminal, never a fresh CLI. */
-  async #decideWithHelper(job: Json, space: string): Promise<Json> {
+  /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
+  async #decideWithCoordinator(job: Json, space: string): Promise<Json> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
-    const folder = this.#options.workspaces?.[space]?.folder;
-    const result = await enqueueHelperJob(space, () => runHelperJob(job, {
-      stateDir: this.stateDir,
-      space,
-      ...(folder ? { folder } : {}),
-      config,
-      rolePromptRef: this.#coordinatorPrompt(),
-      ...(this.#options.helper?.run ? { run: this.#options.helper.run } : {}),
-      ...(this.#options.helper?.timeoutMs ? { timeoutMs: this.#options.helper.timeoutMs } : {}),
-      ...(this.#options.helper?.pollIntervalMs ? { pollIntervalMs: this.#options.helper.pollIntervalMs } : {}),
-      bootWaitMs: this.#options.helper?.bootWaitMs ?? 10_000,
+    const result = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
+      ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
+      timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
     }));
-    return { ...result.decision, run: { ...result.decision.run, coordinator_ref: result.address } };
+    return { ...result.decision, run: { ...result.decision.run, coordinator_ref: result.session } };
   }
 
-  /** Eagerly keep one helper per live Coordinator, so a restart doesn't wait for ingress. */
-  async ensureHelpers(): Promise<Json[]> {
-    if (!this.#options.coordinator) return [];
-    const run = this.#options.helper?.run ?? defaultHelperRunner;
-    const results = [];
-    for (const coordinator of await listCoordinators(run)) {
-      try {
-        const config = coordinatorConfig(this.#coordinatorSettings(), coordinator.space);
-        const folder = coordinator.cwd ?? this.#options.workspaces?.[coordinator.space]?.folder;
-        results.push(await enqueueHelperJob(coordinator.space, () => ensureHelper({
-          stateDir: this.stateDir,
-          space: coordinator.space,
-          ...(folder ? { folder } : {}),
-          config,
-          rolePromptRef: this.#coordinatorPrompt(),
-          run,
-          coordinatorAddress: coordinator.address,
-          coordinatorTab: coordinator.tab,
-          bootWaitMs: this.#options.helper?.bootWaitMs ?? 10_000,
-          ...(this.#options.now ? { now: this.#options.now } : {}),
-        })));
-      } catch (error) {
-        results.push({ space: coordinator.space, error: String(error instanceof Error ? error.message : error) });
-      }
-    }
-    return results;
-  }
-
-  /** Recover helper jobs whose service waiters died with a restart. */
-  async recoverHelperJobs(): Promise<Json[]> {
-    const root = join(this.stateDir, "helper");
-    const recovered: Json[] = [];
-    if (!existsSync(root)) return recovered;
-    for (const space of readdirSync(root, { withFileTypes: true })) {
-      if (!space.isDirectory()) continue;
-      const jobs = join(root, space.name, "jobs");
-      if (!existsSync(jobs)) continue;
-      for (const name of readdirSync(jobs).filter((name) => name.endsWith(".json")).sort()) {
-        const path = join(jobs, name);
-        const doc = JSON.parse(readFileSync(path, "utf8"));
-        const caseRef = doc?.job?.id;
-        const decision = this.ledger.decisions.find((item) => item.case_ref === caseRef && item.state === "open");
-        if (!decision || this.ledger.history("decision").filter((item) => item.id === decision.id).length !== 1) continue;
-        const at = (this.#options.now ?? (() => new Date()))().toISOString();
-        let proposal: Json | null = null;
-        let failure: unknown = null;
-        const output = doc?.instruction?.output_path;
-        if (typeof output === "string" && existsSync(output)) {
-          try { proposal = validateProposal(JSON.parse(readFileSync(output, "utf8")), { space: space.name, at }); }
-          catch (error) { failure = error; }
-        }
-        if (proposal) {
-          try {
-            const caseMessage = doc.job.message;
-            const message = {
-              ...caseMessage,
-              id: caseMessage.ref,
-              space_candidates: doc.job.space?.candidates ?? [space.name],
-              merge: {
-                lane_key: caseMessage.lane_key,
-                object_key: caseMessage.object_key,
-                occurrences: caseMessage.occurrences ?? 1,
-              },
-            };
-            const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space: space.name, message };
-            const saved = await this.#coordinate(dispatch, {
-              ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-              decide: () => proposal!, decisionId: decision.id, origin: decision.origin, policy: this.#policy(space.name),
-              onDecision: () => this.#projectQueue(),
-              ...(decision.receipt_ref ? { beforeCommit: (candidate: Json) => this.#beforeReceiptCommit(decision, candidate) } : {}),
-              ...(this.#options.now ? { now: this.#options.now } : {}),
-            });
-            let completed: Json;
-            if (decision.receipt_ref) {
-              completed = saved.state === "open" ? await this.#watchRework(saved) : saved;
-              const laneKey = this.ingress.laneForDecision(decision.id);
-              if (laneKey) this.ingress.completeLane(laneKey);
-              this.#projectIngress();
-            } else {
-              completed = await this.#executeSpawn(saved, dispatch);
-            }
-            recovered.push(completed);
-            continue;
-          } catch (error) { failure = error; }
-        }
-        const latest = this.ledger.decisions.find((item) => item.id === decision.id);
-        if (!latest || latest.state !== "open" || this.ledger.history("decision").filter((item) => item.id === decision.id).length !== 1) continue;
-        const detail = failure ? `：${String(failure instanceof Error ? failure.message : failure).replace(/\s+/g, " ").slice(0, 80)}` : "";
-        const question = `Coordinator helper job 在 service 重启前未返回有效结果（${doc.id ?? name}）${detail}；请决定是否重试`.slice(0, 200);
-        const next = {
-          ...latest,
-          state: "waiting",
-          why: question.slice(0, 140),
-          human_boundary: { form: "card", chat_injection: false },
-          actions: [{ kind: "ask", risk_tags: [], ask: { kind: "alert", question, options: ["accept", "drop"] } }],
-          card: { kind: "alert", question, options: ["accept", "drop"], state: "open", created_at: at,
-            acked_at: null, answer: null, snooze_until: null, closed_at: null },
-        };
-        recovered.push(this.ledger.append("decision", next));
-      }
-    }
-    if (recovered.length) this.#projectQueue();
-    return recovered;
-  }
-
-  #helperCard(error: unknown): Json {
+  #coordinatorCard(error: unknown): Json {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const reason = String(error instanceof Error ? error.message : error)
       .replace(/\s+/g, " ").trim().slice(0, 110) || "unknown error";
-    const question = `Coordinator helper 未就绪：${reason}`.slice(0, 200);
+    const question = `Coordinator 执行失败：${reason}`.slice(0, 200);
     return {
-      state: "waiting", why: `Coordinator helper 未就绪：${reason}`.slice(0, 140),
+      state: "waiting", why: `Coordinator 执行失败：${reason}`.slice(0, 140),
       actions: [{ kind: "ask", risk_tags: [], ask: { kind: "question", question, options: ["accept", "later", "drop"] } }],
       card: { kind: "question", question, options: ["accept", "later", "drop"], state: "open", created_at: at, acked_at: null, answer: null, snooze_until: null, closed_at: null },
     };
@@ -655,9 +574,9 @@ export class CollieService {
         : this.#options.decide ?? (async (job: Json) => {
         if (this.#options.coordinator) {
           try {
-            return await this.#decideWithHelper(job, job.space.primary);
+            return await this.#decideWithCoordinator(job, job.space.primary);
           } catch (error) {
-            return this.#helperCard(error);
+            return this.#coordinatorCard(error);
           }
         }
         const at = new Date().toISOString();
@@ -677,6 +596,7 @@ export class CollieService {
       this.ingress.bindDecision(dispatch.laneKey, decision.id);
       if (decision.state === "settled") this.ingress.completeLane(dispatch.laneKey);
       this.#projectIngress();
+      this.#notifyNewTicket(decision);
       return this.#executeSpawn(decision, dispatch);
     }
     throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
@@ -966,7 +886,7 @@ export class CollieService {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
       origin: "event", decisionId,
       decide: this.#options.decide ?? (this.#options.coordinator
-        ? async (job) => this.#decideWithHelper(job, decision.space)
+        ? async (job) => this.#decideWithCoordinator(job, decision.space)
         : () => ({ state: "open", why: decision.why, actions: decision.actions ?? [{ kind: "noop", risk_tags: [] }], run: decision.run })),
       policy: this.#policy(decision.space),
       ignoreBudget: true,
@@ -1067,8 +987,8 @@ export class CollieService {
     };
     const decide = this.#options.decide ?? (this.#options.coordinator
       ? async (job: Json) => {
-        try { return await this.#decideWithHelper(job, decision.space); }
-        catch (error) { return this.#helperCard(error); }
+        try { return await this.#decideWithCoordinator(job, decision.space); }
+        catch (error) { return this.#coordinatorCard(error); }
       }
       : fallback);
     const saved = await this.#coordinate(dispatch, {
@@ -1131,20 +1051,9 @@ if (import.meta.main) {
     finally { draining = false; }
   };
   await drain();
-  let ensuring = false;
-  const ensure = async () => {
-    if (ensuring) return;
-    ensuring = true;
-    try { await service.ensureHelpers(); }
-    catch (error) { console.error("collie helper ensure failed:", error instanceof Error ? error.message : error); }
-    finally { ensuring = false; }
-  };
-  await ensure();
-  await service.recoverHelperJobs();
   await service.reconcileReadyReceipts();
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
-  setInterval(ensure, 30_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }

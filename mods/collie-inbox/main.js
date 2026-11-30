@@ -5,11 +5,12 @@ import { View, div, svg } from "gpui-kit";
 import { TextView } from "gpui-base";
 import {
   appHome, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run,
-  setShared, shared, spaces, terminals, theme, writeTextFile,
+  setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
   parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
+  originLabel, coordinatorProgress,
 } from "./lib/inbox-queue.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
@@ -22,6 +23,7 @@ const h = () => div().flex().flex_row();
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
 const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
+const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
@@ -359,8 +361,9 @@ export default class Inbox extends View {
         this.settledOpen = localStorage.getItem("collie.settledOpen.v2") === "1";
       } catch { this.settledOpen = false; }
       try { this.folded = new Set(JSON.parse(localStorage.getItem("collie.folded") ?? "[]")); } catch { this.folded = new Set(); }
+      this.consumeNotifications(cx);
       this.refresh(cx);
-      cx.timer.every(3000, (cx) => this.refresh(cx));
+      cx.timer.every(3000, (cx) => { this.consumeNotifications(cx); this.refresh(cx); });
     } else if (this.view === "head") {
       // The header keeps the live terminal and the shown ticket's Receipts current.
       this.receiptsBusy = false;
@@ -377,6 +380,25 @@ export default class Inbox extends View {
       this.loadReceiptPanel(cx);
       cx.timer.every(15000, (cx) => this.loadReceiptPanel(cx));
     }
+  }
+
+  consumeNotifications(cx) {
+    if (checking() || this.notificationsBusy) return;
+    this.notificationsBusy = true;
+    cx.spawn(async () => {
+      try {
+        const result = await exec("sh", ["-c", 'for f in "$1"/*.json; do [ -f "$f" ] || continue; mv "$f" "$f.processing" && printf "%s\\n" "$f.processing"; done', "collie-notifications", notificationsPath()]);
+        for (const path of result.stdout.split("\n").filter(Boolean)) {
+          try {
+            const note = JSON.parse(await readTextFile(path));
+            toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
+          } finally {
+            await exec("rm", ["-f", path]).catch(() => {});
+          }
+        }
+      } catch { /* No pending notifications. */ }
+      finally { this.notificationsBusy = false; }
+    });
   }
 
   refresh(cx) {
@@ -561,17 +583,20 @@ export default class Inbox extends View {
   row(decision, t) {
     const target = this.targets.get(decision.id);
     const receipt = this.receipts.get(decision.id);
-    const title = taskTitle(decision, target);
+    const progress = coordinatorProgress(decision, this.decisions);
+    const title = progress && decision.origin_info?.title ? String(decision.origin_info.title) : taskTitle(decision, target);
+    const origin = originLabel(decision);
+    const occurrences = decision.origin_info?.occurrences > 1 ? ` ×${decision.origin_info.occurrences}` : "";
     const stage = stageOf(decision, target);
     const need = stage === "needs" ? ticketNeed(decision, target) : null;
     const kind = stage === "working" ? kindOf(decision, target) : null;
     const pct = stage === "working" ? pctOf(target) : null;
     const left = stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
     const said = stage === "working" ? (target?.progress?.text ?? ownProgress([target?.terminal])?.msg ?? null) : null;
-    const reason = stage === "needs" ? decision.why
+    const reason = progress ?? (stage === "needs" ? decision.why
       : stage === "todo" ? todoReason(target, decision)
       : stage === "settled" ? decision.why
-      : said ?? decision.why;
+      : said ?? decision.why);
     return h().id(`inbox-${decision.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { cx.stop_propagation(); openTicket(decision, target, receipt, cx); })
@@ -587,6 +612,7 @@ export default class Inbox extends View {
           .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(decision, target)))
           .child(stateChip(t, stage, need, kind, decision.settled?.outcome))
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
+          .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${decision.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
             .text_color(t.muted).child(selectableText(`inbox-reason-text-${decision.id}`, reason))))
           .child(div().flex_shrink(1000).min_w(0).truncate().text_color(t.dim).child(`· ${decision.space}`))))
@@ -880,6 +906,14 @@ export default class Inbox extends View {
         .when(!refs.length && !receipt.proof?.id, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child("No proof refs."))));
   }
 
+  originDetail(decision) {
+    const origin = decision?.origin_info;
+    if (!origin) return null;
+    const at = this.receiptTime({ received_at: origin.received_at });
+    const occurrences = origin.occurrences > 1 ? `${origin.occurrences} occurrences` : null;
+    return [originLabel(decision), origin.title, at, occurrences].filter(Boolean).join(" · ");
+  }
+
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
     return h().id(`ticket-detail-${id}`).w_full().min_w(0).gap(12).items_start()
@@ -911,6 +945,7 @@ export default class Inbox extends View {
       ["task", "Task", ticketRef(decision, target)],
       ["status", "Status", STAGE_WORD[stage] ?? stage],
       ["description", "Description", target?.title ?? decision.why],
+      ["origin", "Origin", this.originDetail(decision)],
       ["waiting", "Waiting", stage === "todo" ? todoReason(target, decision) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
       ["project", "Project", decision.project ?? target?.project],

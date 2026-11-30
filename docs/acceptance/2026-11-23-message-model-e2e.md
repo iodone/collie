@@ -15,7 +15,7 @@
 - `collie-coordinator` legacy template 引用已移除，Coordinator 使用 `coordinator.md`。
 - 现有 task store 已清空（备份见执行时 `/tmp/collie-task-backup-*`）。
 
-## E2E · flume → helper
+## E2E · flume → Coordinator
 
 实际通过 flume HTTP `/gitlab` 投递，flume 使用 feed exec 调用：
 
@@ -28,7 +28,7 @@ collie intake event --space spf57...
 - Ledger event `collie-e2e-flume-http-1001`
 - Case `ca_d70b978ccca54e69`
 - Decision `gitlab:collie-e2e-flume-http-1001`
-- Coordinator helper `t9t` 处理，Decision 为 `settled` / `noop`
+- 一次性 Coordinator 处理，Decision 为 `settled` / `noop`
 - 直接 CLI intake 也得到 `event 83` / `case 84` / `decision 85-86`
 
 ## E2E · human Coordinator → task
@@ -81,11 +81,6 @@ collie intake event --space spf57...
 - `collie ticket create` 产生 task `COLL-1`，task brief 以 `处理 Message human.ticket_requested` 开头；验证后已 `collie-task rm`，Decision 已 settled/dropped。
 - 期间发现并修复：`--brief` 只把参数当文件路径，内联文本直接 traceback；现在存在文件则读文件，否则按文本处理，并加 CLI 回归测试。
 
-### Helper pane
-
-- park `t9t` 后切回 Coordinator，chat 的 helper watcher 自动 `terminal.keep`，Helper tab 重建并显示 `t9t`。
-- 打开动作从 render 内移出，改为 `init` 后的 5 秒定时检查，避免渲染期间发命令。
-
 ### 验证
 
 - `npm test`：104 tests 通过
@@ -95,7 +90,7 @@ collie intake event --space spf57...
 
 ### 已知限制
 
-- Coordinator tab 的 chat pane 在这次 300+ turn 的长历史上会触发 Herdr 的 50ms render 超时，界面显示 “This view could not be re-rendered”。同一会话的 terminal 与命令路径正常；这是渲染性能问题，不是 Message / Decision 逻辑失败。Helper tab 与 Inbox 渲染正常。
+- Coordinator tab 的 chat pane 在这次 300+ turn 的长历史上会触发 Herdr 的 50ms render 超时，界面显示 “This view could not be re-rendered”。同一会话的 terminal 与命令路径正常；这是渲染性能问题，不是 Message / Decision 逻辑失败。Inbox 渲染正常。
 
 ## 追加 · Card accept 后执行出站动作
 

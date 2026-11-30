@@ -257,6 +257,8 @@ Receipts   当前 Task 的交付回执
 All 固定分为 **Needs you / Todo / Working / Settled**，四组标题始终显示，Settled 默认折叠。Task 名称与 Detail description 使用 Task 的持久标题，不能随 Card question、Decision revision 或最新 Receipt 改变；多轮行动只追加 Delivery history 与 Receipts。列表保留原有第二行：canonical ref、状态、playbook、简述和 space；简述可选择，列表标题不绑定复制。点击复制只放在 Task 详情的标题上。没有 `Decision.run.task_ref` 时使用 `dc_*` Decision ID，不生成伪造的 `COLLIE-*`。Todo 直接显示 scheduler 的 `reason`，覆盖依赖、folder 并发上限和机器 CPU / 内存 / 磁盘等待，不在 UI 里另算一套。
 预算耗尽的 Decision 必须是 `open` Todo 且 `card=null`，并保留已有 `Decision.run.task_ref`。所有 Todo Task 都有 `Run now / Archive / Quote`；Run now 对已有 Task 直接执行 `start`，继续当前 Task，不唤醒 Coordinator、不重复创建 Task；尚无 Task 的预算 Decision 才重新交给 Coordinator。Archive 完成已有 Task 并把真实 Decision 结算为 `archived`。
 
+Ticket 的 Origin 固定为首个 Case.message，Event 与 Chat 使用同一投影，后续 Receipt 不改变来源。thinking Decision 不增加 Work 状态，只在 Todo 行内显示 Coordinator 耗时或同 space 排队位置；Chat 在 `ticket create` / `decision commit` 前不伪造该阶段。只有新 Ticket 首次创建时发送一次通知，后续状态转移不通知。
+
 - `Accept`：接受交付，Task → done，Decision → settled，不隐式 merge。
 - `Review comment`：review 任务完成评论后直接发布到 MR 并记录 note id / URL，然后才能 ready。评论是任务交付物，不需要为评论再设 accept 卡；Ticket accept 只负责结束 Ticket。
 - `Archive`：结束执行，Task → done，Decision → `settled{outcome:"archived"}`，保留全部证据；没有 ready 时不伪造 Receipt。Archive 不复用 `drop/dropped`，也不删除 Settled 历史。
