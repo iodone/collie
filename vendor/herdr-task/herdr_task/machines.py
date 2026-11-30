@@ -459,13 +459,13 @@ if hc:
         if not m.get("temporary"):
             me["links"].append({"how": "herdr-core", "to": m.get("name"), "id": m.get("id"), "target": m.get("target"),
                                 "state": m.get("state"), "ok": m.get("state") == "connected"})
-    # Assistants: live terminals labelled herdr.role=coordinator, or started from the assistant template.
+    # Coordinators: live terminals labelled herdr.role=coordinator, or started from the coordinator template.
     seen = {}
     for args in (["--label", "herdr.role=coordinator"], []):
         for t in (js(sh([hc, "ls", "--json"] + args)[1]) or {}).get("terminals") or []:
             if "/" in t.get("address", "") or t.get("state") != "live":
                 continue
-            if args or t.get("template") in ("assistant", "coordinator"):
+            if args or t.get("template") == "coordinator":
                 seen[t["address"]] = t
     docs = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(H, ".local/state"), "herdr-core", "default", "docs.json")
     try:
@@ -480,7 +480,7 @@ if hc:
         k = js(sh([hc, "get", a, "--json"])[1]) or {}
         lb = k.get("labels") or {}
         sp = lb.get("herdr.space") or lb.get("herdr.coordinator.space")
-        if k.get("state") != "live" or not (lb.get("herdr.role") == "coordinator" or k.get("template") in ("assistant", "coordinator")):
+        if k.get("state") != "live" or not (lb.get("herdr.role") == "coordinator" or k.get("template") == "coordinator"):
             continue
         s = names.get(sp) or {}
         me["assistants"].append({"address": a, "space": sp, "space_name": s.get("name") or (os.path.basename(k.get("cwd") or "") or None),

@@ -2,7 +2,7 @@
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
-`collie` 是 Coordinator、Driver 和运维人员操作 Collie 的**唯一命令面**。
+`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter; never call `collie-task` directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
 service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）是实现细节，不给 Coordinator 或外部客户端直接使用。
 
 ## 1. 安装位置
@@ -25,25 +25,27 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 
 ## 2. 命令总览
 
+除安装、升级、doctor 和 service 进程控制外，所有运行期命令都经过 service。`collie-task` 不再是公开调用入口，而是 service 的私有 adapter；service 不可用时状态变更命令失败，不回退直连。
+
 | 命令 | 用途 |
 |---|---|
 | `collie roles list` | 读取当前 Role / Playbook registry |
 | `collie roles reload` | 让 service 重新读取 Role / Playbook 文件 |
 | `collie ticket create` | 从 title + brief 创建 Ticket 和 spawn Decision |
 | `collie ticket adopt` | 给已有 task 补一条持久 Decision |
-| `collie ticket show` | 按 Decision id 或 task ref 读 Ticket 投影 |
+| `collie ticket show` | 由 service 返回 Decision、Task 与 Receipt 的一致投影 |
 | `collie decision commit` | 提交一个已经判断好的 Decision JSON |
 | `collie decision run` | 立即执行一个 open Todo；已有 Task 时启动同一 Task |
 | `collie decision archive` | 归档一个 open Todo，并终结其已有 Task |
 | `collie decision deliver` | 重试一个已授权 Decision 的 `emit_command` |
-| `collie task add/list/show/start/status/ready/accept/done` | 读取或推进四态 Task；不提供其他子命令 |
+| `collie task add/list/show/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service status` | 只查 service 健康 |
 | `collie service install/start/stop/uninstall` | 管理 service 生命周期 |
 | `collie doctor` | 校验安装完整性 |
 | `collie update` | 按 manifest 更新已安装文件 |
-| `collie coordinator restart` | 原地重启 Coordinator agent |
+| `collie coordinator restart` | 由 service 接管 handoff 并原地重启 Coordinator agent |
 
 ## 3. Coordinator 命令
 
@@ -190,7 +192,7 @@ collie ticket adopt \
 
 ## 4. Task 命令
 
-`collie task` 是公开的原子任务命令面，内部由 vendored `collie-task` 执行。公开子命令只有：
+`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 `collie-task` adapter 执行。公开子命令只有：
 
 | 命令 | 状态变化 / 用途 |
 |---|---|
@@ -203,9 +205,13 @@ collie ticket adopt \
 | `collie task accept <task>` | 仅 `ready → done`；接受交付，不执行 merge、PR 或其他 delivery |
 | `collie task done <task>` | drop / finalization → `done`；由 service 调用 |
 
-所有 `<task>` 都使用 canonical Task ref（例如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路不使用 key 或 id 兼容回退。
+所有 `<task>` 都使用 canonical Task ref（例如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路不使用 key 或 id 兼容回退。`collie task` 将八个子命令统一交给 service，service 再调用私有 `collie-task` adapter。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
+
+`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，adapter 已成功但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 helper 活动，不是 Task 命令、字段或 `ready` gate。
+
+Receipt 查询投影附带 `number`：按 Ledger 的全局写入顺序从 1 编号，按 Task 过滤或按时间倒序展示时都不重新编号。`received_at` 是 Receipt 的生成时间；Ticket 详情和 Receipts tab 统一展示这两个字段。
 
 ```sh
 collie task list --json
@@ -221,9 +227,15 @@ Coordinator 或人选择 accept / drop 后由 service 终结 Task；选择 rewor
 
 Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Ticket 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 
-## 5. Event Ingress
+## 5. Artifact 与 Secret 边界
 
-### 5.1 `collie intake event`
+`collie artifact` 的 publish / update / list / show / export / rm 统一交给 service 的 `/artifact` 接口，由私有 runtime adapter 执行；`--on <machine>` 通过该机器的 service 执行。Artifact 与 Receipt / Proof 的关联由 service 维护。
+
+Secret vault 保持独立安全边界：`collie-secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。
+
+## 6. Event Ingress
+
+### 6.1 `collie intake event`
 
 ```sh
 collie intake event --file payload.json --space <space>
@@ -251,7 +263,7 @@ collie intake event \
   --token-env COLLIE_INGRESS_TOKEN
 ```
 
-## 6. 运维命令
+## 7. 运维命令
 
 ```sh
 collie status
@@ -269,14 +281,14 @@ collie coordinator restart <terminal>
 - `doctor`：只检查安装完整性，不代表运行正常。
 - `update`：按 manifest 更新；本地修改会保留为 `.new` 并让 doctor 报红。
 
-## 7. 输出与错误约定
+## 8. 输出与错误约定
 
-- 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 `collie-task` 决定。
+- 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`；`collie intake event` 是 native client 的 CLI 包装。
 
-## 8. 相关文档
+## 9. 相关文档
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — CLI 在系统中的位置与事件/chat 序列图
 - [RUNBOOK.md](RUNBOOK.md) — 安装、排障、service 生命周期

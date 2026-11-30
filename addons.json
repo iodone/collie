@@ -10,7 +10,6 @@
     "collie-chat-models",
     "collie-chat-react",
     "collie-pane-chat",
-    "collie-rail",
     "collie-rules",
     "collie-tabs",
     "collie-chrome",
@@ -23,8 +22,7 @@
   "helpers": [
     "collie-sync",
     "collie-task",
-    "collie-secret",
-    "collie-artifact"
+    "collie-secret"
   ],
   "templates": [
     "roles/coordinator.md",

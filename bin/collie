@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 NAME = "collie"
 APP = Path(".config/herdr-app")
@@ -126,14 +127,10 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
         path = source / "bin" / name
         if path.is_file():
             files[(APP / "bin" / name).as_posix()] = path
-    for name in ("collie", "collie-sync", "collie-task", "collie-receipts", "collie-secret"):
+    for name in ("collie", "collie-sync", "collie-answer", "collie-receipts", "collie-secret"):
         helper = source / "bin" / name
         if helper.is_file():
             files[(HELPERS / name).as_posix()] = helper
-    artifact = source / "mods/collie-artifacts/bin/collie-artifact"
-    if artifact.is_file():
-        files[(APP / "bin" / "collie-artifact").as_posix()] = artifact
-        files[(HELPERS / "collie-artifact").as_posix()] = artifact
     addon = source / "addons.json"
     if not addon.is_file():
         raise InstallError(f"missing {addon}")
@@ -711,6 +708,22 @@ def service_start(args) -> int:
     return service_control(args.root.expanduser().resolve(), "start")
 
 
+def service_tick(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/task/tick", {})
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def service_switch(args) -> int:
+    if not args.rest:
+        raise InstallError("collie service switch requires a canonical Task ref")
+    result = _service_post(args.root.expanduser().resolve(), "/task/switch", {
+        "task": args.rest[0], "argv": args.rest[1:],
+    })
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def service_stop(args) -> int:
     return service_control(args.root.expanduser().resolve(), "stop")
 
@@ -726,40 +739,8 @@ def service_status(args) -> int:
 
 
 def status(args) -> int:
-    root = args.root.expanduser().resolve()
-    ok, service = service_health(root)
-    try:
-        core_result = subprocess.run(["hc", "server", "status"], capture_output=True, text=True, timeout=10)
-        core = json.loads(core_result.stdout) if core_result.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        core = None
-    app = None
-    try:
-        app_result = subprocess.run(["herdr-app", "status"], capture_output=True, text=True, timeout=10)
-        app = json.loads(app_result.stdout) if app_result.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        app = None
-    coordinators = []
-    try:
-        listed = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=10)
-        terminals = json.loads(listed.stdout).get("terminals", []) if listed.returncode == 0 else []
-        for terminal in terminals:
-            labels = terminal.get("labels") or {}
-            if labels.get("herdr.role") == "coordinator" or labels.get("herdr.inbox") == "true":
-                coordinators.append({
-                    "address": terminal.get("address"),
-                    "state": terminal.get("state"),
-                    "space": labels.get("herdr.coordinator.space") or labels.get("herdr.space"),
-                })
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    print(json.dumps({
-        "root": str(root),
-        "service": service if ok else {"running": False, **service},
-        "core": core,
-        "app": app,
-        "coordinators": coordinators,
-    }, ensure_ascii=False, indent=2, sort_keys=True))
+    result = _service_get(args.root.expanduser().resolve(), "/status")
+    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
 
@@ -824,7 +805,7 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
-    state = Path(state_dir).expanduser().resolve() if state_dir else target_path(root, STATE)
+    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
     socket_path = state / "service.sock"
     if not socket_path.exists():
         raise InstallError(f"collie service is not running (no socket at {socket_path})")
@@ -848,7 +829,7 @@ def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None 
 
 
 def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
-    state = Path(state_dir).expanduser().resolve() if state_dir else target_path(root, STATE)
+    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
     socket_path = state / "service.sock"
     if not socket_path.exists():
         raise InstallError(f"collie service is not running (no socket at {socket_path})")
@@ -871,18 +852,33 @@ def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
 
 
 def task_command(args) -> int:
-    """Public atomic task surface; the vendored collie-task remains the internal adapter."""
+    """Forward the atomic Task surface to CollieService without a direct-adapter fallback."""
     public = {"add", "list", "show", "start", "status", "ready", "accept", "done"}
     if not args.rest or args.rest[0] not in public:
         raise InstallError("collie task supports only add/list/show/start/status/ready/accept/done")
-    helper = target_path(args.root, APP / "bin" / "collie-task")
-    if not helper.is_file():
-        found = shutil.which("collie-task")
-        helper = Path(found) if found else helper
-    if not helper.is_file():
-        raise InstallError("collie-task is not installed")
-    command = [str(helper), *args.rest]
-    return subprocess.run(command).returncode
+    argv = list(args.rest)
+    if "--folder" not in argv and "--all" not in argv and "--on" not in argv:
+        argv += ["--folder", str(Path.cwd())]
+    result = _service_post(args.root, "/task", {"argv": argv}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def artifact_command(args) -> int:
+    argv = list(args.rest)
+    if args.version:
+        argv = ["--version", *argv]
+    if not argv:
+        raise InstallError("collie artifact requires a subcommand")
+    result = _service_post(args.root, "/artifact", {
+        "argv": argv,
+        "cwd": str(Path.cwd()),
+        "env": {key: os.environ[key] for key in (
+            "HC_TERMINAL_ID", "HERDR_BROWSER_TASK", "HC_LIVE", "HC_CAPTURE", "COLLIE_TASK_STORE", "COLLIE_ARTIFACTS_HOME", "PATH",
+        ) if key in os.environ},
+    }, args.state_dir)
+    print(result.get("text", ""), end="")
+    return 0
 
 
 def roles_list(args) -> int:
@@ -932,25 +928,8 @@ def decision_deliver(args) -> int:
 
 
 def ticket_adopt(args) -> int:
-    helper = target_path(args.root, APP / "bin" / "collie-task")
-    if not helper.is_file():
-        helper = Path(shutil.which("collie-task") or "")
-    if not helper.is_file():
-        raise InstallError("collie-task is not installed")
-    shown = subprocess.run([str(helper), "show", args.task, "--folder", args.folder, "--json"],
-                           text=True, capture_output=True)
-    if shown.returncode != 0:
-        raise InstallError(shown.stderr.strip() or f"can't read task {args.task}")
-    try:
-        task = json.loads(shown.stdout)
-    except ValueError as exc:
-        raise InstallError(f"collie-task returned invalid JSON") from exc
-    task_ref = task.get("ref")
-    if not task_ref:
-        raise InstallError(f"task {args.task} has no canonical ref")
     result = _service_post(args.root, "/ticket/adopt", {
-        "space": args.space, "task_ref": task_ref, "title": task.get("title") or args.task,
-        "brief": task.get("prompt"), "kind": args.kind,
+        "space": args.space, "task_ref": args.task, "folder": args.folder, "kind": args.kind,
     }, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -969,21 +948,9 @@ def decision_archive(args) -> int:
 
 
 def ticket_show(args) -> int:
-    queue_path = (Path(args.state_dir).expanduser().resolve() if args.state_dir else target_path(args.root, STATE)) / "queue.json"
-    if not queue_path.is_file():
-        raise InstallError(f"no queue at {queue_path}")
-    queue = json.loads(queue_path.read_text())
-    decision = next((item for item in queue.get("decisions", [])
-                     if (args.decision and item.get("id") == args.decision)
-                     or (args.ticket and item.get("run", {}).get("task_ref") == args.ticket)), None)
-    if decision is None:
-        raise InstallError(f"no decision for {args.decision or args.ticket}")
-    print(json.dumps({
-        "decision_id": decision.get("id"), "state": decision.get("state"), "space": decision.get("space"),
-        "ticket_ref": decision.get("run", {}).get("task_ref"), "project": decision.get("project"),
-        "playbook": (decision.get("playbook") or {}).get("name"), "kind": decision.get("run", {}).get("kind", "build"),
-        "why": decision.get("why"),
-    }, ensure_ascii=False))
+    query = urlencode({key: value for key, value in (("decision", args.decision), ("ticket", args.ticket)) if value})
+    result = _service_get(args.root, f"/ticket/show?{query}", args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
@@ -1080,7 +1047,7 @@ def _resume_argv(argv):
 
 
 def coordinator_restart(args) -> int:
-    """Restart an agent in its tab; Coordinator stays parked behind its chat."""
+    """Restart through the local service, or the remote service for a remote terminal."""
     old = args.terminal
     if "/" in old:
         on, here = old.split("/", 1)
@@ -1099,126 +1066,15 @@ def coordinator_restart(args) -> int:
             raise InstallError(f"{on} returned no new terminal")
         print(f"{on}/{new}")
         return 0
-    argv = json.loads(args.argv) if args.argv else []
-    if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
-        raise InstallError("--argv must be a JSON array of strings")
+    payload = {"terminal": old}
+    if args.argv:
+        payload["argv"] = json.loads(args.argv)
+    if args.chat:
+        payload["chat"] = args.chat
     if args.resume:
-        argv = _resume_argv(argv)
-    home = Path.home()
-    info = _hc_json("get", old, "--json")
-    labels = info.get("labels") or {}
-    space = labels.get("herdr.space") or ""
-    tab = labels.get("herdr.tab") or labels.get("herdr.coordinator.tab") or ""
-    role = labels.get("herdr.role") or ""
-    if info.get("template") in ("assistant", "coordinator"):
-        role = "coordinator"
-    chat = args.chat or labels.get("herdr.chat") or ""
-    if not ((space and tab) or chat):
-        raise InstallError("the terminal has no space/tab or chat pane")
-    cwd = info.get("cwd") or ""
-    app = (info.get("status") or {}).get("app") or info.get("agent") or ""
-    pid = str((info.get("foreground") or {}).get("pid") or "")
-    created = int(info.get("created_ms") or 0)
-
-    handoff_dir = Path(os.environ.get("HERDR_APP_HOME", home / ".config" / "herdr-app")) / "data" / "coordinator" / "handoff"
-    handoff_dir.mkdir(parents=True, exist_ok=True)
-    screen = handoff_dir / f"{old}-{int(dt.datetime.now().timestamp())}.txt"
-    read = _hc("read", old, "--lines", "400", required=False)
-    screen.write_text(read.stdout or "", encoding="utf-8")
-    log = _find_log(info, old, app, pid, created, cwd, home)
-    was = app or "the previous agent"
-    handoff = f"You are taking over this tab from {was} ({old}), which was restarted."
-    if log:
-        handoff += f" Its session log is {log}: read the recent part to pick up where it left off."
-    handoff += f" Its last screen is saved in {screen}."
-
-    if role == "coordinator":
-        workers = set()
-        for term in _hc_json("ls", "--json").get("terminals", []):
-            if term.get("parent") == old:
-                workers.add(term.get("address"))
-        for term in _hc_json("ls", "--json", "--label", f"herdr.coordinator={tab}").get("terminals", []):
-            if term.get("address") != old:
-                workers.add(term.get("address"))
-        if workers:
-            listed = []
-            for worker in sorted(x for x in workers if x):
-                _hc("label", worker, f"herdr.coordinator={tab}", required=False)
-                item = _hc_json("get", worker, "--json")
-                listed.append(f" {worker} ({item.get('name') or (item.get('labels') or {}).get('where') or ''})")
-            handoff += (" Workers the previous coordinator started, still running:" + "".join(listed)
-                        + f". They report to {old}: watch each with hc wait <t> and tell each to report to you from now on.")
-
-    new_labels = ["--label", f"herdr.space={space}", "--label", f"herdr.tab={tab}"]
-    if role == "coordinator":
-        new_labels += ["--label", "herdr.role=coordinator"]
-    if chat:
-        origin = labels.get("herdr.chat.origin") or old
-        new_labels = ["--keep", "--label", f"herdr.chat={chat}", "--label", f"herdr.chat.origin={origin}"]
-        for key in ("herdr.chat.slot", "herdr.coordinator.space", "herdr.coordinator.tab"):
-            if labels.get(key):
-                new_labels += ["--label", f"{key}={labels[key]}"]
-        if role == "coordinator":
-            new_labels += ["--label", "herdr.role=coordinator"]
-
-    tpl = home / ".config" / "herdr-core" / "templates" / "coordinator.md"
-    parsed = _template(tpl) or ("", "")
-    own_command, body = parsed
-    body = body.strip()
-
-    if args.resume:
-        if not argv:
-            raise InstallError("--resume needs --argv")
-        key = Path(argv[0]).name
-        run = _hc("run", "--bg", "--json", "--no-parent", *(["--cwd", cwd] if cwd else []), *new_labels,
-                  "--label", f"herdr.agent={key}", "--", "sh", "-c", CLEAN_ENV + ' exec "$@"', "herdr-clean", *argv)
-        out = json.loads(run.stdout or "{}")
-        new = out.get("address")
-    elif not argv and role == "coordinator" and not own_command:
-        run = _hc("run", "--bg", "--json", "--no-parent", *(["--cwd", cwd] if cwd else []), *new_labels, "coordinator", handoff)
-        new = (json.loads(run.stdout or "{}")).get("address")
-    else:
-        if not argv and not (role == "coordinator" and own_command):
-            raise InstallError("nothing to restart: pass --argv")
-        if own_command and not argv:
-            line = own_command[5:].strip() if own_command.startswith("exec ") else own_command.strip()
-            key = Path(line.split()[0]).name
-        else:
-            line = shlex.join(argv)
-            key = Path(argv[0]).name
-            if key == "codex" and "--no-daemon" not in argv:
-                line += " --no-daemon"
-        msg = handoff
-        if role == "coordinator" and body:
-            is_claude = Path(line.split()[0]).name == "claude"
-            if is_claude and "--append-system-prompt" not in line and "--system-prompt" not in line:
-                if "--permission-mode" not in line:
-                    line += " --permission-mode auto"
-                encoded = base64.b64encode(body.encode()).decode()
-                line += f" --append-system-prompt \"$(printf %s '{encoded}' | base64 -d)\""
-            else:
-                msg = body + "\n\n" + handoff
-        one = f"herdr-handoff-{os.getpid()}"
-        template = home / ".config" / "herdr-core" / "templates" / f"{one}.md"
-        template.write_text(
-            f"---\nname: {one}\ndescription: A one-off Herdr handoff, removed after use.\n"
-            f"command: {CLEAN_ENV} exec {line}\n---\n{msg}\n", encoding="utf-8")
-        try:
-            run = _hc("run", "--bg", "--json", "--no-parent", *(["--cwd", cwd] if cwd else []), *new_labels,
-                      "--label", f"herdr.agent={key}", one)
-            out = json.loads(run.stdout or "{}")
-            new = out.get("address")
-            if new and out.get("first_message", {}).get("sent") is False:
-                _hc("wait", new, "--timeout", "90", required=False)
-                _hc("send", new, msg, required=False)
-        finally:
-            template.unlink(missing_ok=True)
-
-    if not new:
-        raise InstallError("the agent did not restart")
-    _hc("kill", old, required=False)
-    _hc("rm", old, required=False)
-    print(new)
+        payload["resume"] = True
+    result = _service_post(args.root, "/coordinator/restart", payload, args.state_dir)
+    print(result["terminal"])
     return 0
 
 
@@ -1266,16 +1122,27 @@ def parser() -> argparse.ArgumentParser:
     status_command.add_argument("--root", type=Path, default=Path.home())
     status_command.set_defaults(function=service_status)
     for name, function in (("install", service_install), ("uninstall", service_uninstall),
-                           ("start", service_start), ("stop", service_stop)):
+                           ("start", service_start), ("stop", service_stop), ("tick", service_tick)):
         command = service_sub.add_parser(name)
         command.add_argument("--root", type=Path, default=Path.home())
         command.add_argument("--dry-run", action="store_true")
         command.set_defaults(function=function)
+    switch = service_sub.add_parser("switch")
+    switch.add_argument("--root", type=Path, default=Path.home())
+    switch.add_argument("rest", nargs=argparse.REMAINDER)
+    switch.set_defaults(function=service_switch)
     task = sub.add_parser("task", help="atomic task commands (add, list, show, start, status, ready, accept, done)")
     task.add_argument("--root", type=Path, default=Path.home())
     task.add_argument("--state-dir", type=Path)
     task.add_argument("rest", nargs=argparse.REMAINDER)
     task.set_defaults(function=task_command)
+
+    artifact = sub.add_parser("artifact")
+    artifact.add_argument("--root", type=Path, default=Path.home())
+    artifact.add_argument("--state-dir", type=Path)
+    artifact.add_argument("--version", action="store_true")
+    artifact.add_argument("rest", nargs=argparse.REMAINDER)
+    artifact.set_defaults(function=artifact_command)
 
     roles = sub.add_parser("roles")
     roles_sub = roles.add_subparsers(dest="roles_command", required=True)
@@ -1356,6 +1223,8 @@ def parser() -> argparse.ArgumentParser:
     coordinator_sub = coordinator.add_subparsers(dest="coordinator_command", required=True)
     restart = coordinator_sub.add_parser("restart")
     restart.add_argument("terminal")
+    restart.add_argument("--root", type=Path, default=Path.home())
+    restart.add_argument("--state-dir", type=Path)
     restart.add_argument("--argv")
     restart.add_argument("--chat")
     restart.add_argument("--resume", action="store_true")

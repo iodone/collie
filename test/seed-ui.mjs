@@ -84,10 +84,11 @@ taskList.tasks.push(seedTask);
 
 // One artifact, published to this folder and attached to the seed task. Old UI seeds are removed
 // first so repeating the script doesn't pile up versions.
-const artifact = join(project, "mods", "collie-artifacts", "bin", "collie-artifact");
-const listed = JSON.parse(execFileSync(artifact, ["list", "--folder", project, "--json"], { encoding: "utf8" }));
+const collie = join(project, "bin", "collie");
+const artifact = (args, options = {}) => execFileSync(collie, ["artifact", ...args], options);
+const listed = JSON.parse(artifact(["list", "--folder", project, "--json"], { encoding: "utf8" }));
 for (const item of listed.artifacts ?? []) {
-  if (String(item.title).includes("【UI测试】")) execFileSync(artifact, ["rm", item.id, "--json"], { stdio: "ignore" });
+  if (String(item.title).includes("【UI测试】")) artifact(["rm", item.id, "--json"], { stdio: "ignore" });
 }
 const recipeDir = mkdtempSync(join(homedir(), ".config", "alma", "scratch", "collie-art-"));
 let published;
@@ -100,7 +101,7 @@ try {
       { type: "table", columns: ["What", { label: "Value", align: "right" }], rows: [["Tests", "Passed"], ["Files", "2"]] },
     ],
   }, null, 2));
-  published = JSON.parse(execFileSync(artifact, ["publish", recipeDir, "--title", "【UI测试】交付凭据 · Proof", "--folder", project, "--task", seedRef, "--json"], { encoding: "utf8" }));
+  published = JSON.parse(artifact(["publish", recipeDir, "--title", "【UI测试】交付凭据 · Proof", "--folder", project, "--task", seedRef, "--json"], { encoding: "utf8" }));
 } finally {
   rmSync(recipeDir, { recursive: true, force: true });
 }

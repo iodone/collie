@@ -595,7 +595,7 @@ describe("M6 后台双循环", () => {
       state: "settled", why: "无需处理", actions: [{ kind: "noop", risk_tags: [] }],
       settled: { at: "2026-11-13T10:00:00Z", by: "coordinator", outcome: "dropped" },
     });
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), decide: noop });
+    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), decide: noop, agent: { run: async () => ({ tasks: [] }) } });
     await service.process({ ...event, id: "ev_nooplane01", key: "mr!nooplane@1" });
     const snapshot = service.ingress.snapshot();
     expect(snapshot.lanes).toHaveLength(1);

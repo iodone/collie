@@ -9,18 +9,18 @@ import {
 } from "herdr";
 import {
   parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
-  ticketGroup, ticketNeed, ticketRef, ticketStage, todoReason, waitingQueue, workKind, workingCount,
+  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
 } from "./lib/inbox-queue.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
 import { SLOT, chatPane } from "./core/spaces.js";
-import { taskReceipts, sortReceipts, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
+import { taskReceipts, sortReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
-const CLI = () => (globalThis.process?.env?.COLLIE_TASK_CLI) ?? `${appHome()}/bin/collie-task`;
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
+const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
 const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
 const ticket = () => shared("collie.ticket") ?? null;
@@ -69,7 +69,7 @@ function minutesLeft(progress) {
 }
 
 const shortLeft = (minutes) => minutes == null ? null : minutes < 1 ? "<1m" : minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
-const selectableText = (id, text) => TextView.markdown(id, String(text ?? " ")).raw_html(false).selectable(true);
+const selectableText = (id, text) => TextView.markdown(id, receiptMarkdown(text)).raw_html(false).selectable(true);
 
 function copyTaskTitle(title, cx) {
   cx.write_to_clipboard(String(title));
@@ -196,7 +196,7 @@ function openTicket(decision, target, receipt, _cx, showReceipt = false) {
 
 async function loadTasks() {
   try {
-    const result = await exec(CLI(), ["list", "--all", "--json", "--slim"]);
+    const result = await taskExec( ["list", "--all", "--json", "--slim"]);
     return result.code === 0 ? JSON.parse(result.stdout || "[]") : [];
   } catch { return []; }
 }
@@ -217,7 +217,7 @@ async function navigation(decisions, groups = null) {
     let target = taskTarget(decision, receipt, groups);
     if (target && (!target.start || !target.worktree)) {
       try {
-        const shown = await exec(CLI(), ["show", target.ref, "--folder", target.folder, "--json"]);
+        const shown = await taskExec( ["show", target.ref, "--folder", target.folder, "--json"]);
         if (shown.code === 0) {
           const detail = JSON.parse(shown.stdout);
           target = taskTarget(decision, receipt, groups, detail);
@@ -264,7 +264,7 @@ function coordinatorChat() {
   // A closed chat leaves its Coordinator terminal in the same tab. Quote must still reach it.
   const space = spaces().find((item) => item.id === here?.space) ?? spaces().find((item) => item.active);
   const agent = terminals().find((k) => k.state === "live"
-    && (k.labels?.["herdr.role"] === "coordinator" || ["assistant", "coordinator"].includes(k.template))
+    && k.labels?.["herdr.role"] === "coordinator"
     && k.labels?.["herdr.space"] === space?.id);
   if (!agent) return null;
   const tab = space?.tabs.find((item) => item.id === agent.labels?.["herdr.tab"]);
@@ -286,7 +286,7 @@ function coordinatorAgent(chat) {
 }
 
 function replyContext(decision, target, receipt) {
-  const title = receipt?.summary ?? target?.title ?? decision.card?.question ?? decision.why;
+  const title = taskTitle(decision, target);
   const lines = [
     `我想处理这张 Ticket：${ticketRef(decision, target)} · ${title}`,
     `Decision ${decision.id}`,
@@ -442,7 +442,7 @@ export default class Inbox extends View {
     });
   }
 
-  receiptPanelRow(t, receipt, index) {
+  receiptPanelRow(t, receipt) {
     return h().id(`panel-receipt-${receipt.id}`).w_full().min_w(0).px(10).py(9).gap(10).items_start().rounded(RADIUS.control).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((e, cx) => {
@@ -450,20 +450,20 @@ export default class Inbox extends View {
         const decision = this.decisions.find((d) => d.id === receipt.decision_ref);
         if (decision) openTicket(decision, this.targets.get(decision.id), receipt, cx, true);
       })
-      .child(v().flex_1().min_w(0).gap(3)
+      .child(v().flex_1().min_w(0).gap(4)
+        .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
+          .child(div().flex_none().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
+          .child(div().flex_none().text_color(t.dim).child(this.receiptTime(receipt)))
+          .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(div().text_color(t.accent).child("Proof"))))
         .child(div().min_w(0).truncate().text_size(13).font_medium().child(receiptTitle(receipt)))
-        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(receipt.task?.id ?? receipt.decision_ref))
-        .child(h().gap(8).items_center().text_size(TEXT.label)
-          .child(div().text_color(t.dim).child(this.receiptTime(receipt)))
-          .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(div().text_color(t.accent).child("Proof")))))
-      .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(`#${index + 1}`));
+        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(receipt.task?.id ?? receipt.decision_ref)));
   }
 
   receiptsPanelView(t) {
     const p = this.panel ?? { list: [], loading: true, error: null };
     return v().id("receipts-panel").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
-        .children((p.list ?? []).map((r, i) => this.receiptPanelRow(t, r, i)))
+        .children((p.list ?? []).map((r) => this.receiptPanelRow(t, r)))
         .when(p.loading, (el) => el.child(div().p(18).text_center().text_color(t.dim).child("Looking for receipts…")))
         .when(p.error, (el) => el.child(div().p(18).text_color(t.ansi1).child(p.error)))
         .when(!p.loading && !p.error && !(p.list ?? []).length, (el) => el.child(v().items_center().justify_center().p(24).gap(6)
@@ -561,7 +561,7 @@ export default class Inbox extends View {
   row(decision, t) {
     const target = this.targets.get(decision.id);
     const receipt = this.receipts.get(decision.id);
-    const title = decision.card?.question ?? target?.title ?? decision.why;
+    const title = taskTitle(decision, target);
     const stage = stageOf(decision, target);
     const need = stage === "needs" ? ticketNeed(decision, target) : null;
     const kind = stage === "working" ? kindOf(decision, target) : null;
@@ -691,7 +691,7 @@ export default class Inbox extends View {
   // The ticket as shepherdr draws a task: its dot (the list's) beside the id and title; under them
   // what its worker is doing. No extra chips or metadata: the dot already says the stage.
   taskBlock(t, { decision, target, receipt }) {
-    const title = receipt?.summary ?? decision.card?.question ?? target?.title ?? decision.why;
+    const title = taskTitle(decision, target);
     const stage = stageOf(decision, target);
     const need = stage === "needs" ? ticketNeed(decision, target) : null;
     const pct = pctOf(target);
@@ -746,18 +746,19 @@ export default class Inbox extends View {
     openViewer({ id: proof.id, title: proof.title ?? proof.id, machine: ticket()?.target?.machine ?? null });
   }
 
-  receiptRow(t, receipt, index) {
+  receiptRow(t, receipt) {
     const refs = receiptProofRefs(receipt);
     return h().id(`ticket-receipt-${receipt.id}`).w_full().min_w(0).px(12).py(10).gap(10).items_start()
       .rounded(RADIUS.control).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); cx.notify(); })
-      .child(v().flex_1().min_w(0).gap(4)
-        .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(receiptTitle(receipt)))
-        .when(Boolean(receipt.details), (el) => el.child(div().min_w(0).text_size(TEXT.label).text_color(t.muted).child(receipt.details)))
+      .child(v().flex_1().min_w(0).gap(5)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
+          .child(div().flex_none().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
           .child(div().flex_none().text_color(t.dim).child(this.receiptTime(receipt)))
-          .when(Boolean(refs.length), (el) => el.child(div().flex_none().text_color(t.accent).child("Proof")))))
-      .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(`#${index + 1}`));
+          .when(Boolean(refs.length), (el) => el.child(div().flex_none().text_color(t.accent).child("Proof"))))
+        .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(receiptTitle(receipt)))
+        .when(Boolean(receipt.details), (el) => el.child(div().min_w(0).text_size(TEXT.label).text_color(t.muted)
+          .child(selectableText(`ticket-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
   runDecision(cx) {
@@ -768,7 +769,7 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       try {
         const result = decision.synthetic && target?.ref && target.folder
-          ? await exec(CLI(), ["start", target.ref, "--folder", target.folder, "--space", decision.space, "--json"])
+          ? await taskExec( ["start", target.ref, "--folder", target.folder, "--space", decision.space, "--json"])
           : await exec(COLLIE_CLI(), ["decision", "run", "--decision", decision.id]);
         if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || "Decision run failed");
         backToInbox();
@@ -797,7 +798,7 @@ export default class Inbox extends View {
         } else if (option === "archive" && decision?.id && decision.state === "open" && !decision.synthetic) {
           result = await exec(COLLIE_CLI(), ["decision", "archive", "--decision", decision.id]);
         } else if (target?.ref && target.folder) {
-          result = await exec(CLI(), [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
+          result = await taskExec( [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
         } else {
           throw new Error("This ready Ticket has no Decision or Task target.");
         }
@@ -835,7 +836,7 @@ export default class Inbox extends View {
           .child(div().text_size(14).child(receipt?.summary ?? target?.summary ?? "No summary")))
         .child(v().flex_none().gap(5)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Details"))
-          .child(div().text_size(13).child(receipt?.details ?? target?.details ?? "No details")))
+          .child(div().text_size(13).child(selectableText("accept-receipt-details", receipt?.details ?? target?.details ?? "No details"))))
         .child(v().flex_none().gap(6)
           .child(h().items_center().gap(8)
             .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Proof"))
@@ -857,7 +858,9 @@ export default class Inbox extends View {
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(16)
         .child(v().flex_none().gap(6)
           .child(div().text_size(18).font_semibold().child(selectableText("ticket-receipt-title", receiptTitle(receipt))))
-          .child(div().text_size(TEXT.label).text_color(t.dim).child(this.receiptTime(receipt))))
+          .child(h().gap(8).items_center().text_size(TEXT.label)
+            .child(div().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
+            .child(div().text_color(t.dim).child(this.receiptTime(receipt)))))
         .child(v().flex_none().gap(6)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Details"))
           .child(div().text_size(13).child(selectableText("ticket-receipt-details", receipt.details ?? ""))))
@@ -885,6 +888,20 @@ export default class Inbox extends View {
         .child(selectableText(`ticket-detail-text-${id}`, value)));
   }
 
+  deliveryTimeline(t) {
+    const list = shared("tasks.thread.receipts")?.list;
+    if (!Array.isArray(list) || !list.length) return null;
+    return v().id("ticket-delivery-history").flex_none().gap(6)
+      .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Delivery history"))
+      .children(list.map((receipt) => h().id(`ticket-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
+        .rounded(RADIUS.control).px(8).py(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
+        .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.muted).child(receiptLabel(receipt)))
+        .child(div().flex_none().text_size(TEXT.label).text_color(t.dim).child(this.receiptTime(receipt)))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(receiptTitle(receipt)))
+        .when(Boolean(receiptProofRefs(receipt).length || receipt.proof?.id), (el) => el.child(div().flex_none().text_size(TEXT.label).text_color(t.accent).child("Proof")))));
+  }
+
   detailView(t) {
     const currentTicket = ticket();
     const decision = currentTicket?.decision ?? {};
@@ -902,11 +919,13 @@ export default class Inbox extends View {
       ["branch", "Branch", target?.branch],
       ["base", "Base", target?.base],
       ["worktree", "Worktree", target?.worktree],
-      ["decided", "Decided", decision.decided_at],
+      ["decided", "Decided", this.receiptTime({ received_at: decision.decided_at })],
     ];
-    return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground)
-      .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(16)
-        .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean))));
+    return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
+      v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
+        .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean)))
+        .child(this.deliveryTimeline(t))
+    );
   }
 
   receiptsView(t) {
@@ -917,7 +936,7 @@ export default class Inbox extends View {
     if (receipt) return this.receiptDetail(t, receipt);
     return v().id("ticket-receipts").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
-        .children(list.map((r, i) => this.receiptRow(t, r, i)))
+        .children(list.map((r) => this.receiptRow(t, r)))
         .when(!list.length, (el) => el.child(v().flex_1().items_center().justify_center().p(24).gap(6)
           .child(div().text_size(TEXT.title).text_color(t.muted).child("No delivery yet"))
           .child(div().text_size(TEXT.label).text_color(t.dim).child("A Receipt appears when this Task is ready.")))));

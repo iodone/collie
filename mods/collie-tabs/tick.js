@@ -8,7 +8,7 @@ import { terminals, spaces } from "./live.js";
 import { coordinatorTab } from "./coordinator.js";
 import { runTick } from "./core/tick.js";
 
-const CLI = () => (globalThis.process?.env?.COLLIE_TASK_CLI) ?? `${appHome()}/bin/collie-task`;
+const CLI = () => `${appHome()}/bin/collie`;
 const STORE = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
 let running = false, soon = false, seen = null;
 

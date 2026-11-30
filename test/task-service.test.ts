@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CollieService } from "../service/main.ts";
+
+const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
+const paths: string[] = [];
+const scratch = () => { const dir = mkdtempSync(join(tmpdir(), "collie-task-service-")); paths.push(dir); return dir; };
+afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
+
+type Task = {
+  ref: string;
+  title: string;
+  prompt: string;
+  space: string;
+  state: string;
+  folder: string;
+  ready_at?: number;
+  started_at: number;
+};
+
+class TaskStore {
+  calls: string[][] = [];
+  nextReadyAt = 1_763_666_480_000;
+  constructor(public task: Task, public omitFolder = false) {}
+
+  run = async (args: string[]): Promise<unknown> => {
+    this.calls.push(args);
+    const [command] = args;
+    if (command === "list") return [{ folder: this.task.folder, tasks: [{ ...this.task, folder: this.omitFolder ? undefined : this.task.folder }] }];
+    if (command === "add") return this.task;
+    if (command === "start") {
+      this.task.state = "running";
+      return this.task;
+    }
+    if (command === "ready") {
+      this.task.state = "ready";
+      this.task.ready_at = this.nextReadyAt;
+      return this.task;
+    }
+    if (command === "accept" || command === "done") {
+      this.task.state = "done";
+      return this.task;
+    }
+    return {
+      ...this.task,
+      evidence: {
+        summary: "评审交付",
+        details: "- 已复核",
+        commits: { list: [] },
+        proof: { id: "proof-1", title: "review proof" },
+      },
+    };
+  };
+}
+
+function serviceFor(store: TaskStore): CollieService {
+  return new CollieService({
+    stateDir: scratch(), ruleset, agent: { run: store.run },
+    workspaces: { collie: { folder: "/repo" } },
+  });
+}
+
+describe("service-owned Task commands", () => {
+  test("ready adopts an orphan Task and is idempotent by task_ref + ready_at", async () => {
+    const store = new TaskStore({
+      ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    const args = ["ready", "MIER-14", "--folder", "/repo/miergo", "--json"];
+    const first = await service.taskCommand(args);
+    const second = await service.taskCommand(args);
+
+    expect(first.receipt.id).toBe(second.receipt.id);
+    expect(service.ledger.receipts).toHaveLength(1);
+    expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
+    expect(service.ledger.decisions[0].run.task_ref).toBe("MIER-14");
+    expect(service.ledger.receipts[0].task.state_changed_at).toBe(new Date(store.nextReadyAt).toISOString());
+    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(service.ledger.decisions[0].id);
+    expect(service.receiptList("MIER-14")).toHaveLength(1);
+    expect(service.receiptList("MIER-14")[0].number).toBe(1);
+    expect(service.receiptShow(first.receipt.id).number).toBe(1);
+    service.ledger.append("receipt", {
+      ...first.receipt,
+      id: "rc_1234567890abcdef",
+      received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
+      task: { ...first.receipt.task, id: "OTHER-1" },
+    });
+    expect(service.receiptList("MIER-14")[0].number).toBe(1);
+    expect(service.receiptList("OTHER-1")[0].number).toBe(2);
+    expect(service.receiptList().map((receipt) => receipt.number)).toEqual([2, 1]);
+  });
+
+  test("reconcileReadyReceipts recovers a ready Task once after restart", async () => {
+    const store = new TaskStore({
+      ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "ready", folder: "/repo/miergo",
+      ready_at: 1_763_666_480_000, started_at: 1_763_664_030_000,
+    }, true);
+    const service = serviceFor(store);
+    await service.reconcileReadyReceipts();
+    await service.reconcileReadyReceipts();
+
+    expect(service.ledger.receipts).toHaveLength(1);
+    expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(0);
+  });
+
+  test("commented ready outcome finalizes the Task without a restart loop", async () => {
+    const store = new TaskStore({
+      ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
+    });
+    const service = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run: store.run },
+      workspaces: { collie: { folder: "/repo" } },
+      decide: () => ({
+        state: "settled", why: "评审评论已发布", actions: [],
+        settled: { at: "2026-11-30T03:00:00Z", by: "coordinator", outcome: "commented" },
+      }),
+    });
+    const result = await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
+    expect(result.decision.state).toBe("settled");
+    expect(result.decision.settled.outcome).toBe("commented");
+    expect(store.task.state).toBe("done");
+  });
+
+  test("two ready rounds keep independent Receipts for the same Task", async () => {
+    const store = new TaskStore({
+      ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
+    store.task.state = "running";
+    store.nextReadyAt = 1_763_700_000_000;
+    await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
+
+    expect(service.ledger.receipts).toHaveLength(2);
+    expect(new Set(service.ledger.receipts.map((receipt) => receipt.task.id)).size).toBe(1);
+    expect(new Set(service.ledger.receipts.map((receipt) => receipt.task.state_changed_at)).size).toBe(2);
+  });
+
+  test("add and start adopt before execution; accept settles the same Decision", async () => {
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    expect(service.ledger.decisions).toHaveLength(1);
+
+    await service.taskCommand(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    expect(store.task.state).toBe("running");
+    expect(store.calls.at(-1)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+
+    const accepted = await service.taskCommand(["accept", "TASK-1", "--folder", "/repo/project", "--json"]);
+    expect(accepted.state).toBe("settled");
+    expect(accepted.settled.outcome).toBe("accepted");
+    expect(service.ledger.decisions).toHaveLength(1);
+  });
+
+  test("status is aggregated by service and restart uses the private runtime adapter", async () => {
+    const runtimeCalls: { file: string; args: string[] }[] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      runtime: { run: async (file, args) => {
+        runtimeCalls.push({ file, args });
+        if (file === "python3") return "t-new\n";
+        if (args[0] === "server") return JSON.stringify({ ok: true });
+        if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
+        return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
+      } },
+    });
+    const status = await service.status();
+    expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
+    const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
+    expect(restarted.terminal).toBe("t-new");
+    const restart = runtimeCalls.find((call) => call.file === "python3");
+    expect(restart?.args[0]).toEndWith("service/coordinator_runtime.py");
+    expect(restart?.args.slice(1)).toEqual(["t-old", "--argv", "[\"claude\"]", "--resume"]);
+  });
+
+  test("adopt reads Task facts through service and switch uses the private adapter", async () => {
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-1", folder: "/repo/project", kind: "verify" });
+    expect(adopted.ticket_ref).toBe("TASK-1");
+    expect(store.calls[0]).toEqual(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
+
+    const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });
+    expect(switched.ref).toBe("TASK-1");
+    expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
+  });
+
+  test("Artifact commands use private local and remote service adapters", async () => {
+    const calls: { file: string; args: string[]; cwd?: string; env?: Record<string, string> }[] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      runtime: { run: async (file, args, options) => {
+        calls.push({ file, args, cwd: options?.cwd, env: options?.env });
+        return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";
+      } },
+    });
+    const local = await service.artifactCommand(["list", "--json"], "/caller", { HC_TERMINAL_ID: "t90" });
+    expect(local.text).toBe("{\"id\":\"art-1\"}");
+    expect(calls[0].cwd).toBe("/caller");
+    expect(calls[0].env).toEqual({ HC_TERMINAL_ID: "t90" });
+    expect(calls[0].args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
+
+    const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
+    expect(remote.text).toBe("{\"artifacts\":[]}");
+    expect(calls.at(-1)).toEqual({ file: "hc", args: ["exec", "--on", "vm", "--", "collie", "artifact", "list", "--json"] });
+  });
+
+  test("tickTasks schedules locally and through remote services", async () => {
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
+    });
+    const service = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run: store.run },
+      runtime: { run: async () => JSON.stringify({ terminals: [{ address: "vm/t1", state: "live", labels: { "herdr.role": "coordinator" } }] }) },
+    });
+    await service.tickTasks();
+    expect(store.calls[0]).toEqual(["tick", "--json"]);
+    expect(store.calls.at(-1)).toEqual(["--on", "vm", "tick", "--json"]);
+  });
+
+  test("list and show stay read-only without creating Decisions", async () => {
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "running", folder: "/repo/project", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    await service.taskCommand(["list", "--all", "--json"]);
+    await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
+    expect(service.ledger.decisions).toHaveLength(0);
+  });
+});

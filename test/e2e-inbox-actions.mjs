@@ -10,8 +10,8 @@ const queuePath = join(state, "queue.json");
 const metadataPath = join(state, "e2e-inbox-actions.json");
 const taskIds = Array.from({ length: 4 }, (_, i) => 914 + i);
 const taskPath = join(homedir(), ".local", "share", "collie", "tasks", "work-system-weaver-projects-collie.json");
-const artifact = join(project, "mods", "collie-artifacts", "bin", "collie-artifact");
 const collie = join(homedir(), ".local", "bin", "collie");
+const artifact = (args, options = {}) => execFileSync(collie, ["artifact", ...args], options);
 const E2E_PREFIX = "collie-e2e-";
 const e2eName = (scenario) => `${E2E_PREFIX}${scenario.key}: ${scenario.title}`;
 const isE2ETitle = (title) => String(title ?? "").startsWith(E2E_PREFIX) || String(title ?? "").startsWith("【E2E行动】");
@@ -20,15 +20,15 @@ const isE2E = (decision) => isE2ETitle(decision?.why)
   || String(decision?.key ?? "").startsWith("human:turn:e2e-inbox-actions-");
 const previous = read(metadataPath, { artifacts: [], decisionIds: [] });
 try {
-  const listed = JSON.parse(execFileSync(artifact, ["list", "--folder", project, "--json"], { encoding: "utf8" }));
+  const listed = JSON.parse(artifact(["list", "--folder", project, "--json"], { encoding: "utf8" }));
   for (const item of listed.artifacts ?? []) {
     if (isE2ETitle(item.title)) {
-      try { execFileSync(artifact, ["rm", item.id, "--json"], { stdio: "ignore" }); } catch {}
+      try { artifact(["rm", item.id, "--json"], { stdio: "ignore" }); } catch {}
     }
   }
 } catch {}
 for (const id of previous.artifacts ?? []) {
-  try { execFileSync(artifact, ["rm", id, "--json"], { stdio: "ignore" }); } catch {}
+  try { artifact(["rm", id, "--json"], { stdio: "ignore" }); } catch {}
 }
 let queue = read(queuePath, { decisions: [] });
 queue.decisions = (queue.decisions ?? []).filter((decision) => !isE2E(decision));
@@ -89,7 +89,7 @@ function publish(ref, title, text) {
       { type: "text", md: text },
       { type: "table", columns: ["Check", "Result"], rows: [["Receipt", "Visible"], ["Proof", "Linked"]] },
     ] }, null, 2));
-    return JSON.parse(execFileSync(artifact, ["publish", dir, "--title", title, "--folder", project, "--task", ref, "--json"], { encoding: "utf8" }));
+    return JSON.parse(artifact(["publish", dir, "--title", title, "--folder", project, "--task", ref, "--json"], { encoding: "utf8" }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 function commitDecision(ref, scenario, index, receiptRef) {

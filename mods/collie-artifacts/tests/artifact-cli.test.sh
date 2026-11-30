@@ -4,12 +4,23 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-CLI="python3 $HERE/bin/collie-artifact"
+CLI="python3 $HERE/../../bin/collie artifact"
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home"
+export COLLIE_STATE_DIR="$TMP/state"
 unset COLLIE_ARTIFACTS_HOME || true
-mkdir -p "$HOME"
+mkdir -p "$HOME" "$COLLIE_STATE_DIR"
+PROJECT=$(cd "$HERE/../.." && pwd)
+SERVICE_PID=""
+cleanup() {
+  if [ -n "$SERVICE_PID" ]; then kill "$SERVICE_PID" 2>/dev/null || true; fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startAnswerServer } from '$PROJECT/service/answer-server.ts'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); startAnswerServer(service, '$COLLIE_STATE_DIR/service.sock'); setInterval(() => {}, 1000);" &
+SERVICE_PID=$!
+for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep 0.1; done
+[ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
@@ -137,4 +148,4 @@ test -n "$(ls "$TMP/custom-store"/*.json 2>/dev/null)" || fail "COLLIE_ARTIFACTS
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
 
-echo "ok: collie-artifact publish/list/show/export/rm, collie store"
+echo "ok: collie artifact publish/list/show/export/rm, collie store"

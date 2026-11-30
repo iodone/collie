@@ -19,9 +19,9 @@ import { toast, plainError } from "./lib/ui.js";
 // "vm/tb12" -> ["vm", "tb12"]; this machine's ids have no prefix.
 const split = (id) => (id?.includes("/") ? [id.split("/")[0], id.split("/").slice(1).join("/")] : ["", id]);
 
-// Assistants start from the "assistant" template; earlier ones (still live) from "coordinator".
-export const isAssistantTemplate = (name) => name === "assistant" || name === "coordinator";
-export const isCoordinator = (k) => k?.state === "live" && (k.labels?.["herdr.role"] === "coordinator" || isAssistantTemplate(k.template));
+// Collie Coordinators are identified by their explicit role; legacy Shepherdr assistant
+// templates are not adopted into a Collie space.
+export const isCoordinator = (k) => k?.state === "live" && k.labels?.["herdr.role"] === "coordinator";
 
 // The live coordinator terminal in a tab, or null. `ps`: panes(), passed in by a caller that
 // asks for many tabs (each panes() call copies every pane).
@@ -140,10 +140,17 @@ function runningAssistant(space, ps = panes()) {
 export async function openCoordinator(space, show = true, settings = null) {
   // One Coordinator per space: a second copy would split the chat from its workers.
   const existing = coordinatorTab(space);
-  if (existing) {
+  if (existing && coordinatorIn(existing.id)) {
     if (!space.active) run("space.select", { id: space.id });
     if (show) run("tab.select", { id: existing.id });
     return;
+  }
+  if (existing) {
+    // An agentless tab may carry legacy Assistant props. Rebuild it so reopening from Files +
+    // uses the same Coordinator template, CLI skill injection and keep-mode launch as a new space.
+    await app("tab.close", { id: existing.id, confirmed: true });
+    const slots = shared("coordinator.slots") ?? {};
+    setShared("coordinator.slots", Object.fromEntries(Object.entries(slots).filter(([, value]) => value.tab !== existing.id)));
   }
   if (space.machine && !machineReady(space.machine)) {
     setShared("coordinator.pending", { ...(shared("coordinator.pending") ?? {}), [space.id]: { settings, at: Date.now() } });
@@ -181,6 +188,7 @@ export async function openCoordinator(space, show = true, settings = null) {
     const pane = out.pane ?? panes().find((p) => p.tab === out.tab && p.mod === "collie-chat")?.pane ?? null;
     setShared("coordinator.slots", { ...liveSlots(), [slot]: { space: space.id, tab: out.tab, pane, folder } });
     // The chat follows the agent its slot names (mods/collie-chat adoptSlot).
+    if (running && pane) await hc(["keep", running.address]).catch(() => {});
     if (running && pane) await hc(["label", running.address, `herdr.chat=${chatLabel(pane)}`, `herdr.chat.slot=${slot}`, `herdr.chat.origin=slot:${slot}`,
       `herdr.coordinator.tab=${String(out.tab).split("/").pop()}`]).catch(() => {});
     await app("tab.move", { id: out.tab, index: 1 });

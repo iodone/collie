@@ -955,7 +955,7 @@ def pull(aid, machine, version=None):
         # pack --version needs this collie-artifact there: --on installs it when it differs.
         run([sys.executable, os.path.realpath(__file__), "--on", machine, "--version"])
     with tempfile.TemporaryDirectory(prefix="collie-artifact-") as d:
-        p = subprocess.run(["hc", "exec", "--on", machine, "--", "sh", "-c", 'exec "$HOME/.local/bin/collie-artifact" pack "$@"', "x", aid,
+        p = subprocess.run(["hc", "exec", "--on", machine, "--", "sh", "-c", 'exec "$HOME/.local/bin/collie" artifact pack "$@"', "x", aid,
                             *(["--version", str(version)] if version else [])],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if p.returncode != 0:

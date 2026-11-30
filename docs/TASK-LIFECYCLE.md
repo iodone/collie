@@ -254,7 +254,7 @@ Receipts   当前 Task 的交付回执
 | `ready` | `Accept` / `Archive` / `Quote` |
 | `done` | `Quote`（只读引用，用于增量工作） |
 
-All 固定分为 **Needs you / Todo / Working / Settled**，四组标题始终显示，Settled 默认折叠。列表保留原有第二行：canonical ref、状态、playbook、简述和 space；简述可选择，列表标题不绑定复制。点击复制只放在 Task 详情的标题上。没有 `Decision.run.task_ref` 时使用 `dc_*` Decision ID，不生成伪造的 `COLLIE-*`。Todo 直接显示 scheduler 的 `reason`，覆盖依赖、folder 并发上限和机器 CPU / 内存 / 磁盘等待，不在 UI 里另算一套。
+All 固定分为 **Needs you / Todo / Working / Settled**，四组标题始终显示，Settled 默认折叠。Task 名称与 Detail description 使用 Task 的持久标题，不能随 Card question、Decision revision 或最新 Receipt 改变；多轮行动只追加 Delivery history 与 Receipts。列表保留原有第二行：canonical ref、状态、playbook、简述和 space；简述可选择，列表标题不绑定复制。点击复制只放在 Task 详情的标题上。没有 `Decision.run.task_ref` 时使用 `dc_*` Decision ID，不生成伪造的 `COLLIE-*`。Todo 直接显示 scheduler 的 `reason`，覆盖依赖、folder 并发上限和机器 CPU / 内存 / 磁盘等待，不在 UI 里另算一套。
 预算耗尽的 Decision 必须是 `open` Todo 且 `card=null`，并保留已有 `Decision.run.task_ref`。所有 Todo Task 都有 `Run now / Archive / Quote`；Run now 对已有 Task 直接执行 `start`，继续当前 Task，不唤醒 Coordinator、不重复创建 Task；尚无 Task 的预算 Decision 才重新交给 Coordinator。Archive 完成已有 Task 并把真实 Decision 结算为 `archived`。
 
 - `Accept`：接受交付，Task → done，Decision → settled，不隐式 merge。
@@ -430,7 +430,7 @@ Ticket 的 Receipts 只接受 Task ref 的显式交付记录：
 1. `Receipt.task.ref` 指向该 Task，形成一条交付记录；
 2. `Task.proof` 指向当前交付的 Proof，Receipt 通过 `proof.refs` 保存可复核证据。
 
-Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，只展示 Task 元信息与等待原因；独立 Receipts tab 展示交付列表和回执详情。Terminal 指向 driver，Role / Agent tabs 在详情内显示 reviewer / verifier / helper 的 live terminal 或只读历史，证据详情复用 shepherdr viewer。
+Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因与紧凑 Delivery history；独立 Receipts tab 展示完整交付列表和回执详情。Terminal 指向 driver，Role / Agent tabs 在详情内显示 reviewer / verifier / helper 的 live terminal 或只读历史，证据详情复用 shepherdr viewer。
 
 ## 10. 回执到 Coordinator
 
@@ -517,7 +517,9 @@ Driver 没有交出 `ready` 就退出时：
 
 ## 12. 最终交付边界
 
+- Task 状态变化只能由 service 写入；`collie task` 是统一入口，`collie-task` 只是 service 私有 adapter。
 - Task `done` 的条件：交付被 accept，或工作被 drop / finalization。
+- 每次 `ready` 都以 `task_ref + ready_at` 幂等生成独立 Receipt；Task 当前字段只保留最新一轮，多轮历史以 Receipts 为准。
 - `merge / emit_command / 评论 / 关闭 issue` 属于 delivery，由 playbook / Decision 决定；它们不产生新的 Task state。
 - delivery 失败由 Decision / Card / playbook 处理，不回退 Task lifecycle。
 - `ready` 是 driver 已交付，`done` 是 accept / drop 后执行记录终结。

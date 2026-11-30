@@ -23,7 +23,7 @@ export async function restart(t, built, pane) {
   const task = t.labels?.["herdr.task"];
   if (task) {
     // collie-task resumes its own session when the agent stays the same.
-    const r = await exec("collie-task", ["switch", task, "--folder", t.foreground?.cwd ?? t.cwd, "--argv", JSON.stringify(built.base), "--json"]);
+    const r = await exec(`${appHome()}/bin/collie`, ["service", "switch", task, "--folder", t.foreground?.cwd ?? t.cwd, "--argv", JSON.stringify(built.base), "--json"]);
     let out = {};
     try { out = JSON.parse(r.stdout || "{}"); } catch {}
     if (r.code !== 0 || !out.terminal) throw new Error((r.stderr || r.stdout).trim() || "collie-task switch failed");

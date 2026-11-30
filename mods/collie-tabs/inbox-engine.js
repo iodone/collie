@@ -23,7 +23,7 @@ import { exec, appHome, home, focused, shared, setShared, watchFolder, readTextF
 import { terminals, panes, spaces } from "./live.js";
 import { chatPane } from "./core/spaces.js";
 
-const CLI = () => (globalThis.process?.env?.COLLIE_TASK_CLI) ?? `${appHome()}/bin/collie-task`;
+const CLI = () => `${appHome()}/bin/collie`;
 const taskStore = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
 export const ASKS = () => `${appHome()}/data/chat-asks`;
 const pre = (machine, id) => (machine && id && !String(id).includes("/") ? `${machine}/${id}` : id ?? null);
@@ -195,7 +195,7 @@ async function readTasksNow() {
   const tasks = [];
   for (const machine of where) {
     const on = machine ? ["--on", machine] : [];
-    const list = await json(CLI(), [...on, "list", "--all", "--json"]);
+    const list = await json(CLI(), ["task", ...on, "list", "--all", "--json"]);
     for (const g of Array.isArray(list) ? list : []) for (const x of g.tasks ?? []) {
       // Ready alone contributes a green count. Blocked agents come from live terminals;
       // todo, running, and done Tasks are not independent tab alerts.
@@ -280,7 +280,7 @@ export function tabOf(item, depth = 0) {
 function coordinatorOf(space) {
   if (!space) return null;
   const s = String(space), m = s.includes("/") ? s.split("/")[0] : null, id = m ? s.slice(m.length + 1) : s;
-  return terminals().find((k) => k.state === "live" && (k.labels?.["herdr.role"] === "coordinator" || k.template === "assistant" || k.template === "coordinator")
+  return terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "coordinator"
     && (k.address.includes("/") ? k.address.split("/")[0] : null) === m
     && [k.labels?.["herdr.space"], k.labels?.["herdr.coordinator.space"]].includes(id)) ?? null;
 }

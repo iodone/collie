@@ -7,11 +7,11 @@
 import { exec, appHome, openOverlay, theme, settings } from "herdr";
 import { toast, plainError } from "./ui.js";
 
-const CLI = () => `${appHome()}/mods/collie-artifacts/bin/collie-artifact`;
+const CLI = () => `${appHome()}/bin/collie`;
 
-// The artifact helper (collie-artifact, --json); a failure throws its own words.
+// Artifact commands use collie artifact; service owns the runtime adapter.
 export async function artifactCli(machine, args) {
-  const r = await exec(CLI(), [...(machine ? ["--on", machine] : []), ...args, "--json"]);
+  const r = await exec(CLI(), ["artifact", ...(machine ? ["--on", machine] : []), ...args, "--json"]);
   let out = null;
   try { out = JSON.parse(r.stdout.trim().split("\n").pop() || "null"); } catch {}
   if (r.code !== 0 || !out || out.error) throw new Error(out?.error || r.stderr?.trim() || "");

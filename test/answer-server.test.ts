@@ -118,6 +118,26 @@ describe("TCP ingress surface", () => {
   });
 });
 
+describe("Service-owned Task command transport", () => {
+  test("POST /task forwards the command to the service adapter boundary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-http-"));
+    paths.push(dir);
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } },
+    });
+    const socket = join(dir, "service.sock");
+    const server = startAnswerServer(service, socket);
+    servers.push(server);
+    if (!server.listening) await once(server, "listening");
+    const response = await post(socket, { argv: ["list", "--all", "--json"] }, "/task");
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ tasks: [] });
+    expect(calls).toEqual([["list", "--all", "--json"]]);
+  });
+});
+
 describe("Native event ingress", () => {
   test("only /v1/ingress and /v1/in/<source> are public ingress contracts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));

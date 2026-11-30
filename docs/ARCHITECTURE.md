@@ -50,6 +50,21 @@ Collie 延续 Agent Autoloop 的基本设计：系统是一个循环，来源、
 Role 管职责，Playbook 管编排，Driver 管执行，Task 管事实，Coordinator 管判断，人管裁决。
 ```
 
+### 1.2.1 统一状态管理
+
+CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是命令 transport adapter，负责参数、folder / machine 和错误传递；Task、Artifact、Herdr、delivery 是 service 的私有 runtime adapters，只执行具体操作，不判断业务归属、去重或 Receipt 时机。
+
+所有运行期命令遵循同一路径：
+
+```text
+人 / Coordinator / Driver / Inbox
+  → collie
+  → CollieService
+  → 私有 runtime adapters
+```
+
+Decision、Task、Receipt、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
+
 ### 1.3 双循环
 
 ```mermaid
@@ -211,7 +226,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - Reviewer / verifier / helper 各有独立 Herdr tab；helper-only 不能抢占 driver Terminal。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
-- Coordinator chat 是人的对话面。
+- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。
 
 Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper 的 live 状态记录在 Herdr terminal 中。
 
@@ -764,9 +779,9 @@ user config
 
 完整命令、参数和状态迁移以 [`CLI.md`](CLI.md) 为准；注入 Coordinator / Driver 的 `skills/cli/SKILL.md` 保持自包含，不依赖本文表格。
 
-人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie decision commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有 `add / list / show / start / status / ready / accept / done`；`drop` 是 Card 选项，不是 task 子命令。
+运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie decision commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task add / list / show / start / status / ready / accept / done` 全部经 service 转发到内部 Task adapter，调用方不得直连 adapter 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有这八个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
-`collie-task` 是内部 task CLI，tick / revive / scheduler 等内部能力不进入公开契约。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由（`/ticket`、`/decision`、`/deliver`）；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`。
+`collie-task` 和 `mods/collie-artifacts/runtime/artifact_adapter.py` 是 service 的私有 runtime adapters，tick / revive / scheduler 等内部能力不进入公开契约。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
 
 ### 9.5 Coordinator 的 CLI 能力面
 
@@ -787,9 +802,15 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 新建 Ticket | `collie ticket create` | `POST /ticket` | 由 service 构造确定性 `spawn_task` |
 | 提交 Decision | `collie decision commit` | `POST /decision` | Coordinator 已在 chat 中判断完 |
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | accept 后 delivery 失败时使用 |
-| 读 Ticket | `collie ticket show` | 读 `queue.json` 投影 | 不根据聊天记忆猜状态 |
-| 读 task | `collie task list/show` | `collie-task` | task facts 的唯一公开入口 |
-| 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | 不重复 spawn |
+| 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Decision + Task + Receipt 一致视图 |
+| 执行 Task 命令 | `collie task ...` | `POST /task` | 八个子命令统一接管；service 私有调用 `collie-task`，公开调用方不得直连 |
+| 读 Receipt | `collie-receipts list/show` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
+| 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
+| 聚合状态 | `collie status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
+| 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 调私有 artifact adapter；远端走远端 service |
+| 切换 Task agent | `collie service switch` | `POST /task/switch` | service 内部 restart / handoff 边界，不增加公开 Task 子命令 |
+| 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
+| 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
 `collie ticket create` / `collie decision commit` 不是 ingress；它们只从本地 Unix socket 调用 service。TCP ingress 只暴露 `/v1/ingress` 和 `/v1/in/<source>`。
 
@@ -893,7 +914,7 @@ Collie 的状态分三类，不混在同一个文件里：
 | `tasks/<slug>.json` | `collie-task` | 每个 folder/repo 的 task 列表、生命周期、agents、worktree 指针 |
 | `tasks/.*.json`、`tasks/.*.lock` | `collie-task` | scheduler、settings、锁和队列 metadata |
 | `worktrees/<repo>/<task>` | `collie-task` / git | task 的隔离 worktree；可能含未提交改动 |
-| `artifacts/` | `collie-artifact` | proof 和产物文件；Task/Receipt 只保存引用 |
+| `artifacts/` | `collie artifact` | proof 和产物文件；Task/Receipt 只保存引用 |
 
 `tasks/<slug>.json` 是 **collie-task 的执行事实**，不是 Ledger 的副本；Inbox 读它来做投影。
 

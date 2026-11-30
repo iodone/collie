@@ -46,6 +46,12 @@ export const STAGE_WORD = {
 export const ticketNeed = (decision, target = null) =>
   decision?.receipt_ref || decision?.card?.kind === "accept" || target?.state === "ready" ? "ready" : "needs";
 
+// The Task name is stable. Cards describe the current human choice; Receipt summaries belong to delivery history.
+export function taskTitle(decision, target = null) {
+  const spawn = decision?.actions?.find((action) => action.kind === "spawn_task")?.spawn;
+  return String(target?.title ?? decision?.title ?? spawn?.title ?? decision?.why ?? ticketRef(decision, target));
+}
+
 // Show real Task refs or Decision IDs; never fabricate project prefixes.
 export function ticketRef(decision, target = null) {
   const ref = target?.ref ?? decision?.run?.task_ref;
@@ -161,7 +167,7 @@ export function taskTarget(decision, receipt, groups, detail = null) {
     project: spawn?.project ?? null,
     playbook: task.playbook ?? decision.playbook?.id ?? null,
     ref: String(task.ref),
-    title: task.title ?? spawn?.title ?? decision.card?.question ?? decision.why,
+    title: task.title ?? spawn?.title ?? decision.title ?? decision.why,
     state: task.state ?? null,
     folder: group.folder,
     worktree: task.worktree ?? null,

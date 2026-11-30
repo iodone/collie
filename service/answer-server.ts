@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/answer", "/ticket", "/ticket/adopt", "/decision", "/decision/run", "/decision/archive", "/deliver", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/answer", "/ticket", "/ticket/adopt", "/decision", "/decision/run", "/decision/archive", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -48,6 +48,7 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
+    const query = new URL(request.url ?? "/", "http://localhost").searchParams;
     // The TCP ingress listener exposes only the two external ingress contracts. Local
     // command routes (/ticket, /decision, /answer, ...) stay on the Unix socket.
     if (ingressOnly && url !== "/v1/ingress" && !url.startsWith("/v1/in/") && url !== "/health") {
@@ -65,6 +66,18 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       }
       if (request.method === "GET" && url === "/v1/collaboration") {
         return send(response, 200, service.collaboration.snapshot());
+      }
+      if (request.method === "GET" && url === "/ticket/show") {
+        return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
+      }
+      if (request.method === "GET" && url === "/receipts") {
+        return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
+      }
+      if (request.method === "GET" && url.startsWith("/receipts/")) {
+        return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
+      }
+      if (request.method === "GET" && url === "/status") {
+        return send(response, 200, await service.status());
       }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
         const id = decodeURIComponent(url.slice("/v1/events/".length));
@@ -105,6 +118,16 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
 
       const result = url === "/v1/collaboration/reload"
         ? service.reloadCollaboration()
+        : url === "/task"
+          ? await service.taskCommand(input.argv)
+        : url === "/task/tick"
+          ? await service.tickTasks()
+        : url === "/task/switch"
+          ? await service.switchTask(input)
+        : url === "/artifact"
+          ? await service.artifactCommand(input.argv, input.cwd, input.env)
+        : url === "/coordinator/restart"
+          ? await service.restartCoordinator(input)
         : url === "/decision/run"
           ? await service.runDecision(input.decisionId)
           : url === "/decision/archive"

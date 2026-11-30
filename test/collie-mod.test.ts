@@ -22,9 +22,10 @@ import {
   waitingQueue,
   workingCount,
   taskLifecycle,
+  taskTitle,
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
-import { taskReceipts, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
+import { taskReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
 import { chatPane } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { runTick } from "../mods/collie-tabs/core/tick.js";
@@ -75,6 +76,16 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(workingDecisions(rows).map((d) => d.id)).toEqual(["dc_work"]);
     expect(settledDecisions(rows).map((d) => d.id)).toEqual(["dc_closed", "dc_done"]);
     expect(waitingQueue(rows).map((d) => d.id)).toEqual(["dc_card", "dc_wait"]);
+  });
+
+  test("Task 名称不随 Card 或 Receipt 改变", () => {
+    const decision = waiting("dc_title", {
+      title: "Review MR !111",
+      card: { kind: "accept", question: "要接受这次交付吗？" },
+    });
+    expect(taskTitle(decision, { title: "Review MR !111" })).toBe("Review MR !111");
+    expect(taskTitle(decision, null)).toBe("Review MR !111");
+    expect(taskTitle({ ...decision, title: undefined }, null)).toBe("why dc_title");
   });
 
   test("四个 Work 状态：Needs you / Todo / Working / Settled", () => {
@@ -184,6 +195,10 @@ test("Receipts 按 Task ref 关联，保留每次 ready 并按时间倒序", () 
   ], task);
   expect(rows.map((r) => r.id)).toEqual(["rc_new", "rc_old"]);
   expect(receiptTitle(rows[0])).toBe("new");
+  expect(receiptLabel({ ...rows[0], number: 7 })).toBe("Receipt #7");
+  expect(receiptLabel(rows[0])).toBe("Receipt");
+  expect(receiptMarkdown("first\\nsecond")).toBe("first  \nsecond  ");
+  expect(receiptMarkdown("first\nsecond")).toBe("first  \nsecond  ");
   expect(receiptProofRefs(rows[0])).toEqual(["artifact:proof-rc_new"]);
 });
 
@@ -562,24 +577,14 @@ test("Coordinator startup injects the installed Collie CLI skill", () => {
   expect(source).toContain("const body = [rawBody.trim(), skillBody]");
 });
 
-test("tick wrapper runs local and deduplicated remote ticks without a service handoff", async () => {
+test("tick wrapper delegates scheduling to the service", async () => {
   const calls: Array<[string, string[]]> = [];
   const exec = async (cmd: string, args: string[]) => {
     calls.push([cmd, args]);
-    return cmd === "sh" ? { stdout: "vm\nvm.secret\nlaptop\n" } : { stdout: "" };
+    return { stdout: "" };
   };
-  const terminals = () => [
-    { address: "vm/t1", state: "live", labels: { "herdr.role": "coordinator" } },
-    { address: "laptop/t2", state: "live", labels: { "herdr.resume": "yes" } },
-    { address: "t3", state: "live", labels: { "herdr.role": "coordinator" } },
-  ];
-  await runTick({ exec, cli: "/bin/collie-task", store: "/store", terminals });
-  expect(calls).toEqual([
-    ["/bin/collie-task", ["tick", "--json"]],
-    ["sh", ["-c", 'ls "$1/.remote" 2>/dev/null; true', "x", "/store"]],
-    ["/bin/collie-task", ["--on", "vm", "tick", "--json"]],
-    ["/bin/collie-task", ["--on", "laptop", "tick", "--json"]],
-  ]);
+  await runTick({ exec, cli: "/bin/collie" });
+  expect(calls).toEqual([["/bin/collie", ["service", "tick", "--json"]]]);
 });
 
 test("chat logs keep publish commands as tools, never inferred artifact cards", () => {

@@ -14,6 +14,15 @@ export function taskReceipts(receipts, task) {
   }));
 }
 
+export function receiptMarkdown(text) {
+  return String(text ?? " ").replace(/\\n/g, "\n").split("\n").map((line) => `${line}  `).join("\n");
+}
+
+export function receiptLabel(receipt) {
+  const number = Number(receipt?.number);
+  return Number.isInteger(number) && number > 0 ? `Receipt #${number}` : "Receipt";
+}
+
 export function receiptTitle(receipt) {
   return String(receipt?.summary ?? receipt?.proof?.title ?? receipt?.id ?? "Receipt");
 }
