@@ -959,7 +959,7 @@ export default class Inbox extends View {
     return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
       v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
         .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean)))
-        .child(this.deliveryTimeline(t))
+        .children([this.deliveryTimeline(t)].filter(Boolean))
     );
   }
 
