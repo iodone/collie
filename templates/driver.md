@@ -39,7 +39,7 @@ command: claude
 ```text
 hc run --bg
   --label herdr.task=<work>
-  --label herdr.role=<reviewer|verifier|helper>
+  --label herdr.role=<role>
   --label herdr.agent=<cli>
   -- <role prompt>
 ```
@@ -50,7 +50,7 @@ hc run --bg
 
 - 发评论、提交 commit、写完代码都不是交付；task facts 到达交付状态才是 task-level receipt。
 - 按 brief 的 `## Collie CLI` 用 `status` 记录进度，用 `ready` 提交 summary、details 和 proof。
-- helper 的 findings / verdict 按 playbook 处理，需要保留的证据整理进 proof，不写入 Task 的 review / verification 字段。
+- role agent 的 findings / verdict 按 playbook 处理，需要保留的证据整理进 proof，不写入 Task 的 review / verification 字段。
 - reviewer findings 读完后自己修复；需要重审时再发起下一轮。
 - verifier verdict 为 fail / uncertain 时，修复后重新验证；不要把不确定写成通过。
 - `ready` 后等待 Coordinator 或人选择 accept、rework、drop；driver 不把 Task 标成 done。

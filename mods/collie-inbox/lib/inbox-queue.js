@@ -66,11 +66,10 @@ export function originLabel(decision) {
   return origin.source ? String(origin.source) : "Event";
 }
 
-// A thinking Decision is the Ticket's Coordinator phase, not another Work state.
+// A pending Ticket is the Ticket's Coordinator phase, not another Work state or Ledger entity.
 export function coordinatorProgress(decision, decisions, now = Date.now()) {
-  if (decision?.state !== "open" || decision?.run?.task_ref || (decision.actions ?? []).length) return null;
-  const pending = (Array.isArray(decisions) ? decisions : []).filter((item) =>
-    item?.state === "open" && !item?.run?.task_ref && !(item.actions ?? []).length && item.space === decision.space)
+  if (!decision?.pending) return null;
+  const pending = (Array.isArray(decisions) ? decisions : []).filter((item) => item?.pending && item.space === decision.space)
     .sort((a, b) => time(a.decided_at) - time(b.decided_at) || String(a.id).localeCompare(String(b.id)));
   const position = pending.findIndex((item) => item.id === decision.id) + 1;
   if (!position) return null;
@@ -173,13 +172,13 @@ export function taskTarget(decision, receipt, groups, detail = null) {
   const machine = group.machine ?? task.machine ?? null;
   const last = task.agents?.at(-1);
   const live = Array.isArray(task.live) ? task.live : [];
-  const helper = (role) => ["reviewer", "verifier", "helper"].includes(role);
-  // The ticket's fixed terminal is the driver. Helpers are separate hc children; their
+  const localRole = (role) => Boolean(role && !["driver", "worker"].includes(role));
+  // The ticket's fixed terminal is the driver. Role agents are separate hc children; their
   // tabs are opened from the live role list, not by stealing the driver's terminal block.
   const driver = live.find((agent) => typeof agent === "string"
     ? Boolean(agent)
-    : agent?.address && !helper(agent.role));
-  // With no live driver, only the driver's own history may supply the Terminal. A helper is
+    : agent?.address && !localRole(agent.role));
+  // With no live driver, only the driver's own history may supply the Terminal. A role agent is
   // always a separate role tab, never a fallback driver.
   const address = typeof driver === "string" ? driver : driver?.address ?? last?.address;
   const spawn = decision.actions?.find((a) => a.kind === "spawn_task")?.spawn;

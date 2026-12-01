@@ -10,7 +10,7 @@
 | Decision | `open / waiting / settled` | Coordinator / service / system | Coordinator 拥有业务判断；service/system 写 guard、answer、failure 与 finalization revision |
 | Task | `todo / running / ready / done` | service / driver | service 创建和终结；driver 推进执行事实 |
 | Work | `Todo / Working / Needs you / Settled` | 无人写入 | 读取 Decision + Task + live agent 后投影 |
-| Helper | live terminal 状态 | Herdr | 不进入 Task state |
+| Role agent | live terminal 状态 | Herdr | 不进入 Task state |
 
 关键边界：
 
@@ -110,7 +110,7 @@ Task 产生于内循环，负责执行；但它的结果不是内循环私有：
 Coordinator
   → Decision
   → Task
-  → Driver / Helper
+  → Driver / Role agent
   → Receipt
   → Coordinator
 ```
@@ -135,13 +135,13 @@ Work = Decision.state
 | 1 | Decision `settled` | **Settled** |
 | 2 | Decision `waiting` | **Needs you** |
 | 3 | live agent blocked | **Needs you** |
-| 4 | 有 live driver / helper role | **Working** |
+| 4 | 有 live driver / role agent | **Working** |
 | 5 | Task `ready` | **Needs you** |
 | 6 | Task `done` | **Settled** |
 | 7 | Task `running`（包括没有 live agent） | **Working** |
 | 8 | 其他情况 | **Todo** |
 
-没有 Decision 的 orphan Task 从 live / Task 条件开始投影，因此 orphan `done` 是 Settled，orphan `running` 没有 live agent 仍是 Working。`Decision.open + Task.done` 在没有更高优先级 live 条件时也是 Settled；Task ready 但 helper 仍活跃时是 Working。
+没有 Decision 的 orphan Task 从 live / Task 条件开始投影，因此 orphan `done` 是 Settled，orphan `running` 没有 live agent 仍是 Working。`Decision.open + Task.done` 在没有更高优先级 live 条件时也是 Settled；Task ready 但 role agent 仍活跃时是 Working。
 
 ## 3. Task / Receipt / Proof 结构化模型
 
@@ -190,7 +190,7 @@ type Receipt = {
 }
 ```
 
-Receipt 回答三个问题：完成了什么、结果如何、证据在哪。它只在 Task `ready` 时产生；helper 局部输出不直接形成 Receipt，`done` 不再产生 Receipt。
+Receipt 回答三个问题：完成了什么、结果如何、证据在哪。它只在 Task `ready` 时产生；role agent 局部输出不直接形成 Receipt，`done` 不再产生 Receipt。
 
 ### 3.4 Proof
 
@@ -257,7 +257,7 @@ Receipts   当前 Task 的交付回执
 All 固定分为 **Needs you / Todo / Working / Settled**，四组标题始终显示，Settled 默认折叠。Task 名称与 Detail description 使用 Task 的持久标题，不能随 Card question、Decision revision 或最新 Receipt 改变；多轮行动只追加 Delivery history 与 Receipts。列表保留原有第二行：canonical ref、状态、playbook、简述和 space；简述可选择，列表标题不绑定复制。点击复制只放在 Task 详情的标题上。没有 `Decision.run.task_ref` 时使用 `dc_*` Decision ID，不生成伪造的 `COLLIE-*`。Todo 直接显示 scheduler 的 `reason`，覆盖依赖、folder 并发上限和机器 CPU / 内存 / 磁盘等待，不在 UI 里另算一套。
 预算耗尽的 Decision 必须是 `open` Todo 且 `card=null`，并保留已有 `Decision.run.task_ref`。所有 Todo Task 都有 `Run now / Archive / Quote`；Run now 对已有 Task 直接执行 `start`，继续当前 Task，不唤醒 Coordinator、不重复创建 Task；尚无 Task 的预算 Decision 才重新交给 Coordinator。Archive 完成已有 Task 并把真实 Decision 结算为 `archived`。
 
-Ticket 的 Origin 固定为首个 Case.message，Event 与 Chat 使用同一投影，后续 Receipt 不改变来源。thinking Decision 不增加 Work 状态，只在 Todo 行内显示 Coordinator 耗时或同 space 排队位置；Chat 在 `ticket create` / `decision commit` 前不伪造该阶段。只有新 Ticket 首次创建时发送一次通知，后续状态转移不通知。
+Ticket 的 Origin 固定为首个 Case.message，Event 与 Chat 使用同一投影，后续 Receipt 不改变来源。Coordinator 执行中的 pending Ticket 只是 service 内存投影，不写 Ledger，也不分配 Decision ID；它在 Todo 行内显示 Coordinator 耗时或同 space 排队位置，不增加 Work 状态。Chat 在 `ticket create` / `decision commit` 前不伪造该阶段。只有新 Ticket 的首个 Decision 成功创建时发送一次通知，后续状态转移不通知。
 
 - `Accept`：接受交付，Task → done，Decision → settled，不隐式 merge。
 - `Review comment`：review 任务完成评论后直接发布到 MR 并记录 note id / URL，然后才能 ready。评论是任务交付物，不需要为评论再设 accept 卡；Ticket accept 只负责结束 Ticket。
@@ -302,7 +302,7 @@ sequenceDiagram
   S-->>C: Decision.run.task_ref
 
   D->>T: status / progress
-  D->>D: 自己执行或启动 helper role
+  D->>D: 自己执行或启动 role agent
   D->>T: task ready(summary / details / proof)
 
   T-->>S: ready receipt
@@ -337,9 +337,9 @@ sequenceDiagram
 | 判断完成 | 尚无 task | `open` | Todo | Coordinator 提交 `spawn_task` |
 | task 已创建 | `todo` | `open` | Todo | service 写入 task |
 | task 已启动 | `running` | `open` | Working | service 启动 driver；即使没有 live agent 也相同 |
-| driver 执行 | `running` | `open` | Working | driver / helper 活动 |
+| driver 执行 | `running` | `open` | Working | driver / role agent 活动 |
 | driver 交付 | `ready`，无 live role | `open` | Needs you | `collie task ready` |
-| helper 仍活动 | `ready` | `open` | Working | live role 的优先级高于 Task ready |
+| role agent 仍活动 | `ready` | `open` | Working | live role 的优先级高于 Task ready |
 | 等待人验收 | `ready` | `waiting` | Needs you | accept Card；Decision waiting 优先于 live role |
 | 验收通过 | `done` | `settled` | Settled | `collie task accept` |
 | 要求返工 | `running` | `open` | Working | rework 后重新启动同一 task |
@@ -401,10 +401,10 @@ Driver 收到：
 
 执行期间：
 
-- Driver 可以自己完成，也可以启动 reviewer / verifier 等 helper。
-- Helper 共享 `herdr.task`，不创建新 task，不写 Decision。
+- Driver 可以自己完成，也可以启动 reviewer / verifier 等 role agent。
+- Role agent 共享 `herdr.task`，不创建新 task，不写 Decision。
 - Driver 用 `collie task status` 记录进度；Task 仍是 `running`。
-- Helper 的 live 状态只影响 Work 的 phase 和 Needs you 判断，不改变 Task state。
+- Role agent 的 live 状态只影响 Work 的 phase 和 Needs you 判断，不改变 Task state。
 
 Driver 提交交付：
 
@@ -432,11 +432,11 @@ Ticket 的 Receipts 只接受 Task ref 的显式交付记录：
 1. `Receipt.task.ref` 指向该 Task，形成一条交付记录；
 2. `Task.proof` 指向当前交付的 Proof，Receipt 通过 `proof.refs` 保存可复核证据。
 
-Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因与紧凑 Delivery history；独立 Receipts tab 展示完整交付列表和回执详情。Terminal 指向 driver，Role / Agent tabs 在详情内显示 reviewer / verifier / helper 的 live terminal 或只读历史，证据详情复用 shepherdr viewer。
+Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因与紧凑 Delivery history；独立 Receipts tab 展示完整交付列表和回执详情。Terminal 指向 driver，Role / Agent tabs 在详情内显示 reviewer / verifier / role agent 的 live terminal 或只读历史，证据详情复用 shepherdr viewer。
 
 ## 10. 回执到 Coordinator
 
-Service 把 task-level receipt 交给 Coordinator，而不是每个 helper 都触发一次判断。
+Service 把 task-level receipt 交给 Coordinator，而不是每个 role agent 都触发一次判断。
 
 Coordinator 读：
 
@@ -526,7 +526,7 @@ Driver 没有交出 `ready` 就退出时：
 - delivery 失败由 Decision / Card / playbook 处理，不回退 Task lifecycle。
 - `ready` 是 driver 已交付，`done` 是 accept / drop 后执行记录终结。
 - 同一 Decision 继续下一轮时，复用同一 Task ref；独立目标才创建新 Decision / Task。
-- Coordinator 只处理 task-level 结果；helper 的 findings / verdict 不直接进入 Coordinator。
+- Coordinator 只处理 task-level 结果；role agent 的 findings / verdict 不直接进入 Coordinator。
 
 ## 13. 不变量
 
@@ -535,6 +535,6 @@ Driver 没有交出 `ready` 就退出时：
 3. `ready` 必须有 receipt：summary、details、proof。
 4. 对有 Decision 的 Task，`done` 与 `Decision.settled` 同向发生；不能只完成一个。
 5. Inbox 是投影，不写回 Ledger 或 task store，也不引入新的实体。
-6. 一个 task 只有一个 driver；helper 不是第二个 task。
+6. 一个 task 只有一个 driver；role agent 不是第二个 task。
 7. Rework 复用同一 task，不重复派工。
 8. delivery 动作不改变 Task state；是否 merge 由 playbook 决定。

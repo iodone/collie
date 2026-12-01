@@ -122,14 +122,16 @@ describe("mods/collie-inbox pure queue projection", () => {
   });
 
   test("Event 和 Chat 共用 Origin；thinking Decision 显示 Coordinator 进度而非新状态", () => {
-    const first = { id: "dc_first", state: "open", space: "sp", actions: [], decided_at: "2026-11-13T10:00:00Z", origin_info: { kind: "event", source: "gitlab", occurrences: 2 } };
+    const first = { id: "dc_first", pending: true, state: "open", decided_by: "coordinator", space: "sp", actions: [], decided_at: "2026-11-13T10:00:00Z", origin_info: { kind: "event", source: "gitlab", occurrences: 2 } };
     const second = { ...first, id: "dc_second", decided_at: "2026-11-13T10:00:05Z", origin_info: { kind: "human", source: "chat" } };
     const now = Date.parse("2026-11-13T10:00:12Z");
     expect(originLabel(first)).toBe("GitLab");
     expect(originLabel(second)).toBe("Chat");
     expect(coordinatorProgress(first, [first, second], now)).toBe("Coordinating 12s");
     expect(coordinatorProgress(second, [first, second], now)).toBe("Coordinator queue #2");
-    expect(coordinatorProgress({ ...first, actions: [{ kind: "noop" }] }, [first], now)).toBeNull();
+    expect(coordinatorProgress({ ...first, pending: false, actions: [{ kind: "noop" }] }, [first], now)).toBeNull();
+    expect(coordinatorProgress({ ...first, pending: false, run: { coordinator_ref: "session-1" } }, [first], now)).toBeNull();
+    expect(coordinatorProgress({ ...first, pending: false, decided_by: "system", why: "全局预算 100/100" }, [first], now)).toBeNull();
   });
 
   test("All 固定分为 Needs you / Todo / Working / Settled", () => {
@@ -386,18 +388,19 @@ describe("mods/collie-inbox navigation targets", () => {
     });
   });
 
-  test("ticket terminal 固定 driver，不因 helper 最后启动而漂移", () => {
+  test("ticket terminal 固定 driver，不因 role agent 最后启动而漂移", () => {
     const withHelpers = [{
       ...groups[0],
       tasks: [{ ...groups[0].tasks[0], live: [
         { address: "t90", role: "reviewer", status: "working" },
+        { address: "t91", role: "qa", status: "working" },
         { address: "t88", role: "worker", status: "working" },
       ] }],
     }];
     expect(taskTarget(decision, receipt, withHelpers)?.terminal).toBe("t88");
   });
 
-  test("helper-only 不抢占 Terminal，保留 reviewer tab 与 ended-driver 历史", () => {
+  test("非 driver role 不抢占 Terminal，保留 reviewer tab 与 ended-driver 历史", () => {
     const task = groups[0].tasks[0];
     const helperOnly = [{
       ...groups[0],

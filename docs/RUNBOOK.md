@@ -129,7 +129,7 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 - 队列只有 `waiting` 的 Decision；Todo / Working 不是队列。
 - `~/.local/state/collie/queue.json` 是 Ledger 投影，含全部 Decision，**不是**队列本身。
 - Decision `settled { at, by, outcome }` 是 Settled；没有更高优先级条件时 Task `done` 也投影 Settled，包括 orphan 或 Decision 仍为 open 的情况。`failed` 带卡属于 Needs you；`ack` 不等于 settled。
-- Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / helper 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
+- Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作由 Coordinator 写 `Decision.run.kind = build | review | verify`；Working chip 显示对应动作后缀，没有动作字段的旧记录按 build 兼容展示。
 - 用户 policy 放在 `~/.local/state/collie/policy/<space>.md`（没有时读 `policy.md`），coordinator 只读。
 - `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。耗尽后进入 `open` Todo，不生成 Needs you 卡；Todo 提供 `Run now / Archive / Quote`，Run now 绕过本次预算立即执行，Archive 完成当前 Task 并结算 Decision。其它 `max_hops` 与 `ask_first` 护栏不受影响。

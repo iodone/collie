@@ -78,6 +78,7 @@ export class CollieService {
   readonly configDir: string;
   readonly collaboration: CollaborationRegistry;
   readonly #options: CollieServiceOptions;
+  readonly #pending = new Map<string, Json[]>();
 
   constructor(options: CollieServiceOptions) {
     this.#options = options;
@@ -108,6 +109,19 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
+  #originInfo(decision: Json, initialCase?: Json): Json | null {
+    const first = initialCase ?? this.ledger.cases.find((item) => item.id === this.ledger.history("decision").find((revision) => revision.id === decision.id)?.case_ref);
+    const message = first?.message;
+    if (!message) return null;
+    return {
+      kind: first?.origin ?? decision.origin ?? "event",
+      source: first?.origin === "human" ? "chat" : message.source ?? "event",
+      title: message.title ?? null,
+      received_at: message.received_at ?? null,
+      occurrences: message.occurrences ?? 1,
+    };
+  }
+
   #projectQueue(): void {
     const path = join(this.stateDir, "queue.json");
     const temporary = `${path}.${process.pid}.tmp`;
@@ -118,26 +132,45 @@ export class CollieService {
     }
     const decisions = this.ledger.decisions.map((decision) => {
       const initialCase = cases.get(initialCases.get(decision.id) ?? decision.case_ref);
-      const message = initialCase?.message;
-      const origin_info = message ? {
-        kind: initialCase?.origin ?? decision.origin ?? "event",
-        source: initialCase?.origin === "human" ? "chat" : message.source ?? "event",
-        title: message.title ?? null,
-        received_at: message.received_at ?? null,
-        occurrences: message.occurrences ?? 1,
-      } : null;
-      return { ...decision, origin_info };
+      return { ...decision, origin_info: this.#originInfo(decision, initialCase) };
     });
-    writeFileSync(temporary, JSON.stringify({ decisions }), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify({ decisions: [...decisions, ...[...this.#pending.values()].flat()] }), { mode: 0o600 });
     renameSync(temporary, path);
+  }
+
+  #startPending(dispatch: Dispatch): void {
+    const message = dispatch.message;
+    if (!message?.id) return;
+    const id = `pending:${message.id}`;
+    const pending = this.#pending.get(dispatch.space) ?? [];
+    if (pending.some((item) => item.id === id)) return;
+    pending.push({
+      id, pending: true, state: "open", decided_by: "coordinator",
+      decided_at: (this.#options.now ?? (() => new Date()))().toISOString(),
+      space: dispatch.space, actions: [], run: { task_ref: null, coordinator_ref: null },
+      why: "Coordinator 正在分析输入并生成 Decision",
+      origin_info: {
+        kind: "event", source: message.source ?? "event", title: message.title ?? null,
+        received_at: message.received_at ?? null, occurrences: message.occurrences ?? 1,
+      },
+    });
+    this.#pending.set(dispatch.space, pending);
+    this.#projectQueue();
+  }
+
+  #finishPending(dispatch: Dispatch): void {
+    const id = `pending:${dispatch.message?.id}`;
+    const pending = (this.#pending.get(dispatch.space) ?? []).filter((item) => item.id !== id);
+    if (pending.length) this.#pending.set(dispatch.space, pending);
+    else this.#pending.delete(dispatch.space);
+    this.#projectQueue();
   }
 
   #notifyNewTicket(decision: Json): void {
     if (decision.decision_ref) return;
-    const message = this.ledger.cases.find((item) => item.id === decision.case_ref)?.message;
-    const spawn = decision.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
-    const source = decision.origin === "human" ? "Chat" : message?.source ?? "Event";
-    const title = spawn?.title ?? message?.title ?? decision.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
+    const origin = this.#originInfo(decision);
+    const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
+    const title = origin?.title ?? decision.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
     const directory = join(this.stateDir, "notifications");
     mkdirSync(directory, { recursive: true });
     const path = join(directory, `${decision.id}.json`);
@@ -586,13 +619,19 @@ export class CollieService {
           card: { kind: "question", question: "这条事件需要怎么处理？", options: ["accept", "later", "drop"], state: "open", created_at: at, acked_at: null, answer: null, snooze_until: null, closed_at: null },
         };
       });
-      const decision = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
-        policy: this.#policy(dispatch.space ?? ""),
-        onDecision: () => this.#projectQueue(),
-        ...(this.#options.now ? { now: this.#options.now } : {}),
-        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-      });
+      this.#startPending(dispatch);
+      let decision: Json;
+      try {
+        decision = await this.#coordinate(dispatch, {
+          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
+          policy: this.#policy(dispatch.space ?? ""),
+          onDecision: () => this.#projectQueue(),
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+        });
+      } finally {
+        this.#finishPending(dispatch);
+      }
       this.ingress.bindDecision(dispatch.laneKey, decision.id);
       if (decision.state === "settled") this.ingress.completeLane(dispatch.laneKey);
       this.#projectIngress();
@@ -603,7 +642,10 @@ export class CollieService {
   }
 
   #recordOnly(dispatch: Dispatch): Json {
-    return this.ledger.append("decision", recordOnlyDecision(dispatch, (this.#options.now ?? (() => new Date()))().toISOString()));
+    const decision = this.ledger.append("decision", recordOnlyDecision(dispatch, (this.#options.now ?? (() => new Date()))().toISOString()));
+    this.#projectQueue();
+    this.#notifyNewTicket(decision);
+    return decision;
   }
 
   async #taskDecision(task: Json): Promise<Json> {

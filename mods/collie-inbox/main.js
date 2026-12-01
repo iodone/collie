@@ -387,12 +387,13 @@ export default class Inbox extends View {
     this.notificationsBusy = true;
     cx.spawn(async () => {
       try {
-        const result = await exec("sh", ["-c", 'for f in "$1"/*.json; do [ -f "$f" ] || continue; mv "$f" "$f.processing" && printf "%s\\n" "$f.processing"; done', "collie-notifications", notificationsPath()]);
+        const result = await exec("sh", ["-c", 'for f in "$1"/*.json "$1"/*.json.processing; do [ -f "$f" ] || continue; case "$f" in *.json.processing) printf "%s\\n" "$f" ;; *) mv "$f" "$f.processing" && printf "%s\\n" "$f.processing" ;; esac; done', "collie-notifications", notificationsPath()]);
         for (const path of result.stdout.split("\n").filter(Boolean)) {
           try {
             const note = JSON.parse(await readTextFile(path));
             toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
-          } finally {
+          } catch { /* Skip malformed notification data without blocking the others. */ }
+          finally {
             await exec("rm", ["-f", path]).catch(() => {});
           }
         }

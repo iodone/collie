@@ -277,6 +277,7 @@ describe("M6 后台双循环", () => {
     expect(decisions[0].card.kind).toBe("alert");
     expect(decisions[0].occurrence.hops).toBe(9);
     expect(agent.calls).toEqual([]);
+    expect(existsSync(join(dir, "notifications", `${decisions[0].id}.json`))).toBe(true);
   });
 
   test("task 未 ready 就结束时不伪造 receipt/done，waiting Card 可 rework 同一 task", async () => {

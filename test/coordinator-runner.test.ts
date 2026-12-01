@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   coordinatorCliArgs, enqueueCoordinatorJob, runCoordinator, validateProposal,
 } from "../plugins/agent/coordinator.ts";
 import { CollieService } from "../service/main.ts";
+import { coordinatorProgress } from "../lib/inbox-queue.js";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -47,7 +48,7 @@ describe("one-shot Coordinator", () => {
   test("parses a fenced Decision from JSONL output", async () => {
     const body = "```json\n" + JSON.stringify(noop) + "\n```";
     const result = await runCoordinator(job, { cli: "codex" }, {
-      run: async () => `${JSON.stringify({ thread_id: "thread-1" })}\n${JSON.stringify({ result: body })}`,
+      run: async () => `${JSON.stringify({ type: "thread.started", thread_id: "thread-1" })}\n${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: body } })}`,
     });
     expect(result.session).toBe("thread-1");
     expect(result.decision).toMatchObject(noop);
@@ -186,6 +187,31 @@ describe("service ingress uses one-shot Coordinator", () => {
     const decisions = await service.process(event);
     expect(decisions[0].run.task_ref).toBe("HAT-42");
     expect(tasks.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+  });
+
+  test("thinking Ticket 在 Coordinator 返回前已进入 Todo，最终 Decision 才通知", async () => {
+    const dir = scratch();
+    const gate = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const service = new CollieService({
+      stateDir: dir, ruleset: structuredClone(ruleset),
+      agent: { run: async () => ({ tasks: [] }) },
+      workspaces: { collie: { folder: "/repo/collie" } },
+      coordinator: { settings, run: () => { started.resolve(); return gate.promise; } },
+    });
+    const pending = service.process(event);
+    await started.promise;
+    const directory = join(dir, "notifications");
+    expect(existsSync(directory)).toBe(false);
+    const projected = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
+    expect(projected.decisions[0]).toMatchObject({ state: "open", decided_by: "coordinator", actions: [] });
+    expect(projected.decisions[0].origin_info.source).toBe("gitlab");
+    expect(coordinatorProgress(projected.decisions[0], projected.decisions)).toMatch("Coordinating");
+    gate.resolve(JSON.stringify(noop));
+    await pending;
+    const completed = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
+    expect(coordinatorProgress(completed.decisions[0], completed.decisions)).toBeNull();
+    expect(readdirSync(directory)).toHaveLength(1);
   });
 
   test("Event 和 Chat 首次进入 Inbox 各通知一次，重复与重启不重放", async () => {

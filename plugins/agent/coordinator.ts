@@ -70,6 +70,9 @@ function decisionText(output: unknown): string {
     for (const key of ["result", "text", "message", "content"]) {
       if (typeof value[key] === "string") return value[key];
     }
+    for (const nested of [value.item, value.message, value.payload]) {
+      if (nested && typeof nested === "object" && typeof nested.text === "string") return nested.text;
+    }
   }
   throw new Error("coordinator output has no Decision text");
 }

@@ -299,11 +299,14 @@ export function fitThumbs(sizes, width = Infinity) {
 
 // ---- subagents: an agent's own helper agents in herdr (SHEP-54) ----
 // What a worker (or an Assistant) starts with `hc run` for itself: a reviewer, a second opinion. Each is an hc child of
-// its terminal, labelled herdr.role reviewer or helper (herdr.task: its worker's task). Never a task's worker (an
-// Assistant's children are mostly workers: herdr.task without a helper role) nor an Assistant. Shown over its parent's
+// its terminal, with herdr.role naming its local role (herdr.task: its worker's task). Never a task's worker (an
+// Assistant's children are mostly workers: herdr.task without a local role) nor an Assistant. Shown over its parent's
 // chat as a subagent row: its role and CLI, working / needs / done, how long, opening to its last messages and its own
 // chat. One that ended stays a while (it reported, its parent ended it).
-export const HELPER_ROLES = ["reviewer", "verifier", "helper"];
+export const isRoleAgent = (k) => {
+  const role = roleOf(k);
+  return Boolean(role && !["coordinator", "driver", "worker"].includes(role) && k?.parent);
+};
 export const subagentWord = (status) => (status === "working" ? WORDS.working : status === "needs" ? WORDS.needsYou : WORDS.subDone);
 export const SUBAGENT_KEEP_MS = 60 * 60000;
 
@@ -327,7 +330,6 @@ export function bgGroups(items) {
   return [...(sub.length ? [group("sub", sub)] : []), ...(proc.length ? [group("proc", proc)] : [])];
 }
 const roleOf = (k) => k?.labels?.["herdr.role"] ?? null;
-export const isHelper = (k) => HELPER_ROLES.includes(roleOf(k)) && !!k?.parent;
 
 // k's parent, as an address comparable with `addr`: another machine's terminal names its parent on that machine ("t5"
 // for "vm/t5").
@@ -350,7 +352,7 @@ export function subagentCli(k) {
 
 // "Reviewer · Codex"
 export function subagentTitle(s) {
-  const role = s.role === "reviewer" ? "Reviewer" : s.role && s.role !== "helper" ? s.role[0].toUpperCase() + s.role.slice(1) : "Helper";
+  const role = s.role && s.role !== "helper" ? s.role[0].toUpperCase() + s.role.slice(1) : "Agent";
   return [role, AGENTS[s.cli] ?? (s.cli ? s.cli[0].toUpperCase() + s.cli.slice(1) : null)].filter(Boolean).join(" · ");
 }
 
@@ -367,7 +369,7 @@ export function subagentsOf(terms, addr, now = Date.now()) {
   if (!addr) return [];
   const out = [];
   for (const k of terms) {
-    if (!k || !isHelper(k) || parentAddr(k) !== addr) continue;
+    if (!k || !isRoleAgent(k) || parentAddr(k) !== addr) continue;
     const ended = k.state && k.state !== "live";
     if (ended && now - (k.finished_ms ?? 0) > SUBAGENT_KEEP_MS) continue;
     const s = {

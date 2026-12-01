@@ -37,7 +37,7 @@ collie intake event --space spf57...
 
 - task `SW-74`（folder `/Users/mi/work/system-weaver`）
 - driver terminal `t105`（`sw-74-collie-readme`）
-- reviewer helper `t106`（`sw-74-review`）
+- reviewer role agent `t106`（`sw-74-review`）
 - second reviewer `t107`（`sw-74-review2`）
 - task settings：Review on、Reviewer codex、Proof on、Merge ask
 - task 初始状态 `running`；driver `t105` 启动 reviewer `t106`，读取 report 后启动第二轮 reviewer `t107`
@@ -108,7 +108,6 @@ collie intake event --space spf57...
 - task 未 ready 结束时写 waiting alert Card，不把异常抛回 ingress。
 - 多 `space_candidates` 生成 waiting Card，不静默选边。
 - `queue.json` 由 service 启动时从 Ledger 重建。
-- 未完成 helper job 在 service 重启后转 waiting Card。
 - review 场景集成测试：`running → ready`，验证 receipt_ref、Card 和 Inbox 的 Needs you 投影。
 
 ### 验证

@@ -159,7 +159,7 @@ export class CollaborationRegistry {
     };
   }
 
-  /** What Driver needs to start helper roles: names, descriptions and the prompt file. */
+  /** What Driver needs to start local role agents: names, descriptions and the prompt file. */
   roleCatalog() {
     return {
       roles: [...this.roles.values()]
