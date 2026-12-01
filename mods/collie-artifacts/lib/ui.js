@@ -37,8 +37,8 @@ export function clickable(el, onClick, { radius = RADIUS.card } = {}) {
 }
 
 // Buttons -------------------------------------------------------------------
-// kind: "primary" (solid; one per panel or dialog), "secondary" (bordered), "plain" (words
-// only, a hover behind them). size: "xs" 20 (in a row's second line), "sm" 24 or "lg" 32. Sized
+// kind: "primary" (solid; one per panel or dialog), "secondary" (bordered), "danger"
+// (same geometry, destructive color), "plain" (words only). size: "xs" 20 (in a row's second line), "sm" 24 or "lg" 32. Sized
 // to its words, never cut.
 // opts: { kind, size, icon (an svg path), disabled, onClick }.
 export function button(id, label, { kind = "secondary", size = "sm", icon = null, disabled = false, onClick = null } = {}) {
@@ -54,6 +54,8 @@ export function button(id, label, { kind = "secondary", size = "sm", icon = null
     .pl(icon ? (h - iconSize) / 2 : pad).pr(pad)
     .when(kind === "primary", (el) => el.bg(t.solid).text_color(t.solid_foreground).when(live, (el) => el.hover((s) => s.opacity(0.88))))
     .when(kind === "secondary", (el) => el.border_1().border_color(t.input).bg(t.background).text_color(t.foreground)
+      .when(live, (el) => el.hover((s) => s.bg(t.hover))))
+    .when(kind === "danger", (el) => el.border_1().border_color(t.blocked).bg(t.blocked + "26").text_color(t.blocked)
       .when(live, (el) => el.hover((s) => s.bg(t.hover))))
     .when(kind === "plain", (el) => el.text_color(t.muted).when(live, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground))))
     .when(disabled, (el) => el.opacity(0.5))
@@ -146,15 +148,15 @@ export function cardHeader(title, actions = []) {
 }
 
 // A dialog's footer, 32 tall: an optional dim note at the left (`error` turns it red), then a
-// plain Cancel and the one solid primary. No "Esc" hint: Esc closing a dialog goes unsaid.
-// opts: { onCancel, primary: { id, label, onClick, disabled }, cancelLabel, note, error }.
+// bordered Cancel and one primary or danger action. No "Esc" hint: Esc closing a dialog goes unsaid.
+// opts: { onCancel, primary: { id, label, onClick, disabled, kind }, cancelLabel, note, error }.
 export function dialogFooter({ onCancel, primary, cancelLabel = "Cancel", note = "", error = false }) {
   const t = theme();
   return h_flex().h(H.lg).w_full().flex_none().gap(8).items_center()
     .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(note || ""))
-    .child(button("dialog-cancel", cancelLabel, { kind: "plain", size: "lg", onClick: onCancel }))
+    .child(button("dialog-cancel", cancelLabel, { kind: "secondary", size: "lg", onClick: onCancel }))
     .when(Boolean(primary), (el) => el.child(button(primary.id ?? "dialog-primary", primary.label,
-      { kind: "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
+      { kind: primary.kind ?? "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
 }
 
 // Count badge ------------------------------------------------------------------------------

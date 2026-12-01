@@ -1,3 +1,4 @@
+import { dialogFooter } from "./lib/ui.js";
 import { selectWorktree } from "./lib/worktree-context.js";
 
 // Worktree dialog: { space, action: "new" | "open" | "remove" } or
@@ -332,7 +333,10 @@ export default class Worktree extends View {
               .child(Scrollbar.vertical("wt-list").absolute().inset_0()),
           ),
       )
-      .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
+      .child(dialogFooter({ onCancel: () => this.close(), note: "↑↓ choose", primary: {
+        id: "open-worktree", label: "Open Worktree", disabled: !rows.length,
+        onClick: () => this.open(rows[this.at]),
+      } }));
   }
 
   render(cx) {
@@ -380,15 +384,11 @@ export default class Worktree extends View {
       )
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .child(div().flex_1())
-      .child(h_flex().justify_end().text_size(11).text_color(t.dim).gap(8)
-        .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)).child("working…"))
-        .when(!this.busy && !remove, (el) => el.child(blocked ? "esc close" : "↵ create · esc cancel"))
-        .when(!this.busy && remove && blocked, (el) => el.child("esc close"))
-        .when(!this.busy && remove && !blocked, (el) => el
-          .child(h_flex().id("cancel-delete-worktree").h(28).px(10).items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
-            .on_click(() => this.close()).child("Cancel"))
-          .child(h_flex().id("confirm-delete-worktree").h(28).px(10).items_center().rounded(6).border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .on_click((e, clickCx) => { clickCx.stop_propagation(); this.go(clickCx); }).child("Delete worktree"))));
+      .child(dialogFooter({ onCancel: () => this.close(), primary: blocked ? null : {
+        id: remove ? "confirm-delete-worktree" : "create-worktree",
+        label: this.busy ? "Working…" : remove ? "Delete Worktree" : "Create Worktree",
+        kind: remove ? "danger" : "primary", disabled: this.busy,
+        onClick: (_e, clickCx) => this.go(clickCx),
+      } }));
   }
 }

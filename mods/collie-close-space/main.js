@@ -1,6 +1,7 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex } from "gpui-base";
 import { props, closeOverlay, exec, run, theme } from "herdr";
+import { dialogFooter } from "./lib/ui.js";
 import { parseWorktreeList } from "./core/worktrees.js";
 
 export default class CloseSpace extends View {
@@ -40,17 +41,14 @@ export default class CloseSpace extends View {
 
   render(cx) {
     const t = theme(), space = props()?.space ?? { id: "", name: "Space", folder: "", machine: null };
-    const button = (id, label, primary, action) => h_flex().id(id).h(30).px(12).items_center().rounded(7).border_1()
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).cursor_pointer()
-      .on_click((e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
     return v_flex().size_full().justify_center().p(20).gap(12).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(div().text_size(15).font_semibold().child(`Close “${space.name}”?`))
       .child(div().text_color(t.muted).child("Its tabs close and every program in them ends."))
       .child(div().text_color(t.blocked).child("Closing this Space also removes all of its worktrees."))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
-      .child(h_flex().gap(8).justify_end()
-        .child(button("cancel-close-space", "Cancel", false, () => closeOverlay(props().overlay)))
-        .child(button("confirm-close-space", this.busy ? "Closing…" : "Close Space", true, (cx) => this.confirm(cx))));
+      .child(dialogFooter({ onCancel: () => closeOverlay(props().overlay), primary: {
+        id: "confirm-close-space", label: this.busy ? "Closing…" : "Close Space", kind: "danger",
+        disabled: this.busy, onClick: (_e, clickCx) => this.confirm(clickCx),
+      } }));
   }
 }

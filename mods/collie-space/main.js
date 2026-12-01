@@ -11,6 +11,8 @@ import { props, theme, home, exec, pickFolder, closeOverlay, setShared, machines
 
 import { INITIAL_WORKDIR, submitWorkdir } from "./workdir.js";
 
+import { dialogFooter } from "./lib/ui.js";
+
 // The panel's parts, in px (coordinator.js NEWSPACE, the height the overlay gets).
 const K = { pad: 18, title: 20, label: 16, gap: 4, field: 32, row: 31, buttons: 32, section: 16, note: 24 };
 const SHOWN = 5;
@@ -147,14 +149,6 @@ export default class NewSpace extends View {
     }
   }
 
-  button(t, id, label, primary, onClick) {
-    return h_flex().id(id).h(K.buttons).px(14).items_center().rounded(8).border_1()
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
-      .hover(s => s.opacity(0.88)).on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); })
-      .child(label);
-  }
-
   // The Machine choice: a field-like button showing the machine, its list under it.
   machineChoice(t, cx) {
     const keys = this.reachable();
@@ -211,9 +205,9 @@ export default class NewSpace extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(this.machine ? `${this.machine}'s home…` : "Choose folder…")))
       .child(div().h(K.note).flex_none().pt(4).text_size(12).text_color(t.dim).child(this.error || note))
       .child(div().h(K.section).flex_none())
-      .child(h_flex().h(K.buttons).flex_none().gap(8).justify_end()
-        .child(this.button(t, "cancel", "Cancel", false, () => this.dismiss()))
-        .child(this.button(t, "create", "Create space", true, (_e, clickCx) => this.create(clickCx))));
+      .child(dialogFooter({ onCancel: () => this.dismiss(), primary: {
+        id: "create-space", label: "Create Space", onClick: (_e, clickCx) => this.create(clickCx),
+      } }));
     // Short overlays must scroll from the top; centering overflow would clip the Create footer.
     return v_flex().size_full().overflow_y_scrollbar().justify_start().child(panel);
   }
