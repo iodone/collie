@@ -372,6 +372,13 @@ export default class Spaces extends View {
     return sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null, tree: null })).filter((r) => this.shown.has(r.w.id));
   }
 
+  toggleWorktrees(spaceId, cx) {
+    if (this.worktreeFolded.has(spaceId)) this.worktreeFolded.delete(spaceId);
+    else this.worktreeFolded.add(spaceId);
+    localStorage.setItem("collie.worktrees.folded", JSON.stringify([...this.worktreeFolded]));
+    cx.notify();
+  }
+
   worktreeRow(worktree, space, t) {
     const task = worktree.task;
     const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
@@ -393,22 +400,8 @@ export default class Spaces extends View {
   spaceEntry(row, t) {
     const worktrees = this.worktreesFor(row.w);
     const folded = this.worktreeFolded.has(row.w.id);
-    const entry = v_flex().flex_none().child(this.row(row, t));
-    if (worktrees.length) {
-      entry.child(h_flex().id(`worktrees-toggle-${row.w.id}`).h(22).flex_none().mx(4).pl(16).pr(8).gap(6).items_center().rounded(6).cursor_pointer()
-        .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((e, cx) => {
-          cx.stop_propagation();
-          if (folded) this.worktreeFolded.delete(row.w.id);
-          else this.worktreeFolded.add(row.w.id);
-          localStorage.setItem("collie.worktrees.folded", JSON.stringify([...this.worktreeFolded]));
-          cx.notify();
-        })
-        .child(svg(`mods/collie-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())
-        .child(div().flex_1().child("Worktrees"))
-        .child(div().child(String(worktrees.length))));
-      if (!folded) entry.children(worktrees.map((worktree) => this.worktreeRow(worktree, row.w, t)));
-    }
+    const entry = v_flex().flex_none().child(this.row(row, t, worktrees.length, folded));
+    if (worktrees.length && !folded) entry.children(worktrees.map((worktree) => this.worktreeRow(worktree, row.w, t)));
     return entry;
   }
 
@@ -505,7 +498,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`↓${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree }, t, worktreeCount = 0, folded = false) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -561,7 +554,14 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, t) : div().flex_1())
+          .when(worktreeCount > 0, (el) => el.child(h_flex().id(`worktrees-toggle-${w.id}`).h(20).px(4).gap(3).flex_none().items_center().rounded(4).cursor_pointer().tooltip("Worktrees")
+            .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", (e, cx) => cx.stop_propagation())
+            .on_click((e, cx) => { cx.stop_propagation(); this.toggleWorktrees(w.id, cx); })
+            .child(svg("mods/collie-chrome/branch.svg").size(11).flex_none())
+            .child(div().child(String(worktreeCount)))
+            .child(svg(`mods/collie-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))),
       );
   }
 
