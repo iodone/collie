@@ -220,7 +220,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 ### 3.4 投影层
 
 - Inbox 只读 Decision + Task + live agent。右上角 space 菜单默认跟随当前 space，列出 `All` 与全部 space（不区分大小写排序），当前项显示对勾。选择具体 space 直接调用 Herdr `space.select`，与左侧列表一致；选择 `All` 只展示全部 Ticket。全局通知数量与新 Ticket 通知不受影响。菜单和侧栏只把非 worktree 路径当作真正 Space。
-- 每个 Space 行显示自己的完整 `space.folder`。Task worktree 由 `collie task list --all` 实时投影到 `task.space` 对应的 Space 下，只保留 `state != done`；点击只在所属 Space 新建 Terminal tab，不创建 Space 或 Coordinator。手动 New/Open worktree 也走同一 Terminal tab 路径。
+- Space 行保留原生 repo / branch 尾注。每个 Space 通过 `git worktree list --porcelain` 实时发现 Task 与手动创建的全部 worktree，排除主 checkout，再按路径叠加 Task ref / state 元数据；点击只在所属 Space 新建 Terminal tab，不创建 Space 或 Coordinator。手动 New/Open worktree 保留 Herdr 风格弹窗，也走同一 Terminal tab 路径。
 - Files 右上角显示当前打开文件或当前浏览根的完整路径。
 - Inbox 并列面板为 **Files / Inbox / Receipts**；Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
 - Ticket body 只有 **Terminal** 与 **Receipts** 两个 tab；Terminal 指向 driver（已结束时可显示其历史 terminal），Receipts 展示每次 ready 的交付回执。

@@ -6,7 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome } from "herdr";
-import { taskWorktrees } from "./core/task-worktrees.js";
+import { parseWorktreeList, mountedWorktrees } from "./core/worktrees.js";
 import { isWorktreePath } from "./core/paths.js";
 
 function find(node, id) {
@@ -99,8 +99,10 @@ export default class Spaces extends View {
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     this.taskGroups = [];
+    this.worktrees = new Map();
     this.refreshTasks(cx);
-    cx.timer.every(3000, (cx) => this.refreshTasks(cx));
+    this.refreshWorktrees(cx);
+    cx.timer.every(3000, (cx) => { this.refreshTasks(cx); this.refreshWorktrees(cx); });
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
@@ -126,8 +128,28 @@ export default class Spaces extends View {
     });
   }
 
-  tasksFor(space) {
-    return taskWorktrees(this.taskGroups, space);
+  refreshWorktrees(cx) {
+    if (this.worktreesBusy) return;
+    this.worktreesBusy = true;
+    cx.spawn(async (cx) => {
+      const current = spaces().filter((space) => !isWorktreePath(space.folder));
+      const next = new Map();
+      try {
+        await Promise.all(current.map(async (space) => {
+          try {
+            const result = await exec("git", ["-C", space.folder, "worktree", "list", "--porcelain"], space.machine ? { on: space.machine } : {});
+            if (result.code === 0) next.set(space.id, mountedWorktrees(parseWorktreeList(result.stdout), this.taskGroups));
+            else if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id));
+          } catch { if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id)); }
+        }));
+        this.worktrees = next;
+      } finally { this.worktreesBusy = false; }
+      cx.notify();
+    });
+  }
+
+  worktreesFor(space) {
+    return this.worktrees.get(space.id) ?? [];
   }
 
   checkNew(cx) {
@@ -335,18 +357,21 @@ export default class Spaces extends View {
     return sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null, tree: null })).filter((r) => this.shown.has(r.w.id));
   }
 
-  taskWorktreeRow(task, space, t) {
-    return h_flex().id(`task-worktree-${space.id}-${task.ref}`).h(28).flex_none().mx(8).pl(22).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+  worktreeRow(worktree, space, t) {
+    const task = worktree.task;
+    const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
+    const meta = task?.state ?? worktree.branch ?? "detached";
+    return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(28).flex_none().mx(8).pl(22).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click(() => run("tab.new", { space: space.id, folder: task.worktree, name: task.ref }))
+      .on_click(() => run("tab.new", { space: space.id, folder: worktree.path, name: task?.ref ?? worktree.branch ?? "worktree" }))
       .child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().child(`${task.ref} · ${task.title ?? task.worktree}`))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(task.state));
+      .child(div().flex_1().min_w(0).truncate().child(name))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(meta));
   }
 
   spaceEntry(row, t) {
     return v_flex().flex_none().child(this.row(row, t))
-      .children(this.tasksFor(row.w).map((task) => this.taskWorktreeRow(task, row.w, t)));
+      .children(this.worktreesFor(row.w).map((worktree) => this.worktreeRow(worktree, row.w, t)));
   }
 
   // The rows, under a header per machine once one isn't this computer.
@@ -432,12 +457,22 @@ export default class Spaces extends View {
     });
   }
 
-  spaceTail(space, g, t) {
-    const path = space.folder ?? "";
-    return h_flex().flex_auto().min_w(SIDE_MIN).gap(5).justify_end().items_center().text_size(11.5).text_color(t.dim)
-      .child(div().min_w(0).truncate().text_right().child(path))
-      .when(g?.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)))
-      .when(g?.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`↓${g.behind}`)));
+  gitTail(g, tree, name, t) {
+    const raw = g.branch ?? "detached";
+    const fullName = name.toLowerCase();
+    const emoji = EMOJI.exec(name)?.[0];
+    const label = emoji ? name.slice(emoji.length).trim().toLowerCase() : fullName;
+    const same = (a) => {
+      const text = a.toLowerCase();
+      return text === fullName || text === label;
+    };
+    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
+    const repo = tree || same(g.name) ? "" : g.name;
+    const where = [repo, branch].filter(Boolean).join(" · ");
+    return h_flex().flex_auto().min_w(where ? SIDE_MIN : 0).gap(5).justify_end().items_center().text_size(11.5).text_color(t.dim)
+      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
+      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)))
+      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`↓${g.behind}`)));
   }
 
   row({ w, i, g, tree }, t) {
@@ -493,7 +528,7 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(this.spaceTail(w, g, t)),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }
 
