@@ -495,12 +495,10 @@ export function renameSpace(id) {
     value: space?.named ? space.name : "", hint: `Now: ${space?.name ?? "Space"}`, command: { name: "space.rename", args: { id } } } });
 }
 export function closeSpace(id) {
-  const name = allSpaces().find((s) => s.id === id)?.name;
-  openOverlay({ mod: "confirm", kind: "dialog", width: 400, height: 168, props: {
-    title: name && name !== "~" ? `Close \u201c${name}\u201d?` : "Close this space?",
-    detail: "Its tabs close and every program in them ends.",
-    command: { name: "space.close", args: { id, confirmed: true } } } });
-  logSpace("close", id, "coordinator.js closeSpace (asks in mods/confirm)");
+  const space = allSpaces().find((s) => s.id === id);
+  openOverlay({ mod: "collie-close-space", kind: "dialog", width: 440, height: 260,
+    props: { space: { id, name: space?.name ?? "Space", folder: space?.folder, machine: space?.machine ?? null } } });
+  logSpace("close", id, "coordinator.js closeSpace (asks in collie-close-space)");
 }
 
 // An element's place in the window, from a mouse event on it: { x, y, width, height }.

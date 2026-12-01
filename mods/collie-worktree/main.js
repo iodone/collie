@@ -214,6 +214,7 @@ export default class Worktree extends View {
     const p = props();
     const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
     selectWorktree(space, { path, repo: this.repo.name, branch });
+    run("tab.new", { space: space?.id, folder: path, name: branch, argv: p.argv });
     return "";
   }
 
@@ -228,6 +229,7 @@ export default class Worktree extends View {
     this.close();
     const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
     selectWorktree(space, { path: c.path, repo: this.repo?.name ?? space?.name, branch: c.branch });
+    run("tab.new", { space: space?.id, folder: c.path, name: c.branch ?? c.path });
   }
 
   async remove(cx) {

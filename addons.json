@@ -17,6 +17,8 @@
     "collie-files",
     "collie-space",
     "collie-spaces",
+    "collie-space-menu",
+    "collie-close-space",
     "collie-new-menu",
     "collie-worktree",
     "collie-menu"

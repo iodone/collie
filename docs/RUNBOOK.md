@@ -180,7 +180,7 @@ collie-secret rm GITHUB_TOKEN
 
 ## Coordinator 生命周期与恢复
 
-New space 不直接调用无 folder 的原生 `space.new`。所有入口都先打开同一个目录选择器，初始为空；空目录和不存在目录不能创建，选择已有 work dir 后才创建 space，并将同一路径传给 Coordinator。推荐目录来自最近 terminal / pane 的 git 根目录，排除两类 task worktrees；Create 由 tab bar 定时消费，短弹窗可滚动。Task / 手动 worktree 统一由 git worktree list 发现、挂载到 Space 下。New/Open/点击只选择 worktree 并切换 Files，不自动建 tab；主动创建 Space Terminal 时才使用选中路径和 repo 名称，不启动 Coordinator。Task 元数据仅补充 ref / state。Task done 时由 adapter 删除干净 worktree，dirty 时保留并报错；选中项被删除时回退到 Space checkout。
+New space 不直接调用无 folder 的原生 `space.new`。所有入口都先打开同一个目录选择器，初始为空；空目录和不存在目录不能创建，选择已有 work dir 后才创建 space，并将同一路径传给 Coordinator。推荐目录来自最近 terminal / pane 的 git 根目录，排除两类 task worktrees；Create 由 tab bar 定时消费，短弹窗可滚动。Task / 手动 worktree 统一由 git worktree list 发现、挂载到 Space 下。New/Open 在当前 Space 打开以分支命名的 Terminal tab；仅点击侧栏节点只选择 worktree 并切换 Files。主动创建 Space Terminal 时使用选中路径和 repo 名称，不启动 Coordinator。Task 元数据仅补充 ref / state。Task done 时由 adapter 删除干净 worktree，dirty 时保留并报错；选中项被删除时回退到 Space checkout。Close Space 会提示并清理全部 worktrees，任何 dirty / 删除失败都会中止关闭。
 
 Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 

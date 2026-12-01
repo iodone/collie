@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, readTextFile, writeTextFile, appHome } from "herdr";
 import { spacesWithChats as spaces, sweep } from "./parked.js";
-import { isCoordinatorTab, coordinatorTab, closeTab, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
+import { isCoordinatorTab, coordinatorTab, closeTab, closeSpace, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
 import { startTick, tickOnChange } from "./tick.js";
 import { startInbox, countsByTab, readyByTab, showInbox, toAlert } from "./inbox-engine.js";
 import { countBadge, H, TEXT, RADIUS, toast, plainError } from "./lib/ui.js";
@@ -40,6 +40,11 @@ export default class Tabs extends View {
           : create.machine !== undefined ? { machine: create.machine }
           : spaces().find((space) => space.active);
         newSpace(target);
+      }
+      const closeRequest = shared("collie.space.closereq");
+      if (closeRequest) {
+        setShared("collie.space.closereq", null);
+        closeSpace(closeRequest.id);
       }
       const make = shared("collie.spacereq");
       if (make) {
