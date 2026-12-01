@@ -180,6 +180,8 @@ collie-secret rm GITHUB_TOKEN
 
 ## Coordinator 生命周期与恢复
 
+New space 不直接调用无 folder 的原生 `space.new`。所有入口都先打开同一个目录选择器，初始为空；空目录和不存在目录不能创建，选择已有 work dir 后才创建 space，并将同一路径传给 Coordinator。
+
 Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 
 - 每个 space 一个 coordinator，tab 固定在最前。

@@ -29,9 +29,15 @@ export default class Tabs extends View {
     // The tab context menu asks the tab bar to close through closeTab's guard.
     cx.timer.every(250, () => {
       const request = shared("collie.closeTabReq");
-      if (!request) return;
-      setShared("collie.closeTabReq", null);
-      closeTab(request.id);
+      if (request) {
+        setShared("collie.closeTabReq", null);
+        closeTab(request.id);
+      }
+      const create = shared("collie.space.newreq");
+      if (create) {
+        setShared("collie.space.newreq", null);
+        newSpace(spaces().find((space) => space.id === create.space) ?? spaces().find((space) => space.active));
+      }
     });
     // Inbox queue and merge watcher (collie-task owns it): left to the service while it runs.
     startTick(cx);

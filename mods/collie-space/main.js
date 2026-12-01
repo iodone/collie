@@ -7,7 +7,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
-import { props, theme, home, exec, pickFolder, closeOverlay, setShared, focused, machines, spaces } from "herdr";
+import { props, theme, home, exec, pickFolder, closeOverlay, setShared, machines } from "herdr";
+
+import { INITIAL_WORKDIR, submitWorkdir } from "./workdir.js";
 
 // The panel's parts, in px (coordinator.js NEWSPACE, the height the overlay gets).
 const K = { pad: 18, title: 20, label: 16, gap: 4, field: 32, row: 31, buttons: 32, section: 16, note: 24 };
@@ -24,8 +26,8 @@ export default class NewSpace extends View {
     this.machineOpen = false;
     this.switching = false;
     this.error = "";
-    this.text = tilde(this.defaultFolder(), this.HOME);
-    this.input = InputState.new({ placeholder: "~/work/project", value: this.text });
+    this.text = INITIAL_WORKDIR;
+    this.input = InputState.new({ placeholder: "Choose a work directory", value: this.text });
     this.input.on("change", () => { this.text = this.input.value(); this.error = ""; cx.notify(); });
     this.input.on("submit", () => this.create(cx));
     this.inputFocused = true;
@@ -43,16 +45,8 @@ export default class NewSpace extends View {
     return machines().some((m) => m.name && m.layout === "ready");
   }
 
-  // Where the person works now: the shown space's folder here, when this is its machine; else home.
-  defaultFolder() {
-    const here = spaces().find((s) => s.active);
-    if ((here?.machine ?? null) !== this.machine) return this.HOME;
-    const at = focused()?.cwd;
-    return at && !at.startsWith(this.HOME + "/.cache/") ? this.recent.find((r) => at === r || at.startsWith(r + "/")) ?? at : this.HOME;
-  }
-
-  // Another machine picked: its home first, then the folder starts over there (its recent folders
-  // aren't looked for: the field takes any path).
+  // Another machine picked: resolve its home for path display, then require an explicit workdir;
+  // its recent folders aren't looked up here: the field takes any existing path.
   switchTo(m, cx) {
     this.machineOpen = false;
     if (m === this.machine || this.switching) return cx.notify();
@@ -65,7 +59,7 @@ export default class NewSpace extends View {
       this.machine = m;
       this.HOME = at;
       this.recent = [];
-      this.text = tilde(at, this.HOME);
+      this.text = INITIAL_WORKDIR;
       this.input.set_value(this.text);
       this.input.focus();
       cx.notify();
@@ -121,18 +115,20 @@ export default class NewSpace extends View {
   // createSpace: its Coordinator tab, on the machine's Collie settings) and closes.
   create(cx) {
     const folder = this.folder();
-    if (!folder) { this.error = "Choose a folder."; return cx.notify(); }
     this.error = "";
     cx.spawn(async (cx) => {
-      const there = await exec("test", ["-d", folder], this.on()).catch(() => null);
-      if (!there || there.code !== 0) {
-        const r = await exec("mkdir", ["-p", "--", folder], this.on()).catch(() => null);
-        if (!r || r.code !== 0) {
-          this.error = r?.stderr?.trim().split("\n").pop() || `Couldn't make ${tilde(folder, this.HOME)}`;
-          return cx.notify();
-        }
+      const result = await submitWorkdir(folder, {
+        exists: async () => {
+          const there = await exec("test", ["-d", folder], this.on()).catch(() => null);
+          return Boolean(there && there.code === 0);
+        },
+        submit: async () => setShared(REQ, { folder, machine: this.machine, at: Date.now() }),
+        display: (path) => tilde(path, this.HOME),
+      });
+      if (result.error) {
+        this.error = result.error;
+        return cx.notify();
       }
-      setShared(REQ, { folder, machine: this.machine, at: Date.now() });
       this.dismiss();
     });
   }
@@ -181,7 +177,7 @@ export default class NewSpace extends View {
     const folder = this.folder();
     const input = Input.new(this.input).w_full().h(K.field).px(10).items_center().rounded(6).border(1)
       .border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground);
-    const note = folder && !rows.some((r) => r.path === folder) ? "Made on Create if it isn't there" : "";
+    const note = "";
     const panel = v_flex().id("collie-space").w_full().flex_none().p(K.pad).rounded(10).border(1).border_color(t.border)
       .bg(t.popover).shadow_lg().text_size(13)
       .on_key_down((e, cx) => this.key(e, cx))

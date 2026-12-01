@@ -14,7 +14,7 @@ export default class TabMenu extends View {
   }
 
   render(cx) {
-    const t = theme(), p = props(), target = p.target ?? {};
+    const t = theme(), p = props() ?? {}, target = p.target ?? {};
     // The tab bar's + while a space has no Coordinator: restore it here, beside the usual new-tab entries.
     if (p.mode === "new") {
       return v_flex().id("collie-new-menu").w_full().p(5).bg(t.popover).text_size(12.8)
@@ -30,7 +30,7 @@ export default class TabMenu extends View {
         }, t))
         .child(this.row("space", "New space", "mods/collie-chrome/folder-plus.svg", (cx) => {
           closeOverlay(p.overlay);
-          run("space.new");
+          setShared("collie.space.newreq", { space: target.space, at: Date.now() });
           cx.notify();
         }, t))
         .child(div().mx(7).my(4).h(1).bg(t.border))
