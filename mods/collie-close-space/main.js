@@ -41,7 +41,7 @@ export default class CloseSpace extends View {
 
   render(cx) {
     const t = theme(), space = props()?.space ?? { id: "", name: "Space", folder: "", machine: null };
-    return v_flex().size_full().justify_center().p(20).gap(12).bg(t.popover).text_color(t.foreground).text_size(13)
+    return v_flex().size_full().items_start().justify_center().p(20).gap(12).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(div().text_size(15).font_semibold().child(`Close “${space.name}”?`))
       .child(div().text_color(t.muted).child("Its tabs close and every program in them ends."))
       .child(div().text_color(t.blocked).child("Closing this Space also removes all of its worktrees."))
