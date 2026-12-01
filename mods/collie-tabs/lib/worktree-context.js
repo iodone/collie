@@ -1,9 +1,20 @@
-import { shared, setShared, run } from "herdr";
+import { shared, setShared, run, spaces, panes, focused } from "herdr";
+import { spacePlace as resolveSpacePlace, resolveWorktreeLocation } from "../core/worktree-context.js";
+export { resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const KEY = "collie.space.worktree";
 
 export function selectedWorktree(spaceId) {
   return spaceId ? shared(KEY)?.[spaceId] ?? null : null;
+}
+
+export function spacePlace(space, all = panes()) {
+  return resolveSpacePlace(space, all);
+}
+
+export function worktreeLocation() {
+  const space = spaces().find((candidate) => candidate.active);
+  return resolveWorktreeLocation({ space, focus: focused(), panes: panes(), selected: selectedWorktree(space?.id) });
 }
 
 export function selectWorktree(space, worktree, showFiles = true) {

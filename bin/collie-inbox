@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Read the service-owned Inbox projection; never assemble store files in the UI."""
+
+import json
+import sys
+from pathlib import Path
+
+try:
+    from collie_service import service_get
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path.home() / ".config/herdr-app/bin"))
+    from collie_service import service_get
+
+
+def main() -> int:
+    print(json.dumps(service_get("/inbox"), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

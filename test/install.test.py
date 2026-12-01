@@ -44,7 +44,7 @@ class InstallTest(unittest.TestCase):
 
     def make_source(self):
         self.source.mkdir()
-        for directory in ("bin", "layouts", "templates", "defaults", "lib", "core", "mods", "kernel", "plugins", "service", "protocol", "vendor"):
+        for directory in ("bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol", "vendor"):
             if (REPO / directory).exists():
                 shutil.copytree(REPO / directory, self.source / directory)
         shutil.copy2(REPO / "addons.json", self.source / "addons.json")
@@ -122,6 +122,9 @@ class InstallTest(unittest.TestCase):
         self.assertTrue((self.root / ".local/share/collie/protocol/invariants.mjs").is_file())
         self.assertTrue((self.root / ".local/bin/collie-receipts").is_file())
         self.assertTrue(os.access(self.root / ".local/bin/collie-receipts", os.X_OK))
+        self.assertTrue((self.root / ".local/bin/collie-inbox").is_file())
+        self.assertTrue(os.access(self.root / ".local/bin/collie-inbox", os.X_OK))
+        self.assertTrue((self.root / ".config/herdr-app/bin/collie_service.py").is_file())
         self.assertFalse((self.root / ".local/bin/collie-task").exists())
         task = self.root / ".config/herdr-app/bin/collie-task"
         self.assertTrue(task.is_file())
@@ -136,6 +139,18 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(self.home.exists())
         result = self.run_cli("doctor", "--root", self.root)
         self.assertIn("doctor: all checks passed", result.stdout)
+
+    def test_installed_query_helpers_resolve_the_shared_transport(self):
+        self.install()
+        environment = os.environ.copy()
+        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        for name, args in (("collie-inbox", []), ("collie-receipts", ["list", "--json"])):
+            result = subprocess.run(
+                [sys.executable, str(self.root / ".local/bin" / name), *args],
+                capture_output=True, text=True, env=environment, timeout=20, check=False,
+            )
+            self.assertNotIn("ModuleNotFoundError", result.stderr)
+            self.assertIn("can't reach collie service", result.stderr)
 
     def test_installed_task_lifecycle_commands(self):
         self.install()

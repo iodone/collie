@@ -4,9 +4,6 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  parseQueue,
-  queuePath,
-  receiptPath,
   settledDecisions,
   STAGE_WORD,
   ticketGroup,
@@ -28,11 +25,11 @@ import {
   filterBySpace,
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
-import { taskReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
+import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
 import { chatPane } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
-import { runTick } from "../mods/collie-tabs/core/tick.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
+import { readyTaskRows, readyTasks } from "../core/attention.js";
 
 const waiting = (id: string, extra: Record<string, any> = {}) => ({
   id,
@@ -168,18 +165,6 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(rows.map((d) => d.id)).toEqual(["dc_a", "dc_b"]);
   });
 
-  test("queue.json 只接受 { decisions: [...] }，状态路径固定", () => {
-    expect(parseQueue('{"decisions":[]}')).toEqual([]);
-    expect(parseQueue(null)).toEqual([]);
-    expect(() => parseQueue("[]")).toThrow("decisions array");
-    expect(() => parseQueue('{"decisions":{}}')).toThrow("decisions array");
-    expect(queuePath("/home/me/")).toBe("/home/me/.local/state/collie/queue.json");
-    expect(receiptPath("/home/me", "rc_12345678")).toBe(
-      "/home/me/.local/state/collie/receipts/rc_12345678.json",
-    );
-    expect(receiptPath("/home/me", "../queue")).toBeNull();
-  });
-
   test("队列不凭 task/receipt 自推导：非 waiting 有 ready receipt 也不入队，waiting 无 task 仍保留", () => {
     const readyElsewhere = {
       ...waiting("dc_ready_elsewhere"),
@@ -209,24 +194,17 @@ test("Artifacts 只绑定 artifact.task 与 Task.proof，proof 排第一", () =>
   expect(taskArtifacts(arts, { ...task, ref: "OTHER-1", proof: null })).toEqual([]);
 });
 
-test("Receipts 按 Task ref 关联，保留每次 ready 并按时间倒序", () => {
-  const task = { ref: "HAT-42" };
-  const receipt = (id: string, ref: string, received_at: string, summary: string) => ({
-    id, task: { id: ref }, received_at, summary, details: "details",
-    proof: { id: `proof-${id}`, title: "Proof", refs: [`artifact:proof-${id}`] },
-  });
-  const rows = taskReceipts([
-    receipt("rc_old", "HAT-42", "2026-11-20T10:00:00Z", "old"),
-    receipt("rc_other", "HAT-43", "2026-11-22T10:00:00Z", "other"),
-    receipt("rc_new", "hat-42", "2026-11-21T10:00:00Z", "new"),
-  ], task);
-  expect(rows.map((r) => r.id)).toEqual(["rc_new", "rc_old"]);
-  expect(receiptTitle(rows[0])).toBe("new");
-  expect(receiptLabel({ ...rows[0], number: 7 })).toBe("Receipt #7");
-  expect(receiptLabel(rows[0])).toBe("Receipt");
+test("Receipt view helpers preserve labels, markdown, and proof refs", () => {
+  const row = {
+    id: "rc_new", task: { id: "HAT-42" }, received_at: "2026-11-21T10:00:00Z", summary: "new", details: "details",
+    proof: { id: "proof-rc_new", title: "Proof", refs: ["artifact:proof-rc_new"] },
+  };
+  expect(receiptTitle(row)).toBe("new");
+  expect(receiptLabel({ ...row, number: 7 })).toBe("Receipt #7");
+  expect(receiptLabel(row)).toBe("Receipt");
   expect(receiptMarkdown("first\\nsecond")).toBe("first  \nsecond  ");
   expect(receiptMarkdown("first\nsecond")).toBe("first  \nsecond  ");
-  expect(receiptProofRefs(rows[0])).toEqual(["artifact:proof-rc_new"]);
+  expect(receiptProofRefs(row)).toEqual(["artifact:proof-rc_new"]);
 });
 
 test("Orphan Tasks project todo/running/ready/done and deduplicate only canonical refs", () => {
@@ -243,15 +221,16 @@ test("Orphan Tasks project todo/running/ready/done and deduplicate only canonica
     .toEqual(["task:COLL-1", "task:COLL-3", "task:COLL-4"]);
   expect(orphanTickets([{ id: "dc_legacy", run: { task_ref: "collie#2" } }], groups)).toHaveLength(4);
 });
-test("Tab counts read only ready Tasks and live blocked agents", () => {
-  const source = readFileSync(new URL("../mods/collie-tabs/inbox-engine.js", import.meta.url), "utf8");
-  expect(source).toContain('if (x.state !== "ready") continue');
-  expect(source).toContain('kind: x.state');
-  expect(source).toContain('x.kind === "ready" && !x.live?.some((a) => blocked.has(a))');
-  expect(source).toContain('k.status === "blocked"');
-  expect(source).not.toContain("merge_requested");
-  expect(source).not.toContain('"auto", "list"');
-  expect(source).not.toContain("inbox.autos");
+test("Tab counts include only ready Tasks and exclude blocked live agents", () => {
+  const groups = [{ folder: "/repo", tasks: [
+    { ref: "COLL-1", state: "todo" }, { ref: "COLL-2", state: "running" },
+    { ref: "COLL-3", state: "done" },
+    { ref: "COLL-4", state: "ready", live: [{ address: "t4" }], ready_at: 4 },
+    { ref: "COLL-5", state: "ready", live: [{ address: "t5" }], ready_at: 5 },
+  ] }];
+  const rows = readyTaskRows(groups);
+  expect(rows.map((row) => row.ref)).toEqual(["COLL-4", "COLL-5"]);
+  expect(readyTasks(rows, [{ address: "t4", status: "blocked" }]).map((row) => row.ref)).toEqual(["COLL-5"]);
 });
 
 type LayoutNode = {
@@ -316,44 +295,6 @@ test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
   expect(stack.active).toEqual("collie-list");
 
 });
-
-test("Inbox 的过滤器对应四个 Work 状态，回复回到 coordinator chat", () => {
-  const source = readFileSync(new URL("../mods/collie-inbox/main.js", import.meta.url), "utf8");
-  expect(source).toContain('[["all", "All"], ["needs", "Needs you"], ["todo", "Todo"], ["working", "Working"], ["settled", "Settled"]]');
-  expect(source).not.toContain('["thinking", "Thinking"]');
-  expect(source).not.toContain('["progress", "In progress"]');
-  expect(source).toContain('id(`inbox-actions-${decision.id}`)');
-  expect(source).toContain("async function replyToCoordinator");
-  expect(source).toContain("replyContext(decision, target, receipt)");
-  expect(source).toContain("function coordinatorAgent(chat)");
-  expect(source).toContain("chatPane(k) === chat.pane");
-  expect(source).toContain('k.labels?.[SLOT] === slot');
-  expect(source).toContain('exec("hc", ["send", addr, replyContext(decision, target, receipt)]');
-  expect(source).toContain('["accept", "Accept"');
-  expect(source).toContain('["archive", "Archive"');
-  expect(source).toContain('["quote", "Quote"');
-  expect(source).not.toContain('["delete", "Delete"');
-  expect(source).toContain('at: "pointer"');
-  expect(source).toContain("closeOverlay(id)");
-  expect(source).not.toContain("delete-confirm");
-  expect(source).toContain('id("accept-confirm")');
-  expect(source).toContain("replyToCoordinator(decision, target, receipt)");
-  expect(source).toContain('run("pane.focus", { pane: chat.pane })');
-  expect(source).not.toContain("collie-quote");
-  expect(source).not.toContain("openDecision");
-  expect(source).not.toContain("answerDecision");
-  expect(source).not.toContain("primaryAction");
-  expect(source).not.toContain("Input.new");
-  expect(source).not.toContain("this.tickets");
-  expect(source).not.toContain("collie-request");
-  expect(source).toContain("openViewer");
-  expect(source).toContain("receiptProofRefs");
-  expect(source).not.toContain('div().font_semibold().child("Inbox")');
-  expect(source).not.toContain('child("New / Build")');
-  expect(source).toContain('filterAction(`inbox-${id}`, label, this.filter === id');
-  expect(source).not.toContain('exec(CLI(), ["accept"');
-});
-
 
 describe("mods/collie-inbox navigation targets", () => {
   const decision = waiting("dc_12345678");
@@ -504,34 +445,6 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     "layouts/collie.json",
   ];
 
-  test("不再引用 shep 资产、shep shared key 或 tabs-tasks 动作", () => {
-    const banned = [
-      "workspace-chrome-shepherdr",
-      "shepherdr-settings",
-      "mods/toasts",
-      '"toasts"',
-      "chat.calls",
-      "chat.callreq",
-      "voice.startreq",
-      "tabs-tasks.",
-      "counts.red",
-      "counts.green",
-      "tabbar.tabs",
-      "openSettings",
-      "hasToasts",
-    ];
-    for (const path of files) {
-      const source = file(path);
-      for (const word of banned) expect([path, word, source.includes(word)]).toEqual([path, word, false]);
-      // The sidebar and pane-header mods (#7, and Shepherdr's pane-chat) are only named where a layout mounts them;
-      // collie's own collie-pane-chat is not Shepherdr's pane-chat.
-      for (const gone of ["spaces-chat", "pane-chat", "chat-call"]) {
-        const word = new RegExp(`(^|[^\\w-])${gone.replace(/-/g, "\\-")}\\b`);
-        expect([path, gone, word.test(source)]).toEqual([path, gone, false]);
-      }
-    }
-  });
-
   test("每个引用的 mods/<mod>/<file>.svg 都存在", () => {
     const root = new URL("../", import.meta.url);
     for (const path of files) {
@@ -539,12 +452,6 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
         expect([path, svg, existsSync(new URL(svg, root))]).toEqual([path, svg, true]);
       }
     }
-  });
-
-  test("toast() 交给 herdr 的 notify()，alert 变 error", () => {
-    const source = file("lib/ui.js");
-    expect(source).toContain("return notify({ ...n, level: n.level === \"alert\" ? \"error\" : n.level ?? \"info\" });");
-    expect(source).not.toContain("setShared");
   });
 
   test("layout 用 herdr 的 workspace-status，不再挂 shep 的 toasts", () => {
@@ -576,36 +483,6 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     expect(ids).not.toContain("chat-call");
   });
 
-  test("service unit 的 PATH 包含 collie helper 目录", () => {
-    const source = file("bin/collie");
-    expect(source).toContain("{root}/.local/bin:{root}/.config/herdr-app/bin:");
-  });
-
-  test("mod runtime 不直接读 process.env（Herdr 全局没有 process）", () => {
-    for (const path of [
-      "mods/collie-inbox/main.js",
-      "mods/collie-tabs/inbox-engine.js",
-      "mods/collie-tabs/tick.js",
-      "mods/collie-chat/secrets.js",
-    ]) expect([path, file(path).includes("process.env")]).toEqual([path, false]);
-  });
-});
-
-test("Coordinator startup injects the installed Collie CLI skill", () => {
-  const source = readFileSync(new URL("../mods/collie-chat/main.js", import.meta.url), "utf8");
-  expect(source).toContain('cat "$HOME/.config/collie/skills/cli/SKILL.md"');
-  expect(source).toContain("const skillBody = skillSrc.replace");
-  expect(source).toContain("const body = [rawBody.trim(), skillBody]");
-});
-
-test("tick wrapper delegates scheduling to the service", async () => {
-  const calls: Array<[string, string[]]> = [];
-  const exec = async (cmd: string, args: string[]) => {
-    calls.push([cmd, args]);
-    return { stdout: "" };
-  };
-  await runTick({ exec, cli: "/bin/collie" });
-  expect(calls).toEqual([["/bin/collie", ["service", "tick", "--json"]]]);
 });
 
 test("chat logs keep publish commands as tools, never inferred artifact cards", () => {

@@ -10,7 +10,7 @@ import { InputState } from "gpui-base";
 import * as secrets from "./secrets.js";
 import { terminals } from "./live.js";
 import { headStrip } from "./cards.js";
-import { green } from "./ui.js";
+import { green } from "./lib/ui.js";
 
 const KEPT_FOR = 6000;
 const key = (address, name) => `${address}|${name}`;

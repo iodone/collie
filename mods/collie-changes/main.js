@@ -1,9 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
-
-import { selectedWorktree } from "./lib/worktree-context.js";
-
+import { exec, readTextFile, watchFolder, theme, settings, window } from "herdr";
+import { worktreeLocation, worktreeKey } from "./lib/worktree-context.js";
 import { worktreeTabs } from "./lib/worktree-tabs.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -50,13 +48,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-function location() {
-  const space = spaces().find((s) => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: selectedWorktree(space?.id)?.path || pane?.cwd || f?.cwd || space?.folder, on };
-}
-const key = () => JSON.stringify(location());
+const key = () => worktreeKey(worktreeLocation());
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -146,7 +138,7 @@ export default class Changes extends View {
   }
 
   refresh(cx, force = false) {
-    const { cwd, on } = location(), next = key();
+    const { cwd, on } = worktreeLocation(), next = key();
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();

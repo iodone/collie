@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseWorktreeList, mountedWorktrees } from "../core/worktrees.js";
+import { spacePlace, resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const porcelain = `worktree /repo
 HEAD aaaa
@@ -40,5 +41,29 @@ describe("mounted git worktrees", () => {
     const stale = porcelain + "\nworktree /wt/stale\nHEAD eeee\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location\n";
     const rows = mountedWorktrees(parseWorktreeList(stale), []);
     expect(rows.some((row) => row.path === "/wt/stale")).toBe(false);
+  });
+});
+
+describe("shared worktree context", () => {
+  const space = { id: "s1", folder: "/repo/main", machine: null, tabs: [{ id: "tab1" }, { id: "tab2" }] };
+  const panes = [{ pane: "p1", tab: "tab2", cwd: "/repo/focused" }];
+
+  test("uses the first live Space pane, then its creation folder", () => {
+    expect(spacePlace(space, [{ pane: "p0", tab: "other", cwd: "/other" }, ...panes])).toBe("/repo/focused");
+    expect(spacePlace(space, [])).toBe("/repo/main");
+    expect(spacePlace(null, panes)).toBeNull();
+  });
+
+  test("selectedWorktree wins over focused pane and has one stable key", () => {
+    const location = resolveWorktreeLocation({ space, focus: { pane: "p1" }, panes, selected: { path: "/repo/task" } });
+    expect(location).toMatchObject({ cwd: "/repo/task", on: null });
+    expect(worktreeKey(location)).toBe(worktreeKey(resolveWorktreeLocation({ space, focus: { pane: "p1" }, panes, selected: { path: "/repo/task" } })));
+  });
+
+  test("falls back through focused pane, focused terminal, and Space folder", () => {
+    expect(resolveWorktreeLocation({ space, focus: { pane: "p1" }, panes, selected: null }).cwd).toBe("/repo/focused");
+    expect(resolveWorktreeLocation({ space, focus: { pane: null, terminal: "host/t1" }, panes: [], selected: null })).toMatchObject({ cwd: "/repo/main", on: "host" });
+    expect(resolveWorktreeLocation({ space, focus: null, panes: [], selected: null }).cwd).toBe("/repo/main");
+    expect(resolveWorktreeLocation({ space: null, focus: null, panes: [], selected: null })).toMatchObject({ cwd: undefined, on: null });
   });
 });

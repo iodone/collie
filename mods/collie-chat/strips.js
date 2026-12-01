@@ -17,7 +17,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { button, red, RADIUS, TEXT } from "./ui.js";
+import { button, red, RADIUS, TEXT } from "./lib/ui.js";
 
 const PAD = 12, LINK_GAP = 12;
 const GAPS = { controls: 6, pill: 4 };

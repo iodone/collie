@@ -10,7 +10,7 @@
 import { div, svg } from "gpui-kit";
 import { theme } from "herdr";
 import { terminals } from "./live.js";
-import { red, green, amber } from "./ui.js";
+import { red, green, amber } from "./lib/ui.js";
 
 // Shepherdr's own red, green and amber, light and dark: one source for the app, in ui.js. The
 // greys are the theme's.

@@ -3,7 +3,7 @@ import { h_flex } from "gpui-base";
 import { panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, readTextFile, writeTextFile, appHome } from "herdr";
 import { spacesWithChats as spaces, sweep } from "./parked.js";
 import { isCoordinatorTab, coordinatorTab, closeTab, closeSpace, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
-import { startTick, tickOnChange } from "./tick.js";
+import { keepSpaceNames } from "./space-names.js";
 import { startInbox, countsByTab, readyByTab, showInbox, toAlert } from "./inbox-engine.js";
 import { countBadge, H, TEXT, RADIUS, toast, plainError } from "./lib/ui.js";
 // A tab's name (what runs in it while Herdr named it): core/menus.js, as the web app's tab bar names it.
@@ -53,11 +53,10 @@ export default class Tabs extends View {
           .catch((error) => toast({ title: "Space wasn't made", body: plainError(error), level: "error" }));
       }
     });
-    // Inbox queue and merge watcher (collie-task owns it): left to the service while it runs.
-    startTick(cx);
+    // Task scheduling belongs to CollieService; the tab bar only projects its state.
     // What needs the person, for Inbox's "Needs you" and the red counts (inbox-engine.js).
     startInbox(cx);
-    // Ctrl+Shift+W comes here so a coordinator with live workers asks first, like its x.
+    // Ctrl+Shift+W follows the same close/park behavior as the tab's close button.
     // At most 5 s per wait (one pending nextCommand), so a reload's old build ends at its next
     // cx use instead of staying in memory.
     cx.spawn(async (cx) => {
@@ -136,7 +135,7 @@ export default class Tabs extends View {
   }
 
   draw(cx) {
-    tickOnChange(cx);
+    keepSpaceNames();
     watchNewSpaces(spaces());
     const t = theme();
     const space = spaces().find(p => p.active);

@@ -8,7 +8,7 @@ import {
   setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
-  parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
+  STAGE_WORD, taskTarget, taskAgents,
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
   originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
@@ -16,7 +16,7 @@ import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
 import { SLOT, chatPane } from "./core/spaces.js";
-import { taskReceipts, sortReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
+import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
@@ -24,6 +24,7 @@ const h = () => div().flex().flex_row();
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
 const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
+const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
 const ticket = () => shared("collie.ticket") ?? null;
@@ -203,24 +204,22 @@ function openTicket(decision, target, receipt, _cx, showReceipt = false) {
   selectPage(showReceipt ? RECEIPTS : DETAIL);
 }
 
-async function loadTasks() {
-  try {
-    const result = await taskExec( ["list", "--all", "--json", "--slim"]);
-    return result.code === 0 ? JSON.parse(result.stdout || "[]") : [];
-  } catch { return []; }
+async function loadInbox() {
+  const result = await exec(INBOX_CLI(), []);
+  if (result.code !== 0) throw new Error(result.stderr || "Collie service could not load the Inbox");
+  return JSON.parse(result.stdout || "{}");
 }
 
-async function navigation(decisions, groups = null) {
+async function navigation(decisions, groups, receiptRows) {
   const linked = decisions.filter((d) => d.receipt_ref || d.run?.task_ref);
   if (!linked.length) return new Map();
-  const receipts = await Promise.all(linked.map(async (decision) => {
-    const path = receiptPath(home(), decision.receipt_ref);
-    if (path) {
-      try { return JSON.parse(await readTextFile(path) ?? "null"); } catch { return null; }
-    }
-    return { decision_ref: decision.id, task: { id: decision.run.task_ref } };
-  }));
-  groups ??= await loadTasks();
+  const byId = new Map(), byDecision = new Map();
+  for (const receipt of receiptRows ?? []) {
+    byId.set(receipt.id, receipt);
+    if (receipt.decision_ref && !byDecision.has(receipt.decision_ref)) byDecision.set(receipt.decision_ref, receipt);
+  }
+  const receipts = linked.map((decision) => byId.get(decision.receipt_ref) ?? byDecision.get(decision.id)
+    ?? { decision_ref: decision.id, task: { id: decision.run?.task_ref } });
   const entries = await Promise.all(linked.map(async (decision, i) => {
     const receipt = receipts[i];
     let target = taskTarget(decision, receipt, groups);
@@ -415,11 +414,9 @@ export default class Inbox extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const parsed = parseQueue(await readTextFile(queuePath(home())));
-        const groups = await loadTasks();
-        const decisions = [...parsed, ...orphanTickets(parsed, groups)];
-        const links = await navigation(decisions, groups);
-        this.decisions = decisions;
+        const snapshot = await loadInbox();
+        this.decisions = snapshot.decisions ?? [];
+        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
         const visible = filterBySpace(this.decisions, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
@@ -456,15 +453,12 @@ export default class Inbox extends View {
     this.panelBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const parsed = parseQueue(await readTextFile(queuePath(home())));
-        const groups = await loadTasks();
-        const links = await navigation(parsed, groups);
-        this.decisions = parsed;
+        const snapshot = await loadInbox();
+        this.decisions = snapshot.decisions ?? [];
+        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        const result = await exec(RECEIPTS_CLI(), ["list", "--json"]);
-        const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
-        this.panel = { list: sortReceipts(out.receipts), loading: false, error: null };
+        this.panel = { list: snapshot.receipts ?? [], loading: false, error: null };
       } catch (error) {
         this.panel = { list: [], loading: false, error: String(error?.message ?? error) };
       } finally {
@@ -517,7 +511,7 @@ export default class Inbox extends View {
       try {
         const result = await exec(RECEIPTS_CLI(), ["list", "--task", ref, "--json"]);
         const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
-        const list = taskReceipts(out.receipts, { ref });
+        const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
         const active = ticket();
         const activeRef = active?.target?.ref ?? active?.decision?.run?.task_ref;

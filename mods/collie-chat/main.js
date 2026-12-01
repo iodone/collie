@@ -39,7 +39,7 @@ import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, me
 import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl } from "./cards.js";
 import * as strips from "./strips.js";
-import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./ui.js";
+import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
 import { KEY_HOLDER, holdKeys, keysElsewhere } from "./keyholder.js";
 import { SecretCards } from "./secret-card.js";
@@ -56,6 +56,9 @@ import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
+
+const COLLIE = () => `${appHome()}/bin/collie`;
+const INBOX = () => `${appHome()}/bin/collie-inbox`;
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 80;
@@ -1814,7 +1817,7 @@ export default class Chat extends View {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec("collie-task", a).catch(() => null)));
+    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec(COLLIE(), ["task", ...a]).catch(() => null)));
     const tasks = (out) => { try { const d = JSON.parse(out?.stdout ?? "{}"); return (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder })); } catch { return null; } };
     const now = tasks(r);
     if (now) this.tasks = [...now, ...(tasks(old) ?? [])];
@@ -1855,13 +1858,15 @@ export default class Chat extends View {
   // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
   // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
-    const r = await exec("collie-task", [...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
+    const [r, inbox] = await Promise.all([
+      exec(COLLIE(), ["task", ...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null),
+      exec(INBOX(), []).catch(() => null),
+    ]);
     try { const d = JSON.parse(r?.stdout ?? "null"); if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder }))); } catch {}
-    // Ticket transitions live in the Ledger; tasks supply execution facts only.
+    // Decision revisions come from the same service query; Chat never reads Ledger files.
     try {
-      const raw = await readTextFile(`${home()}/.local/state/collie/ledger.json`);
-      const d = JSON.parse(raw ?? "null");
-      this.spaceDecisions = (d?.entries ?? []).filter((e) => e.kind === "decision").map((e) => e.payload ?? e);
+      const snapshot = JSON.parse(inbox?.stdout ?? "null");
+      this.spaceDecisions = snapshot?.decision_history ?? [];
     } catch { this.spaceDecisions = []; }
   }
 

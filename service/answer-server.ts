@@ -70,6 +70,9 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
       }
+      if (request.method === "GET" && url === "/inbox") {
+        return send(response, 200, await service.inboxSnapshot());
+      }
       if (request.method === "GET" && url === "/receipts") {
         return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
       }

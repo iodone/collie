@@ -267,7 +267,7 @@ hc run --bg
 - role agent 用 `herdr.role` 标识局部角色
 - role agent 不创建新 task
 - role agent 不写 Work 状态
-- role agent 使用独立 Herdr tab；Ticket body 的 Terminal 始终属于 driver，非 driver role 不抢占它
+- role agent 使用 Ticket Detail 内的 Role / Agent 视图；Ticket body 的 Terminal 始终属于 driver，非 driver role 不抢占它
 
 ### 6.3 交接
 

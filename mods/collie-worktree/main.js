@@ -1,5 +1,5 @@
 import { dialogFooter } from "./lib/ui.js";
-import { selectWorktree } from "./lib/worktree-context.js";
+import { selectWorktree, spacePlace } from "./lib/worktree-context.js";
 
 // Worktree dialog: { space, action: "new" | "open" | "remove" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv }.
@@ -7,13 +7,6 @@ import { selectWorktree } from "./lib/worktree-context.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, exec, home, appHome, readTextFile } from "herdr";
-
-// Where a space is now: its first terminal's live folder, else where it was made.
-function place(s, all = panes()) {
-  if (!s) return null;
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
-}
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
 async function root(userHome) {
@@ -66,7 +59,7 @@ async function checkouts(repo, on) {
 function spaceOf(path, all, on, spaceList, paneList) {
   const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
   return spaceList.find((s) => (s.machine ?? null) === (on ?? null) && (() => {
-    const at = place(s, paneList)?.replace(/\\/g, "/");
+    const at = spacePlace(s, paneList)?.replace(/\\/g, "/");
     if (!at || !inside(at, path)) return false;
     return !all.some((c) => c.path !== path && c.path.length > path.length && inside(at, c.path));
   })());
@@ -157,7 +150,7 @@ export default class Worktree extends View {
           this.userHome = result.stdout.trim().replace(/\\/g, "/");
         }
         if (!this.opening && props()?.action !== "remove") this.root = await root(this.userHome);
-        this.folder = props()?.folder || place(this.space()) || this.userHome;
+        this.folder = props()?.folder || spacePlace(this.space()) || this.userHome;
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         if (repo && props().action === "remove") {

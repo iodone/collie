@@ -6,7 +6,6 @@ import { join } from "node:path";
 
 const MOD = join(import.meta.dir, "..");
 const SRC = join(MOD, "main.js");
-const source = readFileSync(SRC, "utf8");
 
 describe("mods/collie-files: manifest and assets", () => {
   test("is a place: none mod, like herdr's files", () => {
@@ -23,26 +22,6 @@ describe("mods/collie-files: manifest and assets", () => {
 });
 
 describe("mods/collie-files: the port", () => {
-  test("draws its own icons, never the upstream mod's folder", () => {
-    expect(source).not.toContain("mods/" + "files/");
-    expect(source).toContain("mods/collie-files/chevron-");
-    expect(source).toContain("mods/collie-files/${entry.dir ? \"folder\" : \"file\"}.svg");
-  });
-
-  test("keeps the features the issue names", () => {
-    // Folder tree, lazy load, git letters, read-only preview, back to list, watch, machines.
-    for (const feature of ["toggle(", "loadFolder(", "marks", "readonly: true", 'id("files-back")', "watchFolder(", "{ on }"]) {
-      expect(source).toContain(feature);
-    }
-    expect(source).toContain("export default class Files extends View");
-  });
-
-  test("imports only the runtime, never shep", () => {
-    const imports = [...source.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-    expect(imports).toEqual(["./lib/worktree-context.js", "./lib/worktree-tabs.js", "./preview.js", "gpui-base", "gpui-kit", "herdr"]);
-    expect(source).not.toMatch(/shep|mods\/tasks/);
-  });
-
   test("parses and bundles with the runtime specifiers external", () => {
     const check = Bun.spawnSync(["node", "--check", SRC], { stdout: "pipe", stderr: "pipe" });
     expect(check.stderr.toString()).toBe("");

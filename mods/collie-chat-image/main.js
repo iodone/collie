@@ -16,7 +16,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, props, closeOverlay, readTextFile, settings, exec, appHome, window as win } from "herdr";
 import { initArtifactBar, artifactBar, closeArtifactBar } from "./artifact-bar.js";
-import { toast, TEXT, RADIUS } from "./ui.js";
+import { toast, TEXT, RADIUS } from "./lib/ui.js";
 
 const BAR = 48;                      // the toolbar's height
 const MARGIN = 24;                   // room around a fitted image

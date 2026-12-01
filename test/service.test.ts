@@ -537,4 +537,22 @@ describe("M6 后台双循环", () => {
     expect(decided[0].card.kind).toBe("question");
     expect(decided[0].card.question).toContain("多个 space");
   });
+
+  test("Inbox snapshot aggregates Decisions, orphan Tasks, Receipts, and revision history", async () => {
+    const dir = scratch();
+    const groups = [{ folder: "/repo/collie", tasks: [{
+      ref: "COLL-77", space: "collie", title: "Orphan delivery", state: "done",
+      done_at: "2026-11-13T10:00:00Z",
+    }] }];
+    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async (args) => {
+      if (args[0] === "list") return groups;
+      throw new Error(`unexpected task command: ${args.join(" ")}`);
+    } } });
+    const snapshot = await service.inboxSnapshot();
+    expect(snapshot.task_groups).toEqual(groups);
+    expect(snapshot.decisions).toHaveLength(1);
+    expect(snapshot.decisions[0]).toMatchObject({ id: "task:COLL-77", synthetic: true, state: "settled", run: { task_ref: "COLL-77" } });
+    expect(snapshot.receipts).toEqual([]);
+    expect(snapshot.decision_history).toEqual([]);
+  });
 });

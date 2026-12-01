@@ -65,6 +65,8 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Task、Receipt、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
+UI 的聚合读取使用内部 `collie-inbox` transport 调用 `GET /inbox`，返回带 origin 的 Decision、pending、orphan Ticket、Task groups、Receipts 和 Decision revision history。Receipt 单项 / 单 Task 查询继续使用 `collie-receipts`；Chat 的 Task mention 与 Space news 使用公开 `collie task` 和同一 Inbox 快照。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件。
+
 ### 1.3 双循环
 
 ```mermaid
@@ -224,8 +226,8 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - Spaces 列表下方直接挂载 Herdr 原生 Agents，跟随当前 active Space，两个区域独立滚动。
 - Inbox 并列面板顶层为 **Files / Inbox / Receipts**；Files 内部提供并列子 tab **Files / Changes**。顶层 Files 在任一子 tab 激活时保持高亮，关闭后重开保留当前子 tab。Files 右上角显示当前打开文件或当前浏览根的完整路径。Changes 复用 Herdr 原生 diff UI，与 Files 一样优先读取 selectedWorktree.path；子 tab 只切换视图，不改变 selectedWorktree，因此两者始终命中同一 checkout，删除选中 worktree 时一起回退主 checkout。
 - Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
-- Ticket body 只有 **Terminal** 与 **Receipts** 两个 tab；Terminal 指向 driver（已结束时可显示其历史 terminal），Receipts 展示每次 ready 的交付回执。
-- Reviewer / verifier / custom role 各有独立 Herdr tab；非 driver role 不能抢占 driver Terminal。
+- Ticket body 包含 **Detail / Terminal / Receipts**，默认打开 Detail；Detail 展示元信息、等待原因、紧凑 Delivery history 和 task-local Role / Agent 视图，Receipts 展示每次 ready 的交付回执。
+- Reviewer / verifier / custom role 复用 Ticket Detail 内的 Role / Agent body；非 driver role 不能抢占 driver Terminal，也不自动创建主页面 Herdr tab。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
 - Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。推荐项来自最近 terminal / pane 的 git 根目录，排除 Herdr 与 Collie task worktrees。Create 请求由 tab bar 定时消费，不依赖 render；短弹窗可滚动，底部按钮不会被裁切。

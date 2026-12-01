@@ -8,8 +8,7 @@ import { selectWorktree } from "./lib/worktree-context.js";
 // "coordinator.slots" = { [slot]: { space, tab, pane, folder } }. New spaces get one, on this
 // computer and on other machines alike (it runs on the space's machine), unless shared
 // "coordinator.auto" is false.
-// Shared: the source is lib/coordinator.js; bin/sync-shared copies it into each mod in lib/COPIES.
-// Edit lib/coordinator.js, never a mod's copy, then run bin/sync-shared.
+// This mod owns Coordinator lifecycle; it is not a generated shared copy.
 
 import { appHome, exec, hc, run, openOverlay, shared, setShared, home, machines, focused, readTextFile } from "herdr";
 import { isWorktreePath } from "./core/paths.js";
@@ -463,8 +462,8 @@ export const taskOf = (k) => k?.labels?.["herdr.task"] ?? null;
 export const switchTask = (k, agentKey) =>
   script("task", [taskOf(k), k.foreground?.cwd ?? k.cwd, parentOf(k) ?? "", ...(agentKey ? [agentKey] : [])]);
 
-// Closes a tab. A coordinator always asks first (stop/keep workers); a space's last tab closes
-// the space, so it asks as Close space does (our confirm, not Herdr's).
+// Closing a Coordinator parks it and closes the tab without ending its session. Closing a
+// space's last non-Coordinator tab enters Close Space confirmation.
 export function closeTab(tabId) {
   const c = coordinatorIn(tabId);
   if (c) {

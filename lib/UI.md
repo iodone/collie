@@ -1,11 +1,9 @@
 # UI building blocks (lib/ui.js)
 
-One source for sizes, status colors and the controls every mod repeats. `lib/ui.js` is copied
-into each of our mods by `bin/collie-sync` (listed in `lib/COPIES`), so a mod imports it as
-`import { button, TEXT } from "./ui.js";`. Edit `lib/ui.js`, never a copy, then run
-`bin/collie-sync`; `bin/collie-sync --check` must pass. A new mod of ours: add it to the
-`ui.js:` line in `lib/COPIES` and sync. Shipped Herdr mods (confirm, prompt, toast, menu,
-picker, peek, help, ...) are read-only: clone them first.
+One source for the controls every mod repeats. Geometry and status colors live in `design/tokens.js`;
+`lib/ui.js` consumes and re-exports them. `bin/collie-sync` copies both into each mod listed in
+`lib/COPIES`, so a mod imports controls from `./ui.js` and tokens from `./tokens.js`. Edit the canonical
+source, never a copy, then run `bin/collie-sync`; `bin/collie-sync --check` must pass.
 
 ## Sizes
 
@@ -32,7 +30,7 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
 ## Parts
 
 - `button(id, label, { kind, size, icon, disabled, onClick })`: `primary` (solid, one per panel
-  or dialog), `secondary` (bordered), `plain` (words only). `size` `"xs"` 20 (a row's second
+  or dialog), `secondary` (bordered), `danger` (destructive primary), `plain` (words only). `size` `"xs"` 20 (a row's second
   line only) / `"sm"` 24 / `"lg"` 32. Always
   as wide as its words; never truncated. Disabled: half opacity, no pointer, no hover.
 - `link(id, label, onClick)`: a quiet text link (card headers, "Show all").
@@ -44,13 +42,11 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
   so a choice list lines up).
 - `heading(text, right?)`: small dim heading, 12 medium, sentence case. Never uppercase.
 - `cardHeader(title, [actions])`: title left (13 medium), links or small buttons right.
-- `dialogFooter({ onCancel, primary: { id, label, onClick, disabled }, note, error })`: 32 tall,
-  optional dim note left (red when `error`), plain Cancel, then the solid primary. No "Esc" hint.
+- `dialogFooter({ onCancel, primary: { id, label, kind, onClick, disabled }, note, error })`: 32 tall,
+  optional dim note left (red when `error`), bordered Cancel, then the primary or danger action. No "Esc" hint.
 - `clickable(el, onClick, { radius })`: pointer + rounded 8 hover + click for a whole row (`el`
   needs an id).
 - `countBadge(need, ready, line)`: the red / green / split count badge (Tasks, tabs, spaces).
-- `openSettings({ space?, section? })`: Shepherdr's settings window (mods/shepherdr-settings, the foot's Shepherdr); with
-  `space`, that space's own settings. Never open it with your own size.
 
 ## Rules
 
@@ -62,8 +58,8 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
 - Labels are capitalized and sentence case; short labels have no period, full sentences do.
 - No emojis in chrome. Icons are line SVGs.
 - Size controls to their words: never truncate a short label.
-- No tooltips: nothing pops up on hover (SHEP-25; `test/test_repo.py` checks). What people need shows as words; an
+- No tooltips: nothing pops up on hover. What people need shows as words; an
   icon-only control on the web keeps an `aria-label`.
 
-Already on these parts: the count badges (`collie-tabs`), the task dots (`lib/ticket-dot.js`), the New
-space dialog's footer (`collie-tabs/coordinator.js`). Everything else moves area by area.
+Canonical consumers include Inbox, Tabs, Chrome, Settings, Artifacts, Space and worktree dialogs.
+`design/verify.mjs` checks the stabilized tab and dialog rules.

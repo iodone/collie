@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { settle } from "../protocol/invariants.mjs";
+import { orphanTickets } from "../core/inbox-projection.js";
 
 const execFileAsync = promisify(execFile);
 type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
@@ -122,9 +123,7 @@ export class CollieService {
     };
   }
 
-  #projectQueue(): void {
-    const path = join(this.stateDir, "queue.json");
-    const temporary = `${path}.${process.pid}.tmp`;
+  #queueDecisions(): Json[] {
     const cases = new Map(this.ledger.cases.map((item) => [item.id, item]));
     const initialCases = new Map();
     for (const revision of this.ledger.history("decision")) {
@@ -134,7 +133,13 @@ export class CollieService {
       const initialCase = cases.get(initialCases.get(decision.id) ?? decision.case_ref);
       return { ...decision, origin_info: this.#originInfo(decision, initialCase) };
     });
-    writeFileSync(temporary, JSON.stringify({ decisions: [...decisions, ...[...this.#pending.values()].flat()] }), { mode: 0o600 });
+    return [...decisions, ...[...this.#pending.values()].flat()];
+  }
+
+  #projectQueue(): void {
+    const path = join(this.stateDir, "queue.json");
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ decisions: this.#queueDecisions() }), { mode: 0o600 });
     renameSync(temporary, path);
   }
 
@@ -216,6 +221,18 @@ export class CollieService {
       decision_id: decision.id, state: decision.state, space: decision.space,
       ticket_ref: decision.run?.task_ref ?? null, project: decision.project ?? null,
       playbook: decision.playbook?.name ?? null, kind: decision.run?.kind ?? "build", why: decision.why,
+    };
+  }
+
+  async inboxSnapshot(): Promise<Json> {
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const groups = await run(["list", "--all", "--json", "--slim"]);
+    const decisions = this.#queueDecisions();
+    return {
+      decisions: [...decisions, ...orphanTickets(decisions, groups)],
+      task_groups: groups,
+      receipts: this.receiptList(),
+      decision_history: this.ledger.history("decision"),
     };
   }
 

@@ -22,6 +22,7 @@ import { toast, toastWho as whoOf } from "./lib/ui.js";
 import { exec, appHome, home, focused, shared, setShared, watchFolder, readTextFile, writeTextFile, playSound, settings, run, layout } from "herdr";
 import { terminals, panes, spaces } from "./live.js";
 import { chatPane } from "./core/spaces.js";
+import { readyTaskRows, readyTasks } from "./core/attention.js";
 
 const CLI = () => `${appHome()}/bin/collie`;
 const taskStore = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
@@ -196,16 +197,7 @@ async function readTasksNow() {
   for (const machine of where) {
     const on = machine ? ["--on", machine] : [];
     const list = await json(CLI(), ["task", ...on, "list", "--all", "--json"]);
-    for (const g of Array.isArray(list) ? list : []) for (const x of g.tasks ?? []) {
-      // Ready alone contributes a green count. Blocked agents come from live terminals;
-      // todo, running, and done Tasks are not independent tab alerts.
-      if (x.state !== "ready") continue;
-      const last = x.agents?.at(-1);
-      tasks.push({ kind: x.state, machine, folder: g.folder, name: g.name, ref: x.ref ?? `#${x.id}`,
-        title: x.title, space: pre(machine, x.space), tab: pre(machine, x.tab),
-        live: (x.live ?? []).map((a) => pre(machine, a.address)),
-        at: x.ready_at ?? last?.ended ?? last?.at ?? x.started_at ?? x.created_at ?? 0 });
-    }
+    tasks.push(...readyTaskRows(list, machine));
   }
   put("inbox.tasks", tasks);
   await readRetries();
@@ -295,8 +287,7 @@ export function countsByTab() {
 // The tasks in the Inbox's Ready, for the green counts (beside the red ones), and per tab.
 // A blocked live agent is a red item instead, never a simultaneous green count.
 export function ready() {
-  const blocked = new Set(terminals().filter((k) => k.status === "blocked").map((k) => k.address));
-  return (shared("inbox.tasks") ?? []).filter((x) => x.kind === "ready" && !x.live?.some((a) => blocked.has(a)));
+  return readyTasks(shared("inbox.tasks"), terminals());
 }
 export const readyCount = () => ready().length;
 export function readyByTab() {
