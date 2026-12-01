@@ -25,6 +25,8 @@ import {
   taskTitle,
   originLabel,
   coordinatorProgress,
+  filterBySpace,
+  ticketSpaceCounts,
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
 import { taskReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
@@ -149,6 +151,18 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(groups.todo.map((x) => x.decision.id)).toEqual(["t"]);
     expect(groups.working.map((x) => x.decision.id)).toEqual(["w_new", "w_old"]);
     expect(groups.settled.map((x) => x.decision.id)).toEqual(["s"]);
+  });
+
+  test("Space 筛选使用完整 ID，支持 current / all 与 orphan Ticket", () => {
+    const rows = [
+      { id: "dc_local", space: "sp" },
+      { id: "dc_remote", space: "vm/sp" },
+      { id: "task:COLL-1", space: "other" },
+    ];
+    expect(filterBySpace(rows, "current", "sp").map((row) => row.id)).toEqual(["dc_local"]);
+    expect(filterBySpace(rows, "vm/sp", "sp").map((row) => row.id)).toEqual(["dc_remote"]);
+    expect(filterBySpace(rows, "all", "sp")).toHaveLength(3);
+    expect(ticketSpaceCounts(rows)).toEqual({ sp: 1, "vm/sp": 1, other: 1 });
   });
 
   test("同优先级同时间用 id 稳定排序", () => {

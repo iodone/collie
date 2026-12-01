@@ -10,7 +10,7 @@ import {
 import {
   parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
-  originLabel, coordinatorProgress,
+  originLabel, coordinatorProgress, filterBySpace, ticketSpaceCounts,
 } from "./lib/inbox-queue.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
@@ -27,6 +27,12 @@ const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
+const currentSpaceId = () => focused()?.space ?? spaces().find((space) => space.active)?.id ?? null;
+function closeSpaceFilterOverlay() {
+  const id = shared("collie.spaceFilterOverlay");
+  if (id) closeOverlay(id);
+  setShared("collie.spaceFilterOverlay", null);
+}
 function closeActionOverlay() {
   const id = shared("collie.actionOverlay");
   if (id) closeOverlay(id);
@@ -356,6 +362,7 @@ export default class Inbox extends View {
     this.receipts = new Map();
     this.error = null;
     this.loading = false;
+    this.spaceFilter = shared("inbox.spaceFilter") ?? "current";
     if (this.view === "queue") {
       try {
         this.settledOpen = localStorage.getItem("collie.settledOpen.v2") === "1";
@@ -414,13 +421,15 @@ export default class Inbox extends View {
         this.decisions = decisions;
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        this.staged = this.decisions.map((decision) => ({
+        const visible = filterBySpace(this.decisions, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
+        this.staged = visible.map((decision) => ({
           decision, stage: stageOf(decision, this.targets.get(decision.id)), target: this.targets.get(decision.id),
         }));
         this.rows = this.rowsFor();
         this.groups = ticketGroup(this.staged);
         this.error = null;
         setShared("inbox.queue", { waiting: waitingQueue(this.decisions).length, working: workingCount(this.decisions), at: Date.now() });
+        setShared("inbox.spaces", { counts: ticketSpaceCounts(this.decisions) });
         // The open ticket follows its Decision and Task as they change.
         const open = ticket();
         if (open?.decision?.id) {
@@ -664,13 +673,60 @@ export default class Inbox extends View {
     return body;
   }
 
+  spaceFilterLabel() {
+    const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+    if (filter === "all") return "All spaces";
+    const id = filter === "current" ? currentSpaceId() : filter;
+    return spaces().find((space) => space.id === id)?.name ?? id ?? "No space";
+  }
+
+  spaceOptions() {
+    const current = currentSpaceId();
+    const counts = shared("inbox.spaces")?.counts ?? {};
+    const options = [
+      { id: "current", label: "This space" },
+      { id: "all", label: "All spaces", count: Object.values(counts).reduce((sum, count) => sum + Number(count), 0) },
+    ];
+    const others = new Map();
+    for (const space of spaces()) {
+      if (space.id !== current && (counts[space.id] ?? 0) > 0) others.set(space.id, space.name ?? space.id);
+    }
+    for (const [id, count] of Object.entries(counts)) {
+      if (id !== current && !others.has(id)) others.set(id, id);
+    }
+    for (const [id, name] of others) options.push({ id, label: name, count: counts[id] ?? 0 });
+    return options;
+  }
+
+  openSpaceFilter() {
+    const options = this.spaceOptions();
+    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 240,
+      height: Math.min(320, options.length * 32 + 8), at: "pointer", props: { view: "space-filter" } });
+    setShared("collie.spaceFilterOverlay", id);
+  }
+
+  spaceFilterView(t) {
+    return v().id("inbox-space-menu").size_full().overflow_y_scrollbar().p(4).bg(t.popover).text_color(t.foreground)
+      .children(this.spaceOptions().map((option) => this.menuItem(`space-${option.id}`, `${option.label}${option.count !== undefined ? ` · ${option.count}` : ""}`, (cx) => {
+        setShared("inbox.spaceFilter", option.id);
+        closeSpaceFilterOverlay();
+        cx.notify();
+      }, t)));
+  }
+
   queue(t) {
     const tabs = [["all", "All"], ["needs", "Needs you"], ["todo", "Todo"], ["working", "Working"], ["settled", "Settled"]];
     const body = this.listBody(t);
     return v().id("collie").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_click((_e, cx) => { cx.notify(); })
       .child(h().h(46).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .children(tabs.map(([id, label]) => filterAction(`inbox-${id}`, label, this.filter === id, (cx) => this.setFilter(id, cx), t))))
+        .children(tabs.map(([id, label]) => filterAction(`inbox-${id}`, label, this.filter === id, (cx) => this.setFilter(id, cx), t)))
+        .child(div().flex_1())
+        .child(h().id("inbox-space-filter").h(26).max_w(180).px(8).gap(5).items_center().rounded(RADIUS.control).cursor_pointer()
+          .text_size(TEXT.label).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((e, cx) => { cx.stop_propagation(); this.openSpaceFilter(); cx.notify(); })
+          .child(div().min_w(0).truncate().child(this.spaceFilterLabel()))
+          .child(svg("mods/collie-chrome/chevron-down.svg").size(12).flex_none())))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
         .children(body)
         .when(!body.length, (el) => el.child(div().p(18).text_center().text_size(12)
@@ -1031,6 +1087,7 @@ export default class Inbox extends View {
     if (this.view === "detail") return this.detailView(t);
     if (this.view === "receipts") return this.receiptsView(t, cx);
     if (this.view === "action-menu") return this.actionMenuView(t);
+    if (this.view === "space-filter") return this.spaceFilterView(t);
     if (this.view === "accept-confirm") return this.acceptConfirmView(t, cx);
     return this.queue(t);
   }
