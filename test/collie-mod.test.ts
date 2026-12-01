@@ -280,7 +280,7 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     Object.values(node).forEach(visit);
   };
   visit(layout);
-  expect(panel?.children?.map((child) => child.id)).toEqual(["changes", "files", "collie", "receipts"]);
+  expect(panel?.children?.map((child) => child.id)).toEqual(["files", "changes", "collie", "receipts"]);
   expect(panel?.children?.[3].content).toEqual({ mod: "collie-inbox", props: { view: "receipts-panel" } });
   expect(ticketBody?.children?.map((child) => child.id)).toEqual([
     "collie-ticket-term",

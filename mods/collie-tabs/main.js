@@ -177,21 +177,22 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // Changes and Files share selectedWorktree; Inbox and Receipts remain Collie projections.
-    const enabled = ["changes", "files", "collie", "receipts"];
+    const enabled = ["files", "changes", "collie", "receipts"];
     const waiting = shared("inbox.queue")?.waiting ?? 0;
     this.syncPanel(space, panel, body, enabled);
     // The side panel's button: icon first; the label when the bar has room (the open one keeps
     // its label); a count after the icon (the Inbox's waiting work).
     const roomy = (this.width ?? 0) >= 1100;
-    const panelButton = (id, label, icon, [need, ready] = [0, 0]) => {
+    const panelButton = (id, label, icon, [need, ready] = [0, 0], aliases = []) => {
       const badge = need + ready;
-      const on = panel && !panel.hidden && body?.active === id;
+      const active = body?.active;
+      const on = panel && !panel.hidden && (active === id || aliases.includes(active));
       return h_flex().id(`panel-${id}`).h(H.sm).pl(5).pr(roomy || on || badge ? 8 : 5).gap(5).flex_none().items_center().rounded(RADIUS.control)
         .text_size(TEXT.label).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .cursor_pointer().hover(s => s.bg(on ? t.selected : t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+          else { run("layout.select", { stack: "panel-body", child: aliases.includes(active) ? active : id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14).flex_none())
         .when(roomy || on, el => el.child(label))
         .when(badge > 0, el => el.child(countBadge(need, ready, on ? t.selected : t.chrome)));
@@ -204,8 +205,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => coordinatorTab(space)
         ? openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 })
         : openOverlay({ mod: "collie-menu", kind: "popup", width: 250, props: { mode: "new", target: { space: space.id } } })))
-      .child(panelButton("changes", "Changes", "mods/collie-chrome/git-compare.svg"))
-      .child(panelButton("files", "Files", "mods/collie-files/file.svg"))
+      .child(panelButton("files", "Files", "mods/collie-files/file.svg", [0, 0], ["changes"]))
       .child(panelButton("collie", "Inbox", "mods/collie-chrome/files.svg", [waiting, 0]))
       .child(panelButton("receipts", "Receipts", "mods/collie-chrome/file-text.svg"))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/collie-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

@@ -124,17 +124,17 @@
                   "type": "stack",
                   "children": [
                     {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "collie-changes"
-                      }
-                    },
-                    {
                       "id": "files",
                       "type": "block",
                       "content": {
                         "mod": "collie-files"
+                      }
+                    },
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "collie-changes"
                       }
                     },
                     {
