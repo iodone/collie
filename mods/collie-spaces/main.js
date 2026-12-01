@@ -110,6 +110,7 @@ export default class Spaces extends View {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    try { this.worktreeFolded = new Set(JSON.parse(localStorage.getItem("collie.worktrees.folded") ?? "[]")); } catch { this.worktreeFolded = new Set(); }
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -374,15 +375,35 @@ export default class Spaces extends View {
     const repo = this.git[where(space, panes())]?.name ?? space.name;
     return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(28).flex_none().mx(8).pl(22).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
       .text_size(12).text_color(selected ? t.foreground : t.muted).bg(selected ? t.selected : t.chrome).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click(() => selectWorktree(space, { path: worktree.path, repo, branch: worktree.branch }))
+      .on_click(() => {
+        run("space.select", { id: space.id });
+        selectWorktree(space, { path: worktree.path, repo, branch: worktree.branch });
+      })
       .child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().child(name))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(meta));
   }
 
   spaceEntry(row, t) {
-    return v_flex().flex_none().child(this.row(row, t))
-      .children(this.worktreesFor(row.w).map((worktree) => this.worktreeRow(worktree, row.w, t)));
+    const worktrees = this.worktreesFor(row.w);
+    const folded = this.worktreeFolded.has(row.w.id);
+    const entry = v_flex().flex_none().child(this.row(row, t));
+    if (worktrees.length) {
+      entry.child(h_flex().id(`worktrees-toggle-${row.w.id}`).h(24).flex_none().mx(8).pl(22).pr(8).gap(6).items_center().rounded(6).cursor_pointer()
+        .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          if (folded) this.worktreeFolded.delete(row.w.id);
+          else this.worktreeFolded.add(row.w.id);
+          localStorage.setItem("collie.worktrees.folded", JSON.stringify([...this.worktreeFolded]));
+          cx.notify();
+        })
+        .child(svg(`mods/collie-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())
+        .child(div().flex_1().child("Worktrees"))
+        .child(div().child(String(worktrees.length))));
+      if (!folded) entry.children(worktrees.map((worktree) => this.worktreeRow(worktree, row.w, t)));
+    }
+    return entry;
   }
 
   // The rows, under a header per machine once one isn't this computer.
