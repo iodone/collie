@@ -614,8 +614,23 @@ def cmd_switch(args):
         f"{s.ref(t)}: {a['agent']} {a['address']} {'resumed its session' if resumed else 'took over'}" + (f", {old['address']} ended" if ended else ""))
 
 
+def cleanup_worktree(s, t):
+    path = t.get("worktree")
+    if not path or not os.path.isdir(path):
+        return
+    ok, out, err = git(path, "status", "--porcelain")
+    if not ok:
+        raise Fail(f"Can't inspect {path} before completion: {err}")
+    if out.strip():
+        raise Fail(f"{path} has uncommitted or untracked files. Keep the Task active until they are committed or removed.")
+    ok, out, err = git(s.loc["folder"], "worktree", "remove", path)
+    if not ok:
+        raise Fail(f"Can't remove completed Task worktree {path}: {err}")
+
+
 def complete(s, t, done_by):
-    """Finalize execution facts only; delivery is owned by the playbook/Decision."""
+    """Finalize execution facts only after its clean worktree is safely removed."""
+    cleanup_worktree(s, t)
     t["state"], t["done_at"], t["done_by"] = "done", now(), done_by
     t["progress"] = None
     for key in ("queue", "queued_at", "scheduled_for", "held", "ready_turns", "attention", "retry", "back"):

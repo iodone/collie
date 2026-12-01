@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { INITIAL_WORKDIR, submitWorkdir } from "../mods/collie-space/workdir.js";
-import { isWorktreePath } from "../mods/collie-tabs/core/paths.js";
+import { isWorktreePath } from "../core/paths.js";
 
 describe("New space workdir", () => {
   test("initial value is blank instead of cwd", () => {

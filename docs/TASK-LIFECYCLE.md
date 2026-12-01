@@ -259,7 +259,7 @@ All 固定分为 **Needs you / Todo / Working / Settled**，四组标题始终�
 
 Ticket 的 Origin 固定为首个 Case.message，Event 与 Chat 使用同一投影，后续 Receipt 不改变来源。Coordinator 执行中的 pending Ticket 只是 service 内存投影，不写 Ledger，也不分配 Decision ID；它在 Todo 行内显示 Coordinator 耗时或同 space 排队位置，不增加 Work 状态。Chat 在 `ticket create` / `decision commit` 前不伪造该阶段。只有新 Ticket 的首个 Decision 成功创建时发送一次通知，后续状态转移不通知。
 
-- `Accept`：接受交付，Task → done，Decision → settled，不隐式 merge。
+- `Accept`：接受交付，Task → done，Decision → settled，不隐式 merge。Task adapter 在写入 done 前删除干净 worktree；有未提交或未跟踪文件、无法删除时拒绝完成并保留 Task / worktree。侧栏只投影非 done Task，因此删除后对应 Space 子行消失。
 - `Review comment`：review 任务完成评论后直接发布到 MR 并记录 note id / URL，然后才能 ready。评论是任务交付物，不需要为评论再设 accept 卡；Ticket accept 只负责结束 Ticket。
 - `Archive`：结束执行，Task → done，Decision → `settled{outcome:"archived"}`，保留全部证据；没有 ready 时不伪造 Receipt。Archive 不复用 `drop/dropped`，也不删除 Settled 历史。
 - `Reply`：返工，Task 回到 running，复用同一 Task，产生下一份 Receipt。

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
@@ -222,6 +223,7 @@ class VendorInternalsTest(unittest.TestCase):
         cls.launch = importlib.import_module("herdr_task.launch")
         cls.cli = importlib.import_module("herdr_task.cli")
         cls.machines = importlib.import_module("herdr_task.machines")
+        cls.commands = importlib.import_module("herdr_task.commands")
 
     @classmethod
     def tearDownClass(cls):
@@ -238,6 +240,37 @@ class VendorInternalsTest(unittest.TestCase):
             s.data["next"] = 42
             s.dirty = True
         return folder
+
+    def worktree_repo(self, name, branch):
+        repo = self.base / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        (repo / "README.md").write_text("test\n")
+        subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        worktree = self.base / f"{name}-{branch}"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", branch, str(worktree)], cwd=repo, check=True)
+        return repo, worktree
+
+    def test_done_removes_clean_worktree(self):
+        repo, worktree = self.worktree_repo("complete-clean", "clean")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False)
+        task = {"state": "ready", "worktree": str(worktree), "progress": {}}
+        self.commands.complete(store, task, "human")
+        self.assertEqual(task["state"], "done")
+        self.assertFalse(worktree.exists())
+
+    def test_done_preserves_dirty_worktree_and_ready_state(self):
+        repo, worktree = self.worktree_repo("complete-dirty", "dirty")
+        (worktree / "untracked.txt").write_text("keep\n")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False)
+        task = {"state": "ready", "worktree": str(worktree), "progress": {}}
+        with self.assertRaises(self.base_module.Fail):
+            self.commands.complete(store, task, "human")
+        self.assertEqual(task["state"], "ready")
+        self.assertTrue(worktree.exists())
 
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)

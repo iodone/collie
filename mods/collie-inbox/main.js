@@ -12,6 +12,7 @@ import {
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
   originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
+import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
 import { SLOT, chatPane } from "./core/spaces.js";
@@ -680,8 +681,7 @@ export default class Inbox extends View {
 
   spaceOptions() {
     const current = currentSpaceId();
-    const list = spaces().map((space) => ({ id: space.id, label: space.name ?? space.id }));
-    if (current && !list.some((space) => space.id === current)) list.push({ id: current, label: current });
+    const list = spaces().filter((space) => !isWorktreePath(space.folder)).map((space) => ({ id: space.id, label: space.name ?? space.id }));
     list.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.label.localeCompare(b.label));
     return [{ id: "all", label: "All spaces" }, ...list];
   }
