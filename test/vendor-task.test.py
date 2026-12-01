@@ -272,6 +272,43 @@ class VendorInternalsTest(unittest.TestCase):
         self.assertEqual(task["state"], "ready")
         self.assertTrue(worktree.exists())
 
+    def test_agent_running_survives_shell_wrappers_and_detail_merges_list_metadata(self):
+        working = {"address": "t1", "agent": "codex", "status": {"state": "working"}, "foreground": {"name": "fish"}}
+        self.assertTrue(self.agents.agent_running(working))
+        self.assertFalse(self.agents.agent_running({**working, "status": {"state": "done"}}))
+        self.assertTrue(self.agents.agent_running({**working, "status": {"state": "done"}, "foreground": {"name": "codex"}}))
+        with mock.patch.object(self.agents, "hc_json", return_value={"foreground": {"name": "fish"}, "labels": {"herdr.task": "coll#42"}}):
+            merged = self.agents.detail(working)
+        self.assertEqual(merged["agent"], "codex")
+        self.assertEqual(merged["status"], {"state": "working"})
+        self.assertEqual(merged["labels"], {"herdr.task": "coll#42"})
+
+    def test_start_retires_inactive_driver_terminals_after_successful_takeover(self):
+        task = {"id": 42, "ref": "COLL-42", "state": "ready", "mode": "here", "agents": []}
+        store = mock.MagicMock()
+        store.find.return_value = task
+        store.key.return_value = "coll#42"
+        store.ref.return_value = "COLL-42"
+        context = mock.MagicMock()
+        context.__enter__.return_value = store
+        context.__exit__.return_value = False
+        args = SimpleNamespace(id="COLL-42", here=False, worktree=False, branch=None, space="alpha", agent=None,
+                               argv=None, parent=None, now=True)
+        old = {"address": "old", "agent": "codex", "status": {"state": "done"}, "foreground": {"name": "fish"}}
+        with mock.patch.object(self.commands, "open_store", return_value=context), \
+             mock.patch.object(self.commands, "live_agents", return_value=[old]), \
+             mock.patch.object(self.commands, "scheduled_at", return_value=None), \
+             mock.patch.object(self.commands, "set_branch"), \
+             mock.patch.object(self.commands, "back_to_work"), \
+             mock.patch.object(self.commands, "start_again", return_value=({"address": "new", "parent": "p"}, False)), \
+             mock.patch.object(self.commands, "view", return_value={"id": 42, "ref": "COLL-42", "state": "running"}), \
+             mock.patch.object(self.commands, "folder_desc", return_value="/repo"), \
+             mock.patch.object(self.commands, "ensure_scheduler"), \
+             mock.patch.object(self.commands, "say"), \
+             mock.patch.object(self.commands, "run") as run:
+            self.commands.cmd_start(args)
+        run.assert_called_once_with(["hc", "kill", "old"])
+
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)
 

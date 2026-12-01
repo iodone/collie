@@ -369,13 +369,16 @@ describe("mods/collie-inbox navigation targets", () => {
     }];
     expect(taskTarget(decision, receipt, endedDriver)?.terminal).toBe("t88");
   });
-  test("已完成 reviewer 仍保留 Ticket role terminal 入口", () => {
+  test("已完成 reviewer 不保留动态 tab，打开的 terminal 才显示", () => {
     const target = taskTarget(decision, receipt, groups);
     const terms = [{
       address: "t113", state: "finished", status: null,
       labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" },
+    }, {
+      address: "t114", state: "live", status: "done",
+      labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" },
     }];
-    expect(taskAgents(target, terms)).toEqual([{ address: "t113", status: null, role: "reviewer" }]);
+    expect(taskAgents(target, terms)).toEqual([{ address: "t114", status: "done", role: "reviewer" }]);
   });
 
   test("没有 Task ref 时显示 Decision id，不伪造 COLLIE 前缀", () => {

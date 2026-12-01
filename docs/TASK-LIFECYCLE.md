@@ -432,7 +432,7 @@ Ticket 的 Receipts 只接受 Task ref 的显式交付记录：
 1. `Receipt.task.ref` 指向该 Task，形成一条交付记录；
 2. `Task.proof` 指向当前交付的 Proof，Receipt 通过 `proof.refs` 保存可复核证据。
 
-Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因与紧凑 Delivery history；独立 Receipts tab 展示完整交付列表和回执详情。Terminal 指向 driver，Role / Agent tabs 在详情内显示 reviewer / verifier / role agent 的 live terminal 或只读历史，证据详情复用 shepherdr viewer。
+Ticket 不扫描 agent / chat 日志，也不按 publisher 或时间窗口推断 Receipt 归属。Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因与紧凑 Delivery history；独立 Receipts tab 展示完整交付列表和回执详情。Terminal 指向 driver；只有仍打开的 role terminal 显示动态 Role / Agent tab，关闭后的 terminal 不再生成 tab，历史仍从 Detail 查看。证据详情复用 shepherdr viewer。
 
 ## 10. 回执到 Coordinator
 

@@ -254,7 +254,8 @@ Task todo → running → ready
 - [ ] Files / Changes 在 main、Task worktree、手动 worktree 中命中同一目录。
 - [ ] 当前 Space 的 selectedWorktree 不高亮污染其他 Space。
 - [ ] Inbox 支持当前 Space / All 过滤，通知状态不被过滤条件改变。
-- [ ] Ticket 默认打开 Detail，并提供 Detail / Terminal / Receipts 三个详情 tab。
+- [ ] Ticket 默认打开 Detail，并提供 Detail / Terminal / Receipts 三个固定 tab。
+- [ ] 只有仍打开的 agent terminal 显示动态 Role / Agent tab；关闭后从 tab 移除，Detail 历史保留。
 - [ ] Receipts 能进入对应 Task 的 Receipt 详情与 proof。
 
 ### 4.3 弹窗与一致性

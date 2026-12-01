@@ -2294,7 +2294,7 @@ export default class Chat extends View {
     this.resuming = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(`${appHome()}/bin/collie-task`, [...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
+        const r = await exec(COLLIE(), ["task", ...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
         let out = null;
         try { out = JSON.parse(r.stdout || "null"); } catch {}
         if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");

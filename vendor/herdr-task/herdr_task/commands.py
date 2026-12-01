@@ -254,7 +254,8 @@ def begin(s, t, argv, space, parent=None):
 def cmd_start(args):
     with open_store(args) as s:
         t = s.find(args.id)
-        live = [k for k in map(detail, live_agents(s.key(t))) if agent_running(k)]
+        existing = list(map(detail, live_agents(s.key(t))))
+        live = [k for k in existing if agent_running(k)]
         if live:
             raise Fail(f"{s.ref(t)} is already running ({live[0]['address']}). Use switch to replace it.")
         if t["state"] not in ("todo", "running", "ready"):
@@ -273,6 +274,7 @@ def cmd_start(args):
         at = scheduled_at(args)
         reason = None
         resumed = False
+        started = None
         if at:
             schedule(s, t, at, plan)
             v = view(s, t)
@@ -286,10 +288,16 @@ def cmd_start(args):
         elif t["state"] in ("running", "ready"):
             back_to_work(s, t, "rework" if t["state"] == "ready" else "restarted")
             a, resumed = start_again(s, t, space, args.agent, args.argv, parent=parent)
+            started = a["address"]
             v = view(s, t)
         else:
             a = begin(s, t, argv, space, parent)
+            started = a["address"]
             v = view(s, t)
+        if started:
+            for old in existing:
+                if old.get("address") and old["address"] != started:
+                    run(["hc", "kill", old["address"]])
     try:
         ensure_scheduler(quiet=True)
     except Exception:

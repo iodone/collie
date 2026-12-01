@@ -639,8 +639,7 @@ Role terminal 也有独立生命周期：
 
 - driver 使用 Ticket 的 Terminal tab；reviewer / verifier / custom role 是同一 Ticket 详情里的 Role / Agent tabs，不自动创建主页面 Herdr tab。
 - 所有 role 复用同一个详情 agent body；live role 显示 terminal，finished role 显示只读历史，切换时按需改写该布局块。
-- `status=done` 只表示不再计入 live role，不能据此隐藏已有 role terminal。
-- `state=finished` 的 role terminal 通过只读会话历史打开，不表示恢复或重启 agent。
+- 只有 `state=live` 的 role terminal 产生动态 Role / Agent tab；terminal 关闭或变为 `finished` 后移除动态 tab，历史记录仍从 Detail 进入。`status=done` 本身不等于 terminal 关闭，也不能据此隐藏仍打开的 terminal。
 - 没有 live driver 时默认显示 Receipts；Receipt 和 Proof 仍可继续打开。
 
 ### 6.9 容易混淆的边界
