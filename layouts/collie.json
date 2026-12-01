@@ -25,7 +25,7 @@
               "id": "spaces",
               "type": "block",
               "content": {
-                "mod": "spaces"
+                "mod": "collie-spaces"
               },
               "size": {
                 "weight": 1.0193114280700684

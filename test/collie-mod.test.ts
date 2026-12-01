@@ -564,9 +564,8 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     expect(mods).toContain("workspace-status");
     expect(mods).not.toContain("workspace-status-chat");
     expect(ids).not.toContain("toasts");
-    // #6's artifacts and #7's chat are collie's own mods now; the sidebar is herdr's shipped one and the pane header
-    // is collie's port of Shepherdr's pane-chat.
-    expect(mods).toContain("spaces");
+    // Collie keeps Herdr's sidebar behavior while routing every New space entry through its picker.
+    expect(mods).toContain("collie-spaces");
     expect(mods).toContain("collie-pane-chat");
     expect(mods).not.toContain("pane");
     expect(mods).not.toContain("collie-artifacts");

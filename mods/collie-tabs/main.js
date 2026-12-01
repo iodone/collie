@@ -36,7 +36,10 @@ export default class Tabs extends View {
       const create = shared("collie.space.newreq");
       if (create) {
         setShared("collie.space.newreq", null);
-        newSpace(spaces().find((space) => space.id === create.space) ?? spaces().find((space) => space.active));
+        const target = create.space ? spaces().find((space) => space.id === create.space)
+          : create.machine !== undefined ? { machine: create.machine }
+          : spaces().find((space) => space.active);
+        newSpace(target);
       }
     });
     // Inbox queue and merge watcher (collie-task owns it): left to the service while it runs.

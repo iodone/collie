@@ -16,6 +16,7 @@
     "collie-settings",
     "collie-files",
     "collie-space",
+    "collie-spaces",
     "collie-menu"
   ],
   "needs": {},
