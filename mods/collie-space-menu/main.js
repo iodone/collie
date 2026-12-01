@@ -72,7 +72,7 @@ function items(p, git) {
       const { space, worktree } = tg;
       return [
         ["New worktree", "worktree", { space: space.id, folder: worktree.path, action: "new" }],
-        ["Open worktree", "worktree", { space: space.id, folder: worktree.path, action: "open" }],
+        ["Open worktree", "worktree-open-current", { space: space.id, folder: worktree.path, name: worktree.branch ?? worktree.path }],
         ["Delete worktree", "worktree-delete", { space: space.id, folder: worktree.path, action: "remove" }],
       ];
     }
@@ -122,6 +122,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "collie-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "worktree-open-current") run("tab.new", { space: it[2].space, folder: it[2].folder, name: it[2].name });
     else if (it[1] === "worktree-delete") openOverlay({ mod: "collie-worktree", kind: "dialog", width: 520, height: 420, props: it[2] });
     else if (it[1] === "space.close") setShared("collie.space.closereq", { id: it[2].id, at: Date.now() });
     else run(it[1], it[2]);
