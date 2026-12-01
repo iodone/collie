@@ -208,8 +208,8 @@ export default class NewSpace extends View {
       .child(h_flex().h(K.buttons).flex_none().gap(8).justify_end()
         .child(this.button(t, "cancel", "Cancel", false, () => this.dismiss()))
         .child(this.button(t, "create", "Create space", true, () => this.create(cx))));
-    // The overlay is the panel at its tallest; the panel sits in its middle.
-    return v_flex().size_full().justify_center().child(panel);
+    // Short overlays must scroll from the top; centering overflow would clip the Create footer.
+    return v_flex().size_full().overflow_y_scrollbar().justify_start().child(panel);
   }
 }
 

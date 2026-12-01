@@ -2,10 +2,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, readTextFile, writeTextFile, appHome } from "herdr";
 import { spacesWithChats as spaces, sweep } from "./parked.js";
-import { isCoordinatorTab, coordinatorTab, closeTab, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace } from "./coordinator.js";
+import { isCoordinatorTab, coordinatorTab, closeTab, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
 import { startTick, tickOnChange } from "./tick.js";
 import { startInbox, countsByTab, readyByTab, showInbox, toAlert } from "./inbox-engine.js";
-import { countBadge, H, TEXT, RADIUS } from "./lib/ui.js";
+import { countBadge, H, TEXT, RADIUS, toast, plainError } from "./lib/ui.js";
 // A tab's name (what runs in it while Herdr named it): core/menus.js, as the web app's tab bar names it.
 import { tabName } from "./core/menus.js";
 import { inRender } from "./live.js";
@@ -40,6 +40,12 @@ export default class Tabs extends View {
           : create.machine !== undefined ? { machine: create.machine }
           : spaces().find((space) => space.active);
         newSpace(target);
+      }
+      const make = shared("collie.spacereq");
+      if (make) {
+        setShared("collie.spacereq", null);
+        if (Date.now() - make.at < 10000) createSpace(make.folder, make.settings, make.machine ?? null, make.icon ?? null)
+          .catch((error) => toast({ title: "Space wasn't made", body: plainError(error), level: "error" }));
       }
     });
     // Inbox queue and merge watcher (collie-task owns it): left to the service while it runs.
@@ -192,7 +198,7 @@ export default class Tabs extends View {
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .child(button("tab-new", "+", () => coordinatorTab(space)
-        ? openOverlay({ mod: "new-menu", kind: "popup", width: 250 })
+        ? openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 })
         : openOverlay({ mod: "collie-menu", kind: "popup", width: 250, props: { mode: "new", target: { space: space.id } } })))
       .child(panelButton("files", "Files", "mods/collie-files/file.svg"))
       .child(panelButton("collie", "Inbox", "mods/collie-chrome/files.svg", [waiting, 0]))

@@ -395,14 +395,6 @@ export function watchNewSpaces(spaces) {
     }
     if (Object.keys(left).length !== Object.keys(pending).length) setShared("coordinator.pending", left);
   }
-  // The New space dialog closes as soon as it asks: the space is made here (createSpace), where
-  // the work isn't cut short by the dialog going when the view moves to the new space.
-  const make = shared("collie.spacereq");
-  if (make) {
-    setShared("collie.spacereq", null);
-    if (Date.now() - make.at < 10000) createSpace(make.folder, make.settings, make.machine ?? null, make.icon ?? null)
-      .catch((e) => toast({ title: "Space wasn't made", body: plainError(e), level: "error" }));
-  }
   // Settings > Machines turned a machine's Home Assistant on: its home space, made if missing.
   const home = shared("home.makereq");
   if (home) {

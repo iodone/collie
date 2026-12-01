@@ -225,7 +225,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - Reviewer / verifier / custom role 各有独立 Herdr tab；非 driver role 不能抢占 driver Terminal。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
-- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。
+- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。推荐项来自最近 terminal / pane 的 git 根目录，排除 Herdr 与 Collie task worktrees。Create 请求由 tab bar 定时消费，不依赖 render；短弹窗可滚动，底部按钮不会被裁切。
 
 Work 是四态只读投影；Decision 与 Task 是两个持久状态机，role agent 的 live 状态记录在 Herdr 中。Inbox 面向 Ticket，不面向某一种消息。`origin_info` 固定来自 Decision 的首个 Case.message：机器 Event 显示原始 source，人工操作显示 Chat，后续 Receipt / Decision revision 不改写来源。Coordinator 执行中的 pending Ticket 只是 service 内存投影，仍显示 Todo，不写 Ledger，也不分配 Decision ID；行内补充 Coordinator 耗时或同 space 排队位置。Chat 在 CLI 提交前没有额外的 Inbox 阶段。
 

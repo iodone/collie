@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { INITIAL_WORKDIR, submitWorkdir } from "../mods/collie-space/workdir.js";
+import { isWorktreePath } from "../mods/collie-tabs/core/paths.js";
 
 describe("New space workdir", () => {
   test("initial value is blank instead of cwd", () => {
@@ -34,5 +35,11 @@ describe("New space workdir", () => {
     });
     expect(result).toEqual({ ok: true });
     expect(folder).toBe("/repo");
+  });
+
+  test("recommendations exclude both Herdr and Collie task worktrees", () => {
+    expect(isWorktreePath("/home/u/.herdr/worktrees/repo/task-1")).toBe(true);
+    expect(isWorktreePath("/home/u/.local/share/collie/worktrees/collie/task-1")).toBe(true);
+    expect(isWorktreePath("/home/u/work/repo")).toBe(false);
   });
 });

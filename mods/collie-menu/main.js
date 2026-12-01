@@ -36,7 +36,7 @@ export default class TabMenu extends View {
         .child(div().mx(7).my(4).h(1).bg(t.border))
         .child(this.row("more", "More agents…", "mods/collie-chrome/layers.svg", (cx) => {
           closeOverlay(p.overlay);
-          openOverlay({ mod: "new-menu", kind: "popup", width: 250 });
+          openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 });
           cx.notify();
         }, t));
     }
