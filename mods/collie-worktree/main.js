@@ -339,9 +339,8 @@ export default class Worktree extends View {
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     const remove = props()?.action === "remove";
-    const s = this.space();
     const r = this.repo;
-    const title = remove ? `Remove worktree ${s?.name ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
+    const title = remove ? `Delete worktree ${r?.top?.split(/[\\/]/).pop() ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
     const detail =
       r === undefined
         ? "…"
@@ -350,8 +349,8 @@ export default class Worktree extends View {
           : remove
             ? !r.linked
               ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
-            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
+              : `Deletes ${tilde(r.top, this.userHome)}. The branch and Space stay.`
+            : `A new worktree in ${tilde(this.root, this.userHome)}/${r.name}/. A Terminal tab opens in the current Space.`;
     const blocked = !r || (remove && !r.linked);
     return v_flex()
       .id("worktree")
@@ -381,14 +380,15 @@ export default class Worktree extends View {
       )
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .child(div().flex_1())
-      .child(
-        h_flex()
-          .justify_end()
-          .text_size(11)
-          .text_color(t.dim)
-          .gap(6)
-          .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
-      );
+      .child(h_flex().justify_end().text_size(11).text_color(t.dim).gap(8)
+        .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)).child("working…"))
+        .when(!this.busy && !remove, (el) => el.child(blocked ? "esc close" : "↵ create · esc cancel"))
+        .when(!this.busy && remove && blocked, (el) => el.child("esc close"))
+        .when(!this.busy && remove && !blocked, (el) => el
+          .child(h_flex().id("cancel-delete-worktree").h(28).px(10).items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
+            .on_click(() => this.close()).child("Cancel"))
+          .child(h_flex().id("confirm-delete-worktree").h(28).px(10).items_center().rounded(6).border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((e, clickCx) => { clickCx.stop_propagation(); this.go(clickCx); }).child("Delete worktree"))));
   }
 }

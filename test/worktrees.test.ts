@@ -35,4 +35,10 @@ describe("mounted git worktrees", () => {
     expect(rows[0].task.ref).toBe("COLL-1");
     expect(rows[1].task).toBeNull();
   });
+
+  test("hides git prunable records whose directories are gone", () => {
+    const stale = porcelain + "\nworktree /wt/stale\nHEAD eeee\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location\n";
+    const rows = mountedWorktrees(parseWorktreeList(stale), []);
+    expect(rows.some((row) => row.path === "/wt/stale")).toBe(false);
+  });
 });

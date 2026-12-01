@@ -9,6 +9,7 @@ export function parseWorktreeList(text) {
       else if (line.startsWith("HEAD ")) record.head = line.slice("HEAD ".length);
       else if (line.startsWith("branch ")) record.branch = branchName(line.slice("branch ".length));
       else if (line === "detached") record.detached = true;
+      else if (line.startsWith("prunable")) record.prunable = true;
     }
     return record;
   }).filter((record) => record.path);
@@ -25,6 +26,7 @@ export function mountedWorktrees(records, taskGroups) {
     }
   }
   return (Array.isArray(records) ? records : []).slice(1).flatMap((record) => {
+    if (record.prunable) return [];
     const task = tasks.get(clean(record.path)) ?? null;
     if (task?.state === "done") return [];
     return [{ ...record, task }];
