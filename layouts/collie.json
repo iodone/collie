@@ -28,9 +28,20 @@
                 "mod": "collie-spaces"
               },
               "size": {
-                "weight": 1.0193114280700684
+                "weight": 1
               },
               "min": 90
+            },
+            {
+              "id": "agents",
+              "type": "block",
+              "content": {
+                "mod": "agents"
+              },
+              "size": {
+                "weight": 0.8
+              },
+              "min": 110
             }
           ]
         },
@@ -112,6 +123,13 @@
                   "id": "panel-body",
                   "type": "stack",
                   "children": [
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "collie-changes"
+                      }
+                    },
                     {
                       "id": "files",
                       "type": "block",

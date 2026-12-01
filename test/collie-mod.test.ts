@@ -280,8 +280,8 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     Object.values(node).forEach(visit);
   };
   visit(layout);
-  expect(panel?.children?.map((child) => child.id)).toEqual(["files", "collie", "receipts"]);
-  expect(panel?.children?.[2].content).toEqual({ mod: "collie-inbox", props: { view: "receipts-panel" } });
+  expect(panel?.children?.map((child) => child.id)).toEqual(["changes", "files", "collie", "receipts"]);
+  expect(panel?.children?.[3].content).toEqual({ mod: "collie-inbox", props: { view: "receipts-panel" } });
   expect(ticketBody?.children?.map((child) => child.id)).toEqual([
     "collie-ticket-term",
     "collie-ticket-detail",
@@ -566,6 +566,8 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     expect(ids).not.toContain("toasts");
     // Collie keeps Herdr's sidebar behavior while routing every New space entry through its picker.
     expect(mods).toContain("collie-spaces");
+    expect(mods).toContain("agents");
+    expect(mods).toContain("collie-changes");
     expect(mods).toContain("collie-pane-chat");
     expect(mods).not.toContain("pane");
     expect(mods).not.toContain("collie-artifacts");

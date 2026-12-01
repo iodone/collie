@@ -176,9 +176,8 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // The panel's pages, all collie's own: Files, Inbox, Receipts (the layout mounts them as
-    // "files", "collie" and "receipts"). Shep's pages are gone.
-    const enabled = ["files", "collie", "receipts"];
+    // Changes and Files share selectedWorktree; Inbox and Receipts remain Collie projections.
+    const enabled = ["changes", "files", "collie", "receipts"];
     const waiting = shared("inbox.queue")?.waiting ?? 0;
     this.syncPanel(space, panel, body, enabled);
     // The side panel's button: icon first; the label when the bar has room (the open one keeps
@@ -205,6 +204,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => coordinatorTab(space)
         ? openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 })
         : openOverlay({ mod: "collie-menu", kind: "popup", width: 250, props: { mode: "new", target: { space: space.id } } })))
+      .child(panelButton("changes", "Changes", "mods/collie-chrome/git-compare.svg"))
       .child(panelButton("files", "Files", "mods/collie-files/file.svg"))
       .child(panelButton("collie", "Inbox", "mods/collie-chrome/files.svg", [waiting, 0]))
       .child(panelButton("receipts", "Receipts", "mods/collie-chrome/file-text.svg"))

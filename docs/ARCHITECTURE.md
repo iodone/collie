@@ -221,8 +221,9 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 
 - Inbox 只读 Decision + Task + live agent。右上角 space 菜单默认跟随当前 space，列出 `All` 与全部 space（不区分大小写排序），当前项显示对勾。选择具体 space 直接调用 Herdr `space.select`，与左侧列表一致；选择 `All` 只展示全部 Ticket。全局通知数量与新 Ticket 通知不受影响。菜单和侧栏只把非 worktree 路径当作真正 Space。
 - Space 绑定创建时选择的 checkout，侧栏始终显示其 repo 名称。每个 Space 通过 `git worktree list --porcelain` 实时发现 Task 与手动创建的全部 worktree，排除主 checkout，再按路径叠加 Task ref / state 元数据。每个 Space 行右侧以 `branch 图标 + 数量 + chevron` 控制 worktree 展开/折叠，hover 显示 Worktrees，折叠状态按 Space 记住，不再占用独立分组行。子行采用 24px 紧凑布局和较小缩进，只有当前 active Space 的 selectedWorktree 高亮，其他 Space 不高亮。右键 worktree 打开与 Space 相同样式的菜单，包含 `New worktree / Open worktree / Delete worktree`；New worktree 以当前 worktree 为起点并保留弹窗；Open worktree 不弹窗，直接在当前 Space 新建同名 Terminal；Delete 进入确认弹窗并执行 locked / dirty 检查。New/Open worktree 在当前 Space 创建以分支命名的 Terminal tab；点击具体 worktree 会先切入所属 Space，再更新 selectedWorktree 和 Files，不自动创建 tab。只有用户主动创建 Space Terminal 时才使用 selectedWorktree.path 作为 cwd、repo 名称作为 Terminal 名称，不创建 Space 或 Coordinator。Close Space 弹窗明确提示将删除全部 worktrees，确认后先安全清理，dirty 或删除失败会中止关闭。
-- Files 右上角显示当前打开文件或当前浏览根的完整路径。
-- Inbox 并列面板为 **Files / Inbox / Receipts**；Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
+- Spaces 列表下方直接挂载 Herdr 原生 Agents，跟随当前 active Space，两个区域独立滚动。
+- Inbox 并列面板为 **Changes / Files / Inbox / Receipts**，Changes 位于 Files 左侧。Files 右上角显示当前打开文件或当前浏览根的完整路径。Changes 复用 Herdr 原生 diff UI，但与 Files 一样优先读取 selectedWorktree.path，两者始终命中同一 checkout；删除选中 worktree 时一起回退主 checkout。
+- Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
 - Ticket body 只有 **Terminal** 与 **Receipts** 两个 tab；Terminal 指向 driver（已结束时可显示其历史 terminal），Receipts 展示每次 ready 的交付回执。
 - Reviewer / verifier / custom role 各有独立 Herdr tab；非 driver role 不能抢占 driver Terminal。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
