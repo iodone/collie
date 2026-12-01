@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome } from "herdr";
 import { selectedWorktree, selectWorktree } from "./lib/worktree-context.js";
 import { parseWorktreeList, mountedWorktrees } from "./core/worktrees.js";
 import { isWorktreePath } from "./core/paths.js";
@@ -82,7 +82,6 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    if (_props?.view === "worktree-menu") { this.menuView = true; return; }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -361,22 +360,8 @@ export default class Spaces extends View {
   }
 
   openWorktreeMenu(worktree, space) {
-    openOverlay({ mod: "collie-spaces", kind: "popup", width: 190, height: 40, at: "pointer",
-      props: { view: "worktree-menu", worktree, space: { id: space.id, name: space.name, folder: space.folder } } });
-  }
-
-  worktreeMenu() {
-    const t = theme(), p = props();
-    return v_flex().id("worktree-menu").w_full().p(4).bg(t.popover).text_size(12)
-      .child(h_flex().id("remove-worktree").h(30).px(8).gap(7).items_center().rounded(6).cursor_pointer().text_color(t.blocked)
-        .hover((s) => s.bg(t.hover))
-        .on_click(() => {
-          closeOverlay(p.overlay);
-          openOverlay({ mod: "collie-worktree", kind: "dialog", width: 520, height: 420,
-            props: { space: p.space.id, folder: p.worktree.path, action: "remove" } });
-        })
-        .child(svg("mods/collie-chrome/x.svg").size(13).flex_none())
-        .child("Remove worktree…"));
+    openOverlay({ mod: "collie-space-menu", kind: "popup", width: 200, height: 140, at: "pointer",
+      props: { tab: "worktree", target: { space: { id: space.id, name: space.name, folder: space.folder }, worktree } } });
   }
 
   // Real Spaces only. Task worktrees are attached below their owner, never reordered as Spaces.
@@ -391,7 +376,7 @@ export default class Spaces extends View {
     const task = worktree.task;
     const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
     const meta = task?.state ?? worktree.branch ?? "detached";
-    const selected = selectedWorktree(space.id)?.path === worktree.path;
+    const selected = Boolean(space.active) && selectedWorktree(space.id)?.path === worktree.path;
     const repo = this.git[where(space, panes())]?.name ?? space.name;
     return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(24).flex_none().mx(4).pl(16).pr(4).gap(6).items_center().rounded(6).cursor_pointer()
       .text_size(12).text_color(selected ? t.foreground : t.muted).bg(selected ? t.selected : t.chrome).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -399,13 +384,10 @@ export default class Spaces extends View {
         run("space.select", { id: space.id });
         selectWorktree(space, { path: worktree.path, repo, branch: worktree.branch });
       })
+      .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.openWorktreeMenu(worktree, space); })
       .child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().child(name))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(meta))
-      .child(div().id(`worktree-menu-${worktree.path}`).size(20).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((e, cx) => { cx.stop_propagation(); this.openWorktreeMenu(worktree, space); cx.notify(); })
-        .child(svg("mods/collie-chrome/more.svg").size(13)));
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(meta));
   }
 
   spaceEntry(row, t) {
@@ -603,7 +585,6 @@ export default class Spaces extends View {
   }
 
   render() {
-    if (this.menuView) return this.worktreeMenu();
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];

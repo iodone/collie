@@ -68,6 +68,14 @@ function items(p, git) {
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
+    case "worktree": {
+      const { space, worktree } = tg;
+      return [
+        ["New worktree", "worktree", { space: space.id, folder: worktree.path, action: "new" }],
+        ["Open worktree", "worktree", { space: space.id, folder: worktree.path, action: "open" }],
+        ["Delete worktree", "worktree-delete", { space: space.id, folder: worktree.path, action: "remove" }],
+      ];
+    }
     default:
       return [
         ["New space", "space.new", {}],
@@ -81,7 +89,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree-delete" ? "x" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/collie-chrome/${name}.svg`;
 }
 
@@ -114,6 +122,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "collie-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "worktree-delete") openOverlay({ mod: "collie-worktree", kind: "dialog", width: 520, height: 420, props: it[2] });
     else if (it[1] === "space.close") setShared("collie.space.closereq", { id: it[2].id, at: Date.now() });
     else run(it[1], it[2]);
   }
