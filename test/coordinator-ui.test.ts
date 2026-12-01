@@ -85,4 +85,11 @@ describe("Coordinator reopen", () => {
     expect(state.commands).toEqual([]);
     expect(state.selected).toEqual(["tab-old"]);
   });
+
+  test("never creates a Coordinator for a worktree Space", async () => {
+    await openCoordinator({ id: "wt", active: true, folder: "/home/u/.herdr/worktrees/repo/task-1", tabs: [] }, true);
+    expect(state.commands).toEqual([]);
+    expect(state.hc).toEqual([]);
+    expect(state.selected).toEqual([]);
+  });
 });

@@ -140,6 +140,7 @@ function runningAssistant(space, ps = panes()) {
 // it; else the view stays. settings ({ agent, model, effort, fast, perm }, from the New space
 // dialog): what it starts with. A machine that's offline gets it once it's back (watchNewSpaces).
 export async function openCoordinator(space, show = true, settings = null) {
+  if (!space || isWorktreePath(space.folder)) return;
   // One Coordinator per space: a second copy would split the chat from its workers.
   const existing = coordinatorTab(space);
   if (existing && coordinatorIn(existing.id)) {
