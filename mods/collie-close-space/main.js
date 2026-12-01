@@ -41,11 +41,12 @@ export default class CloseSpace extends View {
 
   render(cx) {
     const t = theme(), space = props()?.space ?? { id: "", name: "Space", folder: "", machine: null };
-    return v_flex().size_full().items_start().justify_center().p(20).gap(12).bg(t.popover).text_color(t.foreground).text_size(13)
-      .child(div().text_size(15).font_semibold().child(`Close “${space.name}”?`))
+    return v_flex().size_full().items_start().justify_start().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13)
+      .child(div().font_semibold().child(`Close “${space.name}”?`))
       .child(div().text_color(t.muted).child("Its tabs close and every program in them ends."))
       .child(div().text_color(t.blocked).child("Closing this Space also removes all of its worktrees."))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .child(div().flex_1())
       .child(dialogFooter({ onCancel: () => closeOverlay(props().overlay), primary: {
         id: "confirm-close-space", label: this.busy ? "Closing…" : "Close Space", kind: "danger",
         disabled: this.busy, onClick: (_e, clickCx) => this.confirm(clickCx),
