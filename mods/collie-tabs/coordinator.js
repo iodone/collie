@@ -1,3 +1,5 @@
+import { selectWorktree } from "./lib/worktree-context.js";
+
 // Coordinators: an agent started from the `coordinator` template (herdr-core), at most one per
 // space, in a tab of its own pinned first. Its workers are agents it started in tabs of their own:
 // its children, or terminals labelled herdr.coordinator=<its tab> (they survive its restart).
@@ -270,6 +272,7 @@ export async function createSpace(folder, settings, machine = null, icon = null)
   const name = await placeName(folder, machine);
   const out = await app("space.new", { folder, name, ...(machine ? { machine } : {}) });
   run("space.select", { id: out.space });
+  selectWorktree({ id: out.space, name, folder }, { path: folder, repo: name });
   const now = JSON.parse((await exec("herdr-app", ["ls"]).catch(() => ({ stdout: "" }))).stdout || "{}").spaces?.find((x) => x.id === out.space);
   if (now && !now.named) {
     logSpace("rename", out.space, "coordinator.js createSpace (New space)", { to: name });

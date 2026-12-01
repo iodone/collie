@@ -1,3 +1,5 @@
+import { selectWorktree } from "./lib/worktree-context.js";
+
 // Worktree dialog: { space, action: "new" | "open" | "remove" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv }.
 
@@ -210,7 +212,8 @@ export default class Worktree extends View {
     const r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
     const p = props();
-    run("tab.new", { space: p.space, folder: path, name: branch, argv: p.argv });
+    const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
+    selectWorktree(space, { path, repo: this.repo.name, branch });
     return "";
   }
 
@@ -221,8 +224,10 @@ export default class Worktree extends View {
 
   open(c) {
     if (!c) return;
+    const p = props();
     this.close();
-    run("tab.new", { space: props().space, folder: c.path, name: c.branch ?? c.path });
+    const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
+    selectWorktree(space, { path: c.path, repo: this.repo?.name ?? space?.name, branch: c.branch });
   }
 
   async remove(cx) {

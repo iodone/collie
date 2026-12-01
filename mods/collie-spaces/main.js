@@ -6,6 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome } from "herdr";
+import { selectedWorktree, selectWorktree } from "./lib/worktree-context.js";
 import { parseWorktreeList, mountedWorktrees } from "./core/worktrees.js";
 import { isWorktreePath } from "./core/paths.js";
 
@@ -142,6 +143,14 @@ export default class Spaces extends View {
             else if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id));
           } catch { if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id)); }
         }));
+        for (const space of current) {
+          const selected = selectedWorktree(space.id);
+          const rows = next.get(space.id) ?? [];
+          if (selected && selected.path !== space.folder && !rows.some((row) => row.path === selected.path)) {
+            const git = this.git[where(space, panes())];
+            selectWorktree(space, { path: space.folder, repo: git?.name ?? space.name, branch: git?.branch });
+          }
+        }
         this.worktrees = next;
       } finally { this.worktreesBusy = false; }
       cx.notify();
@@ -361,9 +370,11 @@ export default class Spaces extends View {
     const task = worktree.task;
     const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
     const meta = task?.state ?? worktree.branch ?? "detached";
+    const selected = selectedWorktree(space.id)?.path === worktree.path;
+    const repo = this.git[where(space, panes())]?.name ?? space.name;
     return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(28).flex_none().mx(8).pl(22).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
-      .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click(() => run("tab.new", { space: space.id, folder: worktree.path, name: task?.ref ?? worktree.branch ?? "worktree" }))
+      .text_size(12).text_color(selected ? t.foreground : t.muted).bg(selected ? t.selected : t.chrome).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click(() => selectWorktree(space, { path: worktree.path, repo, branch: worktree.branch }))
       .child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().child(name))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(meta));
@@ -457,18 +468,10 @@ export default class Spaces extends View {
     });
   }
 
-  gitTail(g, tree, name, t) {
+  gitTail(g, t) {
     const raw = g.branch ?? "detached";
-    const fullName = name.toLowerCase();
-    const emoji = EMOJI.exec(name)?.[0];
-    const label = emoji ? name.slice(emoji.length).trim().toLowerCase() : fullName;
-    const same = (a) => {
-      const text = a.toLowerCase();
-      return text === fullName || text === label;
-    };
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" · ");
+    const branch = raw === "master" || raw === "main" ? "" : raw;
+    const where = [g.name, branch].filter(Boolean).join(" · ");
     return h_flex().flex_auto().min_w(where ? SIDE_MIN : 0).gap(5).justify_end().items_center().text_size(11.5).text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)))
@@ -517,7 +520,10 @@ export default class Spaces extends View {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
+        } else if (from === w.id) {
+          run("space.select", { id: w.id });
+          selectWorktree(w, { path: w.folder, repo: g?.name ?? w.name, branch: g?.branch });
+        }
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
@@ -528,11 +534,11 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, t) : div().flex_1()),
       );
   }
 
-  compact({ w, i }, t) {
+  compact({ w, i, g }, t) {
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -543,7 +549,10 @@ export default class Spaces extends View {
       .items_center()
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click(() => run("space.select", { id: w.id }))
+      .on_click(() => {
+        run("space.select", { id: w.id });
+        selectWorktree(w, { path: w.folder, repo: g?.name ?? w.name, branch: g?.branch });
+      })
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }

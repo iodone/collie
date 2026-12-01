@@ -14,3 +14,4 @@ core/worktrees.js: collie-spaces
 core/paths.js: collie-tabs collie-spaces collie-inbox
 core/spaces.js: collie-inbox collie-tabs
 terminal-tab.js: collie-chat collie-pane-chat collie-inbox
+worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs
