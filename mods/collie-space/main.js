@@ -117,14 +117,20 @@ export default class NewSpace extends View {
     const folder = this.folder();
     this.error = "";
     cx.spawn(async (cx) => {
-      const result = await submitWorkdir(folder, {
-        exists: async () => {
-          const there = await exec("test", ["-d", folder], this.on()).catch(() => null);
-          return Boolean(there && there.code === 0);
-        },
-        submit: async () => setShared(REQ, { folder, machine: this.machine, at: Date.now() }),
-        display: (path) => tilde(path, this.HOME),
-      });
+      let result;
+      try {
+        result = await submitWorkdir(folder, {
+          exists: async () => {
+            const there = await exec("test", ["-d", folder], this.on()).catch(() => null);
+            return Boolean(there && there.code === 0);
+          },
+          submit: async () => setShared(REQ, { folder, machine: this.machine, at: Date.now() }),
+          display: (path) => tilde(path, this.HOME),
+        });
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+        return cx.notify();
+      }
       if (result.error) {
         this.error = result.error;
         return cx.notify();
@@ -207,7 +213,7 @@ export default class NewSpace extends View {
       .child(div().h(K.section).flex_none())
       .child(h_flex().h(K.buttons).flex_none().gap(8).justify_end()
         .child(this.button(t, "cancel", "Cancel", false, () => this.dismiss()))
-        .child(this.button(t, "create", "Create space", true, () => this.create(cx))));
+        .child(this.button(t, "create", "Create space", true, (_e, clickCx) => this.create(clickCx))));
     // Short overlays must scroll from the top; centering overflow would clip the Create footer.
     return v_flex().size_full().overflow_y_scrollbar().justify_start().child(panel);
   }

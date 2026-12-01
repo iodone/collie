@@ -269,6 +269,7 @@ export async function createSpace(folder, settings, machine = null, icon = null)
   // can be a task's worker in its worktree ("task-3-..."). A name given stays.
   const name = await placeName(folder, machine);
   const out = await app("space.new", { folder, name, ...(machine ? { machine } : {}) });
+  run("space.select", { id: out.space });
   const now = JSON.parse((await exec("herdr-app", ["ls"]).catch(() => ({ stdout: "" }))).stdout || "{}").spaces?.find((x) => x.id === out.space);
   if (now && !now.named) {
     logSpace("rename", out.space, "coordinator.js createSpace (New space)", { to: name });
