@@ -219,7 +219,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 
 ### 3.4 投影层
 
-- Inbox 只读 Decision + Task + live agent。右上角 space 筛选是本地视角：默认 `This space` 并跟随当前 space，可切到 `All spaces` 或指定 space；使用完整 space ID 匹配。全局通知数量与新 Ticket 通知不受筛选影响。
+- Inbox 只读 Decision + Task + live agent。右上角 space 菜单默认跟随当前 space，列出 `All` 与全部 space（不区分大小写排序），当前项显示对勾。选择具体 space 直接调用 Herdr `space.select`，与左侧列表一致；选择 `All` 只展示全部 Ticket。全局通知数量与新 Ticket 通知不受影响。
 - Inbox 并列面板为 **Files / Inbox / Receipts**；Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
 - Ticket body 只有 **Terminal** 与 **Receipts** 两个 tab；Terminal 指向 driver（已结束时可显示其历史 terminal），Receipts 展示每次 ready 的交付回执。
 - Reviewer / verifier / custom role 各有独立 Herdr tab；非 driver role 不能抢占 driver Terminal。

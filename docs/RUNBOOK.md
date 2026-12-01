@@ -128,7 +128,7 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 - Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / live roles，最后才是 Task ready / done / running；running 没有 live agent 仍是 Working。
 - 队列只有 `waiting` 的 Decision；Todo / Working 不是队列。
 - `~/.local/state/collie/queue.json` 是 Ledger 投影，含全部 Decision，**不是**队列本身。
-- Inbox 右上角可按 space 筛选；默认 `This space` 跟随当前 space，`All spaces` 显示全部。筛选只改变可见投影，不改变全局通知数量或通知行为。
+- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。
 - Decision `settled { at, by, outcome }` 是 Settled；没有更高优先级条件时 Task `done` 也投影 Settled，包括 orphan 或 Decision 仍为 open 的情况。`failed` 带卡属于 Needs you；`ack` 不等于 settled。
 - Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作由 Coordinator 写 `Decision.run.kind = build | review | verify`；Working chip 显示对应动作后缀，没有动作字段的旧记录按 build 兼容展示。

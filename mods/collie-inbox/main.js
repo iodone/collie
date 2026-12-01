@@ -10,7 +10,7 @@ import {
 import {
   parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
-  originLabel, coordinatorProgress, filterBySpace, ticketSpaceCounts,
+  originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
@@ -429,7 +429,6 @@ export default class Inbox extends View {
         this.groups = ticketGroup(this.staged);
         this.error = null;
         setShared("inbox.queue", { waiting: waitingQueue(this.decisions).length, working: workingCount(this.decisions), at: Date.now() });
-        setShared("inbox.spaces", { counts: ticketSpaceCounts(this.decisions) });
         // The open ticket follows its Decision and Task as they change.
         const open = ticket();
         if (open?.decision?.id) {
@@ -674,28 +673,17 @@ export default class Inbox extends View {
   }
 
   spaceFilterLabel() {
-    const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
-    if (filter === "all") return "All spaces";
-    const id = filter === "current" ? currentSpaceId() : filter;
+    if ((shared("inbox.spaceFilter") ?? this.spaceFilter) === "all") return "All spaces";
+    const id = currentSpaceId();
     return spaces().find((space) => space.id === id)?.name ?? id ?? "No space";
   }
 
   spaceOptions() {
     const current = currentSpaceId();
-    const counts = shared("inbox.spaces")?.counts ?? {};
-    const options = [
-      { id: "current", label: "This space" },
-      { id: "all", label: "All spaces", count: Object.values(counts).reduce((sum, count) => sum + Number(count), 0) },
-    ];
-    const others = new Map();
-    for (const space of spaces()) {
-      if (space.id !== current && (counts[space.id] ?? 0) > 0) others.set(space.id, space.name ?? space.id);
-    }
-    for (const [id, count] of Object.entries(counts)) {
-      if (id !== current && !others.has(id)) others.set(id, id);
-    }
-    for (const [id, name] of others) options.push({ id, label: name, count: counts[id] ?? 0 });
-    return options;
+    const list = spaces().map((space) => ({ id: space.id, label: space.name ?? space.id }));
+    if (current && !list.some((space) => space.id === current)) list.push({ id: current, label: current });
+    list.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.label.localeCompare(b.label));
+    return [{ id: "all", label: "All spaces" }, ...list];
   }
 
   openSpaceFilter() {
@@ -706,12 +694,26 @@ export default class Inbox extends View {
   }
 
   spaceFilterView(t) {
+    const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+    const current = currentSpaceId();
     return v().id("inbox-space-menu").size_full().overflow_y_scrollbar().p(4).bg(t.popover).text_color(t.foreground)
-      .children(this.spaceOptions().map((option) => this.menuItem(`space-${option.id}`, `${option.label}${option.count !== undefined ? ` · ${option.count}` : ""}`, (cx) => {
-        setShared("inbox.spaceFilter", option.id);
-        closeSpaceFilterOverlay();
-        cx.notify();
-      }, t)));
+      .children(this.spaceOptions().map((option) => {
+        const selected = option.id === "all" ? filter === "all" : filter !== "all" && option.id === current;
+        return h().id(`space-${option.id}`).h(28).px(8).flex_none().gap(6).items_center().rounded(5).cursor_pointer()
+          .text_size(TEXT.label).text_color(selected ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (option.id === "all") setShared("inbox.spaceFilter", "all");
+            else {
+              setShared("inbox.spaceFilter", "current");
+              run("space.select", { id: option.id });
+            }
+            closeSpaceFilterOverlay();
+            cx.notify();
+          })
+          .child(selected ? svg("mods/collie-chrome/check.svg").size(12).flex_none() : div().w(12).flex_none())
+          .child(div().min_w(0).truncate().child(option.label));
+      }));
   }
 
   queue(t) {
