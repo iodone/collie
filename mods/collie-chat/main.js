@@ -388,7 +388,6 @@ export default class Chat extends View {
     this.viewAsked = new Set();
     this.restartReqAt = shared("collie-chat.restartreq")?.at ?? null;
     this.reactReqAt = shared("collie-chat.reactreq")?.at ?? null;
-    this.sendReqAt = shared("collie-chat.sendreq")?.at ?? null;
     this.lastRequestAt = shared("collie-chat.request")?.at ?? null;
     this.startReqAt = shared("collie-chat.startreq")?.at ?? null;
     // The working line's clock, once a second while the agent works; the rows over the box (its
@@ -3596,12 +3595,6 @@ export default class Chat extends View {
     if (stq && stq.pane === mine && stq.at !== this.startReqAt && Date.now() - stq.at < 5000 && this.phase === "fresh") {
       this.startReqAt = stq.at;
       cx.timer.after(0, (cx) => { this.startAgent(null, cx, true); });
-    }
-    // Another mod sending a message as if typed here: shared "collie-chat.sendreq" = { pane, at, text }.
-    const sq = shared("collie-chat.sendreq");
-    if (sq && sq.pane === mine && sq.at !== this.sendReqAt && Date.now() - sq.at < 5000 && String(sq.text ?? "").trim()) {
-      this.sendReqAt = sq.at;
-      cx.timer.after(0, (cx) => { this.deliver({ id: `m${Date.now()}`, text: String(sq.text).trim(), files: [], quote: null }, cx); this.pinned = true; this.stick = true; cx.notify(); });
     }
     // Inbox Reply either reveals one Decision Card or fills the composer, never both.
     const request = chatRequest(shared("collie-chat.request"), mine, this.lastRequestAt);
