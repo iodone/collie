@@ -149,6 +149,21 @@ export function availableActions(decision, target, live = {}) {
   return actions;
 }
 
+export function replyAction(decision, target, live = {}) {
+  switch (attentionReason(decision, target, live)) {
+    case "ready": return "继续修改或再次执行（ready → running）";
+    case "blocked": return "回答当前问题，或调整授权方案";
+    case "decision": return "回答当前 Decision Card";
+    case "interrupted": return "从当前进度继续（running → running）";
+    default:
+      switch (ticketStage(decision, target, live)) {
+        case "todo": return "立即执行这个任务（todo → running）";
+        case "settled": return "基于当前结果发起后续工作";
+        default: return "调整当前执行方向（steering）";
+      }
+  }
+}
+
 export function replySuggestion(decision, target, live = {}) {
   switch (attentionReason(decision, target, live)) {
     case "ready": return "继续修改：";

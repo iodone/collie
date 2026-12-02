@@ -104,7 +104,9 @@ running + driver 已关闭 → Interrupted，异常中断
 
 ## 6. Reply：统一的人类指令入口
 
-Reply 携带当前工作上下文进入 Coordinator，不直接写入 agent terminal：
+Reply 携带当前工作上下文进入 Coordinator，不直接写入 agent terminal。点击 Reply 不弹窗：切换到 Coordinator，并通过原生 `fill` 请求把当前状态、预计动作、Decision / Task / Receipt 引用和建议文案放入输入框；不会自动发送。
+
+人确认发送后，Coordinator 理解指令；需要人做选择时生成或更新 waiting Decision Card。非 accept Card 在 Ticket Detail 内联展示 question 与原始选项，点击后仍由 `collie-answer` 和 service 执行。Ready 的 Accept 继续使用 Receipt 确认弹窗，不与通用 Card 混用。
 
 ```ts
 type ReplyContext = {

@@ -20,6 +20,7 @@ import {
   workLabel,
   availableActions,
   replySuggestion,
+  replyAction,
   waitingQueue,
   workingCount,
   taskLifecycle,
@@ -130,6 +131,7 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(attentionReason(ready, { state: "ready" })).toBe("ready");
     expect(availableActions(ready, { state: "ready" })).toEqual(["accept", "reply", "archive"]);
     expect(replySuggestion(ready, { state: "ready" })).toBe("继续修改：");
+    expect(replyAction(ready, { state: "ready" })).toBe("继续修改或再次执行（ready → running）");
 
     expect(workLabel(open, { state: "running" }, { blocked: true })).toBe("Needs you · Blocked");
     expect(availableActions(open, { state: "running" }, { blocked: true })).toEqual(["reply", "archive"]);
