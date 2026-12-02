@@ -17,4 +17,3 @@ export function decisionReply(decision, choice = null) {
   lines.push("", "请基于当前上下文继续处理；需要我选择时，请更新建议卡片。");
   return lines.join("\n");
 }
-
