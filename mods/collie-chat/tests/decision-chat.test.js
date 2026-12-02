@@ -48,6 +48,7 @@ mock.module("gpui-base", () => ({
 const { default: Chat } = await import("../main.js");
 const { decisionChoices, decisionReply } = await import("../core/decision-card.js");
 const { decisionStrips } = await import("../cards.js");
+const { hit } = await import("../strips.js");
 
 const decision = {
   id: "dc_1",
@@ -78,8 +79,10 @@ function bareChat(overrides = {}) {
     cards: { replyWith: noop },
     taskTags: () => "",
     saveSoon: noop,
-    decisionId: decision.id,
-    decisionShownAt: 1,
+    role: "coordinator",
+    slot: "main",
+    thread: false,
+    myPane: () => "p1",
   }, overrides);
 }
 
@@ -98,17 +101,17 @@ describe("Decision chat replies", () => {
     const replyWith = mock(noop);
     const chat = bareChat({ asks: [ask], cards: { replyWith } });
 
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
     chat.replyToDecision(decision, decision.card.choices[0], cx());
 
     expect(replyWith).not.toHaveBeenCalled();
     expect(chat.asks).toEqual([ask]);
     expect(chat.pending).toHaveLength(1);
     expect(chat.pending[0].msg.text).toBe(decisionReply(decision, decision.card.choices[0]));
-    expect(chat.decisionId).toBeNull();
-    expect(chat.decisionShownAt).toBeNull();
+    expect(state.stores["collie-chat.openDecision"]).toBeNull();
   });
 
-  test("a queued blocked choice never presses Esc and restores its Decision", async () => {
+  test("a queued blocked choice never presses Esc and leaves its Decision open", async () => {
     state.stores["collie-chat.screens"] = { t1: [{ state: "open" }] };
     state.execResult = { code: 0, stderr: "", stdout: JSON.stringify({
       jsonrpc: "2.0", id: 1,
@@ -117,10 +120,11 @@ describe("Decision chat replies", () => {
     const jobs = [];
     const context = { notify: noop, sleep: async () => {}, spawn: (fn) => { jobs.push(fn(context)); } };
     const chat = bareChat({ kind: "codex", status: () => "idle" });
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
 
     chat.replyToDecision(decision, decision.card.choices[0], context);
     expect(chat.queue).toHaveLength(1);
-    expect(chat.decisionId).toBeNull();
+    expect(state.stores["collie-chat.openDecision"]).toBeNull();
 
     state.stores["collie-chat.screens"] = {};
     chat.drainQueue(context);
@@ -128,19 +132,18 @@ describe("Decision chat replies", () => {
 
     expect(state.hcCalls.filter((args) => args[0] === "keys" && args[2] === "esc")).toEqual([]);
     expect(chat.pending[0].failed).toBe("A dialog is open");
-    expect(chat.decisionId).toBe(decision.id);
-    expect(chat.decisionShownAt).toBe(1);
+    expect(state.stores["collie-chat.openDecision"]).toBeNull();
   });
 
   test("a choice stays open when Coordinator delivery is not accepted", () => {
     const replyWith = mock(noop);
     const chat = bareChat({ phase: "fresh", startAgent: () => false, asks: [{}], cards: { replyWith } });
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
 
     chat.replyToDecision(decision, decision.card.choices[0], cx());
 
     expect(replyWith).not.toHaveBeenCalled();
-    expect(chat.decisionId).toBe(decision.id);
-    expect(chat.decisionShownAt).toBe(1);
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
   });
 
   test("Other replaces a whitespace-only draft with references and selects the end", () => {
@@ -163,13 +166,27 @@ describe("Decision chat replies", () => {
 });
 
 describe("Decision cards in Coordinator slots", () => {
+  test("an unrelated message does not dismiss an open waiting Decision", () => {
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    let draft = "unrelated";
+    const delivered = [];
+    const chat = bareChat({
+      box: { value: () => draft, set_value: (value) => { draft = value; } },
+      picked: [], pickedTasks: [], files: [], quote: null,
+      deliver: (msg) => { delivered.push(msg); return true; },
+    });
+
+    chat.send({ ...cx(), timer: { after: noop } });
+
+    expect(delivered).toHaveLength(1);
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
+  });
+
   test("an agentless slot uses its recorded space and reveals the requested Decision", () => {
     state.slots = { main: { space: "sp1", pane: "p1", tab: "tab1" } };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
     const chat = bareChat({
       addr: null,
-      role: "coordinator",
-      slot: "main",
-      thread: false,
       t: null,
       spaceDecisions: [decision],
       asks: [],
@@ -186,10 +203,43 @@ describe("Decision cards in Coordinator slots", () => {
     expect(cards[0].strips.map((strip) => strip.label).filter(Boolean)).toEqual(["Continue with the result", "Other…"]);
   });
 
+  test("a rebuilt view reveals the same waiting Decision from shared state", () => {
+    state.slots = { main: { space: "sp1", pane: "p1", tab: "tab1" } };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    const chat = bareChat({ addr: null, spaceDecisions: [decision], asks: [], sasks: [], wasks: [], codexCard: () => null, workerTasks: () => new Map() });
+    expect(chat.timelineCards().some((card) => card.id === `decision:${decision.id}`)).toBe(true);
+  });
+
+  test("a settled or closed Decision stays hidden despite its shared selection", () => {
+    state.slots = { main: { space: "sp1", pane: "p1", tab: "tab1" } };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    const chat = bareChat({ addr: null, spaceDecisions: [{ ...decision, state: "settled" }], asks: [], sasks: [], wasks: [], codexCard: () => null, workerTasks: () => new Map() });
+    expect(chat.timelineCards().some((card) => card.id === `decision:${decision.id}`)).toBe(false);
+  });
+
   test("options-only legacy cards expose no machine-command suggestions", () => {
     const card = { state: "open", question: "Legacy", options: ["accept", "rework", "archive", "drop", "later"] };
     expect(decisionChoices(card)).toEqual([]);
     const strips = decisionStrips({ ...decision, card }, noop);
     expect(strips.map((strip) => strip.label).filter(Boolean)).toEqual(["Other…"]);
+  });
+});
+
+describe("Card strip hit testing", () => {
+  test("option and review rows hit without an x coordinate", () => {
+    for (const kind of ["option", "review"]) {
+      const strip = { kind, fn: noop };
+      expect(hit(strip, undefined, { left: 0, right: 100 }, new Map())).toBe(strip);
+    }
+  });
+
+  test("controls still use their measured x coordinates", () => {
+    const left = { id: "left", label: "Left", fn: noop };
+    const right = { id: "right", label: "Right", fn: noop };
+    const strip = { kind: "controls", ctls: [left, right] };
+    const widths = new Map([["left", 40], ["right", 40]]);
+    expect(hit(strip, undefined, { left: 0, right: 100 }, widths)).toBeNull();
+    expect(hit(strip, 10, { left: 0, right: 100 }, widths)).toBe(left);
+    expect(hit(strip, 60, { left: 0, right: 100 }, widths)).toBe(right);
   });
 });
