@@ -920,16 +920,26 @@ export default class Inbox extends View {
   }
 
   decisionCard(t) {
-    const decision = ticket()?.decision;
+    const current = ticket();
+    const decision = current?.decision;
+    const target = current?.target ?? null, receipt = current?.receipt ?? null;
     const card = decision?.card;
     if (decision?.state !== "waiting" || !card || card.state !== "open" || card.kind === "accept") return null;
+    const act = (option, cx) => {
+      if (option === "rework") return this.openReply(decision, target, receipt, cx);
+      if (option === "accept" && attentionReason(decision, target, liveRoles(target, terminals())) === "ready") return this.openAccept(decision, target, receipt);
+      return this.answerReady(option, cx);
+    };
     return v().id("ticket-decision-card").flex_none().p(12).gap(10).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
       .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Decision"))
       .child(div().text_size(13).child(selectableText("ticket-decision-question", card.question ?? decision.why ?? "Decision needed")))
       .child(h().flex_wrap().gap(8).children((card.options ?? []).map((option) => uiButton(`card-answer-${option}`, option[0].toUpperCase() + option.slice(1), {
         kind: option === "accept" ? "primary" : ["drop", "archive"].includes(option) ? "danger" : "secondary",
         disabled: this.actionBusy,
-        onClick: (_e, cx) => this.answerReady(option, cx),
+        onClick: (_e, cx) => act(option, cx),
+      })).concat(uiButton("card-reply", "Reply", {
+        disabled: this.actionBusy,
+        onClick: (_e, cx) => this.openReply(decision, target, receipt, cx),
       }))));
   }
 
