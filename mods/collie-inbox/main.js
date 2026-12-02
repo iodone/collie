@@ -25,7 +25,6 @@ const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
 const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
-const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
 const currentSpaceId = () => focused()?.space ?? spaces().find((space) => space.active)?.id ?? null;
@@ -803,7 +802,7 @@ export default class Inbox extends View {
         if (option === "archive" && decision?.id && !decision.synthetic) {
           result = await exec(COLLIE_CLI(), ["decision", "archive", "--decision", decision.id]);
         } else if (decision?.id && decision.state === "waiting") {
-          result = await exec(ANSWER_CLI(), ["--decision", decision.id, "--option", option]);
+          result = await exec(COLLIE_CLI(), ["decision", "answer", "--decision", decision.id, "--option", option]);
         } else if (target?.ref && target.folder) {
           result = await taskExec( [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
         } else {

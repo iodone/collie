@@ -54,14 +54,16 @@ describe("Inbox detail answer socket", () => {
     servers.push(server);
     if (!server.listening) await once(server, "listening");
 
-    const response = await post(socket, {
-      decisionId: decisions[0].id,
-      answer: { option: "drop", at: "2026-11-13T11:00:00Z", by: "human" },
-    });
-    expect(response.status).toBe(200);
-    expect(response.body.decision.state).toBe("settled");
-    expect(response.body.decision.settled.outcome).toBe("dropped");
-    expect(response.body.decision.card.answer.by).toBe("human");
+    const child = Bun.spawn([
+      Bun.which("python3") ?? "python3", new URL("../bin/collie", import.meta.url).pathname,
+      "decision", "answer", "--state-dir", dir, "--decision", decisions[0].id, "--option", "drop",
+    ], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+    expect([exitCode, stderr]).toEqual([0, ""]);
+    const response = JSON.parse(stdout);
+    expect(response.decision.state).toBe("settled");
+    expect(response.decision.settled.outcome).toBe("dropped");
+    expect(response.decision.card.answer.by).toBe("human");
     expect(service.ledger.waiting()).toEqual([]);
     expect(service.ledger.decisions[0].occurrence.hops).toBe(0);
   });

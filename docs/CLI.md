@@ -35,8 +35,9 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 | `collie ticket adopt` | 给已有 task 补一条持久 Decision |
 | `collie ticket show` | 由 service 返回 Decision、Task 与 Receipt 的一致投影 |
 | `collie decision commit` | 提交一个已经判断好的 Decision JSON |
+| `collie decision answer` | 回答 waiting Card，支持 accept / rework / archive / drop / later |
 | `collie decision run` | 立即执行一个 open Todo；已有 Task 时启动同一 Task |
-| `collie decision archive` | 归档一个 open Todo，并终结其已有 Task |
+| `collie decision archive` | 归档任何尚未 settled 的 Decision，并终结其已有 Task |
 | `collie decision deliver` | 重试一个已授权 Decision 的 `emit_command` |
 | `collie task add/list/show/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
@@ -137,7 +138,19 @@ service 会：
 
 `--turn-id` 用于幂等重试；同一个 turn id 只落一次。
 
-### 3.4 `collie decision deliver`
+### 3.4 `collie decision answer / deliver`
+
+```sh
+collie decision answer --decision dc_... --option accept
+collie decision answer --decision dc_... --option rework --note "..." --file path --line N
+collie decision answer --decision dc_... --option archive
+collie decision answer --decision dc_... --option drop
+collie decision answer --decision dc_... --option later --snooze 2026-11-18T09:00:00Z
+```
+
+所有 Card answer 都经过这个公开 CLI 和 service `/answer`，不再使用独立的 `collie-answer` helper。`rework` 必须提供 note；`later` 可带 snooze 时间。
+
+#### Retry delivery
 
 ```sh
 collie decision deliver --decision dc_...
@@ -153,7 +166,7 @@ collie decision run --decision dc_...
 collie decision archive --decision dc_...
 ```
 
-两个命令接受 `state=open` 的 Todo。Run now 对已有 Task 直接 `start` 同一个 Task，不唤醒 Coordinator、不重复 spawn；尚无 Task 时只支持预算耗尽的 Decision，并重新进入 Coordinator。Archive 对已有 Task 执行 `done`，再把 Decision 结算为 `archived`。其它护栏与 playbook 不变。
+`run` 接受 `state=open` 的 Todo，对已有 Task 直接 `start` 同一个 Task，不唤醒 Coordinator、不重复 spawn；尚无 Task 时只支持预算耗尽的 Decision，并重新进入 Coordinator。`archive` 接受任何尚未 settled 的 Decision，对已有 Task 执行 `done`，再把 Decision 结算为 `archived`。其它护栏与 playbook 不变。
 
 ### 3.6 `collie ticket show`
 

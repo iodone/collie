@@ -123,11 +123,11 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
     ruleset = source / "protocol/fixtures/ruleset.json"
     if ruleset.is_file():
         files[(STATE / "ruleset.json").as_posix()] = ruleset
-    for name in ("collie", "collie-sync", "collie-answer", "collie-task", "collie-receipts", "collie-inbox", "collie-secret", "collie_service.py"):
+    for name in ("collie", "collie-sync", "collie-task", "collie-receipts", "collie-inbox", "collie-secret", "collie_service.py"):
         path = source / "bin" / name
         if path.is_file():
             files[(APP / "bin" / name).as_posix()] = path
-    for name in ("collie", "collie-sync", "collie-answer", "collie-receipts", "collie-inbox", "collie-secret"):
+    for name in ("collie", "collie-sync", "collie-secret"):
         helper = source / "bin" / name
         if helper.is_file():
             files[(HELPERS / name).as_posix()] = helper
@@ -921,6 +921,19 @@ def decision_commit(args) -> int:
     return 0
 
 
+def decision_answer(args) -> int:
+    answer = {"option": args.option, "at": dt.datetime.now(dt.timezone.utc).isoformat(), "by": "human"}
+    if args.option == "rework":
+        if not args.note:
+            raise InstallError("rework requires --note")
+        answer["annotations"] = [{"file": args.file or "review", "note": args.note, **({"line": args.line} if args.line is not None else {})}]
+    if args.option == "later":
+        answer["snooze_until"] = args.snooze
+    result = _service_post(args.root, "/answer", {"decisionId": args.decision, "answer": answer}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def decision_deliver(args) -> int:
     result = _service_post(args.root, "/deliver", {"decisionId": args.decision}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
@@ -1203,6 +1216,16 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--file", default="-")
     commit.add_argument("--turn-id")
     commit.set_defaults(function=decision_commit)
+    answer = decision_sub.add_parser("answer")
+    answer.add_argument("--root", type=Path, default=Path.home())
+    answer.add_argument("--state-dir", type=Path)
+    answer.add_argument("--decision", required=True)
+    answer.add_argument("--option", required=True, choices=["accept", "rework", "archive", "drop", "later"])
+    answer.add_argument("--note")
+    answer.add_argument("--file")
+    answer.add_argument("--line", type=int)
+    answer.add_argument("--snooze")
+    answer.set_defaults(function=decision_answer)
     deliver = decision_sub.add_parser("deliver")
     deliver.add_argument("--root", type=Path, default=Path.home())
     deliver.add_argument("--state-dir", type=Path)

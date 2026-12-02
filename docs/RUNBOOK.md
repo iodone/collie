@@ -8,8 +8,8 @@
 | :-- | :-- |
 | layout、mods、lib、CLI | `.config/herdr-app/` |
 | 用户配置 | `.config/collie/` |
-| helper（`collie` / `collie-sync` / `collie-answer` / `collie-receipts` / `collie-secret`） | `.local/bin/`（herdr-app 的 `bin/` 也保留一份） |
-| 私有 Task adapter（`collie-task`） | `.config/herdr-app/bin/`；service 通过显式路径调用，不加入公共 PATH |
+| 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
+| 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
 | 系统提示词 | `.config/herdr-core/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |
@@ -140,11 +140,11 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 验收与选择走 Card answer（不经过 shepherdr 原生 Accept）：
 
 ```bash
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option accept
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option rework --note "..." --file path --line N
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option archive
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option drop
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option later --snooze 2026-11-18T09:00:00Z
+collie decision answer --decision dc_xxx --option accept
+collie decision answer --decision dc_xxx --option rework --note "..." --file path --line N
+collie decision answer --decision dc_xxx --option archive
+collie decision answer --decision dc_xxx --option drop
+collie decision answer --decision dc_xxx --option later --snooze 2026-11-18T09:00:00Z
 ```
 
 - Card answer 只提交并结算 Decision；`accept / rework / archive / drop / later` 均不续接或唤醒原 Coordinator，返回结果也没有 `resumed` 字段。增量工作通过 Inbox Reply 携带 Decision / Task / Receipt 引用交给 Coordinator，由其决定是否续接或新建 Task。

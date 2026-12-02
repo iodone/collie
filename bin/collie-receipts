@@ -3,15 +3,9 @@
 
 import argparse
 import json
-import sys
-from pathlib import Path
 from urllib.parse import quote, urlencode
 
-try:
-    from collie_service import service_get
-except ModuleNotFoundError:
-    sys.path.insert(0, str(Path.home() / ".config/herdr-app/bin"))
-    from collie_service import service_get
+from collie_service import service_get
 
 
 def main() -> int:
