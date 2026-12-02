@@ -108,6 +108,7 @@ else:
         self.assertEqual((shown["ref"], shown["state"]), ("COLL-42", "running"))
         listed = self.json_cli("list", "--folder", self.folder, "--slim")
         self.assertEqual(listed["tasks"][0]["ref"], "COLL-42")
+        self.assertEqual((listed["tasks"][0]["status"], listed["tasks"][0]["needs"]), ("needs", "stopped"))
         self.json_cli("accept", "COLL-42", "--folder", self.folder, expected=1)
         self.json_cli("ready", "COLL-42", "--folder", self.folder, "--summary", "Done", expected=1)
         self.json_cli("ready", "COLL-42", "--folder", self.folder, "--summary", "Done", "--details", "- Checked", expected=1)

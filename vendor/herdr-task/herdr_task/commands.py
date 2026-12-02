@@ -60,7 +60,7 @@ def cmd_list(args):
                 v = view(s, t, [detail(k) for k in mine] if mine else [])
                 if getattr(args, "slim", False):
                     v = {k: v[k] for k in (
-                        "id", "key", "ref", "title", "state", "created_at", "started_at", "ready_at", "done_at", "done_by",
+                        "id", "key", "ref", "title", "state", "status", "needs", "why", "created_at", "started_at", "ready_at", "done_at", "done_by",
                         "worktree", "branch", "base", "start", "base_set", "agents", "live", "depends_on",
                         "progress", "summary", "details", "proof", "space", "project",
                     ) if k in v}
