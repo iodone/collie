@@ -50,6 +50,7 @@ const { decisionChoices, decisionReply } = await import("../core/decision-card.j
 const { decisionStrips } = await import("../cards.js");
 const { hit } = await import("../strips.js");
 const { chatRequest } = await import("../core/chat-request.js");
+const { decisionReference } = await import("../core/decision-reply.js");
 
 const decision = {
   id: "dc_1",
@@ -259,4 +260,8 @@ describe("Inbox chat requests", () => {
     expect(chatRequest(request, "p1", 100, 1000)).toBeNull();
     expect(chatRequest(request, "p2", null, 1000)).toBeNull();
   });
+});
+
+test("a Decision reference has Task, Decision, Receipt and an optional Turn", () => {
+  expect(decisionReference(decision, "COLL-1", { turn: "turn-1" })).toBe("Task：@COLL-1\nDecision：dc_1\nReceipt：rc_1\nTurn：turn-1");
 });

@@ -15,6 +15,7 @@ import {
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
+import { decisionReference } from "./core/decision-reply.js";
 import { openViewer } from "./lib/artview.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
@@ -259,14 +260,13 @@ function coordinatorChat(spaceId = null) {
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
 function replyContext(decision, target, receipt, message, turnId) {
   const live = liveRoles(target, terminals());
+  const refs = decisionReference(decision, ticketRef(decision, target), { receipt: receipt?.id, turn: turnId }).split("\n");
   const lines = [
     `当前状态：${workLabel(decision, target, live)}`,
     `预计动作：${replyAction(decision, target, live)}`,
-    `当前 Task：@${ticketRef(decision, target)}`,
-    `Decision：${decision.id}`,
+    ...refs.map((line, index) => index === 0 ? line.replace(/^Task：/, "当前 Task：") : line),
+    "", message,
   ];
-  if (receipt?.id) lines.push(`Receipt：${receipt.id}`);
-  lines.push(`Turn：${turnId}`, "", message);
   lines.push("请判断是否需要执行；需要人做选择时生成或更新 Decision Card，等待我选择。高风险动作仍须遵守结构化授权护栏。");
   return lines.join("\n");
 }

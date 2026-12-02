@@ -9,14 +9,12 @@ export function decisionChoices(card) {
 
 export function decisionReply(decision, choice = null) {
   const task = decision?.run?.task_ref;
-  const lines = [
-    `Task：${task ? `@${task}` : "当前 Task"}`,
-    `Decision：${decision?.id ?? "当前 Decision"}`,
-  ];
-  if (decision?.receipt_ref) lines.push(`Receipt：${decision.receipt_ref}`);
+  const lines = decisionReference(decision, task).split("\n");
   if (!choice) return `${lines.join("\n")}\n\n`;
   lines.push("", `我选择建议「${choice.label}」。`);
   if (choice.description) lines.push(choice.description);
   lines.push("", "请基于当前上下文继续处理；需要我选择时，请更新建议卡片。");
   return lines.join("\n");
 }
+import { decisionReference } from "./decision-reply.js";
+
