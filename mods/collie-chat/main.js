@@ -26,7 +26,6 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
-import { ensureTerminalTab } from "./lib/terminal-tab.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
@@ -38,9 +37,10 @@ import { WORDS, clock, bgGroups, subagentsOf, subagentWord, senderName, briefLab
 import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, mentionedIn, sendTyped, SETTLE } from "./core/send.js";
 // hc whose send goes as the person, with no caller: never "Another agent" on another machine (SHEP-3, core/person.js).
 import { asPerson } from "./core/person.js";
-import { AskCards, linkCtl } from "./cards.js";
+import { AskCards, linkCtl, decisionStrips } from "./cards.js";
+import { decisionReply } from "./core/decision-card.js";
 import * as strips from "./strips.js";
-import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./ui.js";
+import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
 import { KEY_HOLDER, holdKeys, keysElsewhere } from "./keyholder.js";
 import { SecretCards } from "./secret-card.js";
@@ -57,6 +57,9 @@ import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
+
+const COLLIE = () => `${appHome()}/bin/collie`;
+const INBOX = () => `${appHome()}/bin/collie-inbox`;
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 80;
@@ -240,7 +243,6 @@ export default class Chat extends View {
     this.scroll = VirtualListScrollHandle.new();
     // Its placeholder is drawn by composer(): it changes while a card asks ("Reply instead…").
     this.box = TextareaState.new({ placeholder: "" });
-    cx.timer.after(1200, (cx) => this.autoHelper(cx));
     this.box.set_rows(1);
     // Ctrl+Enter (the textarea's secondary submit): held until the agent is free.
     this.box.on("submit", (e, cx) => { if (!e?.shift) this.enter(cx, Boolean(e?.secondary)); });
@@ -386,6 +388,10 @@ export default class Chat extends View {
     this.restartReqAt = shared("collie-chat.restartreq")?.at ?? null;
     this.reactReqAt = shared("collie-chat.reactreq")?.at ?? null;
     this.sendReqAt = shared("collie-chat.sendreq")?.at ?? null;
+    this.prefillReqAt = shared("collie-chat.prefillreq")?.at ?? null;
+    this.decisionReqAt = shared("collie-chat.decisionreq")?.at ?? null;
+    this.decisionId = null;
+    this.decisionShownAt = null;
     this.startReqAt = shared("collie-chat.startreq")?.at ?? null;
     // The working line's clock, once a second while the agent works; the rows over the box (its
     // subagents, its background shells) count seconds for their first minute, then minutes.
@@ -777,11 +783,57 @@ export default class Chat extends View {
     return this.seenNew[key];
   }
 
+  // A normal choice is the person's answer: send it to the Coordinator now. Other only opens
+  // the composer, preserving anything already typed and putting the cursor at the end.
+  replyToDecision(decision, choice, cx) {
+    const text = decisionReply(decision, choice);
+    if (choice) {
+      // This is a Coordinator message, not an answer to whatever CLI ask happens to be open.
+      // Keep the marker on queued messages too, so draining them cannot change that routing.
+      const msg = { id: `m${Date.now()}`, text, files: [], quote: null,
+        coordinator: true, decision: decision.id, decisionAt: this.decisionShownAt };
+      const accepted = this.deliver(msg, cx);
+      if (accepted) {
+        this.closeDecision(msg);
+        this.pinned = true;
+        this.stick = true;
+      }
+    } else {
+      const had = this.box.value();
+      this.box.set_value(had.trim() && !had.startsWith(text.trim()) ? `${text}${had}` : had.trim() ? had : text);
+      const end = this.box.value().length;
+      this.box.set_selected_range({ start: end, end });
+      this.box.focus();
+    }
+    cx.notify();
+  }
+
+  closeDecision(msg) {
+    if (!msg?.coordinator || this.decisionId !== msg.decision) return;
+    this.decisionId = null;
+    this.decisionShownAt = null;
+  }
+
+  restoreDecision(msg) {
+    if (!msg?.coordinator || this.decisionId) return;
+    this.decisionId = msg.decision ?? null;
+    this.decisionShownAt = msg.decisionAt ?? null;
+  }
+
   // The cards waiting in this chat, each with its moment: this agent's own (an ask, a secret,
   // its start screen) and, in an Assistant's chat, its tasks' workers'. Each:
   // { id, at, strips, owner (its AskCards, for keys), ask, question (a questions card) }.
   timelineCards() {
     const out = [];
+    const space = this.assistant();
+    const decision = space && this.decisionId
+      ? (this.spaceDecisions ?? []).find((d) => d.id === this.decisionId && d.state === "waiting" && d.card?.state === "open"
+        && (d.space === space || (d.space_candidates ?? []).includes(space)))
+      : null;
+    if (decision) out.push({
+      id: `decision:${decision.id}`, at: this.decisionShownAt ?? Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
+      strips: decisionStrips(decision, (choice, cx) => this.replyToDecision(decision, choice, cx)),
+    });
     for (const a of this.asks) out.push({ id: `card:${a.id}`, at: askAt(a.id), strips: this.cards.strips(a, { who: this.cli() }), owner: this.cards, ask: a, question: a.words.kind === "questions" });
     const cq = this.codexCard();
     if (cq) out.push({ id: `card:${cq.id}`, at: cq.at, strips: this.codexCards.strips(cq, { who: "Codex" }), owner: this.codexCards, ask: cq, question: true });
@@ -1250,6 +1302,8 @@ export default class Chat extends View {
     // for every later agent: it opens the model picker instead, that model chosen.
     const mm = !msg.files.length && /^\/model(?:\s+(\S+))?\s*$/i.exec(text);
     if (mm) { this.quote = msg.quote; this.modelCommand(mm[1] ?? null, cx); this.saveSoon(cx); cx.notify(); return; }
+    this.decisionId = null;
+    this.decisionShownAt = null;
     if (hold && this.status() === "working") this.queue.push(msg);
     else this.deliver(msg, cx);
     this.saveSoon(cx);
@@ -1287,17 +1341,17 @@ export default class Chat extends View {
   deliver(msg, cx) {
     // /model never reaches the CLI by any way in (held, or sent by another mod): send() says why.
     const mm = !msg.files?.length && /^\/model(?:\s+(\S+))?\s*$/i.exec(msg.text ?? "");
-    if (mm) { this.modelCommand(mm[1] ?? null, cx); return; }
-    if (this.phase === "fresh") { this.startAgent(msg, cx); return; }
+    if (mm) { this.modelCommand(mm[1] ?? null, cx); return true; }
+    if (this.phase === "fresh") return this.startAgent(msg, cx);
     // The CLI shows its own start screen (a card here): typed words could pick one of its
     // choices, so they wait until it is answered (drainQueue()).
-    if (openCard(this.addr)) { this.queue.push(msg); return; }
-    // A card asks (a question, a permission, a plan): the words answer it, as typing in the
-    // CLI would (cards.js replyWith); the card's buttons still work too.
-    if (this.asks.length && msg.text && !msg.files?.length) {
+    if (openCard(this.addr)) { this.queue.push(msg); return true; }
+    // A card asks (a question, a permission, a plan): ordinary typed words answer it, as typing
+    // in the CLI would. A Decision choice is explicitly a Coordinator chat message instead.
+    if (!msg.coordinator && this.asks.length && msg.text && !msg.files?.length) {
       this.replied = [...this.replied.slice(-20), { id: msg.id, text: msg.text, at: Date.now() }];
       this.cards.replyWith(this.asks[0], msg.text, cx);
-      return;
+      return true;
     }
     // Herdr tag lines before the words: the message it replies to, the tasks it mentions.
     const body = messageBody({ text: msg.text, quote: msg.quote?.text ?? null, tags: this.taskTags(msg.text) });
@@ -1316,14 +1370,20 @@ export default class Chat extends View {
         // last time gets only its Enter now, never typed twice)
         r = await sendTyped(this.sendIo(cx), this.addr, this.kind, p.sent, SETTLE, !!msg.stuck);
         msg.stuck = !!r.stuck;
-        // Its own dialog is open in its terminal (a question or a permission with no card
-        // here): the words answer it the "Reply instead…" way.
-        if (r.code !== 0 && refusal(r).kind === "blocked" && (this.kind === "claude" || this.kind === "codex")) r = await this.replyInstead(p.sent, cx);
+        // An ordinary message can dismiss the CLI's own dialog and reply instead. A Decision
+        // choice must leave that unrelated dialog untouched; its failed send stays retryable.
+        if (!msg.coordinator && r.code !== 0 && refusal(r).kind === "blocked" && (this.kind === "claude" || this.kind === "codex")) r = await this.replyInstead(p.sent, cx);
       } catch (e) {
         r = { code: 1, stderr: String(e?.message ?? e) };
       }
       // Kept as a bubble that sends again when pressed (clickRow), so nothing is lost.
-      if (r.code !== 0) { p.failed = refusal(r).message; cx.notify(); return; }
+      if (r.code !== 0) {
+        p.failed = refusal(r).message;
+        this.restoreDecision(msg);
+        cx.notify();
+        return;
+      }
+      this.closeDecision(msg);
       // In the agent's terminal now: it's sent. The log has it only once taken, so it shows as
       // sent from here.
       p.delivered = true;
@@ -1345,6 +1405,7 @@ export default class Chat extends View {
         if (this.status() !== "working") { p.late = true; cx.notify(); break; }
       }
     });
+    return true;
   }
 
   // The agent waits on its own dialog in the terminal (a question, a permission): Esc closes it
@@ -1523,7 +1584,7 @@ export default class Chat extends View {
   // message as its task; then the chat follows it as usual.
   startAgent(msg, cx, thenTerminal = false) {
     const pane = this.slotPane();
-    if (!pane) { toast({ title: "Couldn't start the Assistant", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return; }
+    if (!pane) { toast({ title: "Couldn't start the Assistant", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
     const rec = this.slotRec();
     const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
     const machine = space?.machine ?? null;
@@ -1544,7 +1605,7 @@ export default class Chat extends View {
       if (msg) Object.assign(p, { waiting: WORDS.offline(machine), machine, msg });
       else toast({ title: `${machine} is offline`, body: "Its Assistant starts when it's back." });
       cx.notify();
-      return;
+      return true;
     }
     this.phase = "starting";
     cx.notify();
@@ -1613,6 +1674,7 @@ export default class Chat extends View {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
         if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
         this.phase = "fresh";
+        this.restoreDecision(msg);
         cx.notify();
         return;
       }
@@ -1626,6 +1688,7 @@ export default class Chat extends View {
       await this.flag();
       this.phase = "finding";
       this.wasFocused = false;
+      this.closeDecision(msg);
       if (machine && msg?.files.length) {
         // On another machine: the files once the agent runs there.
         cx.spawn(async () => { const paths = await attach.deliver(msg.files, this.addr, this.machine).catch(() => []); if (paths.length) await personHc(["send", this.addr, paths.join("\n")]); });
@@ -1639,6 +1702,7 @@ export default class Chat extends View {
         this.toTerminal();
       }
     });
+    return true;
   }
 
   // Before the first message: what the agent will start on (the model button in the box), from
@@ -1816,7 +1880,7 @@ export default class Chat extends View {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec("collie-task", a).catch(() => null)));
+    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec(COLLIE(), ["task", ...a]).catch(() => null)));
     const tasks = (out) => { try { const d = JSON.parse(out?.stdout ?? "{}"); return (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder })); } catch { return null; } };
     const now = tasks(r);
     if (now) this.tasks = [...now, ...(tasks(old) ?? [])];
@@ -1851,25 +1915,27 @@ export default class Chat extends View {
   assistant() {
     const l = this.t?.labels ?? {};
     if (this.thread || (l["herdr.role"] !== "coordinator" && this.role !== "coordinator")) return null;
-    return l["herdr.coordinator.space"] ?? l["herdr.space"] ?? null;
+    return l["herdr.coordinator.space"] ?? l["herdr.space"] ?? this.slotRec()?.space ?? null;
   }
 
   // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
   // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
-    const r = await exec("collie-task", [...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
+    const [r, inbox] = await Promise.all([
+      exec(COLLIE(), ["task", ...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null),
+      exec(INBOX(), []).catch(() => null),
+    ]);
     try { const d = JSON.parse(r?.stdout ?? "null"); if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder }))); } catch {}
-    // Ticket transitions live in the Ledger; tasks supply execution facts only.
+    // Decision revisions come from the same service query; Chat never reads Ledger files.
     try {
-      const raw = await readTextFile(`${home()}/.local/state/collie/ledger.json`);
-      const d = JSON.parse(raw ?? "null");
-      this.spaceDecisions = (d?.entries ?? []).filter((e) => e.kind === "decision").map((e) => e.payload ?? e);
+      const snapshot = JSON.parse(inbox?.stdout ?? "null");
+      this.spaceDecisions = snapshot?.decision_history ?? [];
     } catch { this.spaceDecisions = []; }
   }
 
   taskSig() {
     return [(this.spaceTasks ?? []).map((x) => `${x.ref}:${x.status}:${x.why ?? ""}:${x.report?.text ?? ""}:${x.report?.left ?? ""}`).join("|"),
-      (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}`).join("|")].join("||");
+      (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}:${d.card?.created_at ?? ""}:${(d.card?.choices ?? []).map((c) => `${c.option}:${c.label}:${c.description ?? ""}`).join(",")}`).join("|")].join("||");
   }
 
   // The lines: { inline: news item id → its row, extra: [{ at, row }] }. Herdr's news to the
@@ -2291,7 +2357,7 @@ export default class Chat extends View {
     this.resuming = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(`${appHome()}/bin/collie-task`, [...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
+        const r = await exec(COLLIE(), ["task", ...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
         let out = null;
         try { out = JSON.parse(r.stdout || "null"); } catch {}
         if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");
@@ -2866,7 +2932,8 @@ export default class Chat extends View {
     else if (row.kind === "tasknews") this.openTask(row.taskId, row.task);
     else if (row.kind === "cardstrip") {
       // Which of the strip's controls the press was on (rows take no handlers: strips.js hit()).
-      const c = strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
+      // A whole option row needs no coordinate hit-test; keyboard/native clicks may have no x.
+      const c = row.s.kind === "option" ? row.s : strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
       if (row.ask) row.owner?.pressed(row.ask);
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
@@ -3019,13 +3086,8 @@ export default class Chat extends View {
   background(t, st, rcx) {
     const now = Date.now();
     // its own helper agents in herdr first (SHEP-54: a reviewer it started as its hc child), then the CLI's
-    const space = this.assistant();
     const allKids = shared("collie-chat.helpers") === false || this.phase === "ended" ? [] : subagentsOf(terminals(), this.addr, now).map((k) => ({ ...k, kind: "child", id: `c:${k.address}`, label: k.title }));
-    // A finished Helper is history; while a live Helper exists in this space, that is the row.
-    const liveHelper = space && terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "helper"
-      && (k.labels?.["herdr.job.space"] === space || k.labels?.["herdr.space"] === space));
-    const kids = allKids.filter((k) => !(k.role === "helper" && k.ended && liveHelper));
-    const shown = [...kids, ...(shared("collie-chat.helpers") === false ? [] : this.helpers().map((h) => ({ ...h, kind: "agent" }))), ...this.jobs()];
+    const shown = [...allKids, ...(shared("collie-chat.helpers") === false ? [] : this.helpers().map((h) => ({ ...h, kind: "agent" }))), ...this.jobs()];
     if (!shown.length) return null;
     const ago = (at) => {
       if (!at) return "";
@@ -3125,13 +3187,11 @@ export default class Chat extends View {
           : said.map((w) => div().w_full().pl(8).border_l(2).border_color(t.border).text_size(12).text_color(t.muted).child(w.length > 400 ? w.slice(0, 399) + "…" : w)))
         .when(Boolean(now) || (said !== undefined && !said.length), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(now || "Nothing said yet.")))
         .child((() => {
-          const helper = h.role === "helper";
-          const label = helper ? "Open Helper" : WORDS.subOpen;
+          const label = WORDS.subOpen;
           // Mouse-down as well as click: a row inside the scroll list can swallow click delivery.
           const act = (e, cx) => {
             cx.stop_propagation();
-            if (helper) this.openHelperTab(h, cx);
-            else openOverlay({ mod: "collie-chat", kind: "dialog", width: 760, height: 0.85, props: { terminal: h.address, thread: true, title: h.label } });
+            openOverlay({ mod: "collie-chat", kind: "dialog", width: 760, height: 0.85, props: { terminal: h.address, thread: true, title: h.label } });
             cx.notify();
           };
           return h_flex().id(`sub-open-${h.address}`).h(28).flex_none().gap(6).items_center().rounded(7).cursor_pointer().text_size(12.5).font_medium()
@@ -3141,41 +3201,6 @@ export default class Chat extends View {
         })()));
   }
 
-  // The persistent ingress Helper is part of the Coordinator, not a hidden process. Once it
-  // exists, give it a real pane (a kept terminal can run without one); a person can still park it.
-  autoHelper(cx) {
-    const live = terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "helper");
-    if (live && !panes().some((p) => p.terminal === live.address)) {
-      this.openHelperTab({ address: live.address, role: "helper", label: "Helper" }, cx);
-    }
-    cx.timer.after(5000, (cx) => this.autoHelper(cx));
-  }
-
-  // Open the persistent ingress Helper in its own tab. It is a real terminal; closing that tab parks it
-  // instead of killing it (collie-tabs closeTab), so the session and its queue survive.
-  openHelperTab(h, cx) {
-    const now = Date.now();
-    if (now - (this.helperOpenAt ?? 0) < 600) return;
-    this.helperOpenAt = now;
-    let live = terminals().find((x) => x.address === h.address && x.state === "live");
-    if (!live && h.role === "helper") {
-      const old = terminals().find((x) => x.address === h.address);
-      const space = old?.labels?.["herdr.job.space"] ?? old?.labels?.["herdr.space"];
-      live = terminals().find((x) => x.state === "live" && x.labels?.["herdr.role"] === "helper"
-        && (x.labels?.["herdr.job.space"] === space || x.labels?.["herdr.space"] === space)) ?? null;
-    }
-    if (!live) { toast({ title: "Helper isn't running", body: "Start the Coordinator first.", level: "info" }); return; }
-    toast({ title: "Helper", body: "Opening the Helper tab…", level: "info" });
-    cx.spawn(async (cx) => {
-      try {
-        await ensureTerminalTab({ terminal: live.address, name: "Helper", focus: true, cx });
-        toast({ title: "Helper", body: "Opened the Helper tab.", level: "info" });
-      } catch (e) {
-        toast({ title: "Helper didn't open", body: String(e?.message ?? e), level: "error" });
-      }
-    });
-    cx.notify();
-  }
   // A subagent's last two messages, from its own session log (core/chat-reader.js, as the web's service reads it).
   subagentWords(addr, cx) {
     this.subSaid ??= new Map(); this.subPulling ??= new Set(); this.subAt ??= new Map(); this.subReaders ??= new Map();
@@ -3590,6 +3615,16 @@ export default class Chat extends View {
     if (sq && sq.pane === mine && sq.at !== this.sendReqAt && Date.now() - sq.at < 5000 && String(sq.text ?? "").trim()) {
       this.sendReqAt = sq.at;
       cx.timer.after(0, (cx) => { this.deliver({ id: `m${Date.now()}`, text: String(sq.text).trim(), files: [], quote: null }, cx); this.pinned = true; this.stick = true; cx.notify(); });
+    }
+    // Inbox Reply reveals one Decision Card here; it does not fill or send the composer.
+    const dq = shared("collie-chat.decisionreq");
+    if (dq && dq.pane === mine && dq.at !== this.decisionReqAt && Date.now() - dq.at < 10000) {
+      this.decisionReqAt = dq.at;
+      this.decisionId = dq.decision ?? null;
+      this.decisionShownAt = dq.at;
+      this.pinned = true;
+      this.stick = true;
+      cx.timer.after(0, (cx) => cx.notify());
     }
     // Words put in the box for the person to send (the Inbox's "Merge HAT-1"): shared
     // "collie-chat.prefillreq" = { pane, at, text }. What they had typed stays, below.

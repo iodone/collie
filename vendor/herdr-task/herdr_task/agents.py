@@ -49,11 +49,15 @@ def live_helpers(key):
 
 
 def detail(k):
-    """hc ls gives no foreground; hc get does."""
-    return hc_json("get", k["address"]) or k
+    """hc ls supplies agent/status; hc get supplies foreground and full labels."""
+    found = hc_json("get", k["address"])
+    return {**k, **found} if found else k
 
 
 def agent_running(k):
+    # Agent hooks still report working/blocked while the public foreground is a wrapping shell.
+    if status_word(k) in ("working", "blocked"):
+        return True
     fg = (k.get("foreground") or {}).get("name") or ""
     if fg:
         return os.path.basename(fg) not in SHELLS

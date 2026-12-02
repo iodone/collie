@@ -27,7 +27,7 @@ Event / Human message
 
 你的产物是 Decision。实现、review、verify、task 状态由 driver 和 `collie task` 拥有；你读 task-level 事实，决定下一步。headless 运行器负责提交 Case 的 Decision；交互式 chat 的判断通过启动器注入的 Collie CLI skill 落库。
 
-外部 Event 和人的消息使用同一套 Decision 契约；区别只是 Message 来源。Event 由 ingress 送进 helper，chat 由你直接判断后走 CLI 落库。
+外部 Event 和人的消息使用同一套 Decision 契约；区别只是 Message 来源。Event 由 ingress 交给一次性 Coordinator（你），chat 由交互式 Coordinator 直接判断后走 CLI 落库。
 
 ## 职责
 
@@ -72,11 +72,11 @@ catalog.playbooks = [{ name, description, version }]
 
 如果已有 `waiting` Card，新指令必须先用 `decision_ref` 把同一 Decision 续接为 `open`，再让同一 Task 继续。只向终端发送文本不会改变 Decision 或 Task 状态。已有 live worker 正在执行时，不重复 start；否则通过 `collie task start` 启动同一 Task。
 
-纯问答也留下 `noop` 或 `settled`，让这次判断可审计。
+纯问答也留下 `noop` 或 `settled`，让这次判断可审计。无需后续行动时使用 `state=settled`、`actions=[{kind:"noop",risk_tags:[]}]`、`settled.outcome="dropped"`，不要把无行动留在 Todo。`settled.outcome` 只允许 `accepted / archived / merged / commented / superseded / dropped / expired / failed`。
 
 ## 回执循环
 
-任务的连续性由 task-level 回执驱动。内循环由 `collie task` 和 driver 执行：build、review、verify 都是同一 Task 的执行动作；driver 用局部 brief 和 helper role 把步骤串起来，不需要额外实体或视角。
+任务的连续性由 task-level 回执驱动。内循环由 `collie task` 和 driver 执行：build、review、verify 都是同一 Task 的执行动作；driver 用局部 brief 和 role agent 把步骤串起来，不需要额外实体或视角。
 
 Coordinator 看到的是 task-level 事实：
 

@@ -346,7 +346,7 @@ export default class InboxSettings extends View {
       .child(this.heading(t, "Diagnostics", "Paths and service state; runtime data is not editable here."))
       .child(this.row(t, "Config directory", "Coordinator, roles, ingress and workspace configuration.",
         div().text_size(TEXT.label).text_color(t.dim).child("~/.config/collie")))
-      .child(this.row(t, "State directory", "Ledger, queue, ingress snapshot, helper jobs and sockets.",
+      .child(this.row(t, "State directory", "Ledger, queue, ingress snapshot, pending notifications and sockets.",
         div().text_size(TEXT.label).text_color(t.dim).child("~/.local/state/collie")))
       .child(this.row(t, "Event ingress", "Native POST /v1/ingress and vendor POST /v1/in/<source>.",
         div().text_size(TEXT.label).text_color(t.dim).child("service.sock")));

@@ -19,7 +19,6 @@ import {
   props, run, theme, home, exec, hc, notify, nextCommand, shared, setShared,
   panes as livePanes, terminals as liveTerminals, spaces as liveSpaces,
 } from "herdr";
-import { ensureTerminalTab } from "./lib/terminal-tab.js";
 
 // The chat mod this header switches to.
 const CHAT = "collie-chat";
@@ -92,25 +91,7 @@ const lazySlot = (pane) => Object.values(shared("coordinator.slots") ?? {}).find
 // The agent a chat pane shows.
 const agentOf = (chat) => terminals().find((x) => x.labels?.[LABEL] === chat && x.state === "live")?.address ?? null;
 
-// The Coordinator tab's three pages are Chat, Terminal and Helper. The service marks the Coordinator and its
-// helper with their space, so either page can find the other without a shared tab label.
-const spaceOf = (self) => {
-  const address = self.mod === CHAT ? agentOf(self.pane) : self.terminal;
-  const direct = terminals().find((x) => x.address === address)?.labels?.["herdr.space"] ?? null;
-  if (direct) return direct;
-  // A Coordinator slot's chat has no agent label yet; its tab says the space.
-  const space = spaces().find((s) => s.tabs?.some((t) => t.id === self.tab));
-  return space ? String(space.id).split("/").pop() : null;
-};
-const roleIn = (self, role) => {
-  const space = spaceOf(self);
-  if (!space) return null;
-  const inSpace = (x) => x.labels?.["herdr.space"] === space
-    || x.labels?.["herdr.coordinator.space"] === space
-    || x.labels?.["herdr.job.space"] === space;
-  return terminals().find((x) => x.state === "live" && x.labels?.["herdr.role"] === role && inSpace(x)) ?? null;
-};
-const helperFor = (self) => roleIn(self, "helper");
+// The Coordinator tab's two pages are Chat and Terminal.
 async function waitPane(pred, cx, ms = 1500) {
   for (const end = Date.now() + ms; Date.now() < end; await cx.sleep(50)) {
     const found = panes().find(pred);
@@ -259,19 +240,6 @@ export default class Pane extends View {
     });
   }
 
-  // Coordinator header: focus the Helper tab, or create one; never a split pane.
-  openHelperTab(terminal, cx) {
-    const live = terminals().find((x) => x.address === terminal && x.state === "live");
-    if (!live) { notify({ title: "Helper isn't running", body: "Start the Coordinator first.", level: "info" }); return; }
-    cx.spawn(async (cx) => {
-      try {
-        await ensureTerminalTab({ terminal, name: "Helper", focus: true, cx });
-        notify({ title: "Helper", body: "Opened the Helper tab.", level: "info" });
-      } catch (e) {
-        notify({ title: "Helper didn't open", body: String(e?.message ?? e), level: "error" });
-      }
-    });
-  }
   // A chat pane's ✕ does what an agent pane's does: ends the agent, and the pane goes (no dialog in collie).
   closeChat(chat) {
     const terminal = agentOf(chat);
@@ -300,7 +268,6 @@ export default class Pane extends View {
     const chatMode = self.mod === CHAT;
     const agent = chatMode ? agentOf(self.pane) : null;
     const entry = agent ? { terminal: agent } : null;
-    const helper = helperFor(self);
     const page = chatMode ? CHAT : "terminal";
     const p = (entry && parked(entry.terminal)) ?? self;
     const lazy = chatMode && !entry && lazySlot(self.pane);
@@ -349,13 +316,6 @@ export default class Pane extends View {
       .when(canSwitch, (el) => el.child(this.switcher(`ph-mode-${pane}`, page,
         (cx) => this.toChat(self, cx),
         // No agent yet: the chat starts it (no first message) and then shows its terminal (mods/collie-chat).
-        (cx) => (lazy && !agentOf(pane) ? setShared("collie-chat.startreq", { pane, at: Date.now() }) : this.toTerminal(pane, cx)))))
-      // Coordinator header: jump to the persistent Helper tab.
-      .when(isAssistant && Boolean(helper), (el) => el.child(h_flex().id(`ph-helper-${pane}`).h(24).px(8).flex_none().gap(5)
-        .items_center().justify_center().rounded(RADIUS.control).cursor_pointer().text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((e, cx) => { cx.stop_propagation(); this.openHelperTab(helper.address, cx); cx.notify(); })
-        .child(svg("mods/collie-chrome/robot.svg").size(14))
-        .child(div().text_size(TEXT.label).child("Helper"))));
+        (cx) => (lazy && !agentOf(pane) ? setShared("collie-chat.startreq", { pane, at: Date.now() }) : this.toTerminal(pane, cx)))));
   }
 }

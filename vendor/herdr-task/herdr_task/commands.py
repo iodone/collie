@@ -13,7 +13,7 @@ from .settings import (
     task_settings, worker_argv, worktrees_on,
 )
 from .agents import (
-    agent_running, detail, fit, LINE_MAX, live_agents, ready_turns, SUMMARY_MAX, WORKING_AGAIN,
+    agent_running, detail, fit, LINE_MAX, live_agents, live_helpers, ready_turns, SUMMARY_MAX, WORKING_AGAIN,
 )
 from .sessions import refresh_sessions
 from .launch import (
@@ -60,7 +60,7 @@ def cmd_list(args):
                 v = view(s, t, [detail(k) for k in mine] if mine else [])
                 if getattr(args, "slim", False):
                     v = {k: v[k] for k in (
-                        "id", "key", "ref", "title", "state", "created_at", "started_at", "ready_at", "done_at", "done_by",
+                        "id", "key", "ref", "title", "state", "status", "needs", "why", "created_at", "started_at", "ready_at", "done_at", "done_by",
                         "worktree", "branch", "base", "start", "base_set", "agents", "live", "depends_on",
                         "progress", "summary", "details", "proof", "space", "project",
                     ) if k in v}
@@ -254,7 +254,8 @@ def begin(s, t, argv, space, parent=None):
 def cmd_start(args):
     with open_store(args) as s:
         t = s.find(args.id)
-        live = [k for k in map(detail, live_agents(s.key(t))) if agent_running(k)]
+        existing = list(map(detail, live_agents(s.key(t))))
+        live = [k for k in existing if agent_running(k)]
         if live:
             raise Fail(f"{s.ref(t)} is already running ({live[0]['address']}). Use switch to replace it.")
         if t["state"] not in ("todo", "running", "ready"):
@@ -273,6 +274,7 @@ def cmd_start(args):
         at = scheduled_at(args)
         reason = None
         resumed = False
+        started = None
         if at:
             schedule(s, t, at, plan)
             v = view(s, t)
@@ -286,10 +288,16 @@ def cmd_start(args):
         elif t["state"] in ("running", "ready"):
             back_to_work(s, t, "rework" if t["state"] == "ready" else "restarted")
             a, resumed = start_again(s, t, space, args.agent, args.argv, parent=parent)
+            started = a["address"]
             v = view(s, t)
         else:
             a = begin(s, t, argv, space, parent)
+            started = a["address"]
             v = view(s, t)
+        if started:
+            for old in existing:
+                if old.get("address") and old["address"] != started:
+                    run(["hc", "kill", old["address"]])
     try:
         ensure_scheduler(quiet=True)
     except Exception:
@@ -614,8 +622,48 @@ def cmd_switch(args):
         f"{s.ref(t)}: {a['agent']} {a['address']} {'resumed its session' if resumed else 'took over'}" + (f", {old['address']} ended" if ended else ""))
 
 
+def check_worktree(s, t):
+    path = t.get("worktree")
+    if not path or not os.path.isdir(path):
+        return
+    ok, out, err = git(path, "status", "--porcelain")
+    if not ok:
+        raise Fail(f"Can't inspect {path} before completion: {err}")
+    if out.strip():
+        raise Fail(f"{path} has uncommitted or untracked files. Keep the Task active until they are committed or removed.")
+
+
+def release_agents(s, t):
+    """Close role and driver terminals without changing Task execution facts."""
+    released = []
+    for k in [*live_helpers(s.key(t)), *live_agents(s.key(t))]:
+        run(["hc", "kill", k["address"]])
+        released.append(k["address"])
+    return released
+
+
+def cmd_release(args):
+    with open_store(args) as s:
+        t = s.find(args.id)
+        released = release_agents(s, t)
+    say(args, {"ref": s.ref(t), "released": released}, f"{s.ref(t)} released {len(released)} agent terminals.")
+
+
+def cleanup_worktree(s, t):
+    check_worktree(s, t)
+    path = t.get("worktree")
+    if not path or not os.path.isdir(path):
+        return
+    ok, out, err = git(s.loc["folder"], "worktree", "remove", path)
+    if not ok:
+        raise Fail(f"Can't remove completed Task worktree {path}: {err}")
+
+
 def complete(s, t, done_by):
-    """Finalize execution facts only; delivery is owned by the playbook/Decision."""
+    """Finalize only after preflight, agent release, and a clean worktree removal."""
+    check_worktree(s, t)
+    release_agents(s, t)
+    cleanup_worktree(s, t)
     t["state"], t["done_at"], t["done_by"] = "done", now(), done_by
     t["progress"] = None
     for key in ("queue", "queued_at", "scheduled_for", "held", "ready_turns", "attention", "retry", "back"):

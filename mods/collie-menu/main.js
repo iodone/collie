@@ -2,7 +2,8 @@
 // instead of Herdr's direct tab.close. Opened by collie-tabs/main.js.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { closeOverlay, openOverlay, props, run, setShared, theme } from "herdr";
+import { closeOverlay, openOverlay, props, run, setShared, theme, spaces } from "herdr";
+import { terminalTarget } from "./lib/worktree-context.js";
 
 export default class TabMenu extends View {
   row(id, label, icon, action, t) {
@@ -14,7 +15,8 @@ export default class TabMenu extends View {
   }
 
   render(cx) {
-    const t = theme(), p = props(), target = p.target ?? {};
+    const t = theme(), p = props() ?? {}, target = p.target ?? {};
+    const space = spaces().find((item) => item.id === target.space) ?? spaces().find((item) => item.active);
     // The tab bar's + while a space has no Coordinator: restore it here, beside the usual new-tab entries.
     if (p.mode === "new") {
       return v_flex().id("collie-new-menu").w_full().p(5).bg(t.popover).text_size(12.8)
@@ -25,18 +27,18 @@ export default class TabMenu extends View {
         }, t))
         .child(this.row("terminal", "Terminal", "mods/collie-chrome/plus.svg", (cx) => {
           closeOverlay(p.overlay);
-          run("tab.new", { space: target.space });
+          run("tab.new", terminalTarget(space));
           cx.notify();
         }, t))
         .child(this.row("space", "New space", "mods/collie-chrome/folder-plus.svg", (cx) => {
           closeOverlay(p.overlay);
-          run("space.new");
+          setShared("collie.space.newreq", { space: target.space, at: Date.now() });
           cx.notify();
         }, t))
         .child(div().mx(7).my(4).h(1).bg(t.border))
         .child(this.row("more", "More agents…", "mods/collie-chrome/layers.svg", (cx) => {
           closeOverlay(p.overlay);
-          openOverlay({ mod: "new-menu", kind: "popup", width: 250 });
+          openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 });
           cx.notify();
         }, t));
     }
@@ -48,7 +50,7 @@ export default class TabMenu extends View {
       }, t))
       .child(this.row("new", "New tab", "mods/collie-chrome/plus.svg", (cx) => {
         closeOverlay(p.overlay);
-        run("tab.new", { space: target.space });
+        run("tab.new", terminalTarget(space));
         cx.notify();
       }, t))
       .when(!target.locked, (el) => el

@@ -214,6 +214,18 @@ test("Decision：decision_ref 引用可续接的既有 Decision", async () => {
   assertInvalid({ ...dc, decision_ref: "TASK-1" }, "urn:collie:decision:v1", "pattern");
 });
 
+test("Decision：动态 choices 保留机器 option，拒绝未知动作", async () => {
+  const dc = await fixture("decision");
+  const card = {
+    kind: "question", question: "下一步怎么处理？", options: ["accept", "later"],
+    choices: [{ option: "accept", label: "接受当前交付", description: "结束当前工作", recommended: true },
+      { option: "later", label: "先保留结果" }],
+    state: "open", created_at: "2026-11-13T10:00:00Z", acked_at: null, answer: null,
+  };
+  assert.equal(validate({ ...dc, state: "waiting", card, human_boundary: { form: "card", chat_injection: false } }, "urn:collie:decision:v1").valid, true);
+  assertInvalid({ ...dc, state: "waiting", card: { ...card, choices: [{ option: "delete", label: "删除" }] }, human_boundary: { form: "card", chat_injection: false } }, "urn:collie:decision:v1", "enum");
+});
+
 test("Decision：settled 存在时 state 必须是终态", async () => {
   const dc = await fixture("decision");
   const settledButOpen = {

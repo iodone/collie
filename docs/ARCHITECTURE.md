@@ -3,7 +3,7 @@
 > 公开命令面：`collie ticket` / `collie decision` / `collie task` / `collie roles`。  
 > `collie-task` 是内部 task CLI 和 task store，不是用户或 role prompt 的契约。
 >
-> **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 helper role。
+> **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 role agent。
 
 ---
 
@@ -30,7 +30,7 @@ Collie 延续 Agent Autoloop 的基本设计：系统是一个循环，来源、
 - **一切都是输入。** 外部事件、人的消息、task receipt 都进入同一个判断面。
 - **一轮可以结束，事情可以继续。** 一个 task 交回 receipt，不代表整个 Work 必须结束；需要继续时进入下一轮。
 - **外部正文是资料。** 事件、网页、issue、评论不直接当指令；规则和 role prompt 才是指令。
-- **执行者只交结果。** driver / helper 不拥有整个系统的视角；它们交局部事实，Coordinator 做全局判断。
+- **执行者只交结果。** driver / role agent 不拥有整个系统的视角；它们交局部事实，Coordinator 做全局判断。
 - **人保留裁决权。** 不可逆动作、验收和方向选择回到人。
 
 ### 1.2 原则
@@ -40,9 +40,9 @@ Collie 延续 Agent Autoloop 的基本设计：系统是一个循环，来源、
 2. **Coordinator 不进入 task 内部。**  
    Coordinator 选择 playbook、创建 task、处理人的选择；task 内部的 role 编排由 driver 负责。
 3. **Herdr 管资源，Collie 管工作。**  
-   terminal、tab、pane、space、进程生命周期归 Herdr；Collie 只写 Decision、task facts 和投影。
+   terminal、tab、pane、space 及其交互式 agent 进程生命周期归 Herdr；Collie 只写 Decision、task facts 和投影。一次性 headless Coordinator 是 service 直接管理的短命子进程，不创建 Herdr terminal 或页面。
 4. **工作由 driver 展开。**  
-   driver 读 playbook、执行 task，并按需要启动 helper role；Coordinator 不逐 role 分发。
+   driver 读 playbook、执行 task，并按需要启动 role agent；Coordinator 不逐 role 分发。
 
 核心原则：
 
@@ -65,6 +65,8 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Task、Receipt、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
+UI 的聚合读取使用内部 `collie-inbox` transport 调用 `GET /inbox`，返回带 origin 的 Decision、pending、orphan Ticket、Task groups、Receipts 和 Decision revision history。Receipt 单项 / 单 Task 查询继续使用 `collie-receipts`；Chat 的 Task mention 与 Space news 使用公开 `collie task` 和同一 Inbox 快照。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件。
+
 ### 1.3 双循环
 
 ```mermaid
@@ -82,7 +84,7 @@ flowchart TB
   end
 
   subgraph INNER["内循环 · Task 执行"]
-    V --> T["Task<br/>driver + helper terminals"]
+    V --> T["Task<br/>driver + role agent terminals"]
     T --> R["Task receipt<br/>summary · details · proof"]
     R --> C
   end
@@ -94,7 +96,7 @@ flowchart TB
 ```
 
 - **外循环**：输入进入 Coordinator；Coordinator 判断、选择 playbook、产生 Decision。
-- **内循环**：Decision 变成一个 Task；driver 执行，并按 playbook 启动 helper role；Task 交回 task-level receipt。
+- **内循环**：Decision 变成一个 Task；driver 执行，并按 playbook 启动 role agent；Task 交回 task-level receipt。
 - **人的循环**：Card 和状态投影回到人；人的回答再进入外循环。
 - 两个循环共用同一个 Ledger、policy 和四态 Work。
 
@@ -118,8 +120,7 @@ flowchart TB
 | **Decision** | Coordinator 的业务判断，以及 service/system 的护栏、失败和 finalization revision | 外循环持久状态机：`open / waiting / settled`；Driver 不写入 |
 | **Work / Ticket** | 一个 Decision 要交付的工作 | Decision + Task + live agent 的只读投影 |
 | **Task** | Work 的执行事实：worktree、driver、status、receipt | 内循环持久状态机：`todo / running / ready / done`，由 `collie-task` 维护 |
-| **Driver** | Task 的执行所有者；读 playbook，自己工作或启动 helper | 不是 Coordinator |
-| **Helper** | 同一 Task 下的局部 role terminal，例如 reviewer / verifier | 不是第二个 Task，也不是 driver |
+| **Driver** | Task 的执行所有者；读 playbook，自己工作或启动 role agent | 不是 Coordinator |
 | **Playbook** | 交给 driver 的工作编排 prompt | driver 的本地执行说明 |
 | **Role** | 职责、禁项、输入输出 | 不是 agent 名 |
 | **Policy** | 内置规则 + per-space 用户规则 | Coordinator 只能起草，不能自改 |
@@ -135,7 +136,7 @@ Space
               ├── Decision
               ├── Task
               │     ├── Driver
-              │     └── Helper roles
+              │     └── Role agents
               └── Receipt
 ```
 
@@ -159,7 +160,7 @@ flowchart TB
   subgraph EXEC["内循环 · Task"]
     S["service<br/>dispatch · guard"]
     T["Task driver"]
-    R["Helper role terminals"]
+    R["Role agent terminals"]
     F["task facts / receipt"]
   end
 
@@ -214,21 +215,26 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - service 根据 Decision 创建 task。
 - task 有一个 driver。
 - driver 拿到 task brief、playbook prompt、role catalog。
-- driver 可以自己执行，也可以启动 helper role。
-- helper 是 driver 的 `hc` child，共享同一个 task label。
-- driver 收 helper 的结果，记录 task facts，最后交 task-level receipt。
+- driver 可以自己执行，也可以启动 role agent。
+- role agent 是 driver 的 `hc` child，共享同一个 task label。
+- driver 收 role agent 的结果，记录 task facts，最后交 task-level receipt。
 
 ### 3.4 投影层
 
-- Inbox 只读 Decision + Task + live agent。
-- Inbox 并列面板为 **Files / Inbox / Receipts**；Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
-- Ticket body 只有 **Terminal** 与 **Receipts** 两个 tab；Terminal 指向 driver（已结束时可显示其历史 terminal），Receipts 展示每次 ready 的交付回执。
-- Reviewer / verifier / helper 各有独立 Herdr tab；helper-only 不能抢占 driver Terminal。
+- Inbox 只读 Decision + Task + live agent。右上角 space 菜单默认跟随当前 space，列出 `All` 与全部 space（不区分大小写排序），当前项显示对勾。选择具体 space 直接调用 Herdr `space.select`，与左侧列表一致；选择 `All` 只展示全部 Ticket。全局通知数量与新 Ticket 通知不受影响。菜单和侧栏只把非 worktree 路径当作真正 Space。
+- Space 绑定创建时选择的 checkout，侧栏始终显示其 repo 名称。每个 Space 通过 `git worktree list --porcelain` 实时发现 Task 与手动创建的全部 worktree，排除主 checkout，再按路径叠加 Task ref / state 元数据。每个 Space 行右侧以 `branch 图标 + 数量 + chevron` 控制 worktree 展开/折叠，hover 显示 Worktrees，折叠状态按 Space 记住，不再占用独立分组行。子行采用 24px 紧凑布局和较小缩进，只有当前 active Space 的 selectedWorktree 高亮，其他 Space 不高亮。右键 worktree 打开与 Space 相同样式的菜单，包含 `New worktree / Open worktree / Delete worktree`；New worktree 以当前 worktree 为起点并保留弹窗；Open worktree 不弹窗，直接在当前 Space 新建同名 Terminal；Delete 进入确认弹窗并执行 locked / dirty 检查。New/Open worktree 在当前 Space 创建以分支命名的 Terminal tab；点击具体 worktree 会先切入所属 Space，再更新 selectedWorktree 和 Files，不自动创建 tab。只有用户主动创建 Space Terminal 时才使用 selectedWorktree.path 作为 cwd、repo 名称作为 Terminal 名称，不创建 Space 或 Coordinator。Close Space 弹窗明确提示将删除全部 worktrees，确认后先安全清理，dirty 或删除失败会中止关闭。
+- Spaces 列表下方直接挂载 Herdr 原生 Agents，跟随当前 active Space，两个区域独立滚动。
+- Inbox 并列面板顶层为 **Files / Inbox / Receipts**；Files 内部提供并列子 tab **Files / Changes**。顶层 Files 在任一子 tab 激活时保持高亮，关闭后重开保留当前子 tab。Files 右上角显示当前打开文件或当前浏览根的完整路径。Changes 复用 Herdr 原生 diff UI，与 Files 一样优先读取 selectedWorktree.path；子 tab 只切换视图，不改变 selectedWorktree，因此两者始终命中同一 checkout，删除选中 worktree 时一起回退主 checkout。
+- Receipts 展示全部 Task 的交付回执，点击进入对应 Receipt 详情。
+- Ticket body 包含 **Detail / Terminal / Receipts**，默认打开 Detail；Detail 展示元信息、等待原因、紧凑 Delivery history 和 task-local Role / Agent 视图，Receipts 展示每次 ready 的交付回执。
+- Reviewer / verifier / custom role 复用 Ticket Detail 内的 Role / Agent body；非 driver role 不能抢占 driver Terminal，也不自动创建主页面 Herdr tab。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
-- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。
+- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。推荐项来自最近 terminal / pane 的 git 根目录，排除 Herdr 与 Collie task worktrees。Create 请求由 tab bar 定时消费，不依赖 render；短弹窗可滚动，底部按钮不会被裁切。
 
-Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper 的 live 状态记录在 Herdr terminal 中。
+Work 是四态只读投影；Decision 与 Task 是两个持久状态机，role agent 的 live 状态记录在 Herdr 中。Inbox 面向 Ticket，不面向某一种消息。`origin_info` 固定来自 Decision 的首个 Case.message：机器 Event 显示原始 source，人工操作显示 Chat，后续 Receipt / Decision revision 不改写来源。Coordinator 执行中的 pending Ticket 只是 service 内存投影，仍显示 Todo，不写 Ledger，也不分配 Decision ID；行内补充 Coordinator 耗时或同 space 排队位置。Chat 在 CLI 提交前没有额外的 Inbox 阶段。
+
+Ticket 首次创建时，service 在 `notifications/<decision.id>.json` 写一条 pending 通知，Inbox 读取后消费删除。续接、状态转移、刷新、重启和历史扫描都不产生新通知；不维护通知历史或持久去重状态。
 
 ---
 
@@ -238,13 +244,13 @@ Work 是四态只读投影；Decision 与 Task 是两个持久状态机，helper
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入 helper job |
+| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
 - `/v1/ingress` 和 `/v1/in/<source>` 是仅有的两个对外 ingress contract；human Message 不走它们。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 生成 waiting Card 让人确认，不静默选边。
 - Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie decision commit` 调用 service 的本地 `/ticket` / `/decision` 路由，不是 ingress。
-- Event 进入 helper；chat 直接进入 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
+- Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
 
 Event 正文只通过 `data_ref` 读取；人的消息不需要伪造 Event。
 
@@ -341,7 +347,7 @@ driver 的输入：
 
 - task brief：目标、范围、验收条件、项目路径
 - playbook prompt：这个 task 如何展开，包括 review / verify 与 delivery
-- role catalog：可用的 helper role、描述和文件路径
+- role catalog：可用的局部 role、描述和文件路径
 - 通用 task 命令：`add / list / show / start / status / ready / accept / done`；driver 执行时只用 `status` 记录进度、用 `ready` 交付
 
 ### 5.2 driver 的职责
@@ -349,8 +355,8 @@ driver 的输入：
 driver 是 task 的执行所有者。它可以：
 
 - 自己完成工作
-- 按 playbook 启动一个或多个 helper role
-- 等待 helper 结果
+- 按 playbook 启动一个或多个 role agent
+- 等待 role agent 结果
 - 根据结果修复或继续
 - 按 playbook 执行或请求 delivery
 - 提交只含 summary / details / proof 的 ready receipt
@@ -362,9 +368,9 @@ driver 不负责：
 - 替人验收
 - 把 task 变成另一个 Coordinator
 
-### 5.3 helper role
+### 5.3 Role agent
 
-helper 和 driver 在同一个 task 下：
+role agent 和 driver 在同一个 task 下：
 
 ```text
 driver terminal
@@ -382,7 +388,7 @@ herdr.task   → 它属于哪个 task
 herdr.role   → 它承担什么局部 role
 ```
 
-helper 的职责由 role prompt 决定。helper 的 findings / verdict 是它的局部输出，不回写 Work 状态。
+role agent 的职责由 role prompt 决定。role agent 的 findings / verdict 是它的局部输出，不回写 Work 状态。
 
 ### 5.4 可变流程
 
@@ -419,14 +425,14 @@ task 结束时，driver 只交 task-level receipt，且只有三个通用交付�
 review 任务中的 MR 评论属于任务交付物：driver 完成评论后直接发布并记录 note id，不因评论再生成独立 delivery 或 accept 卡。Approve、merge、push 仍需单独 Decision 授权。
 
 ```text
-driver / helpers
+driver / role agents
       ↓
 task facts / receipt
       ↓
 Coordinator（task-level）
 ```
 
-不是每个 helper 都产生 Coordinator turn。
+不是每个 role agent 都产生 Coordinator turn。
 
 完整状态流转、回执与最终交付见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)。
 
@@ -476,11 +482,12 @@ Inbox 只关心当前由谁持有下一步，而不是复制三套状态：
 1. Decision 已 `settled` → `Settled`
 2. Decision 正 `waiting` → `Needs you`
 3. 有 live agent 被阻塞 → `Needs you`
-4. 有 live driver / reviewer / verifier 在工作 → `Working`
-5. Task 是 `ready` → `Needs you`
-6. Task 是 `done` → `Settled`
-7. Task 是 `running` → `Working`
-8. 其余 → `Todo`
+4. 有 live driver / reviewer / verifier 在工作（`working / blocked`）→ `Working`
+5. Task 是 `running`，但执行视图明确为 `needs/stopped` → `Needs you`
+6. Task 是 `ready` → `Needs you`
+7. Task 是 `done` → `Settled`
+8. 其余 Task `running` → `Working`
+9. 其余 → `Todo`
 
 记忆方式：**先看 Decision，再看 live agent，最后用 Task 补全。**
 
@@ -512,7 +519,7 @@ todo / running / ready → done
 1. service 执行 `collie-task accept`：Task `ready → done`。
 2. service 写入 `Decision.settled{outcome:"accepted"}`。
 3. Inbox 因 Decision settled 立即显示 `Settled`，即使 driver 当时仍是 live。
-4. Herdr 的后台 tick 再清理 driver / helper。
+4. Herdr 的后台 tick 再清理 driver / role agent。
 
 清理不是 Accept 的第四个状态，也不存在 `resumed` 字段或 Coordinator 续接：
 
@@ -618,23 +625,22 @@ done:    done_at!=null, done_by=coordinator|human
 |---|---|---|---|
 | `ready` | `waiting` | `ready` | `Needs you` |
 | `Accept` | `settled/accepted` | `done` | `Settled` |
-| `Rework` | `open` | `running` | `Working` |
+| `Reply`（需要返工） | `open` | `running` | `Working` |
 | `Archive` | `settled/archived` | `done` | `Settled` |
 | 通用 Card `drop` | `settled/dropped` | `done` | `Settled` |
-| `Quote` | 不变 | 不变 | 不变；Coordinator 决定新工作 |
+| `Reply`（询问 / steering / 后续工作） | 由 Coordinator 判断 | 需要执行时才续接 | 由结果决定 |
 
 Archive 与 drop 不复用同一个 outcome：Archive 写 `archived` 并保留全部交付证据，通用 Card drop 写 `dropped`。两者都不是删除 Settled 历史。
 
 ### 6.8 phase、role tab 与 agent 历史
 
-`build / review / verify` 是 Task 的执行动作，不是额外状态。Working 的动作副标签优先取 live helper 的 `herdr.role`，否则读 `Decision.run.kind`；动作变化不进入 Task state，也不构成新建或去重身份。
+`build / review / verify` 是 Task 的执行动作，不是额外状态。Working 的动作副标签优先取 live role agent 的 `herdr.role`，否则读 `Decision.run.kind`；动作变化不进入 Task state，也不构成新建或去重身份。
 
 Role terminal 也有独立生命周期：
 
-- driver 使用 Ticket 的 Terminal tab；reviewer / verifier / helper 是同一 Ticket 详情里的 Role / Agent tabs，不自动创建主页面 Herdr tab。
+- driver 使用 Ticket 的 Terminal tab；reviewer / verifier / custom role 是同一 Ticket 详情里的 Role / Agent tabs，不自动创建主页面 Herdr tab。
 - 所有 role 复用同一个详情 agent body；live role 显示 terminal，finished role 显示只读历史，切换时按需改写该布局块。
-- `status=done` 只表示不再计入 live role，不能据此隐藏已有 role terminal。
-- `state=finished` 的 role terminal 通过只读会话历史打开，不表示恢复或重启 agent。
+- 只有 `state=live` 的 role terminal 产生动态 Role / Agent tab；terminal 关闭或变为 `finished` 后移除动态 tab，历史记录仍从 Detail 进入。`status=done` 本身不等于 terminal 关闭，也不能据此隐藏仍打开的 terminal。
 - 没有 live driver 时默认显示 Receipts；Receipt 和 Proof 仍可继续打开。
 
 ### 6.9 容易混淆的边界
@@ -646,7 +652,7 @@ Role terminal 也有独立生命周期：
 - `failed` 不是 Task 状态：需要人处理的失败通过 Decision waiting + alert Card 表达。
 - `ack ≠ settled`：展开或读取 Card 不会结案，只有明确 outcome 才结案。
 
-唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 没有 live agent 仍是 Working。
+唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 且明确为 `needs/stopped` 时是 Needs you，open 但 idle 的 terminal 不算活跃工作。
 
 ---
 
@@ -669,7 +675,7 @@ Collie 不拥有 terminal / tab / pane / space：
 herdr.role=coordinator
 herdr.role=reviewer
 herdr.role=verifier
-herdr.role=helper
+herdr.role=<custom-role>
 herdr.task=<task>
 herdr.task.space=<space>
 herdr.coordinator=<tab>
@@ -679,22 +685,22 @@ herdr.chat.slot=<slot>
 
 - `herdr.task` 标识 task 归属。
 - `herdr.role` 标识局部角色。
-- `parent` 标识 helper 的 owner。
+- `parent` 标识 role agent 的 owner。
 - `herdr.space` 是 Herdr pane 的 space；task 使用 `herdr.task.space`。
 
 ---
 
 ## 8. 失败与恢复
 
-### 8.1 helper 失败
+### 8.1 role agent 失败
 
 driver 负责发现和处理：
 
 - reviewer findings → driver 修复
 - verifier fail → driver 修复
-- helper 崩溃 / 超时 → driver 重试；无法继续时由 service 写 Decision waiting / Card
+- role agent 崩溃 / 超时 → driver 重试；无法继续时由 service 写 Decision waiting / Card
 
-如果 driver 无法处理，service 把问题交回 Coordinator / 人；Task 不增加 blocked 状态，Coordinator 也不需要知道每个 helper 细节。
+如果 driver 无法处理，service 把问题交回 Coordinator / 人；Task 不增加 blocked 状态，Coordinator 也不需要知道每个 role agent 细节。
 
 ### 8.2 task 失败
 
@@ -750,7 +756,7 @@ version
 body
 ```
 
-body 是交给 driver 的编排 prompt。review / verify 的顺序、helper 使用和 merge / comment / close 等 delivery 都由 body 决定；Decision 的 spawn 只选择 playbook 与执行目标，不含 `spawn.review` / `spawn.merge`。这些活动不形成 Task 字段、状态或 accept gate。
+body 是交给 driver 的编排 prompt。review / verify 的顺序、role agent 使用和 merge / comment / close 等 delivery 都由 body 决定；Decision 的 spawn 只选择 playbook 与执行目标，不含 `spawn.review` / `spawn.merge`。这些活动不形成 Task 字段、状态或 accept gate。
 
 ### 9.3 配置层级
 
@@ -823,7 +829,7 @@ sequenceDiagram
   participant S as CollieService
   participant I as Ingress
   participant K as coordinate
-  participant H as helper terminal
+  participant R as one-shot Coordinator
   participant L as Ledger
   participant T as task / Inbox
   alt native Event
@@ -837,12 +843,16 @@ sequenceDiagram
   S->>I: ingest(event)
   I-->>S: dispatch(space)
   S->>K: coordinate(Case, origin=event)
-  K->>H: job file + send
-  H-->>K: Decision JSON
-  K->>L: append Case / Decision
+  K->>L: append Case
+  K-->>T: pending Todo projection（仅内存）
+  K->>R: role + Case JSON（fresh CLI）
+  R-->>K: Decision JSON（stdout）
+  K->>L: append Decision + pending notification
   S->>T: spawn_task / project Card
   S-->>C: status + decisions
 ```
+
+每个 Event 使用 `everywhere.coordinator` 与 space 覆盖配置启动一个全新的 headless `claude -p` 或 `codex exec`，同一 space 的 job 串行。它只通过 stdout 返回 Decision，不持有终端、会话页面或持久 job 文件，也不要求交互式 Coordinator 在线。`spawn_task` 仍由 service 自动执行 Task `add + start`；CLI 启动失败、返回无效 Decision 或 120 秒超时生成 waiting Card，不转交人工启动每一个正常 Task。
 
 ### 9.7 Chat 投递序列
 
@@ -872,7 +882,7 @@ sequenceDiagram
   C-->>P: 自然语言回复
 ```
 
-Chat 不经过 helper，也不经过 `/v1/ingress`。它只通过 CLI 落 Decision；事件才由 ingress 进入 helper。两条路径共用 `coordinate()` / Decision / Ledger / Inbox。
+Chat 不经过 `/v1/ingress`。它只通过 CLI 落 Decision；事件由 ingress 交给一次性 Coordinator。两条路径共用 `coordinate()` / Decision / Ledger / Inbox。
 
 ### 9.8 持久化存储
 
@@ -895,10 +905,9 @@ Collie 的状态分三类，不混在同一个文件里：
 | `turns/msg_*.json` | `commitDecision` | Coordinator chat 提交的 Decision 输入 | 人/agent 提供的输入 |
 | `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
-| `helper/<space>/jobs/hj_*.json` | `runHelperJob` | 递给 Coordinator helper 的 Case | 可由 Case 重建；启动时未完成 job 转 waiting Card |
-| `helper/<space>/decisions/hj_*.json` | Coordinator helper | helper 写回的 Decision proposal | service 校验后才进 Ledger |
+| `notifications/<decision.id>.json` | `#notifyNewTicket` | 新 Ticket 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
 | `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
-| `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽进入 Todo；`Run now` 立即执行，`Archive` 完成当前 Task 并结算 Decision，不生成 Needs you 卡 |
+| `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽进入 Todo；Reply 建议“立即执行这个任务”，由 Coordinator 续接；Archive 完成当前 Task 并结算 Decision，不生成 Needs you 卡 |
 | `service.sock`、`service.log`、`coordinator-runtime.json` | service / 运维 | socket、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
 
 写文件的方式：
@@ -958,7 +967,7 @@ Herdr 管资源和身份。
 Coordinator 管判断。
 Decision 管分发。
 Driver 管 task 内部编排。
-Helper 管局部 role。
+Role agent 提交局部结果。
 Task 管执行事实。
 Work 管投影。
 人管裁决。

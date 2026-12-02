@@ -2,10 +2,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, readTextFile, writeTextFile, appHome } from "herdr";
 import { spacesWithChats as spaces, sweep } from "./parked.js";
-import { isCoordinatorTab, coordinatorTab, closeTab, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace } from "./coordinator.js";
-import { startTick, tickOnChange } from "./tick.js";
+import { isCoordinatorTab, coordinatorTab, closeTab, closeSpace, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
+import { keepSpaceNames } from "./space-names.js";
 import { startInbox, countsByTab, readyByTab, showInbox, toAlert } from "./inbox-engine.js";
-import { countBadge, H, TEXT, RADIUS } from "./lib/ui.js";
+import { countBadge, H, TEXT, RADIUS, toast, plainError } from "./lib/ui.js";
 // A tab's name (what runs in it while Herdr named it): core/menus.js, as the web app's tab bar names it.
 import { tabName } from "./core/menus.js";
 import { inRender } from "./live.js";
@@ -29,15 +29,34 @@ export default class Tabs extends View {
     // The tab context menu asks the tab bar to close through closeTab's guard.
     cx.timer.every(250, () => {
       const request = shared("collie.closeTabReq");
-      if (!request) return;
-      setShared("collie.closeTabReq", null);
-      closeTab(request.id);
+      if (request) {
+        setShared("collie.closeTabReq", null);
+        closeTab(request.id);
+      }
+      const create = shared("collie.space.newreq");
+      if (create) {
+        setShared("collie.space.newreq", null);
+        const target = create.space ? spaces().find((space) => space.id === create.space)
+          : create.machine !== undefined ? { machine: create.machine }
+          : spaces().find((space) => space.active);
+        newSpace(target);
+      }
+      const closeRequest = shared("collie.space.closereq");
+      if (closeRequest) {
+        setShared("collie.space.closereq", null);
+        closeSpace(closeRequest.id);
+      }
+      const make = shared("collie.spacereq");
+      if (make) {
+        setShared("collie.spacereq", null);
+        if (Date.now() - make.at < 10000) createSpace(make.folder, make.settings, make.machine ?? null, make.icon ?? null)
+          .catch((error) => toast({ title: "Space wasn't made", body: plainError(error), level: "error" }));
+      }
     });
-    // Inbox queue and merge watcher (collie-task owns it): left to the service while it runs.
-    startTick(cx);
+    // Task scheduling belongs to CollieService; the tab bar only projects its state.
     // What needs the person, for Inbox's "Needs you" and the red counts (inbox-engine.js).
     startInbox(cx);
-    // Ctrl+Shift+W comes here so a coordinator with live workers asks first, like its x.
+    // Ctrl+Shift+W follows the same close/park behavior as the tab's close button.
     // At most 5 s per wait (one pending nextCommand), so a reload's old build ends at its next
     // cx use instead of staying in memory.
     cx.spawn(async (cx) => {
@@ -116,7 +135,7 @@ export default class Tabs extends View {
   }
 
   draw(cx) {
-    tickOnChange(cx);
+    keepSpaceNames();
     watchNewSpaces(spaces());
     const t = theme();
     const space = spaces().find(p => p.active);
@@ -131,7 +150,7 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
       const name = tabName(c.name, program?.name);
-      // Coordinator is permanent; Helper keeps its × (× parks it, it does not end the session).
+      // Coordinator is permanent.
       const locked = isCoordinatorTab(c.id);
       return h_flex().id(`tab-${c.id}`).h(H.sm).px(8).gap(6).rounded(RADIUS.control).items_center().flex_none().text_size(TEXT.body)
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
@@ -156,23 +175,23 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // The panel's pages, all collie's own: Files, Inbox, Receipts (the layout mounts them as
-    // "files", "collie" and "receipts"). Shep's pages are gone.
-    const enabled = ["files", "collie", "receipts"];
+    // Changes and Files share selectedWorktree; Inbox and Receipts remain Collie projections.
+    const enabled = ["files", "changes", "collie", "receipts"];
     const waiting = shared("inbox.queue")?.waiting ?? 0;
     this.syncPanel(space, panel, body, enabled);
     // The side panel's button: icon first; the label when the bar has room (the open one keeps
     // its label); a count after the icon (the Inbox's waiting work).
     const roomy = (this.width ?? 0) >= 1100;
-    const panelButton = (id, label, icon, [need, ready] = [0, 0]) => {
+    const panelButton = (id, label, icon, [need, ready] = [0, 0], aliases = []) => {
       const badge = need + ready;
-      const on = panel && !panel.hidden && body?.active === id;
+      const active = body?.active;
+      const on = panel && !panel.hidden && (active === id || aliases.includes(active));
       return h_flex().id(`panel-${id}`).h(H.sm).pl(5).pr(roomy || on || badge ? 8 : 5).gap(5).flex_none().items_center().rounded(RADIUS.control)
         .text_size(TEXT.label).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .cursor_pointer().hover(s => s.bg(on ? t.selected : t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+          else { run("layout.select", { stack: "panel-body", child: aliases.includes(active) ? active : id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14).flex_none())
         .when(roomy || on, el => el.child(label))
         .when(badge > 0, el => el.child(countBadge(need, ready, on ? t.selected : t.chrome)));
@@ -183,9 +202,9 @@ export default class Tabs extends View {
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .child(button("tab-new", "+", () => coordinatorTab(space)
-        ? openOverlay({ mod: "new-menu", kind: "popup", width: 250 })
+        ? openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 })
         : openOverlay({ mod: "collie-menu", kind: "popup", width: 250, props: { mode: "new", target: { space: space.id } } })))
-      .child(panelButton("files", "Files", "mods/collie-files/file.svg"))
+      .child(panelButton("files", "Files", "mods/collie-files/file.svg", [0, 0], ["changes"]))
       .child(panelButton("collie", "Inbox", "mods/collie-chrome/files.svg", [waiting, 0]))
       .child(panelButton("receipts", "Receipts", "mods/collie-chrome/file-text.svg"))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/collie-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

@@ -172,6 +172,6 @@ Settings 不保存第二份 role/playbook 状态：列表来自运行中的 cata
 
 Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json`，不写进 role 文件。
 
-运行时消费：Driver 的 `agent/model/effort` 进入 `collie task add --agent/--model/--effort`；所有 helper role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 helper 时使用，不进入 Task 命令或 Task 字段。配置按 spawn 读取，不需要重启 service。
+运行时消费：Driver 的 `agent/model/effort` 进入 `collie task add --agent/--model/--effort`；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段。配置按 spawn 读取，不需要重启 service。
 
 已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省与恢复 fallback，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。

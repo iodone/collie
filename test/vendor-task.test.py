@@ -1,4 +1,5 @@
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
@@ -107,6 +109,7 @@ else:
         self.assertEqual((shown["ref"], shown["state"]), ("COLL-42", "running"))
         listed = self.json_cli("list", "--folder", self.folder, "--slim")
         self.assertEqual(listed["tasks"][0]["ref"], "COLL-42")
+        self.assertEqual((listed["tasks"][0]["status"], listed["tasks"][0]["needs"]), ("needs", "stopped"))
         self.json_cli("accept", "COLL-42", "--folder", self.folder, expected=1)
         self.json_cli("ready", "COLL-42", "--folder", self.folder, "--summary", "Done", expected=1)
         self.json_cli("ready", "COLL-42", "--folder", self.folder, "--summary", "Done", "--details", "- Checked", expected=1)
@@ -222,6 +225,7 @@ class VendorInternalsTest(unittest.TestCase):
         cls.launch = importlib.import_module("herdr_task.launch")
         cls.cli = importlib.import_module("herdr_task.cli")
         cls.machines = importlib.import_module("herdr_task.machines")
+        cls.commands = importlib.import_module("herdr_task.commands")
 
     @classmethod
     def tearDownClass(cls):
@@ -238,6 +242,86 @@ class VendorInternalsTest(unittest.TestCase):
             s.data["next"] = 42
             s.dirty = True
         return folder
+
+    def worktree_repo(self, name, branch):
+        repo = self.base / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        (repo / "README.md").write_text("test\n")
+        subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        worktree = self.base / f"{name}-{branch}"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", branch, str(worktree)], cwd=repo, check=True)
+        return repo, worktree
+
+    def test_done_removes_clean_worktree(self):
+        repo, worktree = self.worktree_repo("complete-clean", "clean")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False, key=lambda task: "coll#42")
+        task = {"id": 42, "state": "ready", "worktree": str(worktree), "progress": {}}
+        with mock.patch.object(self.commands, "live_helpers", return_value=[]), \
+             mock.patch.object(self.commands, "live_agents", return_value=[]):
+            self.commands.complete(store, task, "human")
+        self.assertEqual(task["state"], "done")
+        self.assertFalse(worktree.exists())
+
+    def test_done_preserves_dirty_worktree_and_ready_state(self):
+        repo, worktree = self.worktree_repo("complete-dirty", "dirty")
+        (worktree / "untracked.txt").write_text("keep\n")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False)
+        task = {"state": "ready", "worktree": str(worktree), "progress": {}}
+        with self.assertRaises(self.base_module.Fail):
+            self.commands.complete(store, task, "human")
+        self.assertEqual(task["state"], "ready")
+        self.assertTrue(worktree.exists())
+
+    def test_agent_running_survives_shell_wrappers_and_detail_merges_list_metadata(self):
+        working = {"address": "t1", "agent": "codex", "status": {"state": "working"}, "foreground": {"name": "fish"}}
+        self.assertTrue(self.agents.agent_running(working))
+        self.assertFalse(self.agents.agent_running({**working, "status": {"state": "done"}}))
+        self.assertTrue(self.agents.agent_running({**working, "status": {"state": "done"}, "foreground": {"name": "codex"}}))
+        with mock.patch.object(self.agents, "hc_json", return_value={"foreground": {"name": "fish"}, "labels": {"herdr.task": "coll#42"}}):
+            merged = self.agents.detail(working)
+        self.assertEqual(merged["agent"], "codex")
+        self.assertEqual(merged["status"], {"state": "working"})
+        self.assertEqual(merged["labels"], {"herdr.task": "coll#42"})
+
+    def test_start_retires_inactive_driver_terminals_after_successful_takeover(self):
+        task = {"id": 42, "ref": "COLL-42", "state": "ready", "mode": "here", "agents": []}
+        store = mock.MagicMock()
+        store.find.return_value = task
+        store.key.return_value = "coll#42"
+        store.ref.return_value = "COLL-42"
+        context = mock.MagicMock()
+        context.__enter__.return_value = store
+        context.__exit__.return_value = False
+        args = SimpleNamespace(id="COLL-42", here=False, worktree=False, branch=None, space="alpha", agent=None,
+                               argv=None, parent=None, now=True)
+        old = {"address": "old", "agent": "codex", "status": {"state": "done"}, "foreground": {"name": "fish"}}
+        with mock.patch.object(self.commands, "open_store", return_value=context), \
+             mock.patch.object(self.commands, "live_agents", return_value=[old]), \
+             mock.patch.object(self.commands, "scheduled_at", return_value=None), \
+             mock.patch.object(self.commands, "set_branch"), \
+             mock.patch.object(self.commands, "back_to_work"), \
+             mock.patch.object(self.commands, "start_again", return_value=({"address": "new", "parent": "p"}, False)), \
+             mock.patch.object(self.commands, "view", return_value={"id": 42, "ref": "COLL-42", "state": "running"}), \
+             mock.patch.object(self.commands, "folder_desc", return_value="/repo"), \
+             mock.patch.object(self.commands, "ensure_scheduler"), \
+             mock.patch.object(self.commands, "say"), \
+             mock.patch.object(self.commands, "run") as run:
+            self.commands.cmd_start(args)
+        run.assert_called_once_with(["hc", "kill", "old"])
+
+    def test_release_closes_roles_and_driver_without_changing_task_state(self):
+        task = {"state": "ready", "agents": [{"address": "driver"}]}
+        with mock.patch.object(self.commands, "live_helpers", return_value=[{"address": "role"}]), \
+             mock.patch.object(self.commands, "live_agents", return_value=[{"address": "driver"}]), \
+             mock.patch.object(self.commands, "run") as run:
+            released = self.commands.release_agents(mock.MagicMock(), task)
+        self.assertEqual(released, ["role", "driver"])
+        self.assertEqual(task["state"], "ready")
+        self.assertEqual(run.call_args_list, [mock.call(["hc", "kill", "role"]), mock.call(["hc", "kill", "driver"])])
 
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)
@@ -353,6 +437,74 @@ class VendorInternalsTest(unittest.TestCase):
                 task = s.new("Brief without reviewer write")
                 self.launch.brief(s, task, space="alpha", argv=["claude"])
             self.assertFalse(reviewer.exists())
+
+    def test_public_status_and_ready_are_autonomous_for_claude_and_codex(self):
+        with mock.patch.object(self.launch, "own_path", return_value="/adapter/collie-task"), \
+                mock.patch.object(self.launch, "secret_path", return_value=None), \
+                mock.patch.object(self.launch, "browser_path", return_value=None):
+            claude = self.launch.own_argv(["claude"])
+            allow = json.loads(claude[claude.index("--settings") + 1])["permissions"]["allow"]
+            for verb in ("status", "ready"):
+                self.assertIn(f"Bash(collie task {verb}:*)", allow)
+                command = f"collie task {verb} COLL-42 --json --folder /repo"
+                self.assertTrue(self.launch.own_command("/adapter/collie-task", command))
+                request = json.dumps({"tool_input": {"command": command}}).encode()
+                output = io.StringIO()
+                with mock.patch.object(self.launch.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(request))), \
+                        mock.patch.object(self.launch.sys, "stdout", output), \
+                        mock.patch.object(self.launch, "ask_card", return_value="") as card:
+                    self.launch.cmd_allow(SimpleNamespace(command="/adapter/collie-task"))
+                decision = json.loads(output.getvalue())["hookSpecificOutput"]["decision"]
+                self.assertEqual(decision["behavior"], "allow")
+                card.assert_not_called()
+            self.assertNotIn("Bash(collie task accept:*)", allow)
+            self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task accept COLL-42 --json"))
+            self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task status COLL-42 --json; collie task ready COLL-42 --json"))
+            self.assertIn("Bash(collie task status:*)", self.launch.own_rules("/adapter path/collie-task"))
+
+    def test_driver_brief_uses_public_status_and_ready(self):
+        folder = self.make_store("public-driver-commands")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Use service commands")
+            with mock.patch.object(self.launch, "instructions", return_value=""), \
+                    mock.patch.object(self.launch, "browser_line", return_value=""), \
+                    mock.patch("herdr_task.feedback.feedback_on", return_value=False):
+                text = self.launch.brief(s, task, space="alpha", argv=["claude"])
+        self.assertIn("collie task ready COLL-42 --json", text)
+        self.assertIn("collie task status COLL-42 --json", text)
+        self.assertNotIn("collie-task ready", text)
+        self.assertNotIn("collie-task status", text)
+        self.assertNotIn("collie-task ready", self.templates.WORKER_MD)
+        self.assertNotIn("collie-task status", self.templates.WORKER_MD)
+        self.assertNotIn("ready", self.launch.OWN)
+        self.assertNotIn("status", self.launch.OWN)
+
+    def test_remote_worker_requires_public_service_without_private_fallback(self):
+        store = self.base / "remote-public"
+        mark = store / ".remote/vm"
+        mark.parent.mkdir(parents=True)
+        mark.write_text(self.cli.hashlib.sha1(b"bundle").hexdigest())
+        unavailable = subprocess.CompletedProcess([], 1, stdout="", stderr="no service socket")
+        with mock.patch.object(self.cli, "STORE", str(store)), \
+                mock.patch.object(self.cli, "bundle", return_value=b"bundle"), \
+                mock.patch.object(self.cli, "run", return_value=unavailable) as run:
+            with self.assertRaises(self.base_module.Fail) as raised:
+                self.cli.remote_run("vm", ["start", "COLL-42", "--json"])
+        self.assertIn("public service unavailable on vm", str(raised.exception))
+        self.assertIn("collie service install", str(raised.exception))
+        run.assert_called_once_with([
+            "hc", "exec", "--on", "vm", "--", "sh", "-c",
+            'exec "$HOME/.local/bin/collie" service status',
+        ])
+
+        available = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
+        with mock.patch.object(self.cli, "STORE", str(store)), \
+                mock.patch.object(self.cli, "bundle", return_value=b"bundle"), \
+                mock.patch.object(self.cli, "run", return_value=available) as run:
+            result = self.cli.remote_run("vm", ["start", "COLL-42", "--json"])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[1].args[0][-3:], ["start", "COLL-42", "--json"])
 
     def test_legacy_sync_hold_does_not_block_remote_install_or_machine_sync(self):
         hold = self.base / "sync-hold"

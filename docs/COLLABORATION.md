@@ -1,7 +1,7 @@
 # Collie Collaboration Protocol
 
 **状态：** 当前设计  
-**核心：** Coordinator 判断，Driver 执行，Helper 承担局部 role，Task 记录事实。
+**核心：** Coordinator 判断，Driver 执行，Role agent 承担局部 role，Task 记录事实。
 
 ## 0. Autoloop
 
@@ -36,13 +36,12 @@ Collie 沿用 Agent Autoloop 的循环模型：
 | Project | 执行域：repo、folder、task store | 人的决策 |
 | Coordinator | 判断输入、选择 playbook、分发 task | 写代码、review、verify |
 | Driver | task 的执行所有者，读 playbook 并自行编排 | 跨 task 判断、人的裁决 |
-| Helper | 同一 task 下的局部 role terminal | 第二个 task、第二个 driver |
 | Playbook | 交给 driver 的工作编排 prompt | driver 的本地执行说明 |
 | Role | 职责、禁项、输入输出 | 绑定某个 agent |
 | Task | 执行事实：四态、进度、summary / details / proof | 定义 workflow、保存 review / verify / delivery gate |
 | Human | 最终裁决 | 交付物 |
 
-接收 playbook 的 agent 是 **driver**；它本身也可以工作，也可以启动 helper role。
+接收 playbook 的 agent 是 **driver**；它本身也可以工作，也可以启动 role agent。
 
 ---
 
@@ -128,8 +127,8 @@ driver 收到：
 driver 可以做：
 
 - 自己完成工作
-- 按 playbook 启动 helper role
-- 等待 helper 的 findings / verdict
+- 按 playbook 启动 role agent
+- 等待 role agent 的 findings / verdict
 - 修复并继续
 - 用 `status` 记录执行进度
 - 按 playbook 执行或请求 delivery
@@ -224,11 +223,11 @@ Playbook 决定何时用 role
 Role prompt 决定这个 role 怎么做
 ```
 
-driver 从 role catalog 取 role name / description / file，再把 role prompt 交给 helper terminal。
+driver 从 role catalog 取 role name / description / file，再把 role prompt 交给 role agent terminal。
 
 ---
 
-## 6. Task 与 helper
+## 6. Task 与 role agent
 
 ### 6.1 启动
 
@@ -248,9 +247,9 @@ Coordinator 的 Decision：
 
 service 创建 task，启动 driver。driver 读 brief 和 playbook body。
 
-### 6.2 helper 连接
+### 6.2 role agent 连接
 
-driver 启动 helper：
+driver 启动 role agent：
 
 ```text
 hc run --bg
@@ -263,28 +262,28 @@ hc run --bg
 
 约束：
 
-- helper 是 driver 的 `hc` child
-- helper 共享 `herdr.task`
-- helper 用 `herdr.role` 标识局部角色
-- helper 不创建新 task
-- helper 不写 Work 状态
-- helper 使用独立 Herdr tab；Ticket body 的 Terminal 始终属于 driver，helper-only 不抢占它
+- role agent 是 driver 的 `hc` child
+- role agent 共享 `herdr.task`
+- role agent 用 `herdr.role` 标识局部角色
+- role agent 不创建新 task
+- role agent 不写 Work 状态
+- role agent 使用 Ticket Detail 内的 Role / Agent 视图；Ticket body 的 Terminal 始终属于 driver，非 driver role 不抢占它
 
 ### 6.3 交接
 
 driver 用：
 
 ```text
-hc wait <helper>
-hc read <helper>
-hc kill <helper>
+hc wait <role-agent>
+hc read <role-agent>
+hc kill <role-agent>
 ```
 
 读取局部结果。
 
 driver 自己按 playbook 决定 review / verify 是否完成；最后用 `collie task ready` 经 service 调用 Task adapter。service 将 `running → ready` 写入 Task store，并为这一轮 ready 生成独立 Receipt，再把 task-level receipt 交给 Coordinator。`collie artifact` 同样经 service 的私有 runtime adapter 执行，Receipt 与 Proof 的归属由 service 维护。Driver 不得直接调用 `collie-task`，也不得绕过 service 伪造或补写 Receipt。
 
-helper 的 findings / verdict 不等于 Task 状态，也不等于 Work 状态。
+role agent 的 findings / verdict 不等于 Task 状态，也不等于 Work 状态。
 
 ---
 
@@ -296,14 +295,14 @@ helper 的 findings / verdict 不等于 Task 状态，也不等于 Work 状态�
 Decision   open / waiting / settled
 Task       todo / running / ready / done
 Work       Todo / Working / Needs you / Settled
-Helper     live terminal 状态（不进入 task state）
+Role agent     live terminal 状态（不进入 task state）
 ```
 
 ### 7.2 Work 投影
 
-Work 只由 Decision + Task + live agent 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / live roles，然后才是 Task ready / done / running。Task running 没有 live agent 仍为 Working；没有更高优先级条件时 Task done 为 Settled。
+Work 只由 Decision + Task + live agent 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5：Decision settled / waiting 优先，其次是 live blocked / working roles，然后才是 Task ready / done / running。Task running 且明确 `needs/stopped` 时为 Needs you；idle terminal 不算活跃工作；没有更高优先级条件时 Task done 为 Settled。
 
-Ticket body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、等待原因与紧凑 Delivery history（时间、每轮摘要和 Proof 入口）；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / helper 在详情内切换，helper-only 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
+Ticket body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、等待原因与紧凑 Delivery history（时间、每轮摘要和 Proof 入口）；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / role agent 在详情内切换，非 driver role 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
 
 ### 7.3 phase
 
@@ -327,7 +326,7 @@ phase 是读时投影；Task 的持久状态保持四态，Work 自身没有持�
 
 - `Task.state` 只有 `todo / running / ready / done`。
 - `ready` 只表示 driver 已交付；下一步 accept/rework/drop 由 Decision / Card 决定。
-- helper 完成不会自动推进 Work。
+- role agent 完成不会自动推进 Work。
 - `ready` 不等于 `done`；`ack` 不等于 settled。
 - Decision `settled` 让 Work 进入 Settled；没有更高优先级条件时 Task `done` 也进入 Settled，包括 orphan 或 Decision 仍为 open 的情况。accept / drop 同时终结对应 Task。
 
@@ -339,14 +338,14 @@ phase 是读时投影；Task 的持久状态保持四态，Work 自身没有持�
 Coordinator chooses playbook
   → task
   → driver
-  → helpers / local work
+  → role agents / local work
   → task facts / receipt
   → Coordinator
 ```
 
-- helper 级结果回到 driver。
+- role agent 级结果回到 driver。
 - driver 级结果回到 Coordinator。
-- Coordinator 不需要每个 helper 的 turn。
+- Coordinator 不需要每个 role agent 的 turn。
 - 需要继续同一 Work 时，新 Decision 引用已有 Ticket / Task。
 
 完整状态流转与最终交付见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)。
@@ -357,7 +356,7 @@ Coordinator chooses playbook
 
 - reviewer findings → driver 修复
 - verifier fail → driver 修复
-- helper 崩溃 / 超时 → driver 重试或升级
+- role agent 崩溃 / 超时 → driver 重试或升级
 - driver 无法处理 → service 写 Decision waiting / Card，Task 不增加 blocked 状态
 - Coordinator 读 task receipt，决定 accept / rework / drop
 
@@ -401,7 +400,7 @@ user config
 - Task 记录实际使用的 role / playbook 文件。
 - 旧路径 `~/.config/herdr-core/templates/roles/`、`~/.config/herdr-core/templates/playbooks/`、`<project>/.collie/`、`<project>/.agents/skills/collie/` 不再加载。
 - 未知 role / playbook fail closed。
-- repo 不能自动提高 driver / helper 权限。
+- repo 不能自动提高 driver / role agent 权限。
 - Event payload 不能选择 role / playbook。
 - Task 锁定 playbook name / version。
 
@@ -411,10 +410,10 @@ user config
 
 1. 一个 space 一个 Coordinator。
 2. 一个 task 一个 driver。
-3. helper 不是第二个 driver，也不是第二个 task。
+3. role agent 不是第二个 driver，也不是第二个 task。
 4. Playbook 是 driver 的编排 prompt。
 5. Work 四态；phase 只是投影。
-6. helper 完成不自动推进 Work。
+6. role agent 完成不自动推进 Work。
 7. `ready` 不是 `done`；`ack` 不是 settled。
 8. Coordinator 只看 task-level receipt。
 9. Task facts 是唯一执行事实源。

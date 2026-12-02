@@ -83,7 +83,7 @@ describe("collie ticket create", () => {
     expect(response.status).toBe(200);
     expect(response.body.decision_id).toMatch(/^dc_[0-9a-z]{8,32}$/);
     expect(response.body.ticket_ref).toBe("HAT-42");
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
 
     const created = service.ledger.history("decision").find((decision) =>
       decision.id === response.body.decision_id && decision.actions.some((action: Json) => action.kind === "spawn_task"),
@@ -213,7 +213,7 @@ describe("collie ticket create", () => {
     expect([code, stderr]).toEqual([0, ""]);
     const result = JSON.parse(stdout);
     expect(result).toEqual({ decision_id: expect.stringMatching(/^dc_/), ticket_ref: "HAT-42" });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
 
     const shown = Bun.spawn([
       python, join(root, "bin", "collie"), "ticket", "show",
@@ -243,7 +243,8 @@ describe("collie ticket adopt", () => {
     expect(agent.calls).toEqual([]);
     const decision = service.ledger.history("decision").filter((item) => item.id === response.body.decision_id).at(-1);
     expect(decision).toMatchObject({ state: "open", actions: [], run: { task_ref: "work-system-weaver#72", kind: "review" } });
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions).toContainEqual(decision);
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions)
+      .toContainEqual({ ...decision, origin_info: expect.any(Object) });
 
     const again = await post(socket, "/ticket/adopt", {
       space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review",
@@ -287,7 +288,8 @@ describe("collie ticket adopt", () => {
         option, at: "2026-11-13T11:00:00Z", by: "human",
       });
       expect(calls[0]).toEqual(["show", "ADOPT-1", "--json"]);
-      expect(calls[1]).toEqual([
+      expect(calls.map((call) => call[0])).toEqual(["show", "release", "show", option === "accept" ? "accept" : "done"]);
+      expect(calls.at(-1)).toEqual([
         option === "accept" ? "accept" : "done", "ADOPT-1", "--folder", "/adopted", "--json", "--done-by", "human",
       ]);
       expect(answered.decision.state).toBe("settled");
@@ -315,9 +317,9 @@ describe("collie ticket adopt", () => {
     const reworked = await service.answerCard(adopted.decision_id, {
       option: "rework", at: "2026-11-13T11:00:00Z", by: "human", annotations: [{ file: "review", note: "retry" }],
     }, "machine/t88", async () => ({}));
-    expect(calls.map((call) => call[0])).toEqual(["show", "start", "show", "show"]);
-    expect(calls[1]).toEqual(["start", "ADOPT-1", "--folder", "/adopted", "--space", "collie", "--json"]);
-    expect(calls.at(-1)).toEqual(["show", "ADOPT-1", "--folder", "/adopted", "--json", "--evidence"]);
+    expect(calls.map((call) => call[0])).toEqual(["show", "release", "show", "start", "show", "show", "show", "release"]);
+    expect(calls[3]).toEqual(["start", "ADOPT-1", "--folder", "/adopted", "--space", "collie", "--json"]);
+    expect(calls).toContainEqual(["show", "ADOPT-1", "--folder", "/adopted", "--json", "--evidence"]);
     expect(reworked.decision).toMatchObject({ state: "waiting", run: { task_ref: "ADOPT-1" } });
     expect(service.ledger.receipts).toHaveLength(2);
   });

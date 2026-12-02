@@ -31,6 +31,18 @@ function post(socketPath: string, body: unknown, path = "/answer", headers: Reco
   });
 }
 
+function get(socketPath: string, path: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, path, method: "GET" }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 describe("Inbox detail answer socket", () => {
   test("drop 只通过 Card.answer 关闭 Decision，不经过 herdr-task", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-answer-"));
@@ -42,14 +54,16 @@ describe("Inbox detail answer socket", () => {
     servers.push(server);
     if (!server.listening) await once(server, "listening");
 
-    const response = await post(socket, {
-      decisionId: decisions[0].id,
-      answer: { option: "drop", at: "2026-11-13T11:00:00Z", by: "human" },
-    });
-    expect(response.status).toBe(200);
-    expect(response.body.decision.state).toBe("settled");
-    expect(response.body.decision.settled.outcome).toBe("dropped");
-    expect(response.body.decision.card.answer.by).toBe("human");
+    const child = Bun.spawn([
+      Bun.which("python3") ?? "python3", new URL("../bin/collie", import.meta.url).pathname,
+      "decision", "answer", "--state-dir", dir, "--decision", decisions[0].id, "--option", "drop",
+    ], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+    expect([exitCode, stderr]).toEqual([0, ""]);
+    const response = JSON.parse(stdout);
+    expect(response.decision.state).toBe("settled");
+    expect(response.decision.settled.outcome).toBe("dropped");
+    expect(response.decision.card.answer.by).toBe("human");
     expect(service.ledger.waiting()).toEqual([]);
     expect(service.ledger.decisions[0].occurrence.hops).toBe(0);
   });
@@ -282,5 +296,21 @@ describe("Collie service health", () => {
     expect(response.body).toMatchObject({ ok: true, service: "collie", state_dir: dir });
     expect(response.body.pid).toBeGreaterThan(0);
     expect(response.body.uptime_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test("GET /inbox returns the service-owned projection", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-inbox-route-"));
+    paths.push(dir);
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async (args) => {
+      if (args[0] === "list") return [];
+      return emptyTaskStore();
+    } } });
+    const socket = join(dir, "service.sock");
+    const server = startAnswerServer(service, socket);
+    servers.push(server);
+    if (!server.listening) await once(server, "listening");
+    const response = await get(socket, "/inbox");
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ decisions: [], task_groups: [], receipts: [], decision_history: [] });
   });
 });

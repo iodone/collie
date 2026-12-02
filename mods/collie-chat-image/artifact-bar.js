@@ -9,9 +9,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { props, closeOverlay, shared, setShared, theme } from "herdr";
-import { showInSidebar, hasSidebarView } from "./artifact-sidebar.js";
 import { artifactCli as cli, showViewer } from "./artview.js";
-import { toast, plainError, TEXT, RADIUS } from "./ui.js";
+import { toast, plainError, TEXT, RADIUS } from "./lib/ui.js";
 
 const MARKUP = "artifacts.markup";
 
@@ -127,13 +126,7 @@ export function artifactBar(view, a, handle) {
       .child(marking ? svg("mods/collie-chat-image/check.svg").size(16).flex_none().text_color(t.accent) : svg("mods/collie-chat-image/markup.svg").size(16).flex_none())
       .child(marking ? "Done" : "Mark up"))
     .child(rule(t))
-    .when(!a.modal && hasSidebarView(), (el) => el
-      .child(iconBtn("sidebar", "mods/collie-chat-image/panel-right.svg", () => {
-        if (marking) setShared(MARKUP, null);
-        const done = showInSidebar({ ...a, latest });
-        if (done) done.then(() => closeOverlay(props()?.overlay));
-      }, t))
-      .child(rule(t)))
+
     .child(iconBtn("close", "mods/collie-chat-image/x.svg", () => closeOverlay(props()?.overlay), t));
 }
 

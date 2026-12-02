@@ -5,16 +5,18 @@ import { View, div, svg } from "gpui-kit";
 import { TextView } from "gpui-base";
 import {
   appHome, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run,
-  setShared, shared, spaces, terminals, theme, writeTextFile,
+  setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
-  parseQueue, queuePath, receiptPath, STAGE_WORD, taskTarget, orphanTickets, taskAgents,
-  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
+  STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, availableActions, replySuggestion, replyAction,
+  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workingCount,
+  originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
+import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
+import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
-import { SLOT, chatPane } from "./core/spaces.js";
-import { taskReceipts, sortReceipts, receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
+import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
@@ -22,9 +24,21 @@ const h = () => div().flex().flex_row();
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
 const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
-const ANSWER_CLI = () => (globalThis.process?.env?.COLLIE_ANSWER_CLI) ?? `${appHome()}/bin/collie-answer`;
+const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
+const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
+function setSharedIfChanged(key, value) {
+  if (JSON.stringify(shared(key)) === JSON.stringify(value)) return false;
+  setShared(key, value);
+  return true;
+}
+const currentSpaceId = () => focused()?.space ?? spaces().find((space) => space.active)?.id ?? null;
+function closeSpaceFilterOverlay() {
+  const id = shared("collie.spaceFilterOverlay");
+  if (id) closeOverlay(id);
+  setShared("collie.spaceFilterOverlay", null);
+}
 function closeActionOverlay() {
   const id = shared("collie.actionOverlay");
   if (id) closeOverlay(id);
@@ -76,24 +90,6 @@ function copyTaskTitle(title, cx) {
   toast({ title: "Task name copied", body: String(title), level: "success" });
 }
 
-// Who is at work on the ticket: the task's live agents, by herdr.role. A build's reviewer is a
-// helper agent (never in the task's agents), so its terminal's label is the authority.
-function liveRoles(target) {
-  const key = target?.key;
-  const label = key ? `${key.slug}#${key.id}` : null;
-  const record = Array.isArray(target?.live) ? target.live : [];
-  const terms = label ? terminals().filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label) : [];
-  const has = (role) => record.some((a) => a.role === role && a.status !== "done")
-    || terms.some((k) => k.labels?.["herdr.role"] === role && k.status !== "done");
-  const helper = (role) => Boolean(role) && role !== "driver" && role !== "worker";
-  const driver = record.some((a) => !helper(a.role) && a.status !== "done")
-    || terms.some((k) => !helper(k.labels?.["herdr.role"]) && k.status !== "done");
-  const blocked = record.some((a) => a.status === "blocked") || terms.some((k) => k.status === "blocked");
-  const other = record.some((a) => helper(a.role) && !["reviewer", "verifier"].includes(a.role) && a.status !== "done")
-    || terms.some((k) => helper(k.labels?.["herdr.role"]) && !["reviewer", "verifier"].includes(k.labels?.["herdr.role"]) && k.status !== "done");
-  return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
-}
-
 const roleName = (role) => role ? role.charAt(0).toUpperCase() + role.slice(1) : "Agent";
 const roleTabName = (agent, agents) => {
   const base = roleName(agent.role);
@@ -109,8 +105,7 @@ function agentHistoryLog(agent) {
   } catch { return null; }
 }
 
-const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target));
-const kindOf = (decision, target) => workKind(decision, target, liveRoles(target));
+const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target, terminals()));
 
 // What the Receipts view and the header read (shared "tasks.thread" / "tasks.thread.receipts").
 function threadOf(target, decision) {
@@ -194,24 +189,22 @@ function openTicket(decision, target, receipt, _cx, showReceipt = false) {
   selectPage(showReceipt ? RECEIPTS : DETAIL);
 }
 
-async function loadTasks() {
-  try {
-    const result = await taskExec( ["list", "--all", "--json", "--slim"]);
-    return result.code === 0 ? JSON.parse(result.stdout || "[]") : [];
-  } catch { return []; }
+async function loadInbox() {
+  const result = await exec(INBOX_CLI(), []);
+  if (result.code !== 0) throw new Error(result.stderr || "Collie service could not load the Inbox");
+  return JSON.parse(result.stdout || "{}");
 }
 
-async function navigation(decisions, groups = null) {
+async function navigation(decisions, groups, receiptRows) {
   const linked = decisions.filter((d) => d.receipt_ref || d.run?.task_ref);
   if (!linked.length) return new Map();
-  const receipts = await Promise.all(linked.map(async (decision) => {
-    const path = receiptPath(home(), decision.receipt_ref);
-    if (path) {
-      try { return JSON.parse(await readTextFile(path) ?? "null"); } catch { return null; }
-    }
-    return { decision_ref: decision.id, task: { id: decision.run.task_ref } };
-  }));
-  groups ??= await loadTasks();
+  const byId = new Map(), byDecision = new Map();
+  for (const receipt of receiptRows ?? []) {
+    byId.set(receipt.id, receipt);
+    if (receipt.decision_ref && !byDecision.has(receipt.decision_ref)) byDecision.set(receipt.decision_ref, receipt);
+  }
+  const receipts = linked.map((decision) => byId.get(decision.receipt_ref) ?? byDecision.get(decision.id)
+    ?? { decision_ref: decision.id, task: { id: decision.run?.task_ref } });
   const entries = await Promise.all(linked.map(async (decision, i) => {
     const receipt = receipts[i];
     let target = taskTarget(decision, receipt, groups);
@@ -245,90 +238,61 @@ function stateColor(t, stage, need = null) {
   return t.ansi2;
 }
 
-function stateChip(t, stage, need = null, kind = null, outcome = null) {
+function stateChip(t, decision, target) {
+  const stage = stageOf(decision, target);
+  const need = attentionReason(decision, target, liveRoles(target, terminals()));
   const color = stateColor(t, stage, need);
-  const gerund = kind === "build" ? "building" : kind === "review" ? "reviewing" : kind === "verify" ? "verifying" : null;
-  const suffix = stage === "working" ? gerund : stage === "settled" ? outcome : null;
-  const label = suffix ? `${STAGE_WORD[stage] ?? stage} · ${suffix}` : STAGE_WORD[stage] ?? stage;
   return h().flex_none().h(16).px(5).items_center().rounded(4).bg(color + "1f")
-    .text_size(11).font_medium().text_color(color).child(label);
+    .text_size(11).font_medium().text_color(color).child(workLabel(decision, target, liveRoles(target, terminals())));
 }
 
-// The person's one action in the Inbox: hand this ticket to the coordinator chat as context,
-// focus it, and let the LLM explain the evidence and suggest options. The person decides there.
-function coordinatorChat() {
-  const here = focused();
-  const ps = panes();
-  const chat = ps.find((p) => p.mod === "collie-chat" && p.tab === here?.tab) ?? ps.find((p) => p.mod === "collie-chat");
-  if (chat) return chat;
-  // A closed chat leaves its Coordinator terminal in the same tab. Quote must still reach it.
-  const space = spaces().find((item) => item.id === here?.space) ?? spaces().find((item) => item.active);
-  const agent = terminals().find((k) => k.state === "live"
-    && k.labels?.["herdr.role"] === "coordinator"
-    && k.labels?.["herdr.space"] === space?.id);
-  if (!agent) return null;
-  const tab = space?.tabs.find((item) => item.id === agent.labels?.["herdr.tab"]);
-  if (!tab) return null;
-  return { pane: ps.find((p) => p.terminal === agent.address)?.pane ?? null, tab: tab.id, terminal: agent.address };
+// The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
+// with the current Task, expected action and references; it never sends automatically.
+function coordinatorChat(spaceId = null) {
+  const all = spaces();
+  const space = all.find((item) => item.id === spaceId)
+    ?? all.find((item) => item.id === focused()?.space)
+    ?? all.find((item) => item.active);
+  return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
 }
 
-// The agent a coordinator chat holds: the one parked behind its pane (herdr.chat), else the one its slot started
-// (herdr.chat.slot; shared "coordinator.slots" says which pane a slot is). A chat pane is no terminal of its own,
-// so the old reply, sent to the pane's terminal, was always dropped.
-function coordinatorAgent(chat) {
-  if (!chat) return null;
-  if (chat.terminal) return chat.terminal;
-  const parked = terminals().find((k) => k.state === "live" && chatPane(k) === chat.pane);
-  if (parked) return parked.address;
-  const slot = Object.entries(shared("coordinator.slots") ?? {}).find(([, s]) => s?.pane === chat.pane)?.[0] ?? null;
-  if (!slot) return null;
-  return terminals().find((k) => k.state === "live" && k.labels?.[SLOT] === slot)?.address ?? null;
-}
-
-function replyContext(decision, target, receipt) {
-  const title = taskTitle(decision, target);
+// Reply drafts use the chat pane's native fill request; no text is sent automatically.
+function replyContext(decision, target, receipt, message, turnId) {
+  const live = liveRoles(target, terminals());
   const lines = [
-    `我想处理这张 Ticket：${ticketRef(decision, target)} · ${title}`,
-    `Decision ${decision.id}`,
+    `当前状态：${workLabel(decision, target, live)}`,
+    `预计动作：${replyAction(decision, target, live)}`,
+    `当前 Task：@${ticketRef(decision, target)}`,
+    `Decision：${decision.id}`,
   ];
-  if (receipt?.id) lines.push(`Receipt ${receipt.id}`);
-  if (receipt?.details) lines.push(`交付细节：${receipt.details}`);
-  const refs = receiptProofRefs(receipt);
-  if (refs.length) lines.push(`可复核证据：${refs.join("、")}`);
-  if (decision.why && decision.why !== title) lines.push(`Decision 背景：${decision.why}`);
-  if (decision.card?.question && decision.card.question !== title && decision.card.question !== decision.why) {
-    lines.push(`问题：${decision.card.question}`);
-  }
-  lines.push("请先只解读依据并给出建议，不要执行任何动作；等我在 chat 里确认。");
+  if (receipt?.id) lines.push(`Receipt：${receipt.id}`);
+  lines.push(`Turn：${turnId}`, "", message);
+  lines.push("请判断是否需要执行；需要人做选择时生成或更新 Decision Card，等待我选择。高风险动作仍须遵守结构化授权护栏。");
   return lines.join("\n");
 }
 
-async function replyToCoordinator(decision, target, receipt) {
-  const chat = coordinatorChat();
-  if (!chat) {
-    toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before quoting this Receipt.", level: "error" });
-    return false;
-  }
-  const addr = coordinatorAgent(chat);
-  if (!addr) {
-    toast({ title: "Coordinator unavailable", body: "The Coordinator chat has no live agent to receive this Quote.", level: "error" });
-    return false;
-  }
-  try {
-    const result = await exec("hc", ["send", addr, replyContext(decision, target, receipt)]);
-    if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || "hc send failed");
-  } catch (error) {
-    toast({ title: "Quote failed", body: plainError(error), level: "error" });
+function replyToCoordinator(decision, target, receipt) {
+  const chat = coordinatorChat(decision?.space);
+  if (!chat?.pane) {
+    toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
     return false;
   }
   const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));
   if (space && !space.active) run("space.select", { id: space.id });
   run("tab.select", { id: chat.tab });
   run("pane.focus", { pane: chat.pane });
-  if (shared("collie.action")) {
-    closeActionOverlay();
-    closeAcceptOverlay();
+  const opensCard = decision?.state === "waiting" && decision.card?.state === "open";
+  if (opensCard) {
+    setShared("collie-chat.decisionreq", { pane: chat.pane, at: Date.now(), decision: decision.id });
+  } else {
+    const live = liveRoles(target, terminals());
+    const message = replySuggestion(decision, target, live);
+    const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setShared("collie-chat.prefillreq", {
+      pane: chat.pane, at: Date.now(), text: replyContext(decision, target, receipt, message, turnId),
+    });
   }
+  closeActionOverlay();
   return true;
 }
 
@@ -346,6 +310,7 @@ export default class Inbox extends View {
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
     this.filter = kept.includes(saved) ? saved : "all";
+    this.settledPage = 0;
     this.rows = [];
     this.staged = [];
     this.groups = { needs: [], todo: [], working: [], settled: [] };
@@ -354,13 +319,15 @@ export default class Inbox extends View {
     this.receipts = new Map();
     this.error = null;
     this.loading = false;
+    this.spaceFilter = shared("inbox.spaceFilter") ?? "current";
     if (this.view === "queue") {
       try {
         this.settledOpen = localStorage.getItem("collie.settledOpen.v2") === "1";
       } catch { this.settledOpen = false; }
       try { this.folded = new Set(JSON.parse(localStorage.getItem("collie.folded") ?? "[]")); } catch { this.folded = new Set(); }
+      this.consumeNotifications(cx);
       this.refresh(cx);
-      cx.timer.every(3000, (cx) => this.refresh(cx));
+      cx.timer.every(3000, (cx) => { this.consumeNotifications(cx); this.refresh(cx); });
     } else if (this.view === "head") {
       // The header keeps the live terminal and the shown ticket's Receipts current.
       this.receiptsBusy = false;
@@ -379,42 +346,80 @@ export default class Inbox extends View {
     }
   }
 
+  consumeNotifications(cx) {
+    if (checking() || this.notificationsBusy) return;
+    this.notificationsBusy = true;
+    cx.spawn(async () => {
+      try {
+        const result = await exec("sh", ["-c", 'for f in "$1"/*.json "$1"/*.json.processing; do [ -f "$f" ] || continue; case "$f" in *.json.processing) printf "%s\\n" "$f" ;; *) mv "$f" "$f.processing" && printf "%s\\n" "$f.processing" ;; esac; done', "collie-notifications", notificationsPath()]);
+        for (const path of result.stdout.split("\n").filter(Boolean)) {
+          try {
+            const note = JSON.parse(await readTextFile(path));
+            toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
+          } catch { /* Skip malformed notification data without blocking the others. */ }
+          finally {
+            await exec("rm", ["-f", path]).catch(() => {});
+          }
+        }
+      } catch { /* No pending notifications. */ }
+      finally { this.notificationsBusy = false; }
+    });
+  }
+
   refresh(cx) {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async (cx) => {
+      let shouldNotify = false;
       try {
-        const parsed = parseQueue(await readTextFile(queuePath(home())));
-        const groups = await loadTasks();
-        const decisions = [...parsed, ...orphanTickets(parsed, groups)];
-        const links = await navigation(decisions, groups);
-        this.decisions = decisions;
+        const snapshot = await loadInbox();
+        this.decisions = snapshot.decisions ?? [];
+        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        this.staged = this.decisions.map((decision) => ({
+        const visible = filterBySpace(this.decisions, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
+        this.staged = visible.map((decision) => ({
           decision, stage: stageOf(decision, this.targets.get(decision.id)), target: this.targets.get(decision.id),
         }));
         this.rows = this.rowsFor();
         this.groups = ticketGroup(this.staged);
         this.error = null;
-        setShared("inbox.queue", { waiting: waitingQueue(this.decisions).length, working: workingCount(this.decisions), at: Date.now() });
-        // The open ticket follows its Decision and Task as they change.
+        const signature = JSON.stringify([this.decisions, [...this.targets], [...this.receipts], visible.map((d) => d.id)]);
+        const clock = JSON.stringify(this.listBody().flatMap(({ decision }) => {
+          if (!decision) return [];
+          const target = this.targets.get(decision.id);
+          const left = stageOf(decision, target) === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
+          return [[decision.id, coordinatorProgress(decision, this.decisions), left]];
+        }));
+        shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
+        this.renderSig = signature;
+        this.clockSig = clock;
+        const waiting = waitingQueue(this.decisions).length, working = workingCount(this.decisions);
+        const queue = shared("inbox.queue");
+        if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
+        // The open ticket follows its Decision and Task only when their data changes.
         const open = ticket();
         if (open?.decision?.id) {
           const decision = this.decisions.find((d) => d.id === open.decision.id);
           if (decision) {
             const target = this.targets.get(decision.id);
-            setShared("collie.ticket", { decision, target, receipt: this.receipts.get(decision.id), at: open.at ?? Date.now() });
-            setShared("tasks.thread", threadOf(target, decision));
+            setSharedIfChanged("collie.ticket", { decision, target, receipt: this.receipts.get(decision.id), at: open.at ?? Date.now() });
+            const thread = threadOf(target, decision);
+            const previous = shared("tasks.thread");
+            if (previous?.task === thread.task) thread.at = previous.at ?? thread.at;
+            setSharedIfChanged("tasks.thread", thread);
           }
         }
       } catch (e) {
+        const message = String(e?.message ?? e);
+        shouldNotify = this.error !== message;
         this.rows = [];
         this.staged = [];
-        this.error = String(e?.message ?? e);
+        this.error = message;
+        this.renderSig = null;
       } finally {
         this.loading = false;
-        cx.notify();
+        if (shouldNotify) cx.notify();
       }
     });
   }
@@ -424,15 +429,12 @@ export default class Inbox extends View {
     this.panelBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const parsed = parseQueue(await readTextFile(queuePath(home())));
-        const groups = await loadTasks();
-        const links = await navigation(parsed, groups);
-        this.decisions = parsed;
+        const snapshot = await loadInbox();
+        this.decisions = snapshot.decisions ?? [];
+        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        const result = await exec(RECEIPTS_CLI(), ["list", "--json"]);
-        const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
-        this.panel = { list: sortReceipts(out.receipts), loading: false, error: null };
+        this.panel = { list: snapshot.receipts ?? [], loading: false, error: null };
       } catch (error) {
         this.panel = { list: [], loading: false, error: String(error?.message ?? error) };
       } finally {
@@ -485,7 +487,7 @@ export default class Inbox extends View {
       try {
         const result = await exec(RECEIPTS_CLI(), ["list", "--task", ref, "--json"]);
         const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
-        const list = taskReceipts(out.receipts, { ref });
+        const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
         const active = ticket();
         const activeRef = active?.target?.ref ?? active?.decision?.run?.task_ref;
@@ -527,26 +529,21 @@ export default class Inbox extends View {
 
   actionMenuView(t) {
     const { decision, target, receipt } = actionTicket();
-    const stage = stageOf(decision, target);
-    const budgetTodo = stage === "todo" && String(decision.why ?? "").startsWith("全局预算 ");
-    const items = stage === "todo" ? [
-      ...((budgetTodo || target?.ref) ? [["run", "Run now", (cx) => this.runDecision(cx)]] : []),
-      ["archive", "Archive", (cx) => this.answerReady("archive", cx)],
-      ["quote", "Quote", () => replyToCoordinator(decision, target, receipt)],
-    ] : stage === "needs" && ticketNeed(decision, target) === "ready" ? [
-      ["accept", "Accept", () => this.openAccept(decision, target, receipt)],
-      ["archive", "Archive", (cx) => this.answerReady("archive", cx)],
-      ["quote", "Quote", () => replyToCoordinator(decision, target, receipt)],
-    ] : [["quote", "Quote", () => replyToCoordinator(decision, target, receipt)]];
+    const live = liveRoles(target, terminals());
+    const handlers = {
+      accept: () => this.openAccept(decision, target, receipt),
+      reply: (cx) => this.openReply(decision, target, receipt, cx),
+      archive: (cx) => this.answerReady("archive", cx),
+    };
+    const labels = { accept: "Accept", reply: "Reply", archive: "Archive" };
+    const items = availableActions(decision, target, live);
     return v().id("inbox-action-menu").size_full().p(4).bg(t.popover).text_color(t.foreground)
-      .children(items.map(([id, label, onClick]) => this.menuItem(`inbox-${id}-${decision.id}`, label, onClick, t)));
+      .children(items.map((id) => this.menuItem(`inbox-${id}-${decision.id}`, labels[id], handlers[id], t)));
   }
 
   openActionMenu(decision, target, receipt) {
     setShared("collie.action", { decision, target, receipt });
-    const budgetTodo = stageOf(decision, target) === "todo" && String(decision.why ?? "").startsWith("全局预算 ");
-    const count = stageOf(decision, target) === "todo" ? (budgetTodo || target?.ref ? 3 : 2)
-      : stageOf(decision, target) === "needs" && ticketNeed(decision, target) === "ready" ? 3 : 1;
+    const count = availableActions(decision, target, liveRoles(target, terminals())).length;
     const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", decisionId: decision.id } });
     setShared("collie.actionOverlay", id);
   }
@@ -561,17 +558,19 @@ export default class Inbox extends View {
   row(decision, t) {
     const target = this.targets.get(decision.id);
     const receipt = this.receipts.get(decision.id);
-    const title = taskTitle(decision, target);
+    const progress = coordinatorProgress(decision, this.decisions);
+    const title = progress && decision.origin_info?.title ? String(decision.origin_info.title) : taskTitle(decision, target);
+    const origin = originLabel(decision);
+    const occurrences = decision.origin_info?.occurrences > 1 ? ` ×${decision.origin_info.occurrences}` : "";
     const stage = stageOf(decision, target);
     const need = stage === "needs" ? ticketNeed(decision, target) : null;
-    const kind = stage === "working" ? kindOf(decision, target) : null;
     const pct = stage === "working" ? pctOf(target) : null;
     const left = stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
     const said = stage === "working" ? (target?.progress?.text ?? ownProgress([target?.terminal])?.msg ?? null) : null;
-    const reason = stage === "needs" ? decision.why
+    const reason = progress ?? (stage === "needs" ? decision.why
       : stage === "todo" ? todoReason(target, decision)
       : stage === "settled" ? decision.why
-      : said ?? decision.why;
+      : said ?? decision.why);
     return h().id(`inbox-${decision.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { cx.stop_propagation(); openTicket(decision, target, receipt, cx); })
@@ -585,8 +584,9 @@ export default class Inbox extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground).child(title)))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
           .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(decision, target)))
-          .child(stateChip(t, stage, need, kind, decision.settled?.outcome))
+          .child(stateChip(t, decision, target))
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
+          .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${decision.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
             .text_color(t.muted).child(selectableText(`inbox-reason-text-${decision.id}`, reason))))
           .child(div().flex_shrink(1000).min_w(0).truncate().text_color(t.dim).child(`· ${decision.space}`))))
@@ -614,38 +614,109 @@ export default class Inbox extends View {
         .when(count > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(String(count)))));
   }
 
-  // All: four state groups; Settled has its own persisted, default-closed state.
-  listBody(t) {
-    if (this.filter !== "all") return this.rows.map((decision) => this.row(decision, t));
+  // Render a bounded Settled history; large Markdown rows otherwise exceed the render budget.
+  listBody() {
+    const ticketRow = (decision) => ({ key: `ticket:${decision.id}`, height: 56, decision });
+    const settledRows = (rows) => {
+      const pages = Math.max(1, Math.ceil(rows.length / 8));
+      const page = Math.min(this.settledPage, pages - 1);
+      const visible = rows.slice(page * 8, page * 8 + 8);
+      const out = visible.map(ticketRow);
+      if (pages > 1) out.push({ key: `pages:settled:${page}`, height: 32, pagination: { page, pages } });
+      return out;
+    };
+    if (this.filter !== "all") return this.filter === "settled" ? settledRows(this.rows) : this.rows.map(ticketRow);
     const body = [];
     for (const stage of ["needs", "todo", "working"]) {
       const rows = this.groups[stage] ?? [];
       const shut = this.folded.has(stage);
-      body.push(this.groupHead(t, { id: `collie-group-${stage}`, label: STAGE_WORD[stage], count: rows.length, top: stage === "needs", shut,
+      body.push({ key: `group:${stage}`, height: 28, group: { id: `collie-group-${stage}`, label: STAGE_WORD[stage], count: rows.length, top: stage === "needs", shut,
         onFold: () => {
           const folded = new Set(this.folded);
           if (shut) folded.delete(stage); else folded.add(stage);
           this.folded = folded;
           this.saveUi();
-        } }));
-      if (!shut) body.push(...rows.map((x) => this.row(x.decision, t)));
+        } } });
+      if (!shut) body.push(...rows.map((x) => ticketRow(x.decision)));
     }
     const settled = this.groups.settled ?? [];
-    body.push(this.groupHead(t, { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
-      onFold: () => { this.settledOpen = !this.settledOpen; this.saveUi(); } }));
-    if (this.settledOpen) body.push(...settled.map((x) => this.row(x.decision, t)));
+    body.push({ key: "group:settled", height: 28, group: { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
+      onFold: () => { this.settledOpen = !this.settledOpen; this.saveUi(); } } });
+    if (this.settledOpen) body.push(...settledRows(settled.map((x) => x.decision)));
     return body;
+  }
+
+  spaceFilterLabel() {
+    if ((shared("inbox.spaceFilter") ?? this.spaceFilter) === "all") return "All spaces";
+    const id = currentSpaceId();
+    return spaces().find((space) => space.id === id)?.name ?? id ?? "No space";
+  }
+
+  spaceOptions() {
+    const current = currentSpaceId();
+    const list = spaces().filter((space) => !isWorktreePath(space.folder)).map((space) => ({ id: space.id, label: space.name ?? space.id }));
+    list.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.label.localeCompare(b.label));
+    return [{ id: "all", label: "All spaces" }, ...list];
+  }
+
+  openSpaceFilter() {
+    const options = this.spaceOptions();
+    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 240,
+      height: Math.min(320, options.length * 32 + 8), at: "pointer", props: { view: "space-filter" } });
+    setShared("collie.spaceFilterOverlay", id);
+  }
+
+  spaceFilterView(t) {
+    const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+    const current = currentSpaceId();
+    return v().id("inbox-space-menu").size_full().overflow_y_scrollbar().p(4).bg(t.popover).text_color(t.foreground)
+      .children(this.spaceOptions().map((option) => {
+        const selected = option.id === "all" ? filter === "all" : filter !== "all" && option.id === current;
+        return h().id(`space-${option.id}`).h(28).px(8).flex_none().gap(6).items_center().rounded(5).cursor_pointer()
+          .text_size(TEXT.label).text_color(selected ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (option.id === "all") setShared("inbox.spaceFilter", "all");
+            else {
+              setShared("inbox.spaceFilter", "current");
+              run("space.select", { id: option.id });
+            }
+            closeSpaceFilterOverlay();
+            cx.notify();
+          })
+          .child(selected ? svg("mods/collie-chrome/check.svg").size(12).flex_none() : div().w(12).flex_none())
+          .child(div().min_w(0).truncate().child(option.label));
+      }));
   }
 
   queue(t) {
     const tabs = [["all", "All"], ["needs", "Needs you"], ["todo", "Todo"], ["working", "Working"], ["settled", "Settled"]];
-    const body = this.listBody(t);
+    const body = this.listBody();
+    const draw = (item) => {
+      let child;
+      if (item.decision) child = this.row(item.decision, t);
+      else if (item.group) child = this.groupHead(t, item.group);
+      else {
+        const { page, pages } = item.pagination;
+        child = h().id("settled-pages").w_full().h(32).gap(8).items_center().justify_center()
+          .child(action("settled-prev", "Previous", page > 0, () => { this.settledPage = page - 1; }, t))
+          .child(div().text_size(TEXT.label).text_color(t.dim).child(`${page + 1} / ${pages}`))
+          .child(action("settled-next", "Next", page + 1 < pages, () => { this.settledPage = page + 1; }, t));
+      }
+      return v().w_full().h(item.height).flex_none().child(child);
+    };
     return v().id("collie").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_click((_e, cx) => { cx.notify(); })
       .child(h().h(46).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .children(tabs.map(([id, label]) => filterAction(`inbox-${id}`, label, this.filter === id, (cx) => this.setFilter(id, cx), t))))
+        .children(tabs.map(([id, label]) => filterAction(`inbox-${id}`, label, this.filter === id, (cx) => this.setFilter(id, cx), t)))
+        .child(div().flex_1())
+        .child(h().id("inbox-space-filter").h(26).max_w(180).px(8).gap(5).items_center().rounded(RADIUS.control).cursor_pointer()
+          .text_size(TEXT.label).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((e, cx) => { cx.stop_propagation(); this.openSpaceFilter(); cx.notify(); })
+          .child(div().min_w(0).truncate().child(this.spaceFilterLabel()))
+          .child(svg("mods/collie-chrome/chevron-down.svg").size(12).flex_none())))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
-        .children(body)
+        .children(body.map(draw))
         .when(!body.length, (el) => el.child(div().p(18).text_center().text_size(12)
           .text_color(this.error ? t.ansi1 : t.dim)
           .child(this.error ?? (this.loading ? "Reading decisions…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
@@ -761,29 +832,6 @@ export default class Inbox extends View {
           .child(selectableText(`ticket-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
-  runDecision(cx) {
-    if (this.actionBusy) return;
-    const { decision, target } = actionTicket();
-    if (!decision?.id) return;
-    this.actionBusy = true;
-    cx.spawn(async (cx) => {
-      try {
-        const result = decision.synthetic && target?.ref && target.folder
-          ? await taskExec( ["start", target.ref, "--folder", target.folder, "--space", decision.space, "--json"])
-          : await exec(COLLIE_CLI(), ["decision", "run", "--decision", decision.id]);
-        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || "Decision run failed");
-        backToInbox();
-        toast({ title: "Running now", body: "The current Task was started.", level: "success" });
-      } catch (error) {
-        toast({ title: "Run now failed", body: plainError(error), level: "error" });
-      } finally {
-        this.actionBusy = false;
-        closeActionOverlay();
-        cx.notify();
-      }
-    });
-  }
-
   answerReady(option, cx) {
     if (this.actionBusy) return;
     const current = actionTicket();
@@ -793,10 +841,10 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       try {
         let result;
-        if (decision?.id && decision.state === "waiting") {
-          result = await exec(ANSWER_CLI(), ["--decision", decision.id, "--option", option]);
-        } else if (option === "archive" && decision?.id && decision.state === "open" && !decision.synthetic) {
+        if (option === "archive" && decision?.id && !decision.synthetic) {
           result = await exec(COLLIE_CLI(), ["decision", "archive", "--decision", decision.id]);
+        } else if (decision?.id && decision.state === "waiting") {
+          result = await exec(COLLIE_CLI(), ["decision", "answer", "--decision", decision.id, "--option", option]);
         } else if (target?.ref && target.folder) {
           result = await taskExec( [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
         } else {
@@ -804,9 +852,10 @@ export default class Inbox extends View {
         }
         if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || `Task ${option} failed`);
         backToInbox();
-        toast({ title: option === "accept" ? "Accepted" : "Archived", body: "Receipt and proof remain available.", level: "success" });
+        const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Answer recorded";
+        toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Decision updated.", level: "success" });
       } catch (error) {
-        toast({ title: option === "accept" ? "Accept failed" : "Archive failed", body: plainError(error), level: "error" });
+        toast({ title: `${option[0].toUpperCase()}${option.slice(1)} failed`, body: plainError(error), level: "error" });
       } finally {
         this.actionBusy = false;
         cx.notify();
@@ -814,6 +863,10 @@ export default class Inbox extends View {
         if (this.view === "accept-confirm") closeAcceptOverlay();
       }
     });
+  }
+
+  openReply(decision, target, receipt, _cx) {
+    replyToCoordinator(decision, target, receipt);
   }
 
   openAccept(decision, target, receipt) {
@@ -880,6 +933,14 @@ export default class Inbox extends View {
         .when(!refs.length && !receipt.proof?.id, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child("No proof refs."))));
   }
 
+  originDetail(decision) {
+    const origin = decision?.origin_info;
+    if (!origin) return null;
+    const at = this.receiptTime({ received_at: origin.received_at });
+    const occurrences = origin.occurrences > 1 ? `${origin.occurrences} occurrences` : null;
+    return [originLabel(decision), origin.title, at, occurrences].filter(Boolean).join(" · ");
+  }
+
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
     return h().id(`ticket-detail-${id}`).w_full().min_w(0).gap(12).items_start()
@@ -909,8 +970,9 @@ export default class Inbox extends View {
     const stage = stageOf(decision, target);
     const rows = [
       ["task", "Task", ticketRef(decision, target)],
-      ["status", "Status", STAGE_WORD[stage] ?? stage],
+      ["status", "Status", workLabel(decision, target, liveRoles(target, terminals()))],
       ["description", "Description", target?.title ?? decision.why],
+      ["origin", "Origin", this.originDetail(decision)],
       ["waiting", "Waiting", stage === "todo" ? todoReason(target, decision) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
       ["project", "Project", decision.project ?? target?.project],
@@ -924,7 +986,7 @@ export default class Inbox extends View {
     return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
       v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
         .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean)))
-        .child(this.deliveryTimeline(t))
+        .children([this.deliveryTimeline(t)].filter(Boolean))
     );
   }
 
@@ -995,6 +1057,7 @@ export default class Inbox extends View {
     if (this.view === "detail") return this.detailView(t);
     if (this.view === "receipts") return this.receiptsView(t, cx);
     if (this.view === "action-menu") return this.actionMenuView(t);
+    if (this.view === "space-filter") return this.spaceFilterView(t);
     if (this.view === "accept-confirm") return this.acceptConfirmView(t, cx);
     return this.queue(t);
   }

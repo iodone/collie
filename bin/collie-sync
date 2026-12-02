@@ -59,11 +59,11 @@ class Sync:
         self.last = self.lib / ".last"
 
     def source(self, name: str) -> Path:
-        return self.root / name if name.startswith("core/") else self.lib / name
+        return self.root / name if name.startswith(("core/", "design/")) else self.lib / name
 
     def target(self, mod: str, name: str) -> Path:
-        # lib/<file> -> mods/<mod>/lib/<file>; core/<file> -> mods/<mod>/core/<file>.
-        return self.mods / mod / (name if name.startswith("core/") else f"lib/{name}")
+        # design/<file> and lib/<file> -> mods/<mod>/lib/<file>; core/<file> -> core/<file>.
+        return self.mods / mod / (name if name.startswith("core/") else f"lib/{Path(name).name}")
 
     def committed(self, name: str) -> Optional[bytes]:
         relative = self.source(name).relative_to(self.root)
@@ -94,18 +94,12 @@ class Sync:
             relative = copy.relative_to(self.root)
         except ValueError:
             raise SystemExit(f"collie-sync: {copy} is outside {self.root}")
-        parts = relative.parts
-        if len(parts) < 4 or parts[0] != "mods" or parts[2] not in ("lib", "core"):
-            raise SystemExit(f"collie-sync: {relative} is not a mod lib/ or core/ copy")
-        mod = parts[1]
-        if parts[2] == "core":
-            name = "/".join(parts[2:])
-        else:
-            name = "/".join(parts[3:])
-        if name not in table or mod not in table[name]:
-            raise SystemExit(f"collie-sync: {relative} is not a copy listed in lib/COPIES")
-        shutil.copyfile(copy, self.source(name))
-        print(f"{self.source(name).relative_to(self.root)} <- {relative}")
+        for name, mods in table.items():
+            if mod_name := next((candidate for candidate in mods if self.target(candidate, name).resolve() == copy), None):
+                shutil.copyfile(copy, self.source(name))
+                print(f"{self.source(name).relative_to(self.root)} <- {self.target(mod_name, name).relative_to(self.root)}")
+                return
+        raise SystemExit(f"collie-sync: {relative} is not a copy listed in lib/COPIES")
 
 
 def main(argv=None) -> int:

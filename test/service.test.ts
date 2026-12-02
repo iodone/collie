@@ -58,7 +58,8 @@ describe("M6 后台双循环", () => {
     });
     const decisions = await service.process(event);
 
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(agent.calls.at(-1)).toEqual(["release", "HAT-42", "--folder", "/repo/collie", "--json"]);
     expect(service.ledger.receipts).toHaveLength(1);
     expect(service.ledger.receipts[0].summary).toBe("后台任务完成");
     expect(service.ledger.cases).toHaveLength(2);
@@ -76,7 +77,7 @@ describe("M6 后台双循环", () => {
     const answered = await service.answerCard(decisions[0].id, {
       option: "accept", at: "2026-11-13T11:00:00Z", by: "human",
     });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
     expect(agent.calls.at(-1)).toContain("HAT-42");
     expect(agent.calls.at(-1)).toContain("--done-by");
     expect(agent.calls.at(-1)).toContain("human");
@@ -86,7 +87,7 @@ describe("M6 后台双循环", () => {
     expect(service.ledger.waiting()).toEqual([]);
 
     const next = await service.process({ ...event, id: "ev_nextcommit01", key: "mr!93@next" });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept", "add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept", "add", "start", "show", "release"]);
     expect(next[0].event_ref).toBe("ev_nextcommit01");
     expect(service.ledger.waiting()).toHaveLength(1);
   });
@@ -121,7 +122,7 @@ describe("M6 后台双循环", () => {
       })),
     });
     const decisions = await service.process(event);
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
     expect(agent.calls.at(-1)).toContain("coordinator");
     expect(decisions[0].state).toBe("settled");
     expect(decisions[0].settled.outcome).toBe("accepted");
@@ -162,7 +163,7 @@ describe("M6 后台双循环", () => {
       })),
     });
     const dropped = await dropService.process(event);
-    expect(dropAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "done"]);
+    expect(dropAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
     expect(dropAgent.calls.at(-1)).toContain("--done-by");
     expect(dropAgent.calls.at(-1)).toContain("coordinator");
     expect(dropped[0].settled.outcome).toBe("dropped");
@@ -184,7 +185,7 @@ describe("M6 后台双循环", () => {
       }),
     });
     const reworked = await reworkService.process(event);
-    expect(reworkAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "accept"]);
+    expect(reworkAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "release", "accept"]);
     expect(reworkAgent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
     expect(reworkAgent.calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("HAT-42");
     expect(reworked[0]).toMatchObject({ state: "settled", settled: { outcome: "accepted" }, run: { task_ref: "HAT-42" } });
@@ -240,7 +241,8 @@ describe("M6 后台双循环", () => {
     const before = JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries.length;
     writeFileSync(join(dir, "queue.json"), "corrupt");
     const restarted = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: emptyTaskStore } });
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ decisions: restarted.ledger.decisions });
+    const projected = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
+    expect(projected.decisions.map(({ origin_info, ...decision }) => decision)).toEqual(restarted.ledger.decisions);
     expect(JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries).toHaveLength(before);
   });
 
@@ -276,6 +278,7 @@ describe("M6 后台双循环", () => {
     expect(decisions[0].card.kind).toBe("alert");
     expect(decisions[0].occurrence.hops).toBe(9);
     expect(agent.calls).toEqual([]);
+    expect(existsSync(join(dir, "notifications", `${decisions[0].id}.json`))).toBe(true);
   });
 
   test("task 未 ready 就结束时不伪造 receipt/done，waiting Card 可 rework 同一 task", async () => {
@@ -349,7 +352,7 @@ describe("M6 后台双循环", () => {
       annotations: [{ file: "review", note: "second round" }],
     }, "machine/t88", async () => ({}));
 
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "show"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release"]);
     expect(reworked.decision).toMatchObject({ id: decisionId, state: "waiting", run: { task_ref: "HAT-42" } });
     expect(service.ledger.receipts).toHaveLength(2);
     expect(service.ledger.receipts[1].summary).toBe("round 2 ready");
@@ -358,7 +361,7 @@ describe("M6 后台双循环", () => {
     const accepted = await service.answerCard(decisionId, {
       option: "accept", at: "2026-11-13T11:01:00Z", by: "human",
     });
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "show", "accept"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release", "accept"]);
     expect(calls.filter((call) => call[0] === "add")).toHaveLength(1);
     expect(calls.filter((call) => call[0] === "start")).toHaveLength(2);
     expect(accepted.decision).toMatchObject({ id: decisionId, state: "settled", settled: { outcome: "accepted" } });
@@ -443,7 +446,7 @@ describe("M6 后台双循环", () => {
     const answered = await service.answerCard(created.decision_id, {
       option: "archive", at: "2026-11-13T11:00:00Z", by: "human",
     });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "done"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
     expect(agent.calls.at(-1)).toContain("human");
     expect(answered.decision).toMatchObject({ state: "settled", settled: { outcome: "archived", by: "human" } });
   });
@@ -509,86 +512,6 @@ describe("M6 后台双循环", () => {
     expect(result.run.task_ref).toBe("COLL-42");
   });
 
-  test("helper job 在 service 重启后无结果时转 waiting Card", async () => {
-    const dir = scratch();
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules) });
-    service.ledger.append("case", { id: "ca_recover01" });
-    service.ledger.append("decision", { id: "dc_recover01", case_ref: "ca_recover01", state: "open", why: "thinking" });
-    const jobs = join(dir, "helper", "collie", "jobs");
-    mkdirSync(jobs, { recursive: true });
-    const output = join(dir, "helper", "collie", "decisions", "hj_recover01.json");
-    writeFileSync(join(jobs, "hj_recover01.json"), JSON.stringify({ id: "hj_recover01", job: { id: "ca_recover01" }, instruction: { output_path: output } }));
-    const recovered = await service.recoverHelperJobs();
-    expect(recovered).toHaveLength(1);
-    expect(recovered[0]).toMatchObject({ state: "waiting", card: { kind: "alert" } });
-  });
-
-  test("已写 helper output 重启后提交一次；坏 output 出卡，settled case 不再处理", async () => {
-    const dir = scratch();
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => ({ tasks: [] }) },
-    });
-    const caseRef = "ca_recovervalid1";
-    const decisionId = "dc_recovervalid1";
-    service.ledger.append("case", { ...structuredClone(caseFixture), id: caseRef });
-    service.ledger.append("decision", {
-      ...structuredClone(decisionFixture), id: decisionId, case_ref: caseRef, origin: "event",
-      state: "open", why: "Coordinator 正在分析输入并生成 Decision", actions: [], card: null, settled: null,
-    });
-    const jobs = join(dir, "helper", "collie", "jobs");
-    mkdirSync(jobs, { recursive: true });
-    mkdirSync(join(dir, "helper", "collie", "decisions"), { recursive: true });
-    const output = join(dir, "helper", "collie", "decisions", "hj_valid01.json");
-    writeFileSync(join(jobs, "hj_valid01.json"), JSON.stringify({
-      id: "hj_valid01", job: { ...structuredClone(caseFixture), id: caseRef }, instruction: { output_path: output },
-    }));
-    const question = "恢复的判断要人确认";
-    writeFileSync(output, JSON.stringify({
-      state: "waiting", why: "恢复 helper 输出",
-      actions: [{ kind: "ask", risk_tags: [], ask: { kind: "question", question, options: ["accept", "drop"] } }],
-      card: { kind: "question", question, options: ["accept", "drop"], state: "open",
-        created_at: "2026-11-13T10:00:00Z", acked_at: null, answer: null, snooze_until: null, closed_at: null },
-    }));
-    const recovered = await service.recoverHelperJobs();
-    expect(recovered).toHaveLength(1);
-    expect(recovered[0]).toMatchObject({ id: decisionId, state: "waiting", why: "恢复 helper 输出" });
-    const recoveredRevisions = service.ledger.history("decision").filter((item) => item.id === decisionId).length;
-    expect(recoveredRevisions).toBeGreaterThan(1);
-    expect(await service.recoverHelperJobs()).toEqual([]);
-    expect(service.ledger.history("decision").filter((item) => item.id === decisionId)).toHaveLength(recoveredRevisions);
-
-    const badDir = scratch();
-    const bad = new CollieService({ stateDir: badDir, ruleset: structuredClone(baseRules) });
-    const badCase = "ca_badoutput1";
-    bad.ledger.append("case", { ...structuredClone(caseFixture), id: badCase });
-    bad.ledger.append("decision", {
-      ...structuredClone(decisionFixture), id: "dc_badoutput1", case_ref: badCase, origin: "event",
-      state: "open", why: "thinking", actions: [], card: null, settled: null,
-    });
-    bad.ledger.append("decision", {
-      ...structuredClone(decisionFixture), id: "dc_settled01", case_ref: "ca_settled01", state: "settled",
-      settled: { at: "2026-11-13T10:00:00Z", by: "human", outcome: "dropped" },
-    });
-    const badJobs = join(badDir, "helper", "collie", "jobs");
-    mkdirSync(badJobs, { recursive: true });
-    mkdirSync(join(badDir, "helper", "collie", "decisions"), { recursive: true });
-    const badOutput = join(badDir, "helper", "collie", "decisions", "hj_bad01.json");
-    writeFileSync(join(badJobs, "hj_bad01.json"), JSON.stringify({
-      id: "hj_bad01", job: { ...structuredClone(caseFixture), id: badCase }, instruction: { output_path: badOutput },
-    }));
-    writeFileSync(badOutput, "not json");
-    const settledOutput = join(badDir, "helper", "collie", "decisions", "hj_settled01.json");
-    writeFileSync(join(badJobs, "hj_settled01.json"), JSON.stringify({
-      id: "hj_settled01", job: { ...structuredClone(caseFixture), id: "ca_settled01" }, instruction: { output_path: settledOutput },
-    }));
-    writeFileSync(settledOutput, "also not json");
-    const malformed = await bad.recoverHelperJobs();
-    expect(malformed).toHaveLength(1);
-    expect(malformed[0]).toMatchObject({ id: "dc_badoutput1", state: "waiting", card: { kind: "alert" } });
-    expect(await bad.recoverHelperJobs()).toEqual([]);
-    expect(bad.ledger.decisions.find((item) => item.id === "dc_settled01")?.state).toBe("settled");
-  });
-
   test("settled/noop 关闭 lane，下一次同对象事件重新判断", async () => {
     const dir = scratch();
     const noop = () => ({
@@ -614,5 +537,31 @@ describe("M6 后台双循环", () => {
     expect(decided[0].state).toBe("waiting");
     expect(decided[0].card.kind).toBe("question");
     expect(decided[0].card.question).toContain("多个 space");
+  });
+
+  test("Archive closes a waiting Decision without inventing a Card option", async () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => [] } });
+    const decided = await service.process({ ...event, id: "ev_archivewait", key: "mr!93@archivewait", space_candidates: ["collie", "miergo"] });
+    const archived = await service.archiveDecision(decided[0].id);
+    expect(archived).toMatchObject({ state: "settled", settled: { outcome: "archived" }, card: { state: "closed" } });
+  });
+
+  test("Inbox snapshot aggregates Decisions, orphan Tasks, Receipts, and revision history", async () => {
+    const dir = scratch();
+    const groups = [{ folder: "/repo/collie", tasks: [{
+      ref: "COLL-77", space: "collie", title: "Orphan delivery", state: "done",
+      done_at: "2026-11-13T10:00:00Z",
+    }] }];
+    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async (args) => {
+      if (args[0] === "list") return groups;
+      throw new Error(`unexpected task command: ${args.join(" ")}`);
+    } } });
+    const snapshot = await service.inboxSnapshot();
+    expect(snapshot.task_groups).toEqual(groups);
+    expect(snapshot.decisions).toHaveLength(1);
+    expect(snapshot.decisions[0]).toMatchObject({ id: "task:COLL-77", synthetic: true, state: "settled", run: { task_ref: "COLL-77" } });
+    expect(snapshot.receipts).toEqual([]);
+    expect(snapshot.decision_history).toEqual([]);
   });
 });

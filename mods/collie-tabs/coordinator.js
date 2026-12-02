@@ -1,3 +1,5 @@
+import { selectWorktree } from "./lib/worktree-context.js";
+
 // Coordinators: an agent started from the `coordinator` template (herdr-core), at most one per
 // space, in a tab of its own pinned first. Its workers are agents it started in tabs of their own:
 // its children, or terminals labelled herdr.coordinator=<its tab> (they survive its restart).
@@ -6,8 +8,7 @@
 // "coordinator.slots" = { [slot]: { space, tab, pane, folder } }. New spaces get one, on this
 // computer and on other machines alike (it runs on the space's machine), unless shared
 // "coordinator.auto" is false.
-// Shared: the source is lib/coordinator.js; bin/sync-shared copies it into each mod in lib/COPIES.
-// Edit lib/coordinator.js, never a mod's copy, then run bin/sync-shared.
+// This mod owns Coordinator lifecycle; it is not a generated shared copy.
 
 import { appHome, exec, hc, run, openOverlay, shared, setShared, home, machines, focused, readTextFile } from "herdr";
 import { isWorktreePath } from "./core/paths.js";
@@ -138,6 +139,7 @@ function runningAssistant(space, ps = panes()) {
 // it; else the view stays. settings ({ agent, model, effort, fast, perm }, from the New space
 // dialog): what it starts with. A machine that's offline gets it once it's back (watchNewSpaces).
 export async function openCoordinator(space, show = true, settings = null) {
+  if (!space || isWorktreePath(space.folder)) return;
   // One Coordinator per space: a second copy would split the chat from its workers.
   const existing = coordinatorTab(space);
   if (existing && coordinatorIn(existing.id)) {
@@ -269,6 +271,8 @@ export async function createSpace(folder, settings, machine = null, icon = null)
   // can be a task's worker in its worktree ("task-3-..."). A name given stays.
   const name = await placeName(folder, machine);
   const out = await app("space.new", { folder, name, ...(machine ? { machine } : {}) });
+  run("space.select", { id: out.space });
+  selectWorktree({ id: out.space, name, folder }, { path: folder, repo: name });
   const now = JSON.parse((await exec("herdr-app", ["ls"]).catch(() => ({ stdout: "" }))).stdout || "{}").spaces?.find((x) => x.id === out.space);
   if (now && !now.named) {
     logSpace("rename", out.space, "coordinator.js createSpace (New space)", { to: name });
@@ -395,14 +399,6 @@ export function watchNewSpaces(spaces) {
     }
     if (Object.keys(left).length !== Object.keys(pending).length) setShared("coordinator.pending", left);
   }
-  // The New space dialog closes as soon as it asks: the space is made here (createSpace), where
-  // the work isn't cut short by the dialog going when the view moves to the new space.
-  const make = shared("collie.spacereq");
-  if (make) {
-    setShared("collie.spacereq", null);
-    if (Date.now() - make.at < 10000) createSpace(make.folder, make.settings, make.machine ?? null, make.icon ?? null)
-      .catch((e) => toast({ title: "Space wasn't made", body: plainError(e), level: "error" }));
-  }
   // Settings > Machines turned a machine's Home Assistant on: its home space, made if missing.
   const home = shared("home.makereq");
   if (home) {
@@ -466,8 +462,8 @@ export const taskOf = (k) => k?.labels?.["herdr.task"] ?? null;
 export const switchTask = (k, agentKey) =>
   script("task", [taskOf(k), k.foreground?.cwd ?? k.cwd, parentOf(k) ?? "", ...(agentKey ? [agentKey] : [])]);
 
-// Closes a tab. A coordinator always asks first (stop/keep workers); a space's last tab closes
-// the space, so it asks as Close space does (our confirm, not Herdr's).
+// Closing a Coordinator parks it and closes the tab without ending its session. Closing a
+// space's last non-Coordinator tab enters Close Space confirmation.
 export function closeTab(tabId) {
   const c = coordinatorIn(tabId);
   if (c) {
@@ -475,14 +471,6 @@ export function closeTab(tabId) {
     // the tab (the chat pane would otherwise keep an empty Coordinator tab behind).
     const script = `herdr-app do terminal.park --terminal ${c.address} >/dev/null 2>&1; sleep 0.8; herdr-app do tab.close --id ${tabId} >/dev/null 2>&1`;
     exec("sh", ["-c", script]).catch(() => {});
-    return;
-  }
-  // A Helper tab is a view of a persistent ingress session: park it first, so closing the tab never kills it.
-  const helper = terminals().find((k) => k.labels?.["herdr.role"] === "helper"
-    && (k.labels?.["herdr.tab"] === tabId || panes().some((p) => p.tab === tabId && p.terminal === k.address)));
-  if (helper) {
-    // Parking the only pane closes the tab; the helper terminal itself keeps running.
-    run("terminal.park", { terminal: helper.address });
     return;
   }
   const space = allSpaces().find((s) => s.tabs.some((x) => x.id === tabId));
@@ -506,12 +494,10 @@ export function renameSpace(id) {
     value: space?.named ? space.name : "", hint: `Now: ${space?.name ?? "Space"}`, command: { name: "space.rename", args: { id } } } });
 }
 export function closeSpace(id) {
-  const name = allSpaces().find((s) => s.id === id)?.name;
-  openOverlay({ mod: "confirm", kind: "dialog", width: 400, height: 168, props: {
-    title: name && name !== "~" ? `Close \u201c${name}\u201d?` : "Close this space?",
-    detail: "Its tabs close and every program in them ends.",
-    command: { name: "space.close", args: { id, confirmed: true } } } });
-  logSpace("close", id, "coordinator.js closeSpace (asks in mods/confirm)");
+  const space = allSpaces().find((s) => s.id === id);
+  openOverlay({ mod: "collie-close-space", kind: "dialog", width: 440, height: 260,
+    props: { space: { id, name: space?.name ?? "Space", folder: space?.folder, machine: space?.machine ?? null } } });
+  logSpace("close", id, "coordinator.js closeSpace (asks in collie-close-space)");
 }
 
 // An element's place in the window, from a mouse event on it: { x, y, width, height }.

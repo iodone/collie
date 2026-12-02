@@ -8,8 +8,8 @@
 | :-- | :-- |
 | layout、mods、lib、CLI | `.config/herdr-app/` |
 | 用户配置 | `.config/collie/` |
-| helper（`collie` / `collie-sync` / `collie-answer` / `collie-receipts` / `collie-secret`） | `.local/bin/`（herdr-app 的 `bin/` 也保留一份） |
-| 私有 Task adapter（`collie-task`） | `.config/herdr-app/bin/`；service 通过显式路径调用，不加入公共 PATH |
+| 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
+| 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
 | 系统提示词 | `.config/herdr-core/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |
@@ -96,7 +96,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 
 ## Coordinator 与 New / Build
 
-每个 space 有一个 Coordinator chat 和一个常驻 Coordinator helper。外面的 ingress 只进 helper；service 启动时和每 30 秒按 live Coordinator 确保 helper 存在，之后一直复用同一个 kept terminal。配置位于 `$HOME/.config/collie/coordinator.json`：
+每个 space 有一个 Coordinator chat。ingress 的每个 job 使用相同的 Coordinator 配置启动一个全新的 headless agent，同一 space 串行执行；不需要 live Coordinator terminal，也不保留会话或专用页面。配置位于 `$HOME/.config/collie/coordinator.json`：
 
 ```json
 {
@@ -113,7 +113,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 ```
 
 `chat` 是 Coordinator chat 的 picker 记住的选择：下一次空 chat 从这里起步，首条消息按它启动。`model: null` 表示
-用 CLI 自己的默认模型（不加 `--model`）。它只属于聊天，和 Coordinator helper 的 `everywhere.coordinator` 相互独立。
+用 CLI 自己的默认模型（不加 `--model`）。它只属于聊天，和一次性 Coordinator 的 `everywhere.coordinator` 相互独立。
 
 space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另一款 agent。CLI 只返回 Decision JSON，spawn、护栏和 delivery 仍由 service 执行。
 
@@ -121,30 +121,33 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 
 ## 状态与队列
 
+新 Ticket 首次创建时只通知一次：service 写入 `$HOME/.local/state/collie/notifications/<decision.id>.json`，Inbox 读取后立即消费删除。续接、Todo / Working / Needs you / Settled 状态转移、刷新、重启和历史扫描都不通知；已消费文件不会重放，未消费文件在下次 Inbox 打开时仍可提示。
+
 - Decision 和 Task 是两个持久状态机：Decision 为 `open / waiting / settled`，Task 为 `todo / running / ready / done`。
 - Driver 只能把 Task 推进到 `ready`，并提交 summary / details / proof；service 在 accept 时执行 `collie-task accept`，在 drop 时执行 `collie-task done`，rework 则对同一 Task 执行 `collie-task start`。
-- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / live roles，最后才是 Task ready / done / running；running 没有 live agent 仍是 Working。
+- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5：Decision settled / waiting 优先，其次是 working / blocked live roles，最后才是 Task ready / done / running；running 且明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - 队列只有 `waiting` 的 Decision；Todo / Working 不是队列。
 - `~/.local/state/collie/queue.json` 是 Ledger 投影，含全部 Decision，**不是**队列本身。
+- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。
 - Decision `settled { at, by, outcome }` 是 Settled；没有更高优先级条件时 Task `done` 也投影 Settled，包括 orphan 或 Decision 仍为 open 的情况。`failed` 带卡属于 Needs you；`ack` 不等于 settled。
-- Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / helper 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
-- Task 动作由 Coordinator 写 `Decision.run.kind = build | review | verify`；Working chip 显示对应动作后缀，没有动作字段的旧记录按 build 兼容展示。
+- Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
+- Task 动作可由 Coordinator 写 `Decision.run.kind = build | review | verify` 作为可选元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 放在 `~/.local/state/collie/policy/<space>.md`（没有时读 `policy.md`），coordinator 只读。
-- `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。耗尽后进入 `open` Todo，不生成 Needs you 卡；Todo 提供 `Run now / Archive / Quote`，Run now 绕过本次预算立即执行，Archive 完成当前 Task 并结算 Decision。其它 `max_hops` 与 `ask_first` 护栏不受影响。
+- `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。耗尽后进入 `open` Todo，不生成 Needs you 卡；Todo 提供 Reply / Archive，Reply 默认建议“立即执行这个任务”，由 Coordinator 续接当前工作。Archive 完成当前 Task 并结算 Decision。其它 `max_hops` 与 `ask_first` 护栏不受影响。
 
 ## Card answer
 
 验收与选择走 Card answer（不经过 shepherdr 原生 Accept）：
 
 ```bash
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option accept
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option rework --note "..." --file path --line N
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option archive
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option drop
-~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option later --snooze 2026-11-18T09:00:00Z
+collie decision answer --decision dc_xxx --option accept
+collie decision answer --decision dc_xxx --option rework --note "..." --file path --line N
+collie decision answer --decision dc_xxx --option archive
+collie decision answer --decision dc_xxx --option drop
+collie decision answer --decision dc_xxx --option later --snooze 2026-11-18T09:00:00Z
 ```
 
-- Card answer 只提交并结算 Decision；`accept / rework / archive / drop / later` 均不续接或唤醒原 Coordinator，返回结果也没有 `resumed` 字段。增量工作通过 Inbox Quote 交给 Coordinator，由其决定是否新建 Task。
+- Card answer 只提交并结算 Decision；`accept / rework / archive / drop / later` 均不续接或唤醒原 Coordinator，返回结果也没有 `resumed` 字段。增量工作通过 Inbox Reply 携带 Decision / Task / Receipt 引用交给 Coordinator，由其决定是否续接或新建 Task。
 - 对 `ready` Task 选择 `accept` 时，service 调 `collie-task accept`，只执行 `ready → done`，再把 Decision settle；accept 不创建 PR，也不以 merge / comment / close 或其他 delivery 为前提。
 - Inbox 选择 `archive` 时，service 调 `collie-task done`，写入 `settled{archived}` 并保留全部交付证据。旧 accept Card 的 `drop` 选项会迁移为 `archive`；通用 question/alert Card 的 drop 保持原语义。
 - 选择 `rework` 时，service 对同一 Task 调 `collie-task start`，形成 `ready → running`；terminal 已移除的 stopped-running Task 也通过 `start` 原地恢复，不换 Task ref。选择通用 Card 的 `drop` 时先调 `collie-task done`，成功后再写 `settled{dropped}`；`later` 保持 `waiting`。
@@ -168,14 +171,16 @@ collie-secret names --json                               # 只有名字、why、
 collie-secret rm GITHUB_TOKEN
 ```
 
-- Coordinator pane 只有 `Chat | Terminal`。Coordinator chat 的 Helper 行显示 ingress helper 状态；helper 有活终端但没有 pane 时，chat 会自动 `terminal.keep` 给它一个独立 Helper tab，`Open Helper` 仍可手动聚焦。关闭该 tab 先 `terminal.park`，session 与 ingress 队列继续运行。Settings 不再提供 Helper 配置。
-- helper 的 job / Decision 在 `$HOME/.local/state/collie/helper/<space>/{jobs,decisions}/`；这是交互式 agent 没有 stdout 时的文件 IPC。service 校验 Decision 后写 Ledger，helper 自己不能写 Ledger/policy，也不能直接 spawn。
-- 找不到 Coordinator terminal、helper 启动失败或 120 秒内没有 Decision 时，事件变成 waiting Card；不会退回每个事件起一次 CLI。
+- Coordinator pane 只有 `Chat | Terminal`，没有 ingress 会话或专用页面。
+- 一次性 Coordinator 通过 stdout 返回 Decision JSON，service 校验后写 Ledger；agent 不写 Ledger/policy，也不直接 spawn。
+- CLI 启动失败、Decision 无效或 120 秒内没有结果时，事件变成 waiting Card；正常 `spawn_task` 仍由 service 自动执行 Task `add + start`。
 - `ask` 只把 `collie.secret.ask.NAME=<why>` 留在该终端上；chat 的卡片（`mods/collie-chat/secret-card.js`）保存后回报 agent「Kept: NAME」，agent 再按名字用。
 - 值短于 4 个字符不掩码（否则会把输出里每个字母都替换掉）。
 - 与 shepherdr 的 `herdr-secret` 相比，机器级别（Everywhere / 某台机器 / 某个 space）、远端保管与 FIFO 应答（`serve` / `install --on` / `mark-remote` / `where`）、`env` 子命令都没有移植。
 
 ## Coordinator 生命周期与恢复
+
+New space 不直接调用无 folder 的原生 `space.new`。所有入口都先打开同一个目录选择器，初始为空；空目录和不存在目录不能创建，选择已有 work dir 后才创建 space，并将同一路径传给 Coordinator。推荐目录来自最近 terminal / pane 的 git 根目录，排除两类 task worktrees；Create 由 tab bar 定时消费，短弹窗可滚动。Task / 手动 worktree 统一由 git worktree list 发现、挂载到 Space 下。New/Open 在当前 Space 打开以分支命名的 Terminal tab；仅点击侧栏节点只选择 worktree 并切换 Files。主动创建 Space Terminal 时使用选中路径和 repo 名称，不启动 Coordinator。Task 元数据仅补充 ref / state。Task done 时由 adapter 删除干净 worktree，dirty 时保留并报错；选中项被删除时回退到 Space checkout。Close Space 会提示并清理全部 worktrees，任何 dirty / 删除失败都会中止关闭。
 
 Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 
@@ -205,8 +210,6 @@ collie status
 collie service status
 herdr-app ls
 hc get <coordinator>
-hc ls --label herdr.role=helper --label herdr.job.space=<space>
-hc read collie-helper-<space>
 ```
 
 `collie doctor` 只检查安装完整性；`collie status` 才看运行状态。`collie-supervisor` 整个删除，不保留公共命令或内部入口。
@@ -287,6 +290,5 @@ bin/collie-sync --check
 | doctor 报 pending update | 处理对应 `.new`，不要删除原文件 |
 | update 报 source unavailable | 恢复 manifest 中的源码 checkout；不要另换来源静默更新 |
 | layout mod 缺失 | 重装 collie（layout 的 mod 都在 `addons.json` 的 `mods` 里），或先修复本包 layout 与 mod 的交付完整性 |
-| review / verify 动作没有副标签 | 确认 `Decision.run.kind` 为对应动作，或存在 live reviewer / verifier；动作不改变 Task 状态 |
 | Accept 后未 Settled | 确认 Task 为 `ready`，并检查 service 是否成功执行 `collie-task accept`；accept 不等待 merge 或其他 delivery |
-| `Settled` 数量不对 | 按 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5 检查 Decision settled 与 Task done 的投影；`failed` 与 `ack` 都不算 |
+| `Settled` 数量不对 | 按 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5 检查 Decision settled 与 Task done 的投影；`failed` 与 `ack` 都不算 |

@@ -60,6 +60,6 @@ describe("Coordinator Host", () => {
     expect(service.ledger.cases[0].catalog.playbooks.some((book: any) => book.name === "feature")).toBe(true);
     expect(service.ledger.cases[0].instruction.role_prompt_ref).toBe(rolePromptRef);
     expect(created.ticket_ref).toBe("HAT-42");
-    expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
   });
 });

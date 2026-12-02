@@ -6,26 +6,20 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { settings, theme, notify, spaces } from "herdr";
-
-// Sizes -------------------------------------------------------------------
-// Buttons: 24 in panels, rows and headers; 32 in dialogs and cards; 20 only inside a row's
-// 16 tall second line (a Ready row's Accept), so the row keeps its height.
-export const H = { xs: 20, sm: 24, lg: 32 };
-// Text: 11 IDs and times, 12 second lines and labels, 13 body and titles, 15 page titles.
-export const TEXT = { id: 11, label: 12, body: 13, title: 15 };
-// Corners: 6 on controls, 8 on cards (and hovers), 12 on bubbles.
-export const RADIUS = { control: 6, card: 8, bubble: 12 };
+import { H, TEXT, RADIUS, STATUS } from "./tokens.js";
+export { H, TEXT, RADIUS } from "./tokens.js";
 
 // Status colors -----------------------------------------------------------
 // Shepherdr's own, light and dark, the same as the task dots (dot.js uses these): red needs
 // you (and alerts), green ready, amber working.
 const dark = () => settings()?.dark !== false;
-export const red = () => (dark() ? "#ff6369" : "#e5484d");
-export const green = () => (dark() ? "#3dd68c" : "#30a46c");
-export const amber = () => (dark() ? "#f5b544" : "#e2a336");
+const status = (name) => STATUS[dark() ? "dark" : "light"][name];
+export const red = () => status("needs");
+export const green = () => status("ready");
+export const amber = () => status("working");
 // Text on a red, green or amber fill: white on light's deep fills, black on dark's bright ones
 // (Shepherdr's AttentionBadge).
-export const onStatus = () => (dark() ? "#000000" : "#ffffff");
+export const onStatus = () => status("onStatus");
 
 // Hover and pointer --------------------------------------------------------
 // Only what a click does something on gets the pointer and a hover; everything else gets
@@ -37,8 +31,8 @@ export function clickable(el, onClick, { radius = RADIUS.card } = {}) {
 }
 
 // Buttons -------------------------------------------------------------------
-// kind: "primary" (solid; one per panel or dialog), "secondary" (bordered), "plain" (words
-// only, a hover behind them). size: "xs" 20 (in a row's second line), "sm" 24 or "lg" 32. Sized
+// kind: "primary" (solid; one per panel or dialog), "secondary" (bordered), "danger"
+// (same geometry, destructive color), "plain" (words only). size: "xs" 20 (in a row's second line), "sm" 24 or "lg" 32. Sized
 // to its words, never cut.
 // opts: { kind, size, icon (an svg path), disabled, onClick }.
 export function button(id, label, { kind = "secondary", size = "sm", icon = null, disabled = false, onClick = null } = {}) {
@@ -54,6 +48,8 @@ export function button(id, label, { kind = "secondary", size = "sm", icon = null
     .pl(icon ? (h - iconSize) / 2 : pad).pr(pad)
     .when(kind === "primary", (el) => el.bg(t.solid).text_color(t.solid_foreground).when(live, (el) => el.hover((s) => s.opacity(0.88))))
     .when(kind === "secondary", (el) => el.border_1().border_color(t.input).bg(t.background).text_color(t.foreground)
+      .when(live, (el) => el.hover((s) => s.bg(t.hover))))
+    .when(kind === "danger", (el) => el.border_1().border_color(t.blocked).bg(t.blocked + "26").text_color(t.blocked)
       .when(live, (el) => el.hover((s) => s.bg(t.hover))))
     .when(kind === "plain", (el) => el.text_color(t.muted).when(live, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground))))
     .when(disabled, (el) => el.opacity(0.5))
@@ -146,15 +142,15 @@ export function cardHeader(title, actions = []) {
 }
 
 // A dialog's footer, 32 tall: an optional dim note at the left (`error` turns it red), then a
-// plain Cancel and the one solid primary. No "Esc" hint: Esc closing a dialog goes unsaid.
-// opts: { onCancel, primary: { id, label, onClick, disabled }, cancelLabel, note, error }.
+// bordered Cancel and one primary or danger action. No "Esc" hint: Esc closing a dialog goes unsaid.
+// opts: { onCancel, primary: { id, label, onClick, disabled, kind }, cancelLabel, note, error }.
 export function dialogFooter({ onCancel, primary, cancelLabel = "Cancel", note = "", error = false }) {
   const t = theme();
   return h_flex().h(H.lg).w_full().flex_none().gap(8).items_center()
     .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(note || ""))
-    .child(button("dialog-cancel", cancelLabel, { kind: "plain", size: "lg", onClick: onCancel }))
+    .child(button("dialog-cancel", cancelLabel, { kind: "secondary", size: "lg", onClick: onCancel }))
     .when(Boolean(primary), (el) => el.child(button(primary.id ?? "dialog-primary", primary.label,
-      { kind: "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
+      { kind: primary.kind ?? "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
 }
 
 // Count badge ------------------------------------------------------------------------------
