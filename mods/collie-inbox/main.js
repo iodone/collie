@@ -260,7 +260,7 @@ function coordinatorChat(spaceId = null) {
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
 function replyContext(decision, target, receipt, message, turnId) {
   const live = liveRoles(target, terminals());
-  const refs = decisionReference(decision, ticketRef(decision, target), { receipt: receipt?.id, turn: turnId }).split("\n");
+  const refs = decisionReference(decision, ticketRef(decision, target), { receipt: receipt?.id ?? null, turn: turnId }).split("\n");
   const lines = [
     `当前状态：${workLabel(decision, target, live)}`,
     `预计动作：${replyAction(decision, target, live)}`,
