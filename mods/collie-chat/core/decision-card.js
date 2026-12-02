@@ -8,7 +8,6 @@ export function decisionChoices(card) {
   const options = new Set(card.options ?? []);
   return card.choices.filter((choice) => options.has(choice.option) && typeof choice.label === "string" && choice.label.trim());
 }
-
 export function decisionReply(decision, choice = null) {
   const task = decision?.run?.task_ref;
   const lines = decisionReference(decision, task).split("\n");

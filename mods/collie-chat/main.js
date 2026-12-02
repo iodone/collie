@@ -1246,10 +1246,11 @@ export default class Chat extends View {
         // The first message hc couldn't hand over (startAgent): once the agent is idle with no screen to answer.
         if (this.firstSend && k?.turn > 0) this.firstSend = null;
         if (this.firstSend && k?.status?.state === "idle" && !openCard(this.addr)) {
-          const text = this.firstSend;
+          const { text, msg } = this.firstSend;
           this.firstSend = null;
           const sent = await personHc(["send", this.addr, text]).catch(() => null);
-          if (sent?.code !== 0) this.firstSend = text;
+          if (sent?.code !== 0) this.firstSend = { text, msg };
+          else this.closeDecision(msg);
         }
         this.alerts(cx);
         this.drainQueue(cx);
@@ -1659,7 +1660,7 @@ export default class Chat extends View {
       // idle past that screen (follow()), so the Assistant never starts without its instructions.
       const late = (r.code !== 0 || !out.address) && this.slotAgent();
       if (late) out = { address: late, first_message: { sent: false } };
-      if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = [words, task].filter(Boolean).join("\n\n");
+      if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = { text: [words, task].filter(Boolean).join("\n\n"), msg };
       if (r.code !== 0 && !late || !out.address) {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
         if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
@@ -1677,7 +1678,7 @@ export default class Chat extends View {
       await this.flag();
       this.phase = "finding";
       this.wasFocused = false;
-      this.closeDecision(msg);
+      if (!this.firstSend) this.closeDecision(msg);
       if (machine && msg?.files.length) {
         // On another machine: the files once the agent runs there.
         cx.spawn(async () => { const paths = await attach.deliver(msg.files, this.addr, this.machine).catch(() => []); if (paths.length) await personHc(["send", this.addr, paths.join("\n")]); });

@@ -147,6 +147,25 @@ describe("Decision chat replies", () => {
     expect(state.stores["collie-chat.openDecision"]).toBeNull();
   });
 
+  test("a deferred Coordinator reply closes only after its actual send succeeds", async () => {
+    const msg = { coordinator: true, decision: decision.id };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    const chat = bareChat({
+      firstSend: { text: "reply", msg },
+      ownTerminal: () => ({ status: { state: "idle" }, turn: 0 }),
+      path: "/tmp/chat.jsonl", start: 0,
+      locate: async () => {}, pull: async () => {}, lookJobs: async () => {}, flag: async () => {},
+      alerts: noop, drainQueue: noop,
+    });
+    const job = chat.follow({
+      notify: noop, spawn: noop,
+      sleep: async () => { throw new Error("stop after deferred send"); },
+    });
+    await expect(job).rejects.toThrow("stop after deferred send");
+    expect(chat.firstSend).toBeNull();
+    expect(state.stores["collie-chat.openDecision"]).toBeNull();
+  });
+
   test("a choice stays open when Coordinator delivery is not accepted", () => {
     const replyWith = mock(noop);
     const chat = bareChat({ phase: "fresh", startAgent: () => false, asks: [{}], cards: { replyWith } });
