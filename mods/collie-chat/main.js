@@ -2920,8 +2920,7 @@ export default class Chat extends View {
     else if (row.kind === "tasknews") this.openTask(row.taskId, row.task);
     else if (row.kind === "cardstrip") {
       // Which of the strip's controls the press was on (rows take no handlers: strips.js hit()).
-      // A whole option row needs no coordinate hit-test; keyboard/native clicks may have no x.
-      const c = row.s.kind === "option" ? row.s : strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
+      const c = strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
       if (row.ask) row.owner?.pressed(row.ask);
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
