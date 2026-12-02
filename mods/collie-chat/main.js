@@ -37,7 +37,8 @@ import { WORDS, clock, bgGroups, subagentsOf, subagentWord, senderName, briefLab
 import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, mentionedIn, sendTyped, SETTLE } from "./core/send.js";
 // hc whose send goes as the person, with no caller: never "Another agent" on another machine (SHEP-3, core/person.js).
 import { asPerson } from "./core/person.js";
-import { AskCards, linkCtl } from "./cards.js";
+import { AskCards, linkCtl, decisionStrips } from "./cards.js";
+import { decisionReply } from "./core/decision-card.js";
 import * as strips from "./strips.js";
 import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
@@ -387,6 +388,10 @@ export default class Chat extends View {
     this.restartReqAt = shared("collie-chat.restartreq")?.at ?? null;
     this.reactReqAt = shared("collie-chat.reactreq")?.at ?? null;
     this.sendReqAt = shared("collie-chat.sendreq")?.at ?? null;
+    this.prefillReqAt = shared("collie-chat.prefillreq")?.at ?? null;
+    this.decisionReqAt = shared("collie-chat.decisionreq")?.at ?? null;
+    this.decisionId = null;
+    this.decisionShownAt = null;
     this.startReqAt = shared("collie-chat.startreq")?.at ?? null;
     // The working line's clock, once a second while the agent works; the rows over the box (its
     // subagents, its background shells) count seconds for their first minute, then minutes.
@@ -778,11 +783,40 @@ export default class Chat extends View {
     return this.seenNew[key];
   }
 
+  // A normal choice is the person's answer: send it to the Coordinator now. Other only opens
+  // the composer, preserving anything already typed and putting the cursor at the end.
+  replyToDecision(decision, choice, cx) {
+    const text = decisionReply(decision, choice);
+    if (choice) {
+      this.decisionId = null;
+      this.decisionShownAt = null;
+      this.deliver({ id: `m${Date.now()}`, text, files: [], quote: null }, cx);
+      this.pinned = true;
+      this.stick = true;
+    } else {
+      const had = this.box.value();
+      this.box.set_value(had.trim() && !had.startsWith(text.trim()) ? `${text}${had}` : had || text);
+      const end = this.box.value().length;
+      this.box.set_selected_range({ start: end, end });
+      this.box.focus();
+    }
+    cx.notify();
+  }
+
   // The cards waiting in this chat, each with its moment: this agent's own (an ask, a secret,
   // its start screen) and, in an Assistant's chat, its tasks' workers'. Each:
   // { id, at, strips, owner (its AskCards, for keys), ask, question (a questions card) }.
   timelineCards() {
     const out = [];
+    const space = this.assistant();
+    const decision = space && this.decisionId
+      ? (this.spaceDecisions ?? []).find((d) => d.id === this.decisionId && d.state === "waiting" && d.card?.state === "open"
+        && (d.space === space || (d.space_candidates ?? []).includes(space)))
+      : null;
+    if (decision) out.push({
+      id: `decision:${decision.id}`, at: this.decisionShownAt ?? Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
+      strips: decisionStrips(decision, (choice, cx) => this.replyToDecision(decision, choice, cx)),
+    });
     for (const a of this.asks) out.push({ id: `card:${a.id}`, at: askAt(a.id), strips: this.cards.strips(a, { who: this.cli() }), owner: this.cards, ask: a, question: a.words.kind === "questions" });
     const cq = this.codexCard();
     if (cq) out.push({ id: `card:${cq.id}`, at: cq.at, strips: this.codexCards.strips(cq, { who: "Codex" }), owner: this.codexCards, ask: cq, question: true });
@@ -1251,6 +1285,8 @@ export default class Chat extends View {
     // for every later agent: it opens the model picker instead, that model chosen.
     const mm = !msg.files.length && /^\/model(?:\s+(\S+))?\s*$/i.exec(text);
     if (mm) { this.quote = msg.quote; this.modelCommand(mm[1] ?? null, cx); this.saveSoon(cx); cx.notify(); return; }
+    this.decisionId = null;
+    this.decisionShownAt = null;
     if (hold && this.status() === "working") this.queue.push(msg);
     else this.deliver(msg, cx);
     this.saveSoon(cx);
@@ -1872,7 +1908,7 @@ export default class Chat extends View {
 
   taskSig() {
     return [(this.spaceTasks ?? []).map((x) => `${x.ref}:${x.status}:${x.why ?? ""}:${x.report?.text ?? ""}:${x.report?.left ?? ""}`).join("|"),
-      (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}`).join("|")].join("||");
+      (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}:${d.card?.created_at ?? ""}:${(d.card?.choices ?? []).map((c) => `${c.option}:${c.label}:${c.description ?? ""}`).join(",")}`).join("|")].join("||");
   }
 
   // The lines: { inline: news item id → its row, extra: [{ at, row }] }. Herdr's news to the
@@ -2869,7 +2905,8 @@ export default class Chat extends View {
     else if (row.kind === "tasknews") this.openTask(row.taskId, row.task);
     else if (row.kind === "cardstrip") {
       // Which of the strip's controls the press was on (rows take no handlers: strips.js hit()).
-      const c = strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
+      // A whole option row needs no coordinate hit-test; keyboard/native clicks may have no x.
+      const c = row.s.kind === "option" ? row.s : strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
       if (row.ask) row.owner?.pressed(row.ask);
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
@@ -3551,6 +3588,16 @@ export default class Chat extends View {
     if (sq && sq.pane === mine && sq.at !== this.sendReqAt && Date.now() - sq.at < 5000 && String(sq.text ?? "").trim()) {
       this.sendReqAt = sq.at;
       cx.timer.after(0, (cx) => { this.deliver({ id: `m${Date.now()}`, text: String(sq.text).trim(), files: [], quote: null }, cx); this.pinned = true; this.stick = true; cx.notify(); });
+    }
+    // Inbox Reply reveals one Decision Card here; it does not fill or send the composer.
+    const dq = shared("collie-chat.decisionreq");
+    if (dq && dq.pane === mine && dq.at !== this.decisionReqAt && Date.now() - dq.at < 10000) {
+      this.decisionReqAt = dq.at;
+      this.decisionId = dq.decision ?? null;
+      this.decisionShownAt = dq.at;
+      this.pinned = true;
+      this.stick = true;
+      cx.timer.after(0, (cx) => cx.notify());
     }
     // Words put in the box for the person to send (the Inbox's "Merge HAT-1"): shared
     // "collie-chat.prefillreq" = { pane, at, text }. What they had typed stays, below.

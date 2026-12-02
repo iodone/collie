@@ -437,6 +437,23 @@ class VendorInternalsTest(unittest.TestCase):
                 self.launch.brief(s, task, space="alpha", argv=["claude"])
             self.assertFalse(reviewer.exists())
 
+    def test_driver_brief_uses_public_status_and_ready(self):
+        folder = self.make_store("public-driver-commands")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Use service commands")
+            with mock.patch.object(self.launch, "instructions", return_value=""), \
+                    mock.patch.object(self.launch, "browser_line", return_value=""), \
+                    mock.patch("herdr_task.feedback.feedback_on", return_value=False):
+                text = self.launch.brief(s, task, space="alpha", argv=["claude"])
+        self.assertIn("collie task ready COLL-42", text)
+        self.assertIn("collie task status COLL-42", text)
+        self.assertNotIn("collie-task ready", text)
+        self.assertNotIn("collie-task status", text)
+        self.assertNotIn("collie-task ready", self.templates.WORKER_MD)
+        self.assertNotIn("collie-task status", self.templates.WORKER_MD)
+        self.assertNotIn("ready", self.launch.OWN)
+        self.assertNotIn("status", self.launch.OWN)
+
     def test_legacy_sync_hold_does_not_block_remote_install_or_machine_sync(self):
         hold = self.base / "sync-hold"
         hold.write_text("legacy installer hold\n")

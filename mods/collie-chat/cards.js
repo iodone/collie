@@ -12,6 +12,23 @@
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import { allow, deny, answer, answers, chatAbout, dismiss, release } from "./core/asks.js";
+import { decisionChoices } from "./core/decision-card.js";
+
+// A Decision is a Coordinator suggestion in this conversation. A choice sends the person's
+// answer; Other opens the composer for a free-form reply. Neither calls the Decision service.
+export function decisionStrips(decision, reply) {
+  const card = decision.card;
+  const out = [headStrip({ who: "Coordinator", asks: false }),
+    { key: "question", kind: "title", text: card.question ?? decision.why ?? "Decision needed" }];
+  decisionChoices(card).forEach((choice, i) => out.push({
+    key: `choice-${i}`, kind: "option", gap: i ? 2 : 8, num: i + 1,
+    label: choice.label, desc: choice.description, tag: choice.recommended ? "Recommended" : null,
+    fn: (cx) => reply(choice, cx),
+  }));
+  out.push({ key: "reply", kind: "option", gap: 2, label: "Other…",
+    desc: "Write your own instruction below.", fn: (cx) => reply(null, cx) });
+  return out;
+}
 
 // A card's first strip. opts: { who ("Claude", "HERD-12"), asks (false: what follows `who`
 // instead, e.g. "Kept"), dot (its color; default red), links ([ctl] at the right) }.

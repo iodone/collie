@@ -17,7 +17,7 @@ import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, plainError, segmented, toast, button as uiButton } from "./lib/ui.js";
+import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
@@ -28,6 +28,11 @@ const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHom
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
+function setSharedIfChanged(key, value) {
+  if (JSON.stringify(shared(key)) === JSON.stringify(value)) return false;
+  setShared(key, value);
+  return true;
+}
 const currentSpaceId = () => focused()?.space ?? spaces().find((space) => space.active)?.id ?? null;
 function closeSpaceFilterOverlay() {
   const id = shared("collie.spaceFilterOverlay");
@@ -266,25 +271,27 @@ function replyContext(decision, target, receipt, message, turnId) {
   return lines.join("\n");
 }
 
-async function replyDraftToCoordinator(decision, target, receipt, message, turnId) {
+function replyToCoordinator(decision, target, receipt) {
   const chat = coordinatorChat(decision?.space);
   if (!chat?.pane) {
     toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
-    return false;
-  }
-  try {
-    await writeTextFile(`${appHome()}/data/chat-sendreq.json`, JSON.stringify({
-      pane: chat.pane, fill: true, text: replyContext(decision, target, receipt, message, turnId),
-    }));
-  } catch (error) {
-    toast({ title: "Reply failed", body: plainError(error), level: "error" });
     return false;
   }
   const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));
   if (space && !space.active) run("space.select", { id: space.id });
   run("tab.select", { id: chat.tab });
   run("pane.focus", { pane: chat.pane });
-  run("chat.send");
+  const opensCard = decision?.state === "waiting" && decision.card?.state === "open";
+  if (opensCard) {
+    setShared("collie-chat.decisionreq", { pane: chat.pane, at: Date.now(), decision: decision.id });
+  } else {
+    const live = liveRoles(target, terminals());
+    const message = replySuggestion(decision, target, live);
+    const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setShared("collie-chat.prefillreq", {
+      pane: chat.pane, at: Date.now(), text: replyContext(decision, target, receipt, message, turnId),
+    });
+  }
   closeActionOverlay();
   return true;
 }
@@ -303,6 +310,7 @@ export default class Inbox extends View {
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
     this.filter = kept.includes(saved) ? saved : "all";
+    this.settledPage = 0;
     this.rows = [];
     this.staged = [];
     this.groups = { needs: [], todo: [], working: [], settled: [] };
@@ -362,6 +370,7 @@ export default class Inbox extends View {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async (cx) => {
+      let shouldNotify = false;
       try {
         const snapshot = await loadInbox();
         this.decisions = snapshot.decisions ?? [];
@@ -375,24 +384,35 @@ export default class Inbox extends View {
         this.rows = this.rowsFor();
         this.groups = ticketGroup(this.staged);
         this.error = null;
-        setShared("inbox.queue", { waiting: waitingQueue(this.decisions).length, working: workingCount(this.decisions), at: Date.now() });
-        // The open ticket follows its Decision and Task as they change.
+        const signature = JSON.stringify([this.decisions, [...this.targets], [...this.receipts], visible.map((d) => d.id)]);
+        shouldNotify = signature !== this.renderSig;
+        this.renderSig = signature;
+        const waiting = waitingQueue(this.decisions).length, working = workingCount(this.decisions);
+        const queue = shared("inbox.queue");
+        if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
+        // The open ticket follows its Decision and Task only when their data changes.
         const open = ticket();
         if (open?.decision?.id) {
           const decision = this.decisions.find((d) => d.id === open.decision.id);
           if (decision) {
             const target = this.targets.get(decision.id);
-            setShared("collie.ticket", { decision, target, receipt: this.receipts.get(decision.id), at: open.at ?? Date.now() });
-            setShared("tasks.thread", threadOf(target, decision));
+            setSharedIfChanged("collie.ticket", { decision, target, receipt: this.receipts.get(decision.id), at: open.at ?? Date.now() });
+            const thread = threadOf(target, decision);
+            const previous = shared("tasks.thread");
+            if (previous?.task === thread.task) thread.at = previous.at ?? thread.at;
+            setSharedIfChanged("tasks.thread", thread);
           }
         }
       } catch (e) {
+        const message = String(e?.message ?? e);
+        shouldNotify = this.error !== message;
         this.rows = [];
         this.staged = [];
-        this.error = String(e?.message ?? e);
+        this.error = message;
+        this.renderSig = null;
       } finally {
         this.loading = false;
-        cx.notify();
+        if (shouldNotify) cx.notify();
       }
     });
   }
@@ -587,26 +607,35 @@ export default class Inbox extends View {
         .when(count > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(String(count)))));
   }
 
-  // All: four state groups; Settled has its own persisted, default-closed state.
-  listBody(t) {
-    if (this.filter !== "all") return this.rows.map((decision) => this.row(decision, t));
+  // Render a bounded Settled history; large Markdown rows otherwise exceed the render budget.
+  listBody() {
+    const ticketRow = (decision) => ({ key: `ticket:${decision.id}`, height: 56, decision });
+    const settledRows = (rows) => {
+      const pages = Math.max(1, Math.ceil(rows.length / 8));
+      const page = Math.min(this.settledPage, pages - 1);
+      const visible = rows.slice(page * 8, page * 8 + 8);
+      const out = visible.map(ticketRow);
+      if (pages > 1) out.push({ key: `pages:settled:${page}`, height: 32, pagination: { page, pages } });
+      return out;
+    };
+    if (this.filter !== "all") return this.filter === "settled" ? settledRows(this.rows) : this.rows.map(ticketRow);
     const body = [];
     for (const stage of ["needs", "todo", "working"]) {
       const rows = this.groups[stage] ?? [];
       const shut = this.folded.has(stage);
-      body.push(this.groupHead(t, { id: `collie-group-${stage}`, label: STAGE_WORD[stage], count: rows.length, top: stage === "needs", shut,
+      body.push({ key: `group:${stage}`, height: 28, group: { id: `collie-group-${stage}`, label: STAGE_WORD[stage], count: rows.length, top: stage === "needs", shut,
         onFold: () => {
           const folded = new Set(this.folded);
           if (shut) folded.delete(stage); else folded.add(stage);
           this.folded = folded;
           this.saveUi();
-        } }));
-      if (!shut) body.push(...rows.map((x) => this.row(x.decision, t)));
+        } } });
+      if (!shut) body.push(...rows.map((x) => ticketRow(x.decision)));
     }
     const settled = this.groups.settled ?? [];
-    body.push(this.groupHead(t, { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
-      onFold: () => { this.settledOpen = !this.settledOpen; this.saveUi(); } }));
-    if (this.settledOpen) body.push(...settled.map((x) => this.row(x.decision, t)));
+    body.push({ key: "group:settled", height: 28, group: { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
+      onFold: () => { this.settledOpen = !this.settledOpen; this.saveUi(); } } });
+    if (this.settledOpen) body.push(...settledRows(settled.map((x) => x.decision)));
     return body;
   }
 
@@ -655,7 +684,20 @@ export default class Inbox extends View {
 
   queue(t) {
     const tabs = [["all", "All"], ["needs", "Needs you"], ["todo", "Todo"], ["working", "Working"], ["settled", "Settled"]];
-    const body = this.listBody(t);
+    const body = this.listBody();
+    const draw = (item) => {
+      let child;
+      if (item.decision) child = this.row(item.decision, t);
+      else if (item.group) child = this.groupHead(t, item.group);
+      else {
+        const { page, pages } = item.pagination;
+        child = h().id("settled-pages").w_full().h(32).gap(8).items_center().justify_center()
+          .child(action("settled-prev", "Previous", page > 0, () => { this.settledPage = page - 1; }, t))
+          .child(div().text_size(TEXT.label).text_color(t.dim).child(`${page + 1} / ${pages}`))
+          .child(action("settled-next", "Next", page + 1 < pages, () => { this.settledPage = page + 1; }, t));
+      }
+      return v().w_full().h(item.height).flex_none().child(child);
+    };
     return v().id("collie").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_click((_e, cx) => { cx.notify(); })
       .child(h().h(46).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
@@ -667,7 +709,7 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().child(this.spaceFilterLabel()))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).flex_none())))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
-        .children(body)
+        .children(body.map(draw))
         .when(!body.length, (el) => el.child(div().p(18).text_center().text_size(12)
           .text_color(this.error ? t.ansi1 : t.dim)
           .child(this.error ?? (this.loading ? "Reading decisions…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
@@ -816,13 +858,8 @@ export default class Inbox extends View {
     });
   }
 
-  openReply(decision, target, receipt, cx) {
-    const message = replySuggestion(decision, target, liveRoles(target, terminals()));
-    const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    cx.spawn(async (cx) => {
-      await replyDraftToCoordinator(decision, target, receipt, message, turnId);
-      cx.notify();
-    });
+  openReply(decision, target, receipt, _cx) {
+    replyToCoordinator(decision, target, receipt);
   }
 
   openAccept(decision, target, receipt) {
@@ -919,30 +956,6 @@ export default class Inbox extends View {
         .when(Boolean(receiptProofRefs(receipt).length || receipt.proof?.id), (el) => el.child(div().flex_none().text_size(TEXT.label).text_color(t.accent).child("Proof")))));
   }
 
-  decisionCard(t) {
-    const current = ticket();
-    const decision = current?.decision;
-    const target = current?.target ?? null, receipt = current?.receipt ?? null;
-    const card = decision?.card;
-    if (decision?.state !== "waiting" || !card || card.state !== "open" || card.kind === "accept") return null;
-    const act = (option, cx) => {
-      if (option === "rework") return this.openReply(decision, target, receipt, cx);
-      if (option === "accept" && attentionReason(decision, target, liveRoles(target, terminals())) === "ready") return this.openAccept(decision, target, receipt);
-      return this.answerReady(option, cx);
-    };
-    return v().id("ticket-decision-card").flex_none().p(12).gap(10).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-      .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Decision"))
-      .child(div().text_size(13).child(selectableText("ticket-decision-question", card.question ?? decision.why ?? "Decision needed")))
-      .child(h().flex_wrap().gap(8).children((card.options ?? []).map((option) => uiButton(`card-answer-${option}`, option[0].toUpperCase() + option.slice(1), {
-        kind: option === "accept" ? "primary" : ["drop", "archive"].includes(option) ? "danger" : "secondary",
-        disabled: this.actionBusy,
-        onClick: (_e, cx) => act(option, cx),
-      })).concat(uiButton("card-reply", "Reply", {
-        disabled: this.actionBusy,
-        onClick: (_e, cx) => this.openReply(decision, target, receipt, cx),
-      }))));
-  }
-
   detailView(t) {
     const currentTicket = ticket();
     const decision = currentTicket?.decision ?? {};
@@ -966,7 +979,7 @@ export default class Inbox extends View {
     return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
       v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
         .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean)))
-        .children([this.decisionCard(t), this.deliveryTimeline(t)].filter(Boolean))
+        .children([this.deliveryTimeline(t)].filter(Boolean))
     );
   }
 

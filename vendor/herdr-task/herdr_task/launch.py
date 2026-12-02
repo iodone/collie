@@ -30,7 +30,7 @@ from .browsers import browser_line, browser_path
 
 # How long Codex waits on the permission hook: as the chat's card waits (ask-hook.sh).
 ASK_TIMEOUT = 1800
-OWN = ["ready", "status", "alert", "feedback", "show", "list", "where"]
+OWN = ["alert", "feedback", "show", "list", "where"]
 # collie-secret's agent commands (~/.config/herdr-app/bin/collie-secret): asking for a secret and
 # using one by name never ask either. Written by its full path or its bare name. Reviewers get none.
 SECRET = ["ask", "run", "list"]
@@ -358,16 +358,15 @@ def retag_tabs(s):
 
 
 def closing_line(s, task, parent=None, argv=None):
-    """How the worker finishes: every task, worktree or in the folder, says ready with a summary.
-    It names this herdr-task by its full path: only that form runs without asking (own_argv)."""
+    """How the worker reports and finishes: status/ready use CollieService; adapter-only commands use own_path."""
     done = "finished and committed" if task.get("mode") == "worktree" else "finished"
     ht = own_path()
-    text = (f"When the work is {done}, run `{ht} ready {s.ref(task)} --folder {shlex.quote(s.loc['folder'])} "
+    text = (f"When the work is {done}, run `collie task ready {s.ref(task)} --folder {shlex.quote(s.loc['folder'])} "
             f"--summary \"<what the person now sees or can do, plain words, at most {SUMMARY_MAX} characters>\" "
             f"--details \"<a few short bullets: what changed and how it was checked>\" --proof <proof artifact id>; "
             f"all three are required. Optionally add `--agents-md \"<one line>\"` when you learned something "
             f"about setting up or testing this repo that its AGENTS.md lacks. The person accepts it from there; never mark it done yourself.")
-    text += (f" At the start and at each natural step, say how it's going: `{ht} status {s.ref(task)} --folder {shlex.quote(s.loc['folder'])} "
+    text += (f" At the start and at each natural step, say how it's going: `collie task status {s.ref(task)} --folder {shlex.quote(s.loc['folder'])} "
              f"\"<what you're doing now, at most {LINE_MAX} characters>\" --done <% of the whole task> --left <your best guess of how long is left, like 20m>`: "
              f"always give `--left`, from your very first status on, and update it at every step; a rough guess beats none.")
     text += (f" Only for what truly can't wait, `{ht} alert \"<what, a few words>\" --body \"<why>\"` reaches the person at once "

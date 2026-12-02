@@ -34,6 +34,7 @@ import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from ".
 import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
+import { decisionChoices, decisionReply } from "../mods/collie-chat/core/decision-card.js";
 import { readyTaskRows, readyTasks } from "../core/attention.js";
 
 const waiting = (id: string, extra: Record<string, any> = {}) => ({
@@ -519,7 +520,7 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     expect(ids).not.toContain("toasts");
     // Collie keeps Herdr's sidebar behavior while routing every New space entry through its picker.
     expect(mods).toContain("collie-spaces");
-    expect(mods).toContain("agents");
+    expect(mods).toContain("collie-agents");
     expect(mods).toContain("collie-changes");
     expect(mods).toContain("collie-pane-chat");
     expect(mods).not.toContain("pane");
@@ -564,5 +565,28 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord" });
   expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
   expect(coordinatorChatTarget(space, [], panes, { slot: { space: "sp1", pane: "chat-pane", tab: "coord" } })).toEqual({ pane: "chat-pane", tab: "coord" });
+});
+
+test("Decision Chat Cards expose contextual suggestions and produce drafts, not commands", () => {
+  const decision = {
+    id: "dc_1", receipt_ref: "rc_1", run: { task_ref: "COLL-955" },
+    card: {
+      options: ["accept", "rework", "later"],
+      choices: [
+        { option: "accept", label: "接受当前交付", description: "结果符合预期", recommended: true },
+        { option: "delete", label: "不是合法选项" },
+        { option: "later", label: "先保留结果" },
+      ],
+    },
+  };
+  expect(decisionChoices(decision.card).map((choice) => choice.label)).toEqual(["接受当前交付", "先保留结果"]);
+  const draft = decisionReply(decision, decisionChoices(decision.card)[0]);
+  expect(draft).toContain("Task：@COLL-955");
+  expect(draft).toContain("Decision：dc_1");
+  expect(draft).toContain("Receipt：rc_1");
+  expect(draft).toContain("我选择建议「接受当前交付」");
+  expect(draft).not.toContain("decision answer");
+  expect(draft).not.toContain("--option");
+  expect(decisionReply(decision)).toBe("Task：@COLL-955\nDecision：dc_1\nReceipt：rc_1\n\n");
 });
 
