@@ -482,11 +482,12 @@ Inbox 只关心当前由谁持有下一步，而不是复制三套状态：
 1. Decision 已 `settled` → `Settled`
 2. Decision 正 `waiting` → `Needs you`
 3. 有 live agent 被阻塞 → `Needs you`
-4. 有 live driver / reviewer / verifier 在工作 → `Working`
-5. Task 是 `ready` → `Needs you`
-6. Task 是 `done` → `Settled`
-7. Task 是 `running` → `Working`
-8. 其余 → `Todo`
+4. 有 live driver / reviewer / verifier 在工作（`working / blocked`）→ `Working`
+5. Task 是 `running`，但执行视图明确为 `needs/stopped` → `Needs you`
+6. Task 是 `ready` → `Needs you`
+7. Task 是 `done` → `Settled`
+8. 其余 Task `running` → `Working`
+9. 其余 → `Todo`
 
 记忆方式：**先看 Decision，再看 live agent，最后用 Task 补全。**
 
@@ -651,7 +652,7 @@ Role terminal 也有独立生命周期：
 - `failed` 不是 Task 状态：需要人处理的失败通过 Decision waiting + alert Card 表达。
 - `ack ≠ settled`：展开或读取 Card 不会结案，只有明确 outcome 才结案。
 
-唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 没有 live agent 仍是 Working。
+唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 且明确为 `needs/stopped` 时是 Needs you，open 但 idle 的 terminal 不算活跃工作。
 
 ---
 

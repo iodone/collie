@@ -125,7 +125,7 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 
 - Decision 和 Task 是两个持久状态机：Decision 为 `open / waiting / settled`，Task 为 `todo / running / ready / done`。
 - Driver 只能把 Task 推进到 `ready`，并提交 summary / details / proof；service 在 accept 时执行 `collie-task accept`，在 drop 时执行 `collie-task done`，rework 则对同一 Task 执行 `collie-task start`。
-- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / live roles，最后才是 Task ready / done / running；running 没有 live agent 仍是 Working。
+- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 working / blocked live roles，最后才是 Task ready / done / running；running 且明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - 队列只有 `waiting` 的 Decision；Todo / Working 不是队列。
 - `~/.local/state/collie/queue.json` 是 Ledger 投影，含全部 Decision，**不是**队列本身。
 - Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。

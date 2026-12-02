@@ -84,6 +84,24 @@ export function taskLifecycle(task) {
   return state === "running" || state === "ready" || state === "done" ? state : "todo";
 }
 
+// Only working/blocked agents are active. An open but idle terminal is history, not Working.
+export function liveRoles(target, terminals = []) {
+  const key = target?.key;
+  const label = key ? `${key.slug}#${key.id}` : null;
+  const record = Array.isArray(target?.live) ? target.live : [];
+  const terms = label ? terminals.filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label) : [];
+  const active = (status) => status === "working" || status === "blocked";
+  const has = (role) => record.some((a) => a.role === role && active(a.status))
+    || terms.some((k) => k.labels?.["herdr.role"] === role && active(k.status));
+  const helper = (role) => Boolean(role) && role !== "driver" && role !== "worker";
+  const driver = record.some((a) => !helper(a.role) && active(a.status))
+    || terms.some((k) => !helper(k.labels?.["herdr.role"]) && active(k.status));
+  const blocked = record.some((a) => a.status === "blocked") || terms.some((k) => k.status === "blocked");
+  const other = record.some((a) => helper(a.role) && !["reviewer", "verifier"].includes(a.role) && active(a.status))
+    || terms.some((k) => helper(k.labels?.["herdr.role"]) && !["reviewer", "verifier"].includes(k.labels?.["herdr.role"]) && active(k.status));
+  return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
+}
+
 // Working phase: build / review / verify. It is a live-agent label, not a Task state.
 export function workKind(decision, target, live = {}) {
   if (live.verifier || decision?.run?.kind === "verify") return "verify";
@@ -93,7 +111,8 @@ export function workKind(decision, target, live = {}) {
 
 // live: { driver, reviewer, verifier, blocked } from the Work's live agents.
 // Decision settled/waiting wins first, then live blocked/roles, then Task ready/done/running.
-// A running Task stays Working without a live terminal; done without a settled Decision is Settled.
+// A stopped running Task needs the person; an open idle terminal does not count as live work.
+// Done without a settled Decision remains Settled.
 // An unreadable task_ref retains Working history; an unrelated open Decision is Todo.
 export function ticketStage(decision, target, live = {}) {
   const state = decision?.state;
@@ -104,6 +123,7 @@ export function ticketStage(decision, target, live = {}) {
   const lifecycle = taskLifecycle(target);
   if (lifecycle === "ready") return "needs";
   if (lifecycle === "done") return "settled";
+  if (lifecycle === "running" && (target?.status === "needs" || target?.needs === "stopped")) return "needs";
   if (lifecycle === "running") return "working";
   // A task_ref without a readable task (remote, ended, or a seeded ticket) still means a Work ran.
   if (decision?.run?.task_ref && (!target || !target.state)) return "working";
@@ -180,6 +200,9 @@ export function taskTarget(decision, receipt, groups, detail = null) {
     ref: String(task.ref),
     title: task.title ?? spawn?.title ?? decision.title ?? decision.why,
     state: task.state ?? null,
+    status: task.status ?? null,
+    needs: task.needs ?? null,
+    why: task.why ?? null,
     folder: group.folder,
     worktree: task.worktree ?? null,
     machine,

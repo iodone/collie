@@ -16,6 +16,7 @@ import {
   taskTarget,
   orphanTickets,
   taskAgents,
+  liveRoles,
   waitingQueue,
   workingCount,
   taskLifecycle,
@@ -94,6 +95,7 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(ticketStage({ ...base, state: "open" }, null)).toBe("todo");
     expect(ticketStage({ ...base, state: "open" }, { state: "todo" })).toBe("todo");
     expect(ticketStage({ ...base, state: "open" }, { state: "running" })).toBe("working");
+    expect(ticketStage({ ...base, state: "open" }, { state: "running", status: "needs", needs: "stopped" })).toBe("needs");
     expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true })).toBe("working");
     expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true, reviewer: true })).toBe("working");
     expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true, blocked: true })).toBe("needs");
@@ -109,6 +111,17 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(workKind({ ...base, state: "open" }, { state: "running" }, { driver: true, verifier: true })).toBe("verify");
     expect(workKind({ ...base, state: "open" }, { state: "running" }, { driver: true })).toBe("build");
     expect(["todo", "running", "ready", "done"].map((state) => taskLifecycle({ state }))).toEqual(["todo", "running", "ready", "done"]);
+  });
+
+  test("idle driver terminals are not active work; only working/blocked roles count", () => {
+    const target = { state: "ready", key: { slug: "hat", id: 42 }, live: [] };
+    const idle = [{ address: "t140", state: "live", status: "idle", labels: { "herdr.task": "hat#42" } }];
+    const live = liveRoles(target, idle);
+    expect(live).toEqual({ driver: false, reviewer: false, verifier: false, other: false, blocked: false });
+    expect(ticketStage({ ...waiting("dc_idle"), state: "open" }, target, live)).toBe("needs");
+    const reviewing = liveRoles(target, [...idle, { address: "t141", state: "live", status: "working", labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" } }]);
+    expect(reviewing.reviewer).toBe(true);
+    expect(reviewing.driver).toBe(false);
   });
 
   test("Todo 显示依赖、队列并发和机器资源等待原因", () => {

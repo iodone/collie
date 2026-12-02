@@ -8,7 +8,7 @@ import {
   setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
-  STAGE_WORD, taskTarget, taskAgents,
+  STAGE_WORD, taskTarget, taskAgents, liveRoles,
   ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
   originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
@@ -86,24 +86,6 @@ function copyTaskTitle(title, cx) {
   toast({ title: "Task name copied", body: String(title), level: "success" });
 }
 
-// Who is at work on the ticket: the task's live agents, by herdr.role. A build's reviewer is a
-// helper agent (never in the task's agents), so its terminal's label is the authority.
-function liveRoles(target) {
-  const key = target?.key;
-  const label = key ? `${key.slug}#${key.id}` : null;
-  const record = Array.isArray(target?.live) ? target.live : [];
-  const terms = label ? terminals().filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label) : [];
-  const has = (role) => record.some((a) => a.role === role && a.status !== "done")
-    || terms.some((k) => k.labels?.["herdr.role"] === role && k.status !== "done");
-  const helper = (role) => Boolean(role) && role !== "driver" && role !== "worker";
-  const driver = record.some((a) => !helper(a.role) && a.status !== "done")
-    || terms.some((k) => !helper(k.labels?.["herdr.role"]) && k.status !== "done");
-  const blocked = record.some((a) => a.status === "blocked") || terms.some((k) => k.status === "blocked");
-  const other = record.some((a) => helper(a.role) && !["reviewer", "verifier"].includes(a.role) && a.status !== "done")
-    || terms.some((k) => helper(k.labels?.["herdr.role"]) && !["reviewer", "verifier"].includes(k.labels?.["herdr.role"]) && k.status !== "done");
-  return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
-}
-
 const roleName = (role) => role ? role.charAt(0).toUpperCase() + role.slice(1) : "Agent";
 const roleTabName = (agent, agents) => {
   const base = roleName(agent.role);
@@ -119,8 +101,8 @@ function agentHistoryLog(agent) {
   } catch { return null; }
 }
 
-const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target));
-const kindOf = (decision, target) => workKind(decision, target, liveRoles(target));
+const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target, terminals()));
+const kindOf = (decision, target) => workKind(decision, target, liveRoles(target, terminals()));
 
 // What the Receipts view and the header read (shared "tasks.thread" / "tasks.thread.receipts").
 function threadOf(target, decision) {

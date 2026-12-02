@@ -13,7 +13,7 @@
 
 Decision 和 Task 是两个持久状态机：Decision 为 `open / waiting / settled`，Task 为 `todo / running / ready / done`。Work 只有四个一级状态，是 `Decision + Task + live agent` 的只读投影，不是第三套状态机。
 
-Work 按优先级取第一个命中的条件：Decision `settled → Settled`，Decision `waiting → Needs you`，live blocked `→ Needs you`，有 live driver / role agent `→ Working`；没有以上条件时，Task `ready → Needs you`、`done → Settled`、`running → Working`（不要求 live agent），其余为 `Todo`。因此无 live role 的 `Decision.open + Task.done` 也是 Settled，`Decision.open + Task.ready + live role agent` 仍显示 Working。完整判定表见 [`docs/TASK-LIFECYCLE.md`](docs/TASK-LIFECYCLE.md) §2.5。
+Work 按优先级取第一个命中的条件：Decision `settled → Settled`，Decision `waiting → Needs you`，live blocked `→ Needs you`，有 working / blocked driver 或 role agent `→ Working`；没有以上条件时，Task `ready → Needs you`、`done → Settled`，明确 `needs/stopped` 的 running Task 也为 `Needs you`，其余 running 为 `Working`。open 但 idle 的 terminal 不算活跃工作。完整判定表见 [`docs/TASK-LIFECYCLE.md`](docs/TASK-LIFECYCLE.md) §2.5。
 
 Driver 只能通过 `ready` 交付 summary / details / proof。公开 `collie task` 子命令只有 `add / list / show / start / status / ready / accept / done`。accept 使 `ready → done`，drop 通过 finalization 使 Task 进入 `done`，rework 对同一 Task 再执行 `start`，也覆盖 terminal 已移除的 stopped-running Task。`failed` 是 Decision / Card 语义，不是 Task 状态；`ack` 不等于 settled。
 

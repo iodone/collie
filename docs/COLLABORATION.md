@@ -300,7 +300,7 @@ Role agent     live terminal 状态（不进入 task state）
 
 ### 7.2 Work 投影
 
-Work 只由 Decision + Task + live agent 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / live roles，然后才是 Task ready / done / running。Task running 没有 live agent 仍为 Working；没有更高优先级条件时 Task done 为 Settled。
+Work 只由 Decision + Task + live agent 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 live blocked / working roles，然后才是 Task ready / done / running。Task running 且明确 `needs/stopped` 时为 Needs you；idle terminal 不算活跃工作；没有更高优先级条件时 Task done 为 Settled。
 
 Ticket body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、等待原因与紧凑 Delivery history（时间、每轮摘要和 Proof 入口）；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / role agent 在详情内切换，非 driver role 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
 

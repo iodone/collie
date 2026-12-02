@@ -138,10 +138,11 @@ Work = Decision.state
 | 4 | 有 live driver / role agent | **Working** |
 | 5 | Task `ready` | **Needs you** |
 | 6 | Task `done` | **Settled** |
-| 7 | Task `running`（包括没有 live agent） | **Working** |
-| 8 | 其他情况 | **Todo** |
+| 7 | Task `running` 且明确 `needs/stopped` | **Needs you** |
+| 8 | 其余 Task `running`（包括尚未报告 live agent 的启动阶段） | **Working** |
+| 9 | 其他情况 | **Todo** |
 
-没有 Decision 的 orphan Task 从 live / Task 条件开始投影，因此 orphan `done` 是 Settled，orphan `running` 没有 live agent 仍是 Working。`Decision.open + Task.done` 在没有更高优先级 live 条件时也是 Settled；Task ready 但 role agent 仍活跃时是 Working。
+没有 Decision 的 orphan Task 从 live / Task 条件开始投影，因此 orphan `done` 是 Settled，orphan `running` 明确 stopped 时是 Needs you。`Decision.open + Task.done` 在没有更高优先级 live 条件时也是 Settled；Task ready 但 role agent 仍活跃时是 Working。open 但 idle 的 terminal 不算活跃工作。
 
 ## 3. Task / Receipt / Proof 结构化模型
 
