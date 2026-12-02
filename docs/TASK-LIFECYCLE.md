@@ -56,6 +56,8 @@ Work 按以下优先级投影：
 
 只有 `working / blocked` 是活跃状态。一个 terminal 虽然打开但已经 `idle / done`，不算正在工作。
 
+Settled 可以显示通用终结结果作为二级标签：`Accepted / Archived / Dropped / Superseded / Expired / Failed`。评论、合并等具体业务动作不生成固定的二级状态；未知 outcome 也只显示 Settled。
+
 `Decision.run.kind` 如果存在，只是当前动作的元数据，不生成固定的 Reviewing / Verifying 状态。Inbox 的统一显示就是 `Working`。
 
 ## 4. Needs you 的二级原因

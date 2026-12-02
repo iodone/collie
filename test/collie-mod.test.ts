@@ -148,6 +148,9 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(availableActions(open, { state: "todo" })).toEqual(["reply", "archive"]);
     expect(replySuggestion(open, { state: "todo" })).toBe("立即执行这个任务");
     expect(availableActions({ ...open, state: "settled" }, { state: "done" })).toEqual(["reply"]);
+    expect(workLabel({ ...open, state: "settled", settled: { outcome: "accepted" } }, { state: "done" })).toBe("Settled · Accepted");
+    expect(workLabel({ ...open, state: "settled", settled: { outcome: "archived" } }, { state: "done" })).toBe("Settled · Archived");
+    expect(workLabel({ ...open, state: "settled", settled: { outcome: "commented" } }, { state: "done" })).toBe("Settled");
     expect(replySuggestion({ ...open, state: "settled" }, { state: "done" })).toBe("基于这个结果继续：");
   });
 

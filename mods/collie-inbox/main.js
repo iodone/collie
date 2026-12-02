@@ -819,7 +819,6 @@ export default class Inbox extends View {
   openReply(decision, target, receipt, cx) {
     const message = replySuggestion(decision, target, liveRoles(target, terminals()));
     const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    closeActionOverlay();
     cx.spawn(async (cx) => {
       await replyDraftToCoordinator(decision, target, receipt, message, turnId);
       cx.notify();
