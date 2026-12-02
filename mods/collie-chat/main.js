@@ -39,6 +39,7 @@ import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, me
 import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl, decisionStrips } from "./cards.js";
 import { decisionReply } from "./core/decision-card.js";
+import { chatRequest } from "./core/chat-request.js";
 import * as strips from "./strips.js";
 import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
@@ -388,8 +389,7 @@ export default class Chat extends View {
     this.restartReqAt = shared("collie-chat.restartreq")?.at ?? null;
     this.reactReqAt = shared("collie-chat.reactreq")?.at ?? null;
     this.sendReqAt = shared("collie-chat.sendreq")?.at ?? null;
-    this.prefillReqAt = shared("collie-chat.prefillreq")?.at ?? null;
-    this.decisionReqAt = shared("collie-chat.decisionreq")?.at ?? null;
+    this.lastRequestAt = shared("collie-chat.request")?.at ?? null;
     this.decisionId = null;
     this.decisionShownAt = null;
     this.startReqAt = shared("collie-chat.startreq")?.at ?? null;
@@ -3616,26 +3616,24 @@ export default class Chat extends View {
       this.sendReqAt = sq.at;
       cx.timer.after(0, (cx) => { this.deliver({ id: `m${Date.now()}`, text: String(sq.text).trim(), files: [], quote: null }, cx); this.pinned = true; this.stick = true; cx.notify(); });
     }
-    // Inbox Reply reveals one Decision Card here; it does not fill or send the composer.
-    const dq = shared("collie-chat.decisionreq");
-    if (dq && dq.pane === mine && dq.at !== this.decisionReqAt && Date.now() - dq.at < 10000) {
-      this.decisionReqAt = dq.at;
-      this.decisionId = dq.decision ?? null;
-      this.decisionShownAt = dq.at;
-      this.pinned = true;
-      this.stick = true;
-      cx.timer.after(0, (cx) => cx.notify());
-    }
-    // Words put in the box for the person to send (the Inbox's "Merge HAT-1"): shared
-    // "collie-chat.prefillreq" = { pane, at, text }. What they had typed stays, below.
-    const pq = shared("collie-chat.prefillreq");
-    if (pq && pq.pane === mine && pq.at !== this.prefillReqAt && Date.now() - pq.at < 10000 && String(pq.text ?? "").trim()) {
-      this.prefillReqAt = pq.at;
-      cx.timer.after(0, () => {
-        const had = this.box.value().trim();
-        this.box.set_value(had && !had.startsWith(pq.text) ? `${pq.text}\n\n${had}` : had || String(pq.text));
-        this.box.focus();
-      });
+    // Inbox Reply either reveals one Decision Card or fills the composer, never both.
+    const request = chatRequest(shared("collie-chat.request"), mine, this.lastRequestAt);
+    if (request) {
+      this.lastRequestAt = request.at;
+      if (request.action?.kind === "decision") {
+        this.decisionId = request.action.decision;
+        this.decisionShownAt = request.at;
+        this.pinned = true;
+        this.stick = true;
+        cx.timer.after(0, (cx) => cx.notify());
+      } else if (request.action?.kind === "prefill") {
+        const text = request.action.text;
+        cx.timer.after(0, () => {
+          const had = this.box.value().trim();
+          this.box.set_value(had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
+          this.box.focus();
+        });
+      }
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
     // A thread asked for: shared "collie-chat.threadreq" = { terminal,

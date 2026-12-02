@@ -49,6 +49,7 @@ const { default: Chat } = await import("../main.js");
 const { decisionChoices, decisionReply } = await import("../core/decision-card.js");
 const { decisionStrips } = await import("../cards.js");
 const { hit } = await import("../strips.js");
+const { chatRequest } = await import("../core/chat-request.js");
 
 const decision = {
   id: "dc_1",
@@ -241,5 +242,21 @@ describe("Card strip hit testing", () => {
     expect(hit(strip, undefined, { left: 0, right: 100 }, widths)).toBeNull();
     expect(hit(strip, 10, { left: 0, right: 100 }, widths)).toBe(left);
     expect(hit(strip, 60, { left: 0, right: 100 }, widths)).toBe(right);
+  });
+});
+
+describe("Inbox chat requests", () => {
+  test("decision and prefill requests have mutually exclusive payloads", () => {
+    expect(chatRequest({ pane: "p1", at: 100, kind: "decision", decision: "dc_1" }, "p1", null, 1000)).toEqual({ at: 100, action: { kind: "decision", decision: "dc_1" } });
+    expect(chatRequest({ pane: "p1", at: 100, kind: "prefill", text: " Continue " }, "p1", null, 1000)).toEqual({ at: 100, action: { kind: "prefill", text: "Continue" } });
+    expect(chatRequest({ pane: "p1", at: 100, kind: "decision", decision: "dc_1", text: "bad" }, "p1", null, 1000)).toEqual({ at: 100, action: null });
+    expect(chatRequest({ pane: "p1", at: 100, kind: "prefill", text: "bad", decision: "dc_1" }, "p1", null, 1000)).toEqual({ at: 100, action: null });
+  });
+
+  test("requests expire and an acknowledged timestamp is not consumed again", () => {
+    const request = { pane: "p1", at: 100, kind: "prefill", text: "Continue" };
+    expect(chatRequest(request, "p1", null, 10100)).toBeNull();
+    expect(chatRequest(request, "p1", 100, 1000)).toBeNull();
+    expect(chatRequest(request, "p2", null, 1000)).toBeNull();
   });
 });

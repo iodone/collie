@@ -106,7 +106,7 @@ running + driver 已关闭 → Interrupted，异常中断
 
 ## 6. Reply：统一的人类指令入口
 
-Reply 携带当前工作上下文进入 Coordinator，不直接写入 agent terminal。普通 Work 的 Reply 通过原生 `collie-chat.prefillreq` 把当前状态、预计动作、Decision / Task / Receipt 引用和建议文案放入输入框，不会自动发送。waiting Decision 的 Reply 改用 `collie-chat.decisionreq`：切换到对应 Coordinator Chat 并显示该 Card，此时不填草稿、不发送消息。
+Reply 携带当前工作上下文进入 Coordinator，不直接写入 agent terminal。普通 Work 的 Reply 通过原生 `collie-chat.request`（`kind: "prefill"`）把当前状态、预计动作、Decision / Task / Receipt 引用和建议文案放入输入框，不会自动发送。waiting Decision 的 Reply 使用同一通道（`kind: "decision"`）：切换到对应 Coordinator Chat 并显示该 Card，此时不填草稿、不发送消息。
 
 Chat Card 只显示由 Reply 显式打开的 Decision，不把所有 waiting Decisions 主动插入时间线。`card.choices` 提供带编号、说明和推荐标记的上下文建议；点击普通选项直接把该建议作为用户回复发送给 Coordinator，并关闭当前 Card。最后的 Other 只聚焦输入框，预填 Task / Decision / Receipt 引用，保留已有草稿并把光标放在内容末尾，由用户编辑后发送。两条路径都不直接调用 `collie decision answer`，也不直接改变 Task；Coordinator 理解回复后判断后续动作，结构化高风险授权仍由 service guard 执行。Ready 的全局 Accept 继续使用 Receipt 确认弹窗。
 

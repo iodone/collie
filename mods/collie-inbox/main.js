@@ -282,16 +282,14 @@ function replyToCoordinator(decision, target, receipt) {
   run("tab.select", { id: chat.tab });
   run("pane.focus", { pane: chat.pane });
   const opensCard = decision?.state === "waiting" && decision.card?.state === "open";
-  if (opensCard) {
-    setShared("collie-chat.decisionreq", { pane: chat.pane, at: Date.now(), decision: decision.id });
-  } else {
+  let request = { pane: chat.pane, at: Date.now(), kind: "decision", decision: decision.id };
+  if (!opensCard) {
     const live = liveRoles(target, terminals());
     const message = replySuggestion(decision, target, live);
     const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    setShared("collie-chat.prefillreq", {
-      pane: chat.pane, at: Date.now(), text: replyContext(decision, target, receipt, message, turnId),
-    });
+    request = { pane: chat.pane, at: Date.now(), kind: "prefill", text: replyContext(decision, target, receipt, message, turnId) };
   }
+  setShared("collie-chat.request", request);
   closeActionOverlay();
   return true;
 }
