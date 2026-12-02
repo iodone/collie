@@ -263,5 +263,5 @@ describe("Inbox chat requests", () => {
 });
 
 test("a Decision reference has Task, Decision, Receipt and an optional Turn", () => {
-  expect(decisionReference(decision, "COLL-1", { receipt: decision.receipt_ref, turn: "turn-1" })).toBe("Task：@COLL-1\nDecision：dc_1\nReceipt：rc_1\nTurn：turn-1");
+  expect(decisionReference(decision, "COLL-1", { turn: "turn-1" })).toBe("Task：@COLL-1\nDecision：dc_1\nReceipt：rc_1\nTurn：turn-1");
 });
