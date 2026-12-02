@@ -31,7 +31,7 @@ import {
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
-import { chatPane } from "../core/spaces.js";
+import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
 import { readyTaskRows, readyTasks } from "../core/attention.js";
@@ -549,5 +549,17 @@ test("current chat labels retain their terminal machine; old prefixed labels are
   expect(chatPane({ address: "t1", labels: { "herdr.chat": "p9" } })).toBe("p9");
   expect(tabName("tb12", "Codex")).toBe("Codex");
   expect(tabName("Build", "Codex")).toBe("Build");
+});
+
+test("Reply targets the Ticket Space's Coordinator chat, not the focused agent chat", () => {
+  const space = { id: "sp1", machine: null, tabs: [{ id: "other" }, { id: "coord" }] };
+  const terms = [{ address: "t1", state: "live", labels: {
+    "herdr.role": "coordinator", "herdr.coordinator.space": "sp1",
+    "herdr.coordinator.tab": "coord", "herdr.chat": "chat-pane",
+  } }];
+  const panes = [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }, { pane: "chat-pane", tab: "coord", mod: "collie-chat" }];
+  expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord" });
+  expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
+  expect(coordinatorChatTarget(space, [], panes, { slot: { space: "sp1", pane: "chat-pane", tab: "coord" } })).toEqual({ pane: "chat-pane", tab: "coord" });
 });
 

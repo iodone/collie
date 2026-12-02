@@ -14,6 +14,7 @@ import {
 } from "./lib/inbox-queue.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
+import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast, button as uiButton } from "./lib/ui.js";
@@ -242,20 +243,12 @@ function stateChip(t, decision, target) {
 
 // The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
 // with the current Task, expected action and references; it never sends automatically.
-function coordinatorChat() {
-  const here = focused();
-  const ps = panes();
-  const chat = ps.find((p) => p.mod === "collie-chat" && p.tab === here?.tab) ?? ps.find((p) => p.mod === "collie-chat");
-  if (chat) return chat;
-  // A closed chat leaves its Coordinator terminal in the same tab. Reply must still reach it.
-  const space = spaces().find((item) => item.id === here?.space) ?? spaces().find((item) => item.active);
-  const agent = terminals().find((k) => k.state === "live"
-    && k.labels?.["herdr.role"] === "coordinator"
-    && [k.labels?.["herdr.coordinator.space"], k.labels?.["herdr.space"]].includes(space?.id));
-  if (!agent) return null;
-  const tab = space?.tabs.find((item) => item.id === agent.labels?.["herdr.tab"]);
-  if (!tab) return null;
-  return { pane: ps.find((p) => p.terminal === agent.address)?.pane ?? null, tab: tab.id, terminal: agent.address };
+function coordinatorChat(spaceId = null) {
+  const all = spaces();
+  const space = all.find((item) => item.id === spaceId)
+    ?? all.find((item) => item.id === focused()?.space)
+    ?? all.find((item) => item.active);
+  return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
 }
 
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
@@ -274,7 +267,7 @@ function replyContext(decision, target, receipt, message, turnId) {
 }
 
 async function replyDraftToCoordinator(decision, target, receipt, message, turnId) {
-  const chat = coordinatorChat();
+  const chat = coordinatorChat(decision?.space);
   if (!chat?.pane) {
     toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
     return false;

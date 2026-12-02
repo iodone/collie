@@ -26,3 +26,23 @@ export function chatPane(k) {
 // its agent again after a reload by it (mods/collie-chat slotAgent()). It holds the slot name as written.
 export const SLOT = "herdr.chat.slot";
 export const slotOf = (k) => k?.labels?.[SLOT] ?? null;
+
+// Resolve only the Space's Coordinator chat, never whichever chat happens to be focused.
+export function coordinatorChatTarget(space, terms, ps, slots = {}) {
+  if (!space) return null;
+  const local = String(space.id).split("/").pop();
+  const machine = space.machine ?? null;
+  for (const k of terms) {
+    if (k.state !== "live" || k.labels?.["herdr.role"] !== "coordinator" || machineOf(k.address) !== machine) continue;
+    if (![space.id, local].includes(k.labels?.["herdr.coordinator.space"] ?? k.labels?.["herdr.space"])) continue;
+    const direct = chatPane(k);
+    const tab = k.labels?.["herdr.coordinator.tab"] ?? k.labels?.["herdr.tab"];
+    const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
+    if (chat) return { pane: chat.pane, tab: chat.tab };
+  }
+  for (const record of Object.values(slots)) {
+    const chat = record?.space === space.id && ps.find((p) => p.mod === "collie-chat" && p.pane === record.pane);
+    if (chat) return { pane: chat.pane, tab: chat.tab };
+  }
+  return null;
+}
