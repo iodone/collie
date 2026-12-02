@@ -58,7 +58,8 @@ describe("M6 后台双循环", () => {
     });
     const decisions = await service.process(event);
 
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(agent.calls.at(-1)).toEqual(["release", "HAT-42", "--folder", "/repo/collie", "--json"]);
     expect(service.ledger.receipts).toHaveLength(1);
     expect(service.ledger.receipts[0].summary).toBe("后台任务完成");
     expect(service.ledger.cases).toHaveLength(2);
@@ -76,7 +77,7 @@ describe("M6 后台双循环", () => {
     const answered = await service.answerCard(decisions[0].id, {
       option: "accept", at: "2026-11-13T11:00:00Z", by: "human",
     });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
     expect(agent.calls.at(-1)).toContain("HAT-42");
     expect(agent.calls.at(-1)).toContain("--done-by");
     expect(agent.calls.at(-1)).toContain("human");
@@ -86,7 +87,7 @@ describe("M6 后台双循环", () => {
     expect(service.ledger.waiting()).toEqual([]);
 
     const next = await service.process({ ...event, id: "ev_nextcommit01", key: "mr!93@next" });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept", "add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept", "add", "start", "show", "release"]);
     expect(next[0].event_ref).toBe("ev_nextcommit01");
     expect(service.ledger.waiting()).toHaveLength(1);
   });
@@ -121,7 +122,7 @@ describe("M6 后台双循环", () => {
       })),
     });
     const decisions = await service.process(event);
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "accept"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
     expect(agent.calls.at(-1)).toContain("coordinator");
     expect(decisions[0].state).toBe("settled");
     expect(decisions[0].settled.outcome).toBe("accepted");
@@ -162,7 +163,7 @@ describe("M6 后台双循环", () => {
       })),
     });
     const dropped = await dropService.process(event);
-    expect(dropAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "done"]);
+    expect(dropAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
     expect(dropAgent.calls.at(-1)).toContain("--done-by");
     expect(dropAgent.calls.at(-1)).toContain("coordinator");
     expect(dropped[0].settled.outcome).toBe("dropped");
@@ -184,7 +185,7 @@ describe("M6 后台双循环", () => {
       }),
     });
     const reworked = await reworkService.process(event);
-    expect(reworkAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "accept"]);
+    expect(reworkAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "release", "accept"]);
     expect(reworkAgent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
     expect(reworkAgent.calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("HAT-42");
     expect(reworked[0]).toMatchObject({ state: "settled", settled: { outcome: "accepted" }, run: { task_ref: "HAT-42" } });
@@ -351,7 +352,7 @@ describe("M6 后台双循环", () => {
       annotations: [{ file: "review", note: "second round" }],
     }, "machine/t88", async () => ({}));
 
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "show"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release"]);
     expect(reworked.decision).toMatchObject({ id: decisionId, state: "waiting", run: { task_ref: "HAT-42" } });
     expect(service.ledger.receipts).toHaveLength(2);
     expect(service.ledger.receipts[1].summary).toBe("round 2 ready");
@@ -360,7 +361,7 @@ describe("M6 后台双循环", () => {
     const accepted = await service.answerCard(decisionId, {
       option: "accept", at: "2026-11-13T11:01:00Z", by: "human",
     });
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show", "show", "accept"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release", "accept"]);
     expect(calls.filter((call) => call[0] === "add")).toHaveLength(1);
     expect(calls.filter((call) => call[0] === "start")).toHaveLength(2);
     expect(accepted.decision).toMatchObject({ id: decisionId, state: "settled", settled: { outcome: "accepted" } });
@@ -445,7 +446,7 @@ describe("M6 后台双循环", () => {
     const answered = await service.answerCard(created.decision_id, {
       option: "archive", at: "2026-11-13T11:00:00Z", by: "human",
     });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "done"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
     expect(agent.calls.at(-1)).toContain("human");
     expect(answered.decision).toMatchObject({ state: "settled", settled: { outcome: "archived", by: "human" } });
   });
@@ -536,6 +537,14 @@ describe("M6 后台双循环", () => {
     expect(decided[0].state).toBe("waiting");
     expect(decided[0].card.kind).toBe("question");
     expect(decided[0].card.question).toContain("多个 space");
+  });
+
+  test("Archive closes a waiting Decision without inventing a Card option", async () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => [] } });
+    const decided = await service.process({ ...event, id: "ev_archivewait", key: "mr!93@archivewait", space_candidates: ["collie", "miergo"] });
+    const archived = await service.archiveDecision(decided[0].id);
+    expect(archived).toMatchObject({ state: "settled", settled: { outcome: "archived" }, card: { state: "closed" } });
   });
 
   test("Inbox snapshot aggregates Decisions, orphan Tasks, Receipts, and revision history", async () => {

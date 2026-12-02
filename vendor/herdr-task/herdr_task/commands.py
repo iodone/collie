@@ -13,7 +13,7 @@ from .settings import (
     task_settings, worker_argv, worktrees_on,
 )
 from .agents import (
-    agent_running, detail, fit, LINE_MAX, live_agents, ready_turns, SUMMARY_MAX, WORKING_AGAIN,
+    agent_running, detail, fit, LINE_MAX, live_agents, live_helpers, ready_turns, SUMMARY_MAX, WORKING_AGAIN,
 )
 from .sessions import refresh_sessions
 from .launch import (
@@ -622,7 +622,7 @@ def cmd_switch(args):
         f"{s.ref(t)}: {a['agent']} {a['address']} {'resumed its session' if resumed else 'took over'}" + (f", {old['address']} ended" if ended else ""))
 
 
-def cleanup_worktree(s, t):
+def check_worktree(s, t):
     path = t.get("worktree")
     if not path or not os.path.isdir(path):
         return
@@ -631,13 +631,38 @@ def cleanup_worktree(s, t):
         raise Fail(f"Can't inspect {path} before completion: {err}")
     if out.strip():
         raise Fail(f"{path} has uncommitted or untracked files. Keep the Task active until they are committed or removed.")
+
+
+def release_agents(s, t):
+    """Close role and driver terminals without changing Task execution facts."""
+    released = []
+    for k in [*live_helpers(s.key(t)), *live_agents(s.key(t))]:
+        run(["hc", "kill", k["address"]])
+        released.append(k["address"])
+    return released
+
+
+def cmd_release(args):
+    with open_store(args) as s:
+        t = s.find(args.id)
+        released = release_agents(s, t)
+    say(args, {"ref": s.ref(t), "released": released}, f"{s.ref(t)} released {len(released)} agent terminals.")
+
+
+def cleanup_worktree(s, t):
+    check_worktree(s, t)
+    path = t.get("worktree")
+    if not path or not os.path.isdir(path):
+        return
     ok, out, err = git(s.loc["folder"], "worktree", "remove", path)
     if not ok:
         raise Fail(f"Can't remove completed Task worktree {path}: {err}")
 
 
 def complete(s, t, done_by):
-    """Finalize execution facts only after its clean worktree is safely removed."""
+    """Finalize only after preflight, agent release, and a clean worktree removal."""
+    check_worktree(s, t)
+    release_agents(s, t)
     cleanup_worktree(s, t)
     t["state"], t["done_at"], t["done_by"] = "done", now(), done_by
     t["progress"] = None

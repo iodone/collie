@@ -2,14 +2,14 @@
 // All rows come from the Ledger projection; collie-task is read only for navigation.
 // A ticket opens on Detail, with Terminal and task-local Role / Agent views.
 import { View, div, svg } from "gpui-kit";
-import { TextView } from "gpui-base";
+import { TextView, InputState, Input } from "gpui-base";
 import {
   appHome, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run,
   setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
-  STAGE_WORD, taskTarget, taskAgents, liveRoles,
-  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workKind, workingCount,
+  STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, availableActions, replySuggestion,
+  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workingCount,
   originLabel, coordinatorProgress, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { isWorktreePath } from "./core/paths.js";
@@ -17,7 +17,7 @@ import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { openViewer } from "./lib/artview.js";
 import { SLOT, chatPane } from "./core/spaces.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
+import { RADIUS, TEXT, plainError, segmented, toast, dialogFooter } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
@@ -39,6 +39,11 @@ function closeActionOverlay() {
   const id = shared("collie.actionOverlay");
   if (id) closeOverlay(id);
   setShared("collie.actionOverlay", null);
+}
+function closeReplyOverlay() {
+  const id = shared("collie.replyOverlay");
+  if (id) closeOverlay(id);
+  setShared("collie.replyOverlay", null);
 }
 function closeAcceptOverlay() {
   const id = shared("collie.acceptOverlay");
@@ -102,7 +107,6 @@ function agentHistoryLog(agent) {
 }
 
 const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target, terminals()));
-const kindOf = (decision, target) => workKind(decision, target, liveRoles(target, terminals()));
 
 // What the Receipts view and the header read (shared "tasks.thread" / "tasks.thread.receipts").
 function threadOf(target, decision) {
@@ -235,13 +239,12 @@ function stateColor(t, stage, need = null) {
   return t.ansi2;
 }
 
-function stateChip(t, stage, need = null, kind = null, outcome = null) {
+function stateChip(t, decision, target) {
+  const stage = stageOf(decision, target);
+  const need = attentionReason(decision, target, liveRoles(target, terminals()));
   const color = stateColor(t, stage, need);
-  const gerund = kind === "build" ? "building" : kind === "review" ? "reviewing" : kind === "verify" ? "verifying" : null;
-  const suffix = stage === "working" ? gerund : stage === "settled" ? outcome : null;
-  const label = suffix ? `${STAGE_WORD[stage] ?? stage} · ${suffix}` : STAGE_WORD[stage] ?? stage;
   return h().flex_none().h(16).px(5).items_center().rounded(4).bg(color + "1f")
-    .text_size(11).font_medium().text_color(color).child(label);
+    .text_size(11).font_medium().text_color(color).child(workLabel(decision, target, liveRoles(target, terminals())));
 }
 
 // The person's one action in the Inbox: hand this ticket to the coordinator chat as context,
@@ -251,7 +254,7 @@ function coordinatorChat() {
   const ps = panes();
   const chat = ps.find((p) => p.mod === "collie-chat" && p.tab === here?.tab) ?? ps.find((p) => p.mod === "collie-chat");
   if (chat) return chat;
-  // A closed chat leaves its Coordinator terminal in the same tab. Quote must still reach it.
+  // A closed chat leaves its Coordinator terminal in the same tab. Reply must still reach it.
   const space = spaces().find((item) => item.id === here?.space) ?? spaces().find((item) => item.active);
   const agent = terminals().find((k) => k.state === "live"
     && k.labels?.["herdr.role"] === "coordinator"
@@ -275,11 +278,13 @@ function coordinatorAgent(chat) {
   return terminals().find((k) => k.state === "live" && k.labels?.[SLOT] === slot)?.address ?? null;
 }
 
-function replyContext(decision, target, receipt) {
+function replyContext(decision, target, receipt, message, turnId) {
   const title = taskTitle(decision, target);
   const lines = [
-    `我想处理这张 Ticket：${ticketRef(decision, target)} · ${title}`,
+    `人对当前 Ticket 的指令：${message}`,
+    `Ticket ${ticketRef(decision, target)} · ${title}`,
     `Decision ${decision.id}`,
+    `Turn ${turnId}`,
   ];
   if (receipt?.id) lines.push(`Receipt ${receipt.id}`);
   if (receipt?.details) lines.push(`交付细节：${receipt.details}`);
@@ -289,11 +294,12 @@ function replyContext(decision, target, receipt) {
   if (decision.card?.question && decision.card.question !== title && decision.card.question !== decision.why) {
     lines.push(`问题：${decision.card.question}`);
   }
-  lines.push("请先只解读依据并给出建议，不要执行任何动作；等我在 chat 里确认。");
+  lines.push("请结合当前 Decision / Task 状态理解并处理这条指令。需要执行时续接同一 Task；仅询问则直接回答；高风险动作仍须遵守现有 Card 与授权护栏。");
   return lines.join("\n");
 }
 
-async function replyToCoordinator(decision, target, receipt) {
+async function replyToCoordinator(decision, target, receipt, message, turnId) {
+  if (!String(message ?? "").trim()) return false;
   const chat = coordinatorChat();
   if (!chat) {
     toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before quoting this Receipt.", level: "error" });
@@ -301,14 +307,14 @@ async function replyToCoordinator(decision, target, receipt) {
   }
   const addr = coordinatorAgent(chat);
   if (!addr) {
-    toast({ title: "Coordinator unavailable", body: "The Coordinator chat has no live agent to receive this Quote.", level: "error" });
+    toast({ title: "Coordinator unavailable", body: "The Coordinator chat has no live agent to receive this Reply.", level: "error" });
     return false;
   }
   try {
-    const result = await exec("hc", ["send", addr, replyContext(decision, target, receipt)]);
+    const result = await exec("hc", ["send", addr, replyContext(decision, target, receipt, message, turnId)]);
     if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || "hc send failed");
   } catch (error) {
-    toast({ title: "Quote failed", body: plainError(error), level: "error" });
+    toast({ title: "Reply failed", body: plainError(error), level: "error" });
     return false;
   }
   const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));
@@ -363,6 +369,12 @@ export default class Inbox extends View {
       this.pollReceipts(cx);
       this.syncAgents(cx);
       cx.timer.every(3000, (cx) => { this.pollReceipts(cx); this.syncAgents(cx); cx.notify(); });
+    } else if (this.view === "reply") {
+      const { decision, target } = actionTicket();
+      this.replyText = replySuggestion(decision, target, liveRoles(target, terminals()));
+      this.replyInput = InputState.new({ value: this.replyText, placeholder: "Reply to Coordinator" });
+      this.replyInput.on("change", (_e, cx) => { this.replyText = this.replyInput.value(); cx.notify(); });
+      this.replyInput.on("submit", (_e, cx) => this.sendReply(cx));
     } else if (this.view === "receipts-panel") {
       this.panel = { list: [], loading: true, error: null };
       this.panelBusy = false;
@@ -535,26 +547,21 @@ export default class Inbox extends View {
 
   actionMenuView(t) {
     const { decision, target, receipt } = actionTicket();
-    const stage = stageOf(decision, target);
-    const budgetTodo = stage === "todo" && String(decision.why ?? "").startsWith("全局预算 ");
-    const items = stage === "todo" ? [
-      ...((budgetTodo || target?.ref) ? [["run", "Run now", (cx) => this.runDecision(cx)]] : []),
-      ["archive", "Archive", (cx) => this.answerReady("archive", cx)],
-      ["quote", "Quote", () => replyToCoordinator(decision, target, receipt)],
-    ] : stage === "needs" && ticketNeed(decision, target) === "ready" ? [
-      ["accept", "Accept", () => this.openAccept(decision, target, receipt)],
-      ["archive", "Archive", (cx) => this.answerReady("archive", cx)],
-      ["quote", "Quote", () => replyToCoordinator(decision, target, receipt)],
-    ] : [["quote", "Quote", () => replyToCoordinator(decision, target, receipt)]];
+    const live = liveRoles(target, terminals());
+    const handlers = {
+      accept: () => this.openAccept(decision, target, receipt),
+      reply: () => this.openReply(decision, target, receipt),
+      archive: (cx) => this.answerReady("archive", cx),
+    };
+    const labels = { accept: "Accept", reply: "Reply", archive: "Archive" };
+    const items = availableActions(decision, target, live);
     return v().id("inbox-action-menu").size_full().p(4).bg(t.popover).text_color(t.foreground)
-      .children(items.map(([id, label, onClick]) => this.menuItem(`inbox-${id}-${decision.id}`, label, onClick, t)));
+      .children(items.map((id) => this.menuItem(`inbox-${id}-${decision.id}`, labels[id], handlers[id], t)));
   }
 
   openActionMenu(decision, target, receipt) {
     setShared("collie.action", { decision, target, receipt });
-    const budgetTodo = stageOf(decision, target) === "todo" && String(decision.why ?? "").startsWith("全局预算 ");
-    const count = stageOf(decision, target) === "todo" ? (budgetTodo || target?.ref ? 3 : 2)
-      : stageOf(decision, target) === "needs" && ticketNeed(decision, target) === "ready" ? 3 : 1;
+    const count = availableActions(decision, target, liveRoles(target, terminals())).length;
     const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", decisionId: decision.id } });
     setShared("collie.actionOverlay", id);
   }
@@ -575,7 +582,6 @@ export default class Inbox extends View {
     const occurrences = decision.origin_info?.occurrences > 1 ? ` ×${decision.origin_info.occurrences}` : "";
     const stage = stageOf(decision, target);
     const need = stage === "needs" ? ticketNeed(decision, target) : null;
-    const kind = stage === "working" ? kindOf(decision, target) : null;
     const pct = stage === "working" ? pctOf(target) : null;
     const left = stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
     const said = stage === "working" ? (target?.progress?.text ?? ownProgress([target?.terminal])?.msg ?? null) : null;
@@ -596,7 +602,7 @@ export default class Inbox extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground).child(title)))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
           .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(decision, target)))
-          .child(stateChip(t, stage, need, kind, decision.settled?.outcome))
+          .child(stateChip(t, decision, target))
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
           .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${decision.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
@@ -822,29 +828,6 @@ export default class Inbox extends View {
           .child(selectableText(`ticket-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
-  runDecision(cx) {
-    if (this.actionBusy) return;
-    const { decision, target } = actionTicket();
-    if (!decision?.id) return;
-    this.actionBusy = true;
-    cx.spawn(async (cx) => {
-      try {
-        const result = decision.synthetic && target?.ref && target.folder
-          ? await taskExec( ["start", target.ref, "--folder", target.folder, "--space", decision.space, "--json"])
-          : await exec(COLLIE_CLI(), ["decision", "run", "--decision", decision.id]);
-        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || "Decision run failed");
-        backToInbox();
-        toast({ title: "Running now", body: "The current Task was started.", level: "success" });
-      } catch (error) {
-        toast({ title: "Run now failed", body: plainError(error), level: "error" });
-      } finally {
-        this.actionBusy = false;
-        closeActionOverlay();
-        cx.notify();
-      }
-    });
-  }
-
   answerReady(option, cx) {
     if (this.actionBusy) return;
     const current = actionTicket();
@@ -854,10 +837,10 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       try {
         let result;
-        if (decision?.id && decision.state === "waiting") {
-          result = await exec(ANSWER_CLI(), ["--decision", decision.id, "--option", option]);
-        } else if (option === "archive" && decision?.id && decision.state === "open" && !decision.synthetic) {
+        if (option === "archive" && decision?.id && !decision.synthetic) {
           result = await exec(COLLIE_CLI(), ["decision", "archive", "--decision", decision.id]);
+        } else if (decision?.id && decision.state === "waiting") {
+          result = await exec(ANSWER_CLI(), ["--decision", decision.id, "--option", option]);
         } else if (target?.ref && target.folder) {
           result = await taskExec( [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
         } else {
@@ -875,6 +858,42 @@ export default class Inbox extends View {
         if (this.view === "accept-confirm") closeAcceptOverlay();
       }
     });
+  }
+
+  openReply(decision, target, receipt) {
+    const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setShared("collie.action", { decision, target, receipt, turnId });
+    closeActionOverlay();
+    const id = openOverlay({ mod: "collie-inbox", kind: "dialog", frame: "none", width: 480, height: 156, props: { view: "reply", decisionId: decision.id } });
+    setShared("collie.replyOverlay", id);
+  }
+
+  sendReply(cx) {
+    if (this.actionBusy || !String(this.replyText ?? "").trim()) return;
+    const { decision, target, receipt, turnId } = actionTicket();
+    this.actionBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (await replyToCoordinator(decision, target, receipt, this.replyText.trim(), turnId)) closeReplyOverlay();
+      } catch (error) {
+        toast({ title: "Reply failed", body: plainError(error), level: "error" });
+      } finally {
+        this.actionBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  replyView(t) {
+    const { decision, target } = actionTicket();
+    return v().id("reply-to-coordinator").size_full().bg(t.popover).p(16).gap(10).text_color(t.foreground)
+      .child(div().font_semibold().child("Reply to Coordinator"))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(`${decision?.id ?? ""}${target?.ref ? ` · ${target.ref}` : ""}`))
+      .child(Input.new(this.replyInput).h(32).px(10).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_color(t.foreground))
+      .child(dialogFooter({ onCancel: closeReplyOverlay, primary: {
+        id: "reply-send", label: this.actionBusy ? "Sending…" : "Send Reply", disabled: this.actionBusy || !String(this.replyText ?? "").trim(),
+        onClick: (_e, cx) => this.sendReply(cx),
+      } }));
   }
 
   openAccept(decision, target, receipt) {
@@ -978,7 +997,7 @@ export default class Inbox extends View {
     const stage = stageOf(decision, target);
     const rows = [
       ["task", "Task", ticketRef(decision, target)],
-      ["status", "Status", STAGE_WORD[stage] ?? stage],
+      ["status", "Status", workLabel(decision, target, liveRoles(target, terminals()))],
       ["description", "Description", target?.title ?? decision.why],
       ["origin", "Origin", this.originDetail(decision)],
       ["waiting", "Waiting", stage === "todo" ? todoReason(target, decision) : null],
@@ -1067,6 +1086,7 @@ export default class Inbox extends View {
     if (this.view === "action-menu") return this.actionMenuView(t);
     if (this.view === "space-filter") return this.spaceFilterView(t);
     if (this.view === "accept-confirm") return this.acceptConfirmView(t, cx);
+    if (this.view === "reply") return this.replyView(t);
     return this.queue(t);
   }
 }

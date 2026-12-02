@@ -12,11 +12,14 @@ import {
   ticketStage,
   todoReason,
   workingDecisions,
-  workKind,
   taskTarget,
   orphanTickets,
   taskAgents,
   liveRoles,
+  attentionReason,
+  workLabel,
+  availableActions,
+  replySuggestion,
   waitingQueue,
   workingCount,
   taskLifecycle,
@@ -106,10 +109,6 @@ describe("mods/collie-inbox pure queue projection", () => {
     expect(Object.keys(STAGE_WORD)).toEqual(["needs", "todo", "working", "settled"]);
     expect(ticketNeed({ ...base, receipt_ref: "rc_stage" })).toBe("ready");
     expect(ticketNeed({ ...base, state: "open" }, { state: "ready" })).toBe("ready");
-    expect(workKind({ ...base, state: "open", run: { kind: "review" } }, { state: "running" }, { driver: true })).toBe("review");
-    expect(workKind({ ...base, state: "open", run: { kind: "verify" } }, { state: "running" })).toBe("verify");
-    expect(workKind({ ...base, state: "open" }, { state: "running" }, { driver: true, verifier: true })).toBe("verify");
-    expect(workKind({ ...base, state: "open" }, { state: "running" }, { driver: true })).toBe("build");
     expect(["todo", "running", "ready", "done"].map((state) => taskLifecycle({ state }))).toEqual(["todo", "running", "ready", "done"]);
   });
 
@@ -122,6 +121,32 @@ describe("mods/collie-inbox pure queue projection", () => {
     const reviewing = liveRoles(target, [...idle, { address: "t141", state: "live", status: "working", labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" } }]);
     expect(reviewing.reviewer).toBe(true);
     expect(reviewing.driver).toBe(false);
+  });
+
+  test("unified Work reasons drive Accept/Reply/Archive and Reply suggestions", () => {
+    const open = { ...waiting("dc_actions"), state: "open" };
+    const ready = { ...open, receipt_ref: "rc_ready" };
+    expect(workLabel(ready, { state: "ready" })).toBe("Needs you · Ready");
+    expect(attentionReason(ready, { state: "ready" })).toBe("ready");
+    expect(availableActions(ready, { state: "ready" })).toEqual(["accept", "reply", "archive"]);
+    expect(replySuggestion(ready, { state: "ready" })).toBe("继续修改：");
+
+    expect(workLabel(open, { state: "running" }, { blocked: true })).toBe("Needs you · Blocked");
+    expect(availableActions(open, { state: "running" }, { blocked: true })).toEqual(["reply", "archive"]);
+    expect(replySuggestion(open, { state: "running" }, { blocked: true })).toBe("回答问题：");
+
+    const card = { ...waiting("dc_card"), card: { kind: "question" } };
+    expect(attentionReason(card, null)).toBe("decision");
+    expect(availableActions(card, null)).toEqual(["reply", "archive"]);
+    expect(replySuggestion(card, null)).toBe("回答这个选择：");
+
+    expect(attentionReason(open, { state: "running", status: "needs", needs: "stopped" })).toBe("interrupted");
+    expect(replySuggestion(open, { state: "running", status: "needs", needs: "stopped" })).toBe("从当前进度继续");
+    expect(workLabel(open, { state: "running" }, { other: true })).toBe("Working");
+    expect(availableActions(open, { state: "todo" })).toEqual(["reply", "archive"]);
+    expect(replySuggestion(open, { state: "todo" })).toBe("立即执行这个任务");
+    expect(availableActions({ ...open, state: "settled" }, { state: "done" })).toEqual(["reply"]);
+    expect(replySuggestion({ ...open, state: "settled" }, { state: "done" })).toBe("基于这个结果继续：");
   });
 
   test("Todo 显示依赖、队列并发和机器资源等待原因", () => {

@@ -625,10 +625,10 @@ done:    done_at!=null, done_by=coordinator|human
 |---|---|---|---|
 | `ready` | `waiting` | `ready` | `Needs you` |
 | `Accept` | `settled/accepted` | `done` | `Settled` |
-| `Rework` | `open` | `running` | `Working` |
+| `Reply`（需要返工） | `open` | `running` | `Working` |
 | `Archive` | `settled/archived` | `done` | `Settled` |
 | 通用 Card `drop` | `settled/dropped` | `done` | `Settled` |
-| `Quote` | 不变 | 不变 | 不变；Coordinator 决定新工作 |
+| `Reply`（询问 / steering / 后续工作） | 由 Coordinator 判断 | 需要执行时才续接 | 由结果决定 |
 
 Archive 与 drop 不复用同一个 outcome：Archive 写 `archived` 并保留全部交付证据，通用 Card drop 写 `dropped`。两者都不是删除 Settled 历史。
 
@@ -652,7 +652,7 @@ Role terminal 也有独立生命周期：
 - `failed` 不是 Task 状态：需要人处理的失败通过 Decision waiting + alert Card 表达。
 - `ack ≠ settled`：展开或读取 Card 不会结案，只有明确 outcome 才结案。
 
-唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 且明确为 `needs/stopped` 时是 Needs you，open 但 idle 的 terminal 不算活跃工作。
+唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5。没有更高优先级条件时，Task done 也投影为 Settled，包括 orphan Task 或 Decision 仍为 open 的情况；Task running 且明确为 `needs/stopped` 时是 Needs you，open 但 idle 的 terminal 不算活跃工作。
 
 ---
 
@@ -907,7 +907,7 @@ Collie 的状态分三类，不混在同一个文件里：
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
 | `notifications/<decision.id>.json` | `#notifyNewTicket` | 新 Ticket 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
 | `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
-| `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽进入 Todo；`Run now` 立即执行，`Archive` 完成当前 Task 并结算 Decision，不生成 Needs you 卡 |
+| `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽进入 Todo；Reply 建议“立即执行这个任务”，由 Coordinator 续接；Archive 完成当前 Task 并结算 Decision，不生成 Needs you 卡 |
 | `service.sock`、`service.log`、`coordinator-runtime.json` | service / 运维 | socket、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
 
 写文件的方式：

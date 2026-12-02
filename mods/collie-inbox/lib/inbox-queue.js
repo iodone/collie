@@ -102,13 +102,6 @@ export function liveRoles(target, terminals = []) {
   return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
 }
 
-// Working phase: build / review / verify. It is a live-agent label, not a Task state.
-export function workKind(decision, target, live = {}) {
-  if (live.verifier || decision?.run?.kind === "verify") return "verify";
-  if (live.reviewer || (decision?.run?.kind === "review" && live.driver)) return "review";
-  return decision?.run?.kind === "review" ? "review" : "build";
-}
-
 // live: { driver, reviewer, verifier, blocked } from the Work's live agents.
 // Decision settled/waiting wins first, then live blocked/roles, then Task ready/done/running.
 // A stopped running Task needs the person; an open idle terminal does not count as live work.
@@ -128,6 +121,47 @@ export function ticketStage(decision, target, live = {}) {
   // A task_ref without a readable task (remote, ended, or a seeded ticket) still means a Work ran.
   if (decision?.run?.task_ref && (!target || !target.state)) return "working";
   return "todo";
+}
+
+const ATTENTION_WORD = { ready: "Ready", blocked: "Blocked", decision: "Decision", interrupted: "Interrupted" };
+
+export function attentionReason(decision, target, live = {}) {
+  if (ticketStage(decision, target, live) !== "needs") return null;
+  if (ticketNeed(decision, target) === "ready") return "ready";
+  if (live.blocked) return "blocked";
+  if (decision?.state === "waiting") return "decision";
+  if (target?.state === "running" && (target.status === "needs" || target.needs === "stopped")) return "interrupted";
+  return "decision";
+}
+
+export function workLabel(decision, target, live = {}) {
+  const stage = ticketStage(decision, target, live);
+  const reason = attentionReason(decision, target, live);
+  return reason ? `${STAGE_WORD[stage]} · ${ATTENTION_WORD[reason]}` : STAGE_WORD[stage] ?? stage;
+}
+
+export function availableActions(decision, target, live = {}) {
+  const stage = ticketStage(decision, target, live);
+  const actions = [];
+  if (attentionReason(decision, target, live) === "ready") actions.push("accept");
+  actions.push("reply");
+  if (stage !== "settled") actions.push("archive");
+  return actions;
+}
+
+export function replySuggestion(decision, target, live = {}) {
+  switch (attentionReason(decision, target, live)) {
+    case "ready": return "继续修改：";
+    case "blocked": return "回答问题：";
+    case "decision": return "回答这个选择：";
+    case "interrupted": return "从当前进度继续";
+    default:
+      switch (ticketStage(decision, target, live)) {
+        case "todo": return "立即执行这个任务";
+        case "settled": return "基于这个结果继续：";
+        default: return "调整当前方向：";
+      }
+  }
 }
 
 // All has four fixed groups: Needs you / Todo / Working / Settled.

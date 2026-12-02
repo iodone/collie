@@ -125,15 +125,15 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 
 - Decision 和 Task 是两个持久状态机：Decision 为 `open / waiting / settled`，Task 为 `todo / running / ready / done`。
 - Driver 只能把 Task 推进到 `ready`，并提交 summary / details / proof；service 在 accept 时执行 `collie-task accept`，在 drop 时执行 `collie-task done`，rework 则对同一 Task 执行 `collie-task start`。
-- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5：Decision settled / waiting 优先，其次是 working / blocked live roles，最后才是 Task ready / done / running；running 且明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
+- Work 的 Needs you / Todo / Working / Settled 是 Decision + Task + live agent 的只读投影，不写回 Ledger 或 task store。精确优先级见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5：Decision settled / waiting 优先，其次是 working / blocked live roles，最后才是 Task ready / done / running；running 且明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - 队列只有 `waiting` 的 Decision；Todo / Working 不是队列。
 - `~/.local/state/collie/queue.json` 是 Ledger 投影，含全部 Decision，**不是**队列本身。
 - Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。
 - Decision `settled { at, by, outcome }` 是 Settled；没有更高优先级条件时 Task `done` 也投影 Settled，包括 orphan 或 Decision 仍为 open 的情况。`failed` 带卡属于 Needs you；`ack` 不等于 settled。
 - Ticket 默认打开最左侧 Detail，展示 Task 元信息、等待原因和紧凑 Delivery history；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
-- Task 动作由 Coordinator 写 `Decision.run.kind = build | review | verify`；Working chip 显示对应动作后缀，没有动作字段的旧记录按 build 兼容展示。
+- Task 动作可由 Coordinator 写 `Decision.run.kind = build | review | verify` 作为可选元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 放在 `~/.local/state/collie/policy/<space>.md`（没有时读 `policy.md`），coordinator 只读。
-- `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。耗尽后进入 `open` Todo，不生成 Needs you 卡；Todo 提供 `Run now / Archive / Quote`，Run now 绕过本次预算立即执行，Archive 完成当前 Task 并结算 Decision。其它 `max_hops` 与 `ask_first` 护栏不受影响。
+- `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。耗尽后进入 `open` Todo，不生成 Needs you 卡；Todo 提供 Reply / Archive，Reply 默认建议“立即执行这个任务”，由 Coordinator 续接当前工作。Archive 完成当前 Task 并结算 Decision。其它 `max_hops` 与 `ask_first` 护栏不受影响。
 
 ## Card answer
 
@@ -147,7 +147,7 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 ~/.config/herdr-app/bin/collie-answer --decision dc_xxx --option later --snooze 2026-11-18T09:00:00Z
 ```
 
-- Card answer 只提交并结算 Decision；`accept / rework / archive / drop / later` 均不续接或唤醒原 Coordinator，返回结果也没有 `resumed` 字段。增量工作通过 Inbox Quote 交给 Coordinator，由其决定是否新建 Task。
+- Card answer 只提交并结算 Decision；`accept / rework / archive / drop / later` 均不续接或唤醒原 Coordinator，返回结果也没有 `resumed` 字段。增量工作通过 Inbox Reply 携带 Decision / Task / Receipt 引用交给 Coordinator，由其决定是否续接或新建 Task。
 - 对 `ready` Task 选择 `accept` 时，service 调 `collie-task accept`，只执行 `ready → done`，再把 Decision settle；accept 不创建 PR，也不以 merge / comment / close 或其他 delivery 为前提。
 - Inbox 选择 `archive` 时，service 调 `collie-task done`，写入 `settled{archived}` 并保留全部交付证据。旧 accept Card 的 `drop` 选项会迁移为 `archive`；通用 question/alert Card 的 drop 保持原语义。
 - 选择 `rework` 时，service 对同一 Task 调 `collie-task start`，形成 `ready → running`；terminal 已移除的 stopped-running Task 也通过 `start` 原地恢复，不换 Task ref。选择通用 Card 的 `drop` 时先调 `collie-task done`，成功后再写 `settled{dropped}`；`later` 保持 `waiting`。
@@ -290,6 +290,5 @@ bin/collie-sync --check
 | doctor 报 pending update | 处理对应 `.new`，不要删除原文件 |
 | update 报 source unavailable | 恢复 manifest 中的源码 checkout；不要另换来源静默更新 |
 | layout mod 缺失 | 重装 collie（layout 的 mod 都在 `addons.json` 的 `mods` 里），或先修复本包 layout 与 mod 的交付完整性 |
-| review / verify 动作没有副标签 | 确认 `Decision.run.kind` 为对应动作，或存在 live reviewer / verifier；动作不改变 Task 状态 |
 | Accept 后未 Settled | 确认 Task 为 `ready`，并检查 service 是否成功执行 `collie-task accept`；accept 不等待 merge 或其他 delivery |
-| `Settled` 数量不对 | 按 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §2.5 检查 Decision settled 与 Task done 的投影；`failed` 与 `ack` 都不算 |
+| `Settled` 数量不对 | 按 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) §§3–5 检查 Decision settled 与 Task done 的投影；`failed` 与 `ack` 都不算 |

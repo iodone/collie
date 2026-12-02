@@ -186,7 +186,7 @@ describe("service ingress uses one-shot Coordinator", () => {
     });
     const decisions = await service.process(event);
     expect(decisions[0].run.task_ref).toBe("HAT-42");
-    expect(tasks.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(tasks.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
   });
 
   test("thinking Ticket 在 Coordinator 返回前已进入 Todo，最终 Decision 才通知", async () => {

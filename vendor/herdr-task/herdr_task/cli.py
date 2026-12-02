@@ -12,7 +12,7 @@ from .agents import LINE_MAX, SUMMARY_MAX
 from .launch import cmd_allow, name_tabs
 from .commands import (
     cmd_accept, cmd_add, cmd_alert, cmd_config, cmd_done, cmd_edit, cmd_list, cmd_ready,
-    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_unarchive, cmd_where,
+    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_unarchive, cmd_where, cmd_release,
 )
 from .tick import cmd_tick
 from .backups import cmd_backup, cmd_restore_spaces
@@ -181,6 +181,7 @@ def main():
     c.add_argument("--proof", help="its proof artifact's id (collie-artifact publish prints it); default: its newest artifact titled \"... · Proof\"")
     c.add_argument("--agents-md", help="\"For AGENTS.md\": one line about setting up or testing this repo that the next agent "
                                        "would need and AGENTS.md lacks; the Assistant decides whether to add it")
+    c = cmd("release", cmd_release, "release live role and driver terminals without changing Task state")
     c = cmd("status", cmd_status, "a task's agent says what it's doing now, at the start and each natural step: status 4 \"Fixing the two failing tests\" --done 40 --left 5m")
     c.add_argument("text", help=f"what it is doing, at most {LINE_MAX} characters (longer is cut at a word)")
     c.add_argument("--done", type=int, help="how far through the whole task, 0-100 (%%)")

@@ -256,9 +256,11 @@ class VendorInternalsTest(unittest.TestCase):
 
     def test_done_removes_clean_worktree(self):
         repo, worktree = self.worktree_repo("complete-clean", "clean")
-        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False)
-        task = {"state": "ready", "worktree": str(worktree), "progress": {}}
-        self.commands.complete(store, task, "human")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False, key=lambda task: "coll#42")
+        task = {"id": 42, "state": "ready", "worktree": str(worktree), "progress": {}}
+        with mock.patch.object(self.commands, "live_helpers", return_value=[]), \
+             mock.patch.object(self.commands, "live_agents", return_value=[]):
+            self.commands.complete(store, task, "human")
         self.assertEqual(task["state"], "done")
         self.assertFalse(worktree.exists())
 
@@ -308,6 +310,16 @@ class VendorInternalsTest(unittest.TestCase):
              mock.patch.object(self.commands, "run") as run:
             self.commands.cmd_start(args)
         run.assert_called_once_with(["hc", "kill", "old"])
+
+    def test_release_closes_roles_and_driver_without_changing_task_state(self):
+        task = {"state": "ready", "agents": [{"address": "driver"}]}
+        with mock.patch.object(self.commands, "live_helpers", return_value=[{"address": "role"}]), \
+             mock.patch.object(self.commands, "live_agents", return_value=[{"address": "driver"}]), \
+             mock.patch.object(self.commands, "run") as run:
+            released = self.commands.release_agents(mock.MagicMock(), task)
+        self.assertEqual(released, ["role", "driver"])
+        self.assertEqual(task["state"], "ready")
+        self.assertEqual(run.call_args_list, [mock.call(["hc", "kill", "role"]), mock.call(["hc", "kill", "driver"])])
 
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)

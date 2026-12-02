@@ -854,7 +854,12 @@ export class CollieService {
   }
 
   #terminalDecision(decision: Json, at: string, by: "coordinator" | "human", outcome: string): Json {
-    return { ...settle(decision, { at, by, outcome }), human_boundary: { form: "none", chat_injection: false } };
+    const settled = settle(decision, { at, by, outcome });
+    return {
+      ...settled,
+      ...(decision.card ? { card: { ...decision.card, state: "closed", closed_at: at } } : {}),
+      human_boundary: { form: "none", chat_injection: false },
+    };
   }
 
   #commitDecision(decision: Json): Json {
@@ -957,7 +962,7 @@ export class CollieService {
   async archiveDecision(decisionId: string): Promise<Json> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    if (decision.state !== "open") throw new Error("decision is not an open Todo");
+    if (decision.state === "settled") throw new Error("decision is already settled");
     if (decision.run?.task_ref) await this.#taskCommand(decision, "done", "human");
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     return this.#commitDecision(this.#terminalDecision(decision, at, "human", "archived"));
@@ -1020,6 +1025,14 @@ export class CollieService {
     writeFileSync(receiptPath, body, { mode: 0o600 });
     this.ledger.append("receipt", receipt);
     const linked = this.ledger.append("decision", { ...decision, receipt_ref: receipt.id });
+    if (decision.run?.task_ref) {
+      try {
+        const releaseFolder = folder ?? await this.#taskFolder(decision);
+        await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", decision.run.task_ref, "--folder", releaseFolder, "--json"]);
+      } catch (error) {
+        console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
+      }
+    }
     const message = {
       id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
       object: { kind: decision.occurrence.kind, id: decision.run.task_ref },
