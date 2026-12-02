@@ -40,6 +40,17 @@ def remote_run(machine, argv, timeout=None):
     except OSError:
         installed = False
 
+    worker = argv[:1] in (["start"], ["switch"], ["tick"])
+    if worker:
+        # Remote provisioning installs only this private adapter. Workers still use the public
+        # service, so refuse to launch one until that service is installed and running there.
+        public = run(["hc", "exec", "--on", machine, "--", "sh", "-c",
+                      'exec "$HOME/.local/bin/collie" service status'])
+        if public.returncode != 0:
+            detail = (public.stderr or public.stdout).strip()
+            raise Fail(f"Collie public service unavailable on {machine}. Install Collie there and run "
+                       f"`collie service install` before starting remote workers." + (f" ({detail})" if detail else ""))
+
     def install():
         guard(["hc"])
         r = subprocess.run(["hc", "file", "write", "--on", machine, target], input=body, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

@@ -1,4 +1,5 @@
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -437,6 +438,30 @@ class VendorInternalsTest(unittest.TestCase):
                 self.launch.brief(s, task, space="alpha", argv=["claude"])
             self.assertFalse(reviewer.exists())
 
+    def test_public_status_and_ready_are_autonomous_for_claude_and_codex(self):
+        with mock.patch.object(self.launch, "own_path", return_value="/adapter/collie-task"), \
+                mock.patch.object(self.launch, "secret_path", return_value=None), \
+                mock.patch.object(self.launch, "browser_path", return_value=None):
+            claude = self.launch.own_argv(["claude"])
+            allow = json.loads(claude[claude.index("--settings") + 1])["permissions"]["allow"]
+            for verb in ("status", "ready"):
+                self.assertIn(f"Bash(collie task {verb}:*)", allow)
+                command = f"collie task {verb} COLL-42 --json --folder /repo"
+                self.assertTrue(self.launch.own_command("/adapter/collie-task", command))
+                request = json.dumps({"tool_input": {"command": command}}).encode()
+                output = io.StringIO()
+                with mock.patch.object(self.launch.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(request))), \
+                        mock.patch.object(self.launch.sys, "stdout", output), \
+                        mock.patch.object(self.launch, "ask_card", return_value="") as card:
+                    self.launch.cmd_allow(SimpleNamespace(command="/adapter/collie-task"))
+                decision = json.loads(output.getvalue())["hookSpecificOutput"]["decision"]
+                self.assertEqual(decision["behavior"], "allow")
+                card.assert_not_called()
+            self.assertNotIn("Bash(collie task accept:*)", allow)
+            self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task accept COLL-42 --json"))
+            self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task status COLL-42 --json; collie task ready COLL-42 --json"))
+            self.assertIn("Bash(collie task status:*)", self.launch.own_rules("/adapter path/collie-task"))
+
     def test_driver_brief_uses_public_status_and_ready(self):
         folder = self.make_store("public-driver-commands")
         with self.store.Store(self.store.locate(str(folder))) as s:
@@ -445,14 +470,41 @@ class VendorInternalsTest(unittest.TestCase):
                     mock.patch.object(self.launch, "browser_line", return_value=""), \
                     mock.patch("herdr_task.feedback.feedback_on", return_value=False):
                 text = self.launch.brief(s, task, space="alpha", argv=["claude"])
-        self.assertIn("collie task ready COLL-42", text)
-        self.assertIn("collie task status COLL-42", text)
+        self.assertIn("collie task ready COLL-42 --json", text)
+        self.assertIn("collie task status COLL-42 --json", text)
         self.assertNotIn("collie-task ready", text)
         self.assertNotIn("collie-task status", text)
         self.assertNotIn("collie-task ready", self.templates.WORKER_MD)
         self.assertNotIn("collie-task status", self.templates.WORKER_MD)
         self.assertNotIn("ready", self.launch.OWN)
         self.assertNotIn("status", self.launch.OWN)
+
+    def test_remote_worker_requires_public_service_without_private_fallback(self):
+        store = self.base / "remote-public"
+        mark = store / ".remote/vm"
+        mark.parent.mkdir(parents=True)
+        mark.write_text(self.cli.hashlib.sha1(b"bundle").hexdigest())
+        unavailable = subprocess.CompletedProcess([], 1, stdout="", stderr="no service socket")
+        with mock.patch.object(self.cli, "STORE", str(store)), \
+                mock.patch.object(self.cli, "bundle", return_value=b"bundle"), \
+                mock.patch.object(self.cli, "run", return_value=unavailable) as run:
+            with self.assertRaises(self.base_module.Fail) as raised:
+                self.cli.remote_run("vm", ["start", "COLL-42", "--json"])
+        self.assertIn("public service unavailable on vm", str(raised.exception))
+        self.assertIn("collie service install", str(raised.exception))
+        run.assert_called_once_with([
+            "hc", "exec", "--on", "vm", "--", "sh", "-c",
+            'exec "$HOME/.local/bin/collie" service status',
+        ])
+
+        available = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
+        with mock.patch.object(self.cli, "STORE", str(store)), \
+                mock.patch.object(self.cli, "bundle", return_value=b"bundle"), \
+                mock.patch.object(self.cli, "run", return_value=available) as run:
+            result = self.cli.remote_run("vm", ["start", "COLL-42", "--json"])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[1].args[0][-3:], ["start", "COLL-42", "--json"])
 
     def test_legacy_sync_hold_does_not_block_remote_install_or_machine_sync(self):
         hold = self.base / "sync-hold"

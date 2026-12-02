@@ -62,7 +62,8 @@ function chatAgents() {
     const w = where.get(p.tab);
     out.push({ address: k.address, pane, space: w?.s.id ?? null, space_name: w?.s.name ?? "", tab: p.tab,
       tab_index: w?.tab.index ?? 0, tab_name: w?.tab.name ?? "", status, app: k.report?.app ?? null,
-      program: k.program, title: k.title ?? "", seq: k.turn ?? 0, focused: current === pane });
+      program: k.program, title: k.title ?? "", seq: k.turn ?? 0, focused: current === pane,
+      pinned: Boolean(k.labels?.["herdr.pinned"]) });
   }
   return out;
 }
@@ -252,7 +253,8 @@ export default class Agents extends View {
     let list = agents();
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
-    for (const a of chatAgents()) {
+    const parked = new Map(chatAgents().map((a) => [a.address, a]));
+    for (const a of parked.values()) {
       const at = list.findLastIndex((item) => item.space === a.space);
       list.splice(at < 0 ? list.length : at + 1, 0, a);
     }
@@ -321,7 +323,8 @@ export default class Agents extends View {
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
+      const lead = many || parked.has(a.address) ? a : leads.get(a.tab);
+      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, lead) : (a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));

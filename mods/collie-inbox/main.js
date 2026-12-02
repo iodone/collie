@@ -385,8 +385,15 @@ export default class Inbox extends View {
         this.groups = ticketGroup(this.staged);
         this.error = null;
         const signature = JSON.stringify([this.decisions, [...this.targets], [...this.receipts], visible.map((d) => d.id)]);
-        shouldNotify = signature !== this.renderSig;
+        const clock = JSON.stringify(this.listBody().flatMap(({ decision }) => {
+          if (!decision) return [];
+          const target = this.targets.get(decision.id);
+          const left = stageOf(decision, target) === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
+          return [[decision.id, coordinatorProgress(decision, this.decisions), left]];
+        }));
+        shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
+        this.clockSig = clock;
         const waiting = waitingQueue(this.decisions).length, working = workingCount(this.decisions);
         const queue = shared("inbox.queue");
         if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
