@@ -791,7 +791,6 @@ export default class Chat extends View {
         coordinator: true, decision: decision.id };
       const accepted = this.deliver(msg, cx);
       if (accepted) {
-        this.closeDecision(decision.id);
         this.pinned = true;
         this.stick = true;
       }
@@ -805,9 +804,10 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  closeDecision(decision) {
+  closeDecision(msg) {
+    if (!msg?.coordinator) return;
     const open = shared("collie-chat.openDecision");
-    if (open?.pane === this.myPane() && open.decision === decision) setShared("collie-chat.openDecision", null);
+    if (open?.pane === this.myPane() && open.decision === msg.decision) setShared("collie-chat.openDecision", null);
   }
 
   // The cards waiting in this chat, each with its moment: this agent's own (an ask, a secret,
@@ -824,7 +824,7 @@ export default class Chat extends View {
         && (d.space === space || (d.space_candidates ?? []).includes(space)))
       : null;
     if (decision) out.push({
-      id: `decision:${decision.id}`, at: Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
+      id: `decision:${decision.id}`, at: opened.at ?? Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
       strips: decisionStrips(decision, (choice, cx) => this.replyToDecision(decision, choice, cx)),
     });
     for (const a of this.asks) out.push({ id: `card:${a.id}`, at: askAt(a.id), strips: this.cards.strips(a, { who: this.cli() }), owner: this.cards, ask: a, question: a.words.kind === "questions" });
@@ -1373,6 +1373,7 @@ export default class Chat extends View {
         cx.notify();
         return;
       }
+      this.closeDecision(msg);
       // In the agent's terminal now: it's sent. The log has it only once taken, so it shows as
       // sent from here.
       p.delivered = true;
@@ -1676,6 +1677,7 @@ export default class Chat extends View {
       await this.flag();
       this.phase = "finding";
       this.wasFocused = false;
+      this.closeDecision(msg);
       if (machine && msg?.files.length) {
         // On another machine: the files once the agent runs there.
         cx.spawn(async () => { const paths = await attach.deliver(msg.files, this.addr, this.machine).catch(() => []); if (paths.length) await personHc(["send", this.addr, paths.join("\n")]); });
@@ -3601,7 +3603,7 @@ export default class Chat extends View {
     if (request) {
       this.lastRequestAt = request.at;
       if (request.action?.kind === "decision") {
-        setShared("collie-chat.openDecision", { pane: mine, decision: request.action.decision });
+        setShared("collie-chat.openDecision", { pane: mine, decision: request.action.decision, at: request.at });
         this.pinned = true;
         this.stick = true;
         cx.timer.after(0, (cx) => cx.notify());

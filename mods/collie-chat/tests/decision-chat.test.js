@@ -110,7 +110,7 @@ describe("Decision chat replies", () => {
     expect(chat.asks).toEqual([ask]);
     expect(chat.pending).toHaveLength(1);
     expect(chat.pending[0].msg.text).toBe(decisionReply(decision, decision.card.choices[0]));
-    expect(state.stores["collie-chat.openDecision"]).toBeNull();
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
   });
 
   test("a queued blocked choice never presses Esc and leaves its Decision open", async () => {
@@ -126,7 +126,7 @@ describe("Decision chat replies", () => {
 
     chat.replyToDecision(decision, decision.card.choices[0], context);
     expect(chat.queue).toHaveLength(1);
-    expect(state.stores["collie-chat.openDecision"]).toBeNull();
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
 
     state.stores["collie-chat.screens"] = {};
     chat.drainQueue(context);
@@ -134,18 +134,28 @@ describe("Decision chat replies", () => {
 
     expect(state.hcCalls.filter((args) => args[0] === "keys" && args[2] === "esc")).toEqual([]);
     expect(chat.pending[0].failed).toBe("A dialog is open");
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
+  });
+
+  test("a choice closes its shared selection only after successful delivery", () => {
+    let complete;
+    const chat = bareChat({ deliver: (msg) => { complete = () => chat.closeDecision(msg); return true; } });
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    chat.replyToDecision(decision, decision.card.choices[0], cx());
+    expect(state.stores["collie-chat.openDecision"]).not.toBeNull();
+    complete();
     expect(state.stores["collie-chat.openDecision"]).toBeNull();
   });
 
   test("a choice stays open when Coordinator delivery is not accepted", () => {
     const replyWith = mock(noop);
     const chat = bareChat({ phase: "fresh", startAgent: () => false, asks: [{}], cards: { replyWith } });
-    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id, at: 100 };
 
     chat.replyToDecision(decision, decision.card.choices[0], cx());
 
     expect(replyWith).not.toHaveBeenCalled();
-    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id });
+    expect(state.stores["collie-chat.openDecision"]).toEqual({ pane: "p1", decision: decision.id, at: 100 });
   });
 
   test("Other replaces a whitespace-only draft with references and selects the end", () => {
@@ -186,7 +196,7 @@ describe("Decision cards in Coordinator slots", () => {
 
   test("an agentless slot uses its recorded space and reveals the requested Decision", () => {
     state.slots = { main: { space: "sp1", pane: "p1", tab: "tab1" } };
-    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id };
+    state.stores["collie-chat.openDecision"] = { pane: "p1", decision: decision.id, at: 100 };
     const chat = bareChat({
       addr: null,
       t: null,
@@ -201,6 +211,7 @@ describe("Decision cards in Coordinator slots", () => {
     expect(chat.assistant()).toBe("sp1");
     const cards = chat.timelineCards();
     expect(cards).toHaveLength(1);
+    expect(cards[0].at).toBe(100);
     expect(cards[0].id).toBe("decision:dc_1");
     expect(cards[0].strips.map((strip) => strip.label).filter(Boolean)).toEqual(["Continue with the result", "Other…"]);
   });
