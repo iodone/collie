@@ -55,22 +55,41 @@ for (let round = 0; round < rounds; round++) {
 const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const rows = chat.rows();
 const keys = chat.rowsCache?.keys ?? rows.map((row) => chat.key(row));
-let heightHits = 0;
-if (chat.prepareSizes) chat.prepareSizes(rows, keys);
+if (chat.prepareSizes) {
+  for (let index = 0; index < 40; index++) chat.setHeight(keys[index], 60 + index % 20, chat.rowsCache.contents[index]);
+  chat.prepareSizes(rows, keys);
+}
+const heightReadsBefore = chat.heightReads ?? 0;
+const heightHitsBefore = chat.heightHits ?? 0;
 const frame = [];
 for (let round = 0; round < rounds; round++) {
   const started = performance.now();
-  if (chat.prepareSizes) chat.totalHeight;
-  else rows.map((row, index) => chat.heights.get(keys[index]) ?? chat.guess(row));
+  chat.rows();
+  if (chat.prepareSizes) {
+    if (chat.currentRows !== chat.rows()) chat.prepareSizes(chat.rows(), chat.rowsCache.keys);
+  } else {
+    const nextKeys = chat.rows().map((row) => chat.key(row));
+    const sizes = chat.rows().map((row, index) => chat.heights.get(nextKeys[index]) ?? chat.guess(row));
+    sizes.reduce((sum, value) => sum + value, 0);
+  }
   frame.push(performance.now() - started);
 }
-if (chat.prepareSizes) {
-  for (let index = 0; index < Math.min(rows.length, 40); index++) chat.setHeight(keys[index], 60 + index % 20, chat.rowsCache.contents[index]);
-  heightHits = Math.min(rows.length, 40);
+const streaming = [];
+for (let round = 0; round < rounds && chat.prepareSizes; round++) {
+  const last = chat.conv.items.at(-1);
+  const started = performance.now();
+  last.text += " token";
+  chat.conv.version++;
+  const next = chat.rows();
+  chat.prepareSizes(next, chat.rowsCache.keys);
+  streaming.push(performance.now() - started);
 }
+const reads = (chat.heightReads ?? 0) - heightReadsBefore;
+const hits = (chat.heightHits ?? 0) - heightHitsBefore;
 console.log(JSON.stringify({ rows: rows.length, rounds,
   coldRowsMs: Number(average(cold).toFixed(3)), cachedRowsMs: Number(average(warm).toFixed(3)),
   cachedFrameMs: Number(average(frame).toFixed(3)), rowCacheEntries: chat.rowsCache ? 1 : 0,
   rowCacheHits: chat.rowCacheHits ?? 0, heightCacheEntries: chat.heights?.size ?? 0,
-  heightCacheHitRate: chat.prepareSizes ? Number((heightHits / Math.min(rows.length, 40)).toFixed(3)) : 0,
+  heightCacheHitRate: reads ? Number((hits / reads).toFixed(3)) : 0,
+  streamingFrameMs: streaming.length ? Number(average(streaming).toFixed(3)) : null,
   totalHeight: chat.totalHeight ?? null }, null, 2));

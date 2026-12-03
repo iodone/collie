@@ -225,6 +225,8 @@ export default class Chat extends View {
     this.machine = this.addr?.includes("/") ? this.addr.split("/")[0] : null;
     this.phase = "finding";
     this.conv = null;
+    this.convGeneration = (this.convGeneration ?? 0) + 1;
+    this.rowsCache = null;
     this.path = null;
     this.reset();
     this.pending = [];
@@ -2417,14 +2419,16 @@ export default class Chat extends View {
   // ---- the conversation's rows ----------------------------------------------------------------
 
   rows() {
-    const version = this.conv?.version ?? 0;
+    const version = `${this.convGeneration ?? 0}:${this.conv?.version ?? 0}`;
     const opened = [...(this.opened ?? [])].sort().join("\u001f");
     const findQuery = this.findQuery();
-    const cardsSig = this.timelineCards().map((card) => `${card.id}:${card.strips.map(strips.sig).join(",")}`).join("\u001f");
+    const cardsSig = this.timelineCards().map((card) => `${card.id}:${JSON.stringify(card.strips, (key, value) => ["fn", "state", "owner"].includes(key) ? undefined : value)}`).join("\u001f");
     const unfolded = [...(this.unfolded ?? [])].sort().join("\u001f");
     const transient = [...(this.pending ?? []), ...(this.replied ?? []), ...(this.askEnds ?? [])].map((x) => this.rowContent(x));
     transient.push(this.note?.id ?? "", this.note?.text ?? "", JSON.stringify([...(this.myReacts ?? new Map())]));
-    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end, transient]);
+    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end, transient,
+      this.status(), this.taskSig?.(), this.firstTask, this.kind, this.addr, this.role, this.taskRef, this.t?.template,
+      [...(this.results ?? new Map())], Object.keys(this.views ?? {}).sort()]);
     if (this.rowsCache?.signature === signature) {
       this.rowCacheHits = (this.rowCacheHits ?? 0) + 1;
       return this.rowsCache.rows;
@@ -2688,7 +2692,7 @@ export default class Chat extends View {
     const found = q && String(x.text ?? x.code ?? "").toLowerCase().includes(q.toLowerCase()) ? `|f:${q}` : "";
     const open = (x.kind === "tools" || x.kind === "brief") && this.opened.has(x.id);
     const shown = open && x.steps ? x.steps.filter((s) => this.results.get(s.id) != null).length : 0;
-    const streaming = this.status() === "working" && x.id === this.conv?.items?.at(-1)?.id;
+    const streaming = x.streaming === true;
     return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}${streaming ? "|streaming" : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
   }
 
@@ -2709,12 +2713,13 @@ export default class Chat extends View {
   }
 
   setHeight(key, height, content, protectedKeys = new Set()) {
-    const previous = this.heights.get(key);
+    this.heights.delete(key);
     this.heights.set(key, height);
     this.measuredAt.set(key, Date.now());
     this.measureContent.set(key, content);
     const index = this.currentKeys?.indexOf(key) ?? -1;
     if (index >= 0) this.updateSize(index, height);
+    this.estimates?.delete(key);
     const limit = Math.max(2, (this.currentRows?.length ?? 0) * 2);
     for (const old of this.heights.keys()) {
       if (this.heights.size <= limit) break;
@@ -2727,6 +2732,12 @@ export default class Chat extends View {
       this.heights.delete(old);
       this.measuredAt.delete(old);
       this.measureContent.delete(old);
+      this.estimates?.delete(old);
+    }
+    if (this.estimates) for (const old of this.estimates.keys()) {
+      if (this.estimates.size <= limit) break;
+      if (protectedKeys.has(old) || this.heights.has(old)) continue;
+      this.estimates.delete(old);
     }
   }
 
@@ -3843,8 +3854,7 @@ export default class Chat extends View {
       this.heightsFor = widthBucket;
     }
     const keys = this.rowsCache?.rows === rows ? this.rowsCache.keys : rows.map((x) => this.key(x));
-    const keysUnchanged = this.currentKeys?.length === keys.length && keys.every((key, index) => key === this.currentKeys[index]);
-    if (!keysUnchanged || this.sizes.length !== rows.length) this.prepareSizes(rows, keys);
+    if (this.currentRows !== rows || this.sizes.length !== rows.length) this.prepareSizes(rows, keys);
     const sizes = this.sizes;
     this.follow_bottom(rows);
     // Following the newest, the list sits at its end: the scroll position is exactly that.
@@ -3940,17 +3950,22 @@ export default class Chat extends View {
       const contents = this.rowsCache?.rows === rows ? this.rowsCache.contents : rows.map((row) => this.rowContent(row));
       for (let i = 0; i < rows.length; i++) if (this.measureContent.get(keys[i]) !== contents[i]) this.measureQueue.add(i);
     }
-    for (const i of this.measureQueue) if (!nearKeys.has(keys[i]) && this.heights.has(keys[i])) this.measureQueue.delete(i);
     const near = this.anchor && Date.now() < this.anchor.until
       ? Math.max(0, rows.findIndex((r) => r.id === this.anchor.id))
       : this.range ? this.range.start : rows.length - 1;
-    const pending = [...this.measureQueue].filter((i) => nearKeys.has(keys[i]) || !this.heights.has(keys[i]))
-      .sort((a, b) => Math.abs(a - near) - Math.abs(b - near));
+    const pending = [];
+    for (let distance = 0; distance < rows.length && pending.length < 60; distance++) {
+      for (const i of distance ? [near - distance, near + distance] : [near]) {
+        if (i < 0 || i >= rows.length || !this.measureQueue.has(i)) continue;
+        if (nearKeys.has(keys[i]) || !this.heights.has(keys[i])) pending.push(i);
+      }
+    }
     // Markdown may lay out after its first frame: visible rows report a second time, without
     // revisiting old rows elsewhere in the conversation.
     const visibleAgain = keys.slice(this.range?.start ?? 0, this.range?.end ?? 0).map((key, offset) => offset + (this.range?.start ?? 0))
       .filter((i) => this.heights.has(keys[i]) && !this.measureQueue.has(i));
     const order = [...new Set([...pending, ...visibleAgain])].slice(0, 60);
+    this.measureQueue = new Set(order);
     return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
       .child(v_flex().w_full().children(order.map((i) => div().id(`m${this.measureGen}-${keys[i]}`).flex_none().w_full()
         .on_size_change((size, cx) => {

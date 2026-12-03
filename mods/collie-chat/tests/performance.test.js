@@ -31,6 +31,7 @@ function rowChat() {
     status: () => "idle", newsLines: () => ({ inline: new Map(), extra: [] }),
     loadAskEnds: noop, askEnds: [], workerTasks: () => new Map(), assistant: () => null,
     timelineCards: () => [], note: null, t: null,
+    taskSig: () => "",
   });
 }
 
@@ -95,6 +96,34 @@ describe("conversation row derivation stays correct when cached", () => {
     chat.replied.push({ id: "reply:1", text: "answer" });
     expect(chat.rows()).not.toBe(before);
   });
+
+  test("working to idle and a replacement conversation never reuse stale rows", () => {
+    const chat = rowChat();
+    addMessage(chat, "first");
+    chat.status = () => "working";
+    addMessage(chat, "next");
+    const working = chat.rows();
+    chat.status = () => "idle";
+    const idle = chat.rows();
+    expect(idle).not.toBe(working);
+    expect(idle).toEqual(chat.spaced(chat.buildRows()));
+    expect(idle.some((row) => row.kind === "band")).toBe(true);
+    chat.conv = new Conversation("claude");
+    chat.convGeneration = (chat.convGeneration ?? 0) + 1;
+    chat.conv.version = 2;
+    expect(chat.rows()).not.toBe(idle);
+  });
+
+  test("same-sized card text and option state changes invalidate rows", () => {
+    const chat = rowChat();
+    const strip = { key: "choice", kind: "option", label: "Same", on: false };
+    chat.timelineCards = () => [{ id: "card:1", at: 1, strips: [strip] }];
+    const before = chat.rows();
+    strip.on = true;
+    expect(chat.rows()).not.toBe(before);
+    strip.label = "Some";
+    expect(chat.rows()).not.toBe(before);
+  });
 });
 
 describe("conversation measurement is bounded and incremental", () => {
@@ -110,6 +139,8 @@ describe("conversation measurement is bounded and incremental", () => {
     chat.conv.items = [{ kind: "agent", id: "a1", text: "one" }];
     const before = chat.key(chat.conv.items[0]);
     chat.conv.items[0].text += " two";
+    expect(chat.key(chat.conv.items[0])).toBe(before);
+    chat.status = () => "idle";
     expect(chat.key(chat.conv.items[0])).toBe(before);
     expect(chat.rowContent(chat.conv.items[0])).not.toBe(chat.rowContent({ ...chat.conv.items[0], text: "one" }));
   });
