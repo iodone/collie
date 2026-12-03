@@ -2,7 +2,7 @@
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
-`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter; never call `collie-task` directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
+`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter, which callers never invoke directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
 service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）是实现细节，不给 Coordinator 或外部客户端直接使用。
 
 ## 1. 安装位置
@@ -25,7 +25,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 
 ## 2. 命令总览
 
-除安装、升级、doctor 和 service 进程控制外，所有运行期命令都经过 service。`collie-task` 不再是公开调用入口，而是 service 的私有 adapter；service 不可用时状态变更命令失败，不回退直连。
+除安装、升级、doctor、service 进程控制，以及 alert / feedback / secret 的本地安全操作外，所有运行期命令都经过 service。内部 Task adapter 不是公开调用入口；service 不可用时状态变更命令失败，不回退直连。
 
 | 命令 | 用途 |
 |---|---|
@@ -91,7 +91,7 @@ collie ticket create \
 humanMessage()
   → coordinate()
   → 一个 spawn_task Decision
-  → collie-task add/start
+  → 内部 Task adapter add/start
 ```
 
 stdout 是 JSON：
@@ -205,7 +205,7 @@ collie ticket adopt \
 
 ## 4. Task 命令
 
-`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 `collie-task` adapter 执行。公开子命令只有：
+`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 Task adapter 执行。公开子命令只有：
 
 | 命令 | 状态变化 / 用途 |
 |---|---|
@@ -245,7 +245,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 `collie artifact` 的 publish / update / list / show / export / rm 统一交给 service 的 `/artifact` 接口，由私有 runtime adapter 执行；`--on <machine>` 通过该机器的 service 执行。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
-Secret vault 保持独立安全边界：`collie-secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。
+Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert`，产品问题反馈使用 `collie feedback`。
 
 ## 6. Event Ingress
 

@@ -63,7 +63,7 @@ collie ticket show --decision <decision_id>
 collie ticket show --ticket <task_ref>
 collie task list --json
 collie task show <task> --json
-collie-receipts list --task <task_ref> --json
+collie task show <task_ref> --json
 ```
 
 ## Work on a Task

@@ -1,13 +1,13 @@
 """Feedback for Shepherdr (SHEP-78): an agent that hits a problem in Shepherdr itself (a Shepherdr,
-herdr-task, web or window feature that doesn't work as meant, a command failing like our bug, the
+task service, web or window feature that doesn't work as meant, a command failing like our bug, the
 person's frustration with Shepherdr) offers, once, to file it as a GitHub issue, and files it only
 with the person's yes.
 
-- Any agent that isn't an Assistant (a task worker, its reviewer, an automation's run, an agent
-  tab) runs `herdr-task feedback "<one line>" --details "…"`: it returns at once and its Assistant
+- Any agent that isn't a Coordinator (a task worker, its reviewer, an automation's run, an agent
+  tab) runs `collie feedback "<one line>" --details "…"`: it returns at once and its Coordinator
   gets one <herdr-news event="feedback"> line (held while the person writes to it, as other news),
   so the agent carries on. A reviewer usually puts it in its findings for its worker instead.
-- The Assistant runs the same command for a problem it noticed itself or was told: it says whether
+- The Coordinator runs the same command for a problem it noticed itself or was told: it says whether
   to offer (never twice for one problem, never after the person's No), then asks with its question
   tool. On yes: `--file` searches the repo's open issues for a duplicate first, then files a
   redacted issue with gh (or `--comment <n>` adds to the duplicate). On no: `--no`, remembered.
@@ -49,9 +49,9 @@ STOP = set("a an and are as at be but by can could did do does doesnt dont for f
 
 # What every agent that isn't an Assistant is told at its session's start (reactions.agent_note), with offers on.
 AGENT_NOTE = ("Feedback for Shepherdr (on in Settings): when Shepherdr itself misbehaves, not the project's own code (a Shepherdr, "
-              "herdr-task, web app or window feature that doesn't work as meant, a Herdr command failing like a bug, the person "
-              "frustrated with Shepherdr), run herdr-task feedback \"<one line>\" --details \"<goal, what was tried, what went wrong, "
-              "expected, suggested fix>\" once per problem and carry on: it returns at once and the space's Assistant asks the "
+              "task service, web app or window feature that doesn't work as meant, a Herdr command failing like a bug, the person "
+              "frustrated with Shepherdr), run collie feedback \"<one line>\" --details \"<goal, what was tried, what went wrong, "
+              "expected, suggested fix>\" once per problem and carry on: it returns at once and the space's Coordinator asks the "
               "person whether to file it. Never file an issue yourself; no secrets, private paths or whole logs.")
 
 
@@ -346,9 +346,9 @@ def news_line(ref, title, line, details, key):
 def offer_words(line, key):
     return (f"Offer it once, when you're between things (never mid-work, never while the person is in the middle of "
             f"something urgent): ask with your question tool \"Leave feedback for Shepherdr about {line}?\" with Yes, No and "
-            f"Edit first. Yes: herdr-task feedback --key {key} \"{line}\" --file --goal … --happened … --tried … "
+            f"Edit first. Yes: collie feedback --key {key} \"{line}\" --file --goal … --happened … --tried … "
             f"--expected … --fix … --repro … --surface web|window. Edit first: show the draft (add --dry-run), take their "
-            f"changes, then file. No: herdr-task feedback --key {key} \"{line}\" --no.")
+            f"changes, then file. No: collie feedback --key {key} \"{line}\" --no.")
 
 
 def cmd_feedback(args):
@@ -367,10 +367,10 @@ def cmd_feedback(args):
                     and (not space or not p.get("space") or bare(p["space"]) == bare(space))]
         return say(args, rows, "\n".join(f"{r['key']}  {r['state']}  {r['line']}" for r in rows) or "Nothing waits to be offered.")
     if not line and not args.key:
-        raise Fail("Say the problem in one line: herdr-task feedback \"Ready refused my proof\" --details \"…\"")
+        raise Fail("Say the problem in one line: collie feedback \"Ready refused my proof\" --details \"…\"")
     if (args.file or args.no or args.later) and not assistant:
-        raise Fail("Only an Assistant asks the person and files feedback: run herdr-task feedback \"<one line>\" --details \"…\" "
-                   "and your Assistant offers it. Carry on with your work.")
+        raise Fail("Only a Coordinator asks the person and files feedback: run collie feedback \"<one line>\" --details \"…\" "
+                   "and your Coordinator offers it. Carry on with your work.")
     key = args.key or key_of(line)
     on = feedback_on(space, d)
     with problems() as ps:
@@ -413,7 +413,7 @@ def offer_or_tell(args, ps, key, p, line, k, addr, labels, assistant, space):
     from .output import say
     state = (p or {}).get("state")
     if state == "filing" and now() - (p.get("at") or 0) < FILING_MS:
-        return say(args, {"key": key, "sent": False, "why": "filing"}, "Your Assistant is filing this one right now: nothing to do. Carry on.")
+        return say(args, {"key": key, "sent": False, "why": "filing"}, "Your Coordinator is filing this one right now: nothing to do. Carry on.")
     if state == "declined":
         return say(args, {"key": key, "sent": False, "why": "declined"}, "The person said no to this before: nothing to do. Carry on.")
     if state == "filed":
@@ -427,20 +427,20 @@ def offer_or_tell(args, ps, key, p, line, k, addr, labels, assistant, space):
             return say(args, {"key": key, "offer": False, "why": "offered"}, "Already offered: don't offer it again.")
         if args.later:
             ps[key] = {**entry, "state": "later"}
-            return say(args, {"key": key, "state": "later"}, "Noted: offer it once the person is back (herdr-task feedback --list).")
+            return say(args, {"key": key, "state": "later"}, "Noted: offer it once the person is back (collie feedback --list).")
         ps[key] = {**entry, "state": "offered"}
         return say(args, {"key": key, "offer": True}, offer_words(line, key))
     if state in ("told", "offered", "later") and recent(p):
-        return say(args, {"key": key, "sent": False, "why": "told"}, "Your Assistant already has this one: nothing sent. Carry on.")
+        return say(args, {"key": key, "sent": False, "why": "told"}, "Your Coordinator already has this one: nothing sent. Carry on.")
     to = coordinator_in(space)
     if not to:
         return say(args, {"key": key, "sent": False, "why": "no-assistant"},
-                   "No Assistant runs here to offer it: nothing sent. Say it in one line in your final message. Carry on.")
+                   "No Coordinator runs here to offer it: nothing sent. Say it in one line in your final message. Carry on.")
     ref, title = task_ref(labels) or (k.get("name") or addr or "Agent", None)
     queue_news(to, news_line(ref, title, line, args.details, key))
     ps[key] = {**entry, "state": "told", "by": ref}
     return say(args, {"key": key, "sent": True, "to": to},
-               "Sent to your Assistant: it asks the person whether to file it. Carry on with your work.")
+               "Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.")
 
 
 def file_it(args, key, p, line, d, agent):

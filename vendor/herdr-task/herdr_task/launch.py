@@ -66,7 +66,7 @@ def own_rules(path):
 
 def own_argv(argv):
     """An agent's argv with its own herdr-task commands allowed (Claude Code and Codex)."""
-    path, out = own_path(), list(argv)
+    path, out = ENTRY, list(argv)
     k = agent_key(out)
     if k == "claude":
         rules = own_rules(path)
@@ -96,7 +96,8 @@ def own_argv(argv):
         ident = {"event_name": "permission_request", "hooks": [{"async": False, "command": hook, "timeout": ASK_TIMEOUT, "type": "command"}]}
         digest = hashlib.sha256(json.dumps(ident, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
         key = "/<session-flags>/config.toml:permission_request:0:0"
-        return out[:1] + ["-c", f"hooks.PermissionRequest=[{{hooks=[{{type=\"command\",command={json.dumps(hook)},timeout={ASK_TIMEOUT}}}]}}]",
+        return out[:1] + ["--disable", "in_app_updates", "--disable", "daemon_updates",
+                          "-c", f"hooks.PermissionRequest=[{{hooks=[{{type=\"command\",command={json.dumps(hook)},timeout={ASK_TIMEOUT}}}]}}]",
                           "-c", f"hooks.state={{{json.dumps(key)}={{trusted_hash=\"sha256:{digest}\"}}}}"] + out[1:]
     return out
 
@@ -599,7 +600,8 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None):
         out = {}
     if r.returncode != 0 or not out.get("address"):
         raise Fail((r.stderr or r.stdout).strip() or "hc run failed")
-    a = {"address": out["address"], "agent": agent_key(argv), "argv": argv, "at": now()}
+    a = {"address": out["address"], "agent": agent_key(argv), "argv": argv, "at": now(),
+         **({"resume": True} if resume else {})}
     if parent:
         a["parent"] = parent
     s.dirty = True

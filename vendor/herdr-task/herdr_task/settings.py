@@ -241,7 +241,7 @@ def argv_model(argv):
 # changed it. The coordinator changes one task's with `add --set key=value` (and --model, --effort).
 # The brief's own words win over the block.
 
-SETTINGS_HEAD = "Settings: (from herdr-task show; where the brief above says otherwise, it wins)"
+SETTINGS_HEAD = "Settings: (from the task configuration; where the brief above says otherwise, it wins)"
 SET_BY = {"task": "set by the assistant for this task", "folder": "this folder's setting", "machine": "this machine's setting",
           "all": "your setting everywhere"}
 SET_KEYS = {
