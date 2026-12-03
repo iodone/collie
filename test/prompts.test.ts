@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 const prompt = (name: string) => readFileSync(new URL(`../templates/${name}.md`, import.meta.url), "utf8");
 
 describe("role prompts", () => {
-  test("Coordinator prompt leaves command details to the injected CLI skill", () => {
+  test("Coordinator prompt uses coordinator commit through the injected CLI skill", () => {
     const text = prompt("coordinator");
     expect(text).toContain("Collie CLI skill");
-    expect(text).not.toContain("collie ticket create");
+    expect(text).toContain("collie coordinator commit");
     expect(text).not.toContain("collie decision commit");
+    expect(text).not.toContain("collie ticket create");
     expect(text).not.toContain("collie-task");
   });
 
@@ -17,7 +18,8 @@ describe("role prompts", () => {
     expect(text).toContain("name: collie-cli");
     expect(text).toContain("collie roles list");
     expect(text).toContain("collie ticket create");
-    expect(text).toContain("collie decision commit");
+    expect(text).toContain("collie coordinator commit");
+    expect(text).not.toContain("collie decision commit");
     expect(text).toContain("collie task ready");
     expect(text).not.toContain("/ticket");
     expect(text).not.toContain("/decision");

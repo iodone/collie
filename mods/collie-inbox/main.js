@@ -1,5 +1,5 @@
-// One Inbox workbench: canonical Decision and Task refs, live roles, and settled history.
-// All rows come from the Ledger projection; collie-task is read only for navigation.
+// One Inbox workbench: canonical Task and Request refs, live roles, and settled history.
+// All rows come from the service's Task + pending Request projection.
 // A ticket opens on Detail, with Terminal and task-local Role / Agent views.
 import { View, div, svg } from "gpui-kit";
 import { TextView } from "gpui-base";
@@ -8,15 +8,14 @@ import {
   setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
-  STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, availableActions, replySuggestion, replyAction,
-  ticketGroup, ticketNeed, ticketRef, ticketStage, taskTitle, todoReason, waitingQueue, workingCount,
-  originLabel, coordinatorProgress, filterBySpace,
+  STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, workSuggestions, replySuggestion, replyAction,
+  ticketGroup, ticketRef, ticketStage, taskTitle, todoReason, originLabel, filterBySpace,
 } from "./lib/inbox-queue.js";
+import { projectWork } from "./core/inbox-projection.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
-import { decisionReference } from "./core/decision-reply.js";
 import { openViewer } from "./lib/artview.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
@@ -106,13 +105,13 @@ function agentHistoryLog(agent) {
   } catch { return null; }
 }
 
-const stageOf = (decision, target) => ticketStage(decision, target, liveRoles(target, terminals()));
+const stageOf = (work, target) => ticketStage(work, liveRoles(target, terminals()));
 
 // What the Receipts view and the header read (shared "tasks.thread" / "tasks.thread.receipts").
-function threadOf(target, decision) {
+function threadOf(target, work) {
   return {
     terminal: target?.terminal ?? null,
-    task: target?.ref ?? decision?.run?.task_ref ?? decision?.id ?? null,
+    task: target?.ref ?? work?.task_ref ?? null,
     title: target?.title ?? null,
     key: target?.key ?? null,
     log: target?.log ?? null,
@@ -177,13 +176,14 @@ function showDetail() {
 }
 
 // A ticket always opens on Detail; Terminal and Role views are explicit choices.
-function openTicket(decision, target, receipt, _cx, showReceipt = false) {
-  setShared("collie.ticket", { decision, target, receipt, at: Date.now() });
+function openTicket(work, target, receipt, _cx, showReceipt = false) {
+  setShared("collie.ticket", { work, target, receipt, at: Date.now() });
   setShared("collie.ticket.agent", null);
   setShared("tasks.thread.receipt", showReceipt ? receipt : null);
-  setShared("tasks.thread", threadOf(target, decision));
-  if (!target?.ref) setShared("tasks.thread.receipts", {
-    ref: decision.run?.task_ref ?? decision.id,
+  setShared("tasks.thread", threadOf(target, work));
+  if (!work.task_ref) setShared("tasks.thread.receipts", null);
+  else if (!target?.ref) setShared("tasks.thread.receipts", {
+    ref: work.task_ref,
     machine: target?.machine ?? null,
     list: receipt ? [receipt] : [],
   });
@@ -196,29 +196,21 @@ async function loadInbox() {
   return JSON.parse(result.stdout || "{}");
 }
 
-async function navigation(decisions, groups, receiptRows) {
-  const linked = decisions.filter((d) => d.receipt_ref || d.run?.task_ref);
-  if (!linked.length) return new Map();
-  const byId = new Map(), byDecision = new Map();
-  for (const receipt of receiptRows ?? []) {
-    byId.set(receipt.id, receipt);
-    if (receipt.decision_ref && !byDecision.has(receipt.decision_ref)) byDecision.set(receipt.decision_ref, receipt);
-  }
-  const receipts = linked.map((decision) => byId.get(decision.receipt_ref) ?? byDecision.get(decision.id)
-    ?? { decision_ref: decision.id, task: { id: decision.run?.task_ref } });
-  const entries = await Promise.all(linked.map(async (decision, i) => {
-    const receipt = receipts[i];
-    let target = taskTarget(decision, receipt, groups);
+async function navigation(works, groups) {
+  const linked = works.filter((work) => work.task_ref);
+  const entries = await Promise.all(linked.map(async (work) => {
+    const receipt = work.receipt ?? null;
+    let target = taskTarget(work, groups);
     if (target && (!target.start || !target.worktree)) {
       try {
-        const shown = await taskExec( ["show", target.ref, "--folder", target.folder, "--json"]);
+        const shown = await taskExec(["show", target.ref, "--folder", target.folder, "--json"]);
         if (shown.code === 0) {
           const detail = JSON.parse(shown.stdout);
-          target = taskTarget(decision, receipt, groups, detail);
+          target = taskTarget(work, groups, detail);
         }
       } catch { /* keep the list-only target */ }
     }
-    return [decision.id, { target, receipt }];
+    return [work.id, { target, receipt }];
   }));
   return new Map(entries);
 }
@@ -231,7 +223,7 @@ function filterAction(id, label, selected, onClick, t) {
     .child(label);
 }
 
-// Work state chips: semantic color, not a gray label. Accept cards keep the green tick's color.
+// Work state chips: semantic color, not a gray label. Accept dialogs keep the green tick's color.
 function stateColor(t, stage, need = null) {
   if (stage === "needs") return need === "ready" ? t.ansi2 : t.ansi1;
   if (stage === "todo") return t.accent;
@@ -239,12 +231,13 @@ function stateColor(t, stage, need = null) {
   return t.ansi2;
 }
 
-function stateChip(t, decision, target) {
-  const stage = stageOf(decision, target);
-  const need = attentionReason(decision, target, liveRoles(target, terminals()));
+function stateChip(t, work, target) {
+  const live = liveRoles(target, terminals());
+  const stage = ticketStage(work, live);
+  const need = attentionReason(work, live);
   const color = stateColor(t, stage, need);
   return h().flex_none().h(16).px(5).items_center().rounded(4).bg(color + "1f")
-    .text_size(11).font_medium().text_color(color).child(workLabel(decision, target, liveRoles(target, terminals())));
+    .text_size(11).font_medium().text_color(color).child(workLabel(work, live));
 }
 
 // The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
@@ -258,21 +251,28 @@ function coordinatorChat(spaceId = null) {
 }
 
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
-function replyContext(decision, target, receipt, message, turnId) {
+function replyContext(work, target, receipt, message, turnId) {
   const live = liveRoles(target, terminals());
-  const refs = decisionReference(decision, ticketRef(decision, target), { receipt: receipt?.id ?? null, turn: turnId }).split("\n");
+  const refs = [
+    work.task_ref ? `当前 Task：${ticketRef(work, target)}` : null,
+    work.request_id ? `Request：${work.request_id}` : null,
+    receipt?.id ? `Receipt：${receipt.id}` : null,
+    `Turn：${turnId}`,
+  ].filter(Boolean);
   const lines = [
-    `当前状态：${workLabel(decision, target, live)}`,
-    `预计动作：${replyAction(decision, target, live)}`,
-    ...refs.map((line, index) => index === 0 ? line.replace(/^Task：/, "当前 Task：") : line),
+    `当前状态：${workLabel(work, live)}`,
+    `预计动作：${replyAction(work, live)}`,
+    ...refs,
     "", message,
+    "请根据这条 Reply 继续处理；需要人做选择时创建新的 Request，等待我回复。高风险动作仍须遵守结构化授权护栏。",
   ];
-  lines.push("请判断是否需要执行；需要人做选择时生成或更新 Decision Card，等待我选择。高风险动作仍须遵守结构化授权护栏。");
   return lines.join("\n");
 }
 
-function replyToCoordinator(decision, target, receipt) {
-  const chat = coordinatorChat(decision?.space);
+const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+function replyToCoordinator(work, target, receipt) {
+  const chat = coordinatorChat(work?.space);
   if (!chat?.pane) {
     toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
     return false;
@@ -281,20 +281,18 @@ function replyToCoordinator(decision, target, receipt) {
   if (space && !space.active) run("space.select", { id: space.id });
   run("tab.select", { id: chat.tab });
   run("pane.focus", { pane: chat.pane });
-  const opensCard = decision?.state === "waiting" && decision.card?.state === "open";
-  let request = { pane: chat.pane, at: Date.now(), kind: "decision", decision: decision.id };
-  if (!opensCard) {
-    const live = liveRoles(target, terminals());
-    const message = replySuggestion(decision, target, live);
-    const turnId = `reply-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    request = { pane: chat.pane, at: Date.now(), kind: "prefill", text: replyContext(decision, target, receipt, message, turnId) };
-  }
-  setShared("collie-chat.request", request);
-  // Temporary installed-version bridge: old Chat reads only these legacy keys.
-  // Chat consumes either form through the same parser, so this adds no channel.
-  setShared(`collie-chat.${request.kind}req`, request.kind === "decision"
-    ? { pane: request.pane, at: request.at, decision: request.decision }
-    : { pane: request.pane, at: request.at, text: request.text });
+  const live = liveRoles(target, terminals());
+  const turnId = freshTurnId("reply");
+  const message = replySuggestion(work, live);
+  setShared("collie-chat.request", {
+    pane: chat.pane, at: Date.now(), kind: "prefill",
+    text: replyContext(work, target, receipt, message, turnId),
+    reply: {
+      space: work.space, request_id: work.request_id ?? null,
+      task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
+      turn_id: turnId,
+    },
+  });
   closeActionOverlay();
   return true;
 }
@@ -317,7 +315,7 @@ export default class Inbox extends View {
     this.rows = [];
     this.staged = [];
     this.groups = { needs: [], todo: [], working: [], settled: [] };
-    this.decisions = [];
+    this.works = [];
     this.targets = new Map();
     this.receipts = new Map();
     this.error = null;
@@ -376,38 +374,37 @@ export default class Inbox extends View {
       let shouldNotify = false;
       try {
         const snapshot = await loadInbox();
-        this.decisions = snapshot.decisions ?? [];
-        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
+        this.works = projectWork(snapshot);
+        const links = await navigation(this.works, snapshot.task_groups ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        const visible = filterBySpace(this.decisions, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
-        this.staged = visible.map((decision) => ({
-          decision, stage: stageOf(decision, this.targets.get(decision.id)), target: this.targets.get(decision.id),
+        const visible = filterBySpace(this.works, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
+        this.staged = visible.map((work) => ({
+          ...work, stage: stageOf(work, this.targets.get(work.id)),
         }));
         this.rows = this.rowsFor();
         this.groups = ticketGroup(this.staged);
         this.error = null;
-        const signature = JSON.stringify([this.decisions, [...this.targets], [...this.receipts], visible.map((d) => d.id)]);
-        const clock = JSON.stringify(this.listBody().flatMap(({ decision }) => {
-          if (!decision) return [];
-          const target = this.targets.get(decision.id);
-          const left = stageOf(decision, target) === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
-          return [[decision.id, coordinatorProgress(decision, this.decisions), left]];
+        const signature = JSON.stringify([this.works, [...this.targets], [...this.receipts], visible.map((work) => work.id)]);
+        const clock = JSON.stringify(this.staged.map((work) => {
+          const target = this.targets.get(work.id);
+          const left = work.stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
+          return [work.id, left];
         }));
         shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
         this.clockSig = clock;
-        const waiting = waitingQueue(this.decisions).length, working = workingCount(this.decisions);
+        const waiting = this.groups.needs.length, working = this.groups.working.length;
         const queue = shared("inbox.queue");
         if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
-        // The open ticket follows its Decision and Task only when their data changes.
+        // The open ticket follows its Work and Task only when their data changes.
         const open = ticket();
-        if (open?.decision?.id) {
-          const decision = this.decisions.find((d) => d.id === open.decision.id);
-          if (decision) {
-            const target = this.targets.get(decision.id);
-            setSharedIfChanged("collie.ticket", { decision, target, receipt: this.receipts.get(decision.id), at: open.at ?? Date.now() });
-            const thread = threadOf(target, decision);
+        if (open?.work?.id) {
+          const work = this.works.find((item) => item.id === open.work.id);
+          if (work) {
+            const target = this.targets.get(work.id);
+            setSharedIfChanged("collie.ticket", { work, target, receipt: this.receipts.get(work.id), at: open.at ?? Date.now() });
+            const thread = threadOf(target, work);
             const previous = shared("tasks.thread");
             if (previous?.task === thread.task) thread.at = previous.at ?? thread.at;
             setSharedIfChanged("tasks.thread", thread);
@@ -433,8 +430,8 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       try {
         const snapshot = await loadInbox();
-        this.decisions = snapshot.decisions ?? [];
-        const links = await navigation(this.decisions, snapshot.task_groups ?? [], snapshot.receipts ?? []);
+        this.works = projectWork(snapshot);
+        const links = await navigation(this.works, snapshot.task_groups ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
         this.panel = { list: snapshot.receipts ?? [], loading: false, error: null };
@@ -452,8 +449,8 @@ export default class Inbox extends View {
       .hover((s) => s.bg(t.hover))
       .on_click((e, cx) => {
         cx.stop_propagation();
-        const decision = this.decisions.find((d) => d.id === receipt.decision_ref);
-        if (decision) openTicket(decision, this.targets.get(decision.id), receipt, cx, true);
+        const work = this.works.find((item) => item.task_ref === receipt.task?.id);
+        if (work) openTicket(work, this.targets.get(work.id), receipt, cx, true);
       })
       .child(v().flex_1().min_w(0).gap(4)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
@@ -461,7 +458,7 @@ export default class Inbox extends View {
           .child(div().flex_none().text_color(t.dim).child(this.receiptTime(receipt)))
           .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(div().text_color(t.accent).child("Proof"))))
         .child(div().min_w(0).truncate().text_size(13).font_medium().child(receiptTitle(receipt)))
-        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(receipt.task?.id ?? receipt.decision_ref)));
+        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(receipt.task?.id ?? "")));
   }
 
   receiptsPanelView(t) {
@@ -481,7 +478,7 @@ export default class Inbox extends View {
     if (this.view !== "head") return;
     const current = ticket();
     const target = current?.target;
-    const ref = target?.ref ?? current?.decision?.run?.task_ref;
+    const ref = target?.ref ?? current?.work?.task_ref;
     if (!ref) return;
     const key = receiptsKeyOf({ ...target, ref });
     if (this.receiptsBusy || (this.receiptsKey === key && Date.now() - this.receiptsAt < RECEIPTS_EVERY)) return;
@@ -493,7 +490,7 @@ export default class Inbox extends View {
         const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
         const active = ticket();
-        const activeRef = active?.target?.ref ?? active?.decision?.run?.task_ref;
+        const activeRef = active?.target?.ref ?? active?.work?.task_ref;
         if (activeRef === ref && JSON.stringify(value) !== JSON.stringify(shared("tasks.thread.receipts") ?? null)) {
           setShared("tasks.thread.receipts", value);
         }
@@ -513,7 +510,7 @@ export default class Inbox extends View {
   }
 
   rowsFor() {
-    return this.staged.filter((x) => this.filter === "all" || x.stage === this.filter).map((x) => x.decision);
+    return this.staged.filter((work) => this.filter === "all" || work.stage === this.filter);
   }
 
   setFilter(filter, cx) {
@@ -531,69 +528,69 @@ export default class Inbox extends View {
   }
 
   actionMenuView(t) {
-    const { decision, target, receipt } = actionTicket();
-    const live = liveRoles(target, terminals());
-    const handlers = {
-      accept: () => this.openAccept(decision, target, receipt),
-      reply: (cx) => this.openReply(decision, target, receipt, cx),
-      archive: (cx) => this.answerReady("archive", cx),
-    };
-    const labels = { accept: "Accept", reply: "Reply", archive: "Archive" };
-    const items = availableActions(decision, target, live);
+    const { work, target, receipt } = actionTicket();
+    const suggestions = workSuggestions(work, liveRoles(target, terminals()));
     return v().id("inbox-action-menu").size_full().p(4).bg(t.popover).text_color(t.foreground)
-      .children(items.map((id) => this.menuItem(`inbox-${id}-${decision.id}`, labels[id], handlers[id], t)));
+      .children(suggestions.map((suggestion, index) => {
+        const onClick = (cx) => {
+          if (suggestion.option === "accept") this.openAccept(work, target, receipt);
+          else if (suggestion.option === "reply") this.openReply(work, target, receipt, cx);
+          else this.answerWork(suggestion.option, cx, suggestion.message ?? "");
+        };
+        return this.menuItem(`inbox-${suggestion.option}-${work.id}-${index}`, suggestion.label, onClick, t);
+      }));
   }
 
-  openActionMenu(decision, target, receipt) {
-    setShared("collie.action", { decision, target, receipt });
-    const count = availableActions(decision, target, liveRoles(target, terminals())).length;
-    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", decisionId: decision.id } });
+  openActionMenu(work, target, receipt) {
+    setShared("collie.action", { work, target, receipt });
+    const count = workSuggestions(work, liveRoles(target, terminals())).length;
+    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", workId: work.id } });
     setShared("collie.actionOverlay", id);
   }
 
-  rowMenu(decision, target, receipt, t) {
-    return h().id(`inbox-actions-${decision.id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+  rowMenu(work, target, receipt, t) {
+    return h().id(`inbox-actions-${work.id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((e, cx) => { cx.stop_propagation(); this.openActionMenu(decision, target, receipt); cx.notify(); })
+      .on_click((e, cx) => { cx.stop_propagation(); this.openActionMenu(work, target, receipt); cx.notify(); })
       .child(svg("mods/collie-chrome/more.svg").size(15));
   }
 
-  row(decision, t) {
-    const target = this.targets.get(decision.id);
-    const receipt = this.receipts.get(decision.id);
-    const progress = coordinatorProgress(decision, this.decisions);
-    const title = progress && decision.origin_info?.title ? String(decision.origin_info.title) : taskTitle(decision, target);
-    const origin = originLabel(decision);
-    const occurrences = decision.origin_info?.occurrences > 1 ? ` ×${decision.origin_info.occurrences}` : "";
-    const stage = stageOf(decision, target);
-    const need = stage === "needs" ? ticketNeed(decision, target) : null;
+  row(work, t) {
+    const target = this.targets.get(work.id);
+    const receipt = this.receipts.get(work.id) ?? work.receipt;
+    const live = liveRoles(target, terminals());
+    const title = taskTitle(work, target);
+    const origin = originLabel(work);
+    const occurrences = work.origin_info?.occurrences > 1 ? ` ×${work.origin_info.occurrences}` : "";
+    const stage = ticketStage(work, live);
+    const need = stage === "needs" ? attentionReason(work, live) : null;
     const pct = stage === "working" ? pctOf(target) : null;
     const left = stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
     const said = stage === "working" ? (target?.progress?.text ?? ownProgress([target?.terminal])?.msg ?? null) : null;
-    const reason = progress ?? (stage === "needs" ? decision.why
-      : stage === "todo" ? todoReason(target, decision)
-      : stage === "settled" ? decision.why
-      : said ?? decision.why);
-    return h().id(`inbox-${decision.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
+    const reason = stage === "needs" ? work.request?.prompt ?? work.why
+      : stage === "todo" ? todoReason(work)
+      : stage === "settled" ? work.why
+      : said ?? work.why;
+    return h().id(`inbox-${work.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((e, cx) => { cx.stop_propagation(); openTicket(decision, target, receipt, cx); })
+      .on_click((e, cx) => { cx.stop_propagation(); openTicket(work, target, receipt, cx); })
       .child(v().w(14).flex_none().self_start().gap(2)
         .child(h().w(14).h(20).items_center().justify_center()
-          .child(taskDot(stage === "needs" ? need : stage, { pct, halo: stage === "needs" && need === "needs" })))
+          .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
         .when(Boolean(left), (el) => el.child(h().w(14).h(16).items_center().justify_center().whitespace_nowrap()
           .font_family(ID_FONT).text_size(11).font_semibold().text_color(t.ansi3).child(left))))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(20).min_w(0).items_center()
           .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground).child(title)))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
-          .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(decision, target)))
-          .child(stateChip(t, decision, target))
+          .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(work, target)))
+          .child(stateChip(t, work, target))
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
           .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
-          .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${decision.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
-            .text_color(t.muted).child(selectableText(`inbox-reason-text-${decision.id}`, reason))))
-          .child(div().flex_shrink(1000).min_w(0).truncate().text_color(t.dim).child(`· ${decision.space}`))))
-      .child(this.rowMenu(decision, target, receipt, t));
+          .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${work.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
+            .text_color(t.muted).child(selectableText(`inbox-reason-text-${work.id}`, reason))))
+          .child(div().flex_shrink(1000).min_w(0).truncate().text_color(t.dim).child(`· ${work.space}`))))
+      .child(this.rowMenu(work, target, receipt, t));
   }
 
   saveUi() {
@@ -619,7 +616,7 @@ export default class Inbox extends View {
 
   // Render a bounded Settled history; large Markdown rows otherwise exceed the render budget.
   listBody() {
-    const ticketRow = (decision) => ({ key: `ticket:${decision.id}`, height: 56, decision });
+    const ticketRow = (work) => ({ key: `ticket:${work.id}`, height: 56, work });
     const settledRows = (rows) => {
       const pages = Math.max(1, Math.ceil(rows.length / 8));
       const page = Math.min(this.settledPage, pages - 1);
@@ -640,12 +637,12 @@ export default class Inbox extends View {
           this.folded = folded;
           this.saveUi();
         } } });
-      if (!shut) body.push(...rows.map((x) => ticketRow(x.decision)));
+      if (!shut) body.push(...rows.map(ticketRow));
     }
     const settled = this.groups.settled ?? [];
     body.push({ key: "group:settled", height: 28, group: { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
       onFold: () => { this.settledOpen = !this.settledOpen; this.saveUi(); } } });
-    if (this.settledOpen) body.push(...settledRows(settled.map((x) => x.decision)));
+    if (this.settledOpen) body.push(...settledRows(settled));
     return body;
   }
 
@@ -697,7 +694,7 @@ export default class Inbox extends View {
     const body = this.listBody();
     const draw = (item) => {
       let child;
-      if (item.decision) child = this.row(item.decision, t);
+      if (item.work) child = this.row(item.work, t);
       else if (item.group) child = this.groupHead(t, item.group);
       else {
         const { page, pages } = item.pagination;
@@ -722,7 +719,7 @@ export default class Inbox extends View {
         .children(body.map(draw))
         .when(!body.length, (el) => el.child(div().p(18).text_center().text_size(12)
           .text_color(this.error ? t.ansi1 : t.dim)
-          .child(this.error ?? (this.loading ? "Reading decisions…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
+          .child(this.error ?? (this.loading ? "Reading work…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
       .when(this.error, (el) => el.child(div().px(12).py(6).text_color(t.ansi1).child(this.error)));
   }
 
@@ -740,16 +737,16 @@ export default class Inbox extends View {
 
   // What the worker says it is doing (collie-task status), with the minutes it said are left, as
   // shepherdr's task header: the words give way first, so the time never gets cut off. A waiting
-  // ticket has no running report, so the Decision's reason stands in the same line.
-  reportLine(t, stage, target, decision) {
+  // ticket has no running report, so the pending Request or Work reason stands in the same line.
+  reportLine(t, stage, target, work) {
     const p = target?.progress;
     const own = ownProgress([target?.terminal]);
     const paused = stage !== "working";
     let text = p?.text ?? (stage === "working" ? own?.msg : null);
     if (!text) {
-      text = stage === "needs" ? decision.why
-        : stage === "todo" ? todoReason(target, decision)
-        : stage === "settled" ? decision.why
+      text = stage === "needs" ? work.request?.prompt ?? work.why
+        : stage === "todo" ? todoReason(work)
+        : stage === "settled" ? work.why
         : null;
     }
     if (!text) return null;
@@ -764,18 +761,19 @@ export default class Inbox extends View {
 
   // The ticket as shepherdr draws a task: its dot (the list's) beside the id and title; under them
   // what its worker is doing. No extra chips or metadata: the dot already says the stage.
-  taskBlock(t, { decision, target, receipt }) {
-    const title = taskTitle(decision, target);
-    const stage = stageOf(decision, target);
-    const need = stage === "needs" ? ticketNeed(decision, target) : null;
+  taskBlock(t, { work, target, receipt }) {
+    const live = liveRoles(target, terminals());
+    const title = taskTitle(work, target);
+    const stage = ticketStage(work, live);
+    const need = stage === "needs" ? attentionReason(work, live) : null;
     const pct = pctOf(target);
-    const report = this.reportLine(t, stage, target, decision);
+    const report = this.reportLine(t, stage, target, work);
     return h().id("collie-thread-task").flex_none().px(EDGE).gap(8).items_start().text_color(t.foreground)
       .child(h().w(16).h(22).flex_none().items_center().justify_center()
-        .child(taskDot(stage === "needs" ? need : stage, { pct, halo: stage === "needs" && need === "needs" })))
+        .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(22).min_w(0).gap(8).items_center()
-          .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(ticketRef(decision, target)))
+          .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(ticketRef(work, target)))
           .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium().cursor_pointer()
             .on_click((e, cx) => { cx.stop_propagation(); copyTaskTitle(title, cx); cx.notify(); }).child(title)))
         .child(h().h(16).min_w(0).items_center()
@@ -835,30 +833,43 @@ export default class Inbox extends View {
           .child(selectableText(`ticket-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
-  answerReady(option, cx) {
+  answerWork(option, cx, message = "") {
     if (this.actionBusy) return;
     const current = actionTicket();
-    const decision = current?.decision, target = current?.target;
+    const work = current?.work, target = current?.target, receipt = current?.receipt ?? work?.receipt;
+    const requestId = work?.request_id ?? null;
+    const taskRef = work?.task_ref ?? target?.ref ?? receipt?.task?.id ?? null;
+    const receiptRef = receipt?.id ?? null;
+    if (!work || (!requestId && !taskRef)) {
+      toast({ title: "Reply failed", body: "This Work has no Request or Task reference.", level: "error" });
+      return;
+    }
+    if (option === "accept" && !requestId && !receiptRef) {
+      toast({ title: "Accept failed", body: "Accept requires the latest Receipt.", level: "error" });
+      return;
+    }
     this.actionBusy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        let result;
-        if (option === "archive" && decision?.id && !decision.synthetic) {
-          result = await exec(COLLIE_CLI(), ["decision", "archive", "--decision", decision.id]);
-        } else if (decision?.id && decision.state === "waiting") {
-          result = await exec(COLLIE_CLI(), ["decision", "answer", "--decision", decision.id, "--option", option]);
-        } else if (target?.ref && target.folder) {
-          result = await taskExec( [option === "accept" ? "accept" : "done", target.ref, "--folder", target.folder, "--json", "--done-by", "human"]);
-        } else {
-          throw new Error("This ready Ticket has no Decision or Task target.");
+        const args = ["reply", "--turn-id", freshTurnId(option ?? "reply")];
+        if (work.space) args.push("--space", work.space);
+        if (requestId) args.push("--request-id", requestId);
+        if (taskRef) args.push("--task", taskRef);
+        if (receiptRef) args.push("--receipt", receiptRef);
+        if (option) args.push("--option", option);
+        else {
+          if (!message.trim()) throw new Error("Reply message is empty.");
+          args.push("--message", message);
         }
-        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || `Task ${option} failed`);
+        const result = await exec(COLLIE_CLI(), args);
+        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || `Work ${option ?? "reply"} failed`);
         backToInbox();
-        const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Answer recorded";
-        toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Decision updated.", level: "success" });
+        const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
+        toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Reply recorded.", level: "success" });
       } catch (error) {
-        toast({ title: `${option[0].toUpperCase()}${option.slice(1)} failed`, body: plainError(error), level: "error" });
+        const name = option ?? "reply";
+        toast({ title: `${name[0].toUpperCase()}${name.slice(1)} failed`, body: plainError(error), level: "error" });
       } finally {
         this.actionBusy = false;
         cx.notify();
@@ -868,24 +879,24 @@ export default class Inbox extends View {
     });
   }
 
-  openReply(decision, target, receipt, _cx) {
-    replyToCoordinator(decision, target, receipt);
+  openReply(work, target, receipt, _cx) {
+    replyToCoordinator(work, target, receipt);
   }
 
-  openAccept(decision, target, receipt) {
-    setShared("collie.action", { decision, target, receipt });
+  openAccept(work, target, receipt) {
+    setShared("collie.action", { work, target, receipt });
     closeActionOverlay();
-    const id = openOverlay({ mod: "collie-inbox", kind: "dialog", frame: "none", width: 680, height: 520, props: { view: "accept-confirm", decisionId: decision.id } });
+    const id = openOverlay({ mod: "collie-inbox", kind: "dialog", frame: "none", width: 680, height: 520, props: { view: "accept-confirm", workId: work.id } });
     setShared("collie.acceptOverlay", id);
   }
 
   acceptConfirmView(t, cx) {
-    const { decision, target, receipt } = actionTicket();
+    const { work, target, receipt } = actionTicket();
     const refs = receiptProofRefs(receipt);
     return v().id("accept-confirm").size_full().bg(t.popover).p(20).gap(14).text_color(t.foreground)
       .child(v().flex_none().gap(4)
         .child(div().text_size(TEXT.title).font_semibold().child("Review the latest Receipt"))
-        .child(div().text_size(TEXT.label).text_color(t.dim).child(decision?.id ?? "")))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child(work?.id ?? "")))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().gap(12)
         .child(v().flex_none().gap(5)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Summary"))
@@ -902,7 +913,7 @@ export default class Inbox extends View {
           .when(!refs.length, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child("No proof refs.")))))
       .child(h().flex_none().gap(8).justify_end()
         .child(action("accept-confirm-cancel", "Cancel", !this.actionBusy, () => closeAcceptOverlay(), t))
-        .child(action("accept-confirm-yes", "Accept", !this.actionBusy, (cx) => this.answerReady("accept", cx), t)));
+        .child(action("accept-confirm-yes", "Accept", !this.actionBusy, (cx) => this.answerWork("accept", cx), t)));
   }
 
   receiptDetail(t, receipt) {
@@ -936,12 +947,12 @@ export default class Inbox extends View {
         .when(!refs.length && !receipt.proof?.id, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child("No proof refs."))));
   }
 
-  originDetail(decision) {
-    const origin = decision?.origin_info;
+  originDetail(work) {
+    const origin = work?.origin_info;
     if (!origin) return null;
     const at = this.receiptTime({ received_at: origin.received_at });
     const occurrences = origin.occurrences > 1 ? `${origin.occurrences} occurrences` : null;
-    return [originLabel(decision), origin.title, at, occurrences].filter(Boolean).join(" · ");
+    return [originLabel(work), origin.title, at, occurrences].filter(Boolean).join(" · ");
   }
 
   detailRow(t, id, label, value) {
@@ -968,23 +979,27 @@ export default class Inbox extends View {
 
   detailView(t) {
     const currentTicket = ticket();
-    const decision = currentTicket?.decision ?? {};
+    const work = currentTicket?.work ?? {};
     const target = currentTicket?.target ?? null;
-    const stage = stageOf(decision, target);
+    const live = liveRoles(target, terminals());
+    const stage = ticketStage(work, live);
+    const created = work.request?.created_at
+      ?? (Number.isFinite(work.task?.created_at) ? new Date(work.task.created_at).toISOString() : null);
     const rows = [
-      ["task", "Task", ticketRef(decision, target)],
-      ["status", "Status", workLabel(decision, target, liveRoles(target, terminals()))],
-      ["description", "Description", target?.title ?? decision.why],
-      ["origin", "Origin", this.originDetail(decision)],
-      ["waiting", "Waiting", stage === "todo" ? todoReason(target, decision) : null],
+      ["request", "Request", work.request_id],
+      ["task", "Task", work.task_ref ? ticketRef(work, target) : null],
+      ["status", "Status", workLabel(work, live)],
+      ["description", "Description", target?.title ?? work.title ?? work.why],
+      ["origin", "Origin", this.originDetail(work)],
+      ["waiting", "Waiting", stage === "todo" ? todoReason(work) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
-      ["project", "Project", decision.project ?? target?.project],
-      ["space", "Space", decision.space],
-      ["playbook", "Playbook", target?.playbook ?? decision.playbook?.id],
+      ["project", "Project", work.project ?? target?.project],
+      ["space", "Space", work.space],
+      ["playbook", "Playbook", target?.playbook ?? work.playbook?.name ?? work.playbook?.id ?? work.playbook],
       ["branch", "Branch", target?.branch],
       ["base", "Base", target?.base],
       ["worktree", "Worktree", target?.worktree],
-      ["decided", "Decided", this.receiptTime({ received_at: decision.decided_at })],
+      ["created", "Created", this.receiptTime({ received_at: created })],
     ];
     return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
       v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
@@ -1010,14 +1025,14 @@ export default class Inbox extends View {
   head(t, cx) {
     const cur = ticket();
     const root = v().id("collie-thread-head").size_full().min_h(0).bg(t.background).text_color(t.foreground);
-    const decision = cur?.decision ?? null;
-    if (!decision) {
+    const work = cur?.work ?? null;
+    if (!work) {
       return root.items_center().justify_center().px(18).text_size(TEXT.label).text_color(t.dim)
         .child("Pick a ticket from Inbox.");
     }
     const target = cur?.target ?? null, receipt = cur?.receipt ?? null;
     // A ticket just opened: load its Receipts now, even if its Task record is gone.
-    const receiptRef = target?.ref ?? decision.run?.task_ref;
+    const receiptRef = target?.ref ?? work.task_ref;
     if (receiptRef && this.receiptsKey !== receiptsKeyOf({ ...target, ref: receiptRef })) {
       cx.timer.after(0, (cx) => { this.pollReceipts(cx); cx.notify(); });
     }
@@ -1038,7 +1053,7 @@ export default class Inbox extends View {
     return root.child(v().id("collie-thread-head-rows").size_full().pt(8).pb(12).gap(12).border_b(1).border_color(t.border)
       .child(v().flex_none().gap(8)
         .child(this.barRow(t, target))
-        .child(this.taskBlock(t, { decision, target, receipt })))
+        .child(this.taskBlock(t, { work, target, receipt })))
       .child(h().id("collie-thread-views").flex_none().px(EDGE).overflow_x_scroll()
         .child(segmented("collie-thread-mode", segs, shown, (pick, _e, cx) => {
           if (pick === "detail") showDetail();

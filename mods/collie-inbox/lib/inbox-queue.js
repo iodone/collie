@@ -1,84 +1,44 @@
-// Pure, read-only projections for mods/collie-inbox. No herdr/service imports and no second state machine.
-export { orphanTickets } from "../core/inbox-projection.js";
+// Pure, read-only Work projections for mods/collie-inbox. No service imports or persisted view state.
+export { projectWork } from "../core/inbox-projection.js";
 const time = (value) => Date.parse(value ?? "") || 0;
+const numericTime = (value) => typeof value === "number" ? value : time(value);
 
-// The one human queue: waiting Decisions, by priority then age. Holds sink.
-export function waitingQueue(decisions) {
-  return decisions.filter((d) => d?.state === "waiting").sort((a, b) =>
-    Number(Boolean(a.hold)) - Number(Boolean(b.hold))
-    || (a.priority?.value ?? 5) - (b.priority?.value ?? 5)
-    || time(a.decided_at ?? a.card?.created_at) - time(b.decided_at ?? b.card?.created_at)
-    || String(a.id).localeCompare(String(b.id)));
-}
-
-export const workingDecisions = (decisions) => decisions
-  .filter((d) => d?.state === "open")
-  .sort((a, b) => time(b.decided_at) - time(a.decided_at) || String(a.id).localeCompare(String(b.id)));
-
-// Settled is the Decision's terminal state (with a settled record), never "done history".
-export const settledDecisions = (decisions) => decisions
-  .filter((d) => d?.state === "settled" || Boolean(d?.settled))
-  .sort((a, b) => time(b.settled?.at ?? b.decided_at) - time(a.settled?.at ?? a.decided_at));
-
-export const workingCount = (decisions) => workingDecisions(decisions).length;
-
-// Work states. The person's four states are the projection; the Decision machine has three.
 export const STAGE_WORD = {
   needs: "Needs you", todo: "Todo", working: "Working", settled: "Settled",
 };
 
-// A waiting Decision whose Card is an accept/rework (its task said ready) is the positive one.
-export const ticketNeed = (decision, target = null) =>
-  decision?.receipt_ref || decision?.card?.kind === "accept" || target?.state === "ready" ? "ready" : "needs";
-
-// The Task name is stable. Cards describe the current human choice; Receipt summaries belong to delivery history.
-export function taskTitle(decision, target = null) {
-  const spawn = decision?.actions?.find((action) => action.kind === "spawn_task")?.spawn;
-  return String(target?.title ?? decision?.title ?? spawn?.title ?? decision?.why ?? ticketRef(decision, target));
+export function taskTitle(work, target = null) {
+  return String(target?.title ?? work?.title ?? work?.task?.title ?? work?.request?.prompt ?? ticketRef(work, target));
 }
 
-// Show real Task refs or Decision IDs; never fabricate project prefixes.
-export function ticketRef(decision, target = null) {
-  const ref = target?.ref ?? decision?.run?.task_ref;
-  return ref ? String(ref).toUpperCase() : String(decision.id);
+export function ticketRef(work, target = null) {
+  const ref = target?.ref ?? work?.task_ref ?? work?.task?.ref;
+  return ref ? String(ref).toUpperCase() : String(work?.id ?? work?.request_id ?? "");
 }
 
-export function originLabel(decision) {
-  const origin = decision?.origin_info;
+export function originLabel(work) {
+  const origin = work?.origin_info;
   if (!origin) return null;
   if (origin.kind === "human" || origin.source === "chat") return "Chat";
   if (origin.source === "gitlab") return "GitLab";
   return origin.source ? String(origin.source) : "Event";
 }
 
-// A pending Ticket is the Ticket's Coordinator phase, not another Work state or Ledger entity.
-export function coordinatorProgress(decision, decisions, now = Date.now()) {
-  if (!decision?.pending) return null;
-  const pending = (Array.isArray(decisions) ? decisions : []).filter((item) => item?.pending && item.space === decision.space)
-    .sort((a, b) => time(a.decided_at) - time(b.decided_at) || String(a.id).localeCompare(String(b.id)));
-  const position = pending.findIndex((item) => item.id === decision.id) + 1;
-  if (!position) return null;
-  if (position > 1) return `Coordinator queue #${position}`;
-  const elapsed = Math.max(0, Math.floor((now - time(decision.decided_at)) / 1000));
-  return `Coordinating ${elapsed}s`;
-}
-
-export function filterBySpace(decisions, filter = "current", currentSpace = null) {
-  if (filter === "all") return [...(Array.isArray(decisions) ? decisions : [])];
+export function filterBySpace(items, filter = "current", currentSpace = null) {
+  if (filter === "all") return [...(Array.isArray(items) ? items : [])];
   const space = filter === "current" ? currentSpace : filter;
-  return (Array.isArray(decisions) ? decisions : []).filter((decision) => decision?.space === space);
+  return (Array.isArray(items) ? items : []).filter((item) => item?.space === space);
 }
 
-// Queue dependencies are metadata on a todo Task, never another Task state.
-export function todoReason(target, decision) {
+export function todoReason(work) {
+  const target = work?.task;
   if (target?.reason) return target.reason;
   const dependsOn = Array.isArray(target?.depends_on) ? target.depends_on : [];
   if (dependsOn.length) return `after ${dependsOn.join(", ")}`;
   if (target?.state === "todo") return "not started";
-  return decision?.why ?? null;
+  return work?.why ?? null;
 }
 
-// The only Task states visible to Collie.
 export function taskLifecycle(task) {
   const state = String(task?.state ?? "");
   return state === "running" || state === "ready" || state === "done" ? state : "todo";
@@ -102,69 +62,64 @@ export function liveRoles(target, terminals = []) {
   return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
 }
 
-// live: { driver, reviewer, verifier, blocked } from the Work's live agents.
-// Decision settled/waiting wins first, then live blocked/roles, then Task ready/done/running.
-// A stopped running Task needs the person; an open idle terminal does not count as live work.
-// Done without a settled Decision remains Settled.
-// An unreadable task_ref retains Working history; an unrelated open Decision is Todo.
-export function ticketStage(decision, target, live = {}) {
-  const state = decision?.state;
-  if (state === "settled" || decision?.settled) return "settled";
-  if (state === "waiting") return "needs";
+// Pending Request and done Task deliberately precede live agents and every other Task state.
+export function ticketStage(work, live = {}) {
+  if (work?.requests?.length || work?.request) return "needs";
+  const lifecycle = taskLifecycle(work?.task);
+  if (lifecycle === "done") return "settled";
   if (live.blocked) return "needs";
   if (live.driver || live.reviewer || live.verifier || live.other) return "working";
-  const lifecycle = taskLifecycle(target);
   if (lifecycle === "ready") return "needs";
-  if (lifecycle === "done") return "settled";
-  if (lifecycle === "running" && (target?.status === "needs" || target?.needs === "stopped")) return "needs";
+  const task = work?.task;
+  if (lifecycle === "running" && (task?.status === "needs" || task?.needs === "stopped")) return "needs";
   if (lifecycle === "running") return "working";
-  // A task_ref without a readable task (remote, ended, or a seeded ticket) still means a Work ran.
-  if (decision?.run?.task_ref && (!target || !target.state)) return "working";
   return "todo";
 }
 
 const ATTENTION_WORD = { ready: "Ready", blocked: "Blocked", decision: "Decision", interrupted: "Interrupted" };
 
-export function attentionReason(decision, target, live = {}) {
-  if (ticketStage(decision, target, live) !== "needs") return null;
-  if (ticketNeed(decision, target) === "ready") return "ready";
+export function attentionReason(work, live = {}) {
+  if (ticketStage(work, live) !== "needs") return null;
+  if (work?.requests?.length || work?.request) return "decision";
   if (live.blocked) return "blocked";
-  if (decision?.state === "waiting") return "decision";
-  if (target?.state === "running" && (target.status === "needs" || target.needs === "stopped")) return "interrupted";
+  if (taskLifecycle(work?.task) === "ready") return "ready";
+  const task = work?.task;
+  if (task?.state === "running" && (task.status === "needs" || task.needs === "stopped")) return "interrupted";
   return "decision";
 }
 
-const SETTLED_WORD = {
-  accepted: "Accepted", archived: "Archived", dropped: "Dropped",
-  superseded: "Superseded", expired: "Expired", failed: "Failed",
-};
+const SETTLED_WORD = { accept: "Accepted", archive: "Archived", drop: "Dropped" };
 
-export function workLabel(decision, target, live = {}) {
-  const stage = ticketStage(decision, target, live);
-  const reason = attentionReason(decision, target, live);
-  if (stage === "settled" && SETTLED_WORD[decision?.settled?.outcome]) {
-    return `${STAGE_WORD[stage]} · ${SETTLED_WORD[decision.settled.outcome]}`;
-  }
+export function workLabel(work, live = {}) {
+  const stage = ticketStage(work, live);
+  const reason = attentionReason(work, live);
+  const reply = work?.replies?.at(-1);
+  const outcome = reply?.reply?.option ?? reply?.option;
+  if (stage === "settled" && SETTLED_WORD[outcome]) return `${STAGE_WORD[stage]} · ${SETTLED_WORD[outcome]}`;
   return reason ? `${STAGE_WORD[stage]} · ${ATTENTION_WORD[reason]}` : STAGE_WORD[stage] ?? stage;
 }
 
-export function availableActions(decision, target, live = {}) {
-  const stage = ticketStage(decision, target, live);
+export const ticketNeed = (work) => taskLifecycle(work?.task) === "ready" && work?.receipt ? "ready" : "needs";
+
+const canAccept = (work) => work?.request?.kind === "approval" || ticketNeed(work) === "ready";
+
+export function availableActions(work, live = {}) {
+  const stage = ticketStage(work, live);
   const actions = [];
-  if (attentionReason(decision, target, live) === "ready") actions.push("accept");
+  if (stage === "needs" && canAccept(work)) actions.push("accept");
   actions.push("reply");
   if (stage !== "settled") actions.push("archive");
   return actions;
 }
 
-export function replyAction(decision, target, live = {}) {
-  switch (attentionReason(decision, target, live)) {
+export function replyAction(work, live = {}) {
+  switch (attentionReason(work, live)) {
     case "ready": return "继续修改或再次执行（ready → running）";
     case "blocked": return "回答当前问题，或调整授权方案";
-    case "decision": return "回答当前 Decision Card";
+    case "decision": return work?.request?.kind === "approval" ? "回答当前 Approval Request" : "回答当前 Question Request";
     case "interrupted": return "从当前进度继续（running → running）";
     default:
-      switch (ticketStage(decision, target, live)) {
+      switch (ticketStage(work, live)) {
         case "todo": return "立即执行这个任务（todo → running）";
         case "settled": return "基于当前结果发起后续工作";
         default: return "调整当前执行方向（steering）";
@@ -172,14 +127,14 @@ export function replyAction(decision, target, live = {}) {
   }
 }
 
-export function replySuggestion(decision, target, live = {}) {
-  switch (attentionReason(decision, target, live)) {
+export function replySuggestion(work, live = {}) {
+  switch (attentionReason(work, live)) {
     case "ready": return "继续修改：";
     case "blocked": return "回答问题：";
-    case "decision": return "回答这个选择：";
+    case "decision": return work?.request?.kind === "approval" ? "补充授权约束：" : "回答这个选择：";
     case "interrupted": return "从当前进度继续";
     default:
-      switch (ticketStage(decision, target, live)) {
+      switch (ticketStage(work, live)) {
         case "todo": return "立即执行这个任务";
         case "settled": return "基于这个结果继续：";
         default: return "调整当前方向：";
@@ -187,52 +142,69 @@ export function replySuggestion(decision, target, live = {}) {
   }
 }
 
-// All has four fixed groups: Needs you / Todo / Working / Settled.
-const needOrder = (a, b) => Number(Boolean(a.decision.hold)) - Number(Boolean(b.decision.hold))
-  || (a.decision.priority?.value ?? 5) - (b.decision.priority?.value ?? 5)
-  || time(a.decision.decided_at ?? a.decision.card?.created_at) - time(b.decision.decided_at ?? b.decision.card?.created_at)
-  || String(a.decision.id).localeCompare(String(b.decision.id));
+// Descriptors are created at render time and never persisted. Structured options are Replies.
+export function workSuggestions(work, live = {}) {
+  const stage = ticketStage(work, live);
+  const out = [];
+  if (stage === "needs" && canAccept(work)) {
+    out.push({ option: "accept", label: work?.request?.kind === "approval" ? "Approve" : "Accept" });
+  }
+  out.push({ option: "reply", label: "Reply", message: replySuggestion(work, live) });
+  if (stage !== "settled" && work?.request) out.push({ option: "drop", label: work.request.kind === "approval" ? "Reject" : "Drop" });
+  if (stage !== "settled") out.push({ option: "archive", label: "Archive" });
+  return out;
+}
+
+const byId = (a, b) => String(a.id).localeCompare(String(b.id));
+const requestTime = (work) => work.requests?.length
+  ? Math.min(...work.requests.map((request) => time(request.created_at)))
+  : 0;
+const taskTime = (work, fields) => {
+  for (const field of fields) {
+    const value = numericTime(work.task?.[field]);
+    if (value) return value;
+  }
+  return 0;
+};
 
 export function ticketGroup(items) {
-  const all = (Array.isArray(items) ? items : []).filter((x) => x?.decision && x.stage);
-  const when = (x) => time(x.decision.decided_at);
-  const byId = (a, b) => String(a.decision.id).localeCompare(String(b.decision.id));
+  const all = (Array.isArray(items) ? items : []).filter((item) => item?.id && item.stage);
+  const needsTime = (work) => requestTime(work) || taskTime(work, ["ready_at", "created_at"]);
   return {
-    needs: all.filter((x) => x.stage === "needs").sort(needOrder),
-    todo: all.filter((x) => x.stage === "todo").sort((a, b) => when(a) - when(b) || byId(a, b)),
-    working: all.filter((x) => x.stage === "working").sort((a, b) => when(b) - when(a) || byId(a, b)),
-    settled: all.filter((x) => x.stage === "settled")
-      .sort((a, b) => time(b.decision.settled?.at ?? b.decision.decided_at) - time(a.decision.settled?.at ?? a.decision.decided_at) || byId(a, b)),
+    needs: all.filter((item) => item.stage === "needs").sort((a, b) => needsTime(a) - needsTime(b) || byId(a, b)),
+    todo: all.filter((item) => item.stage === "todo")
+      .sort((a, b) => taskTime(a, ["created_at", "queued_at"]) - taskTime(b, ["created_at", "queued_at"]) || byId(a, b)),
+    working: all.filter((item) => item.stage === "working")
+      .sort((a, b) => taskTime(b, ["started_at", "created_at"]) - taskTime(a, ["started_at", "created_at"]) || byId(a, b)),
+    settled: all.filter((item) => item.stage === "settled")
+      .sort((a, b) => taskTime(b, ["done_at", "ready_at", "created_at"]) - taskTime(a, ["done_at", "ready_at", "created_at"]) || byId(a, b)),
   };
 }
 
 const prefixed = (machine, address) => machine && address && !String(address).includes("/")
   ? `${machine}/${address}`
   : address ?? null;
+const canonical = (value) => (typeof value === "string" || typeof value === "number") && String(value)
+  ? String(value)
+  : null;
 
-function matchingTask(receipt, groups) {
-  const id = receipt?.task?.id;
-  if ((typeof id !== "string" && typeof id !== "number") || !String(id)) return null;
-  return matchingKey(String(id), groups);
-}
-
-// Decision.run.task_ref and Receipt.task.id are the task's canonical ref (for example COLL-42).
 function matchingKey(id, groups) {
   if (!id) return null;
   const matches = [];
   for (const group of Array.isArray(groups) ? groups : []) {
     for (const task of group?.tasks ?? []) {
-      if (task.ref !== undefined && String(task.ref) === id) matches.push({ group, task });
+      if (canonical(task.ref) === id) matches.push({ group, task });
     }
   }
   return matches.length === 1 ? matches[0] : null;
 }
 
-// A navigation link, not a second state: it is resolved only when a row is opened.
-export function taskTarget(decision, receipt, groups, detail = null) {
-  if (!decision?.id) return null;
-  const found = receipt?.decision_ref === decision.id ? matchingTask(receipt, groups) : null;
-  const linked = found ?? matchingKey(decision.run?.task_ref, groups);
+// Navigation and Receipt association share the canonical Task ref; no Decision linkage is required.
+export function taskTarget(work, groups, detail = null) {
+  const ref = canonical(work?.task_ref ?? work?.task?.ref);
+  if (!ref) return null;
+  if (work.receipt && canonical(work.receipt.task?.id) !== ref) return null;
+  const linked = matchingKey(ref, groups);
   if (!linked) return null;
   const group = linked.group;
   const task = { ...linked.task, ...detail };
@@ -241,25 +213,23 @@ export function taskTarget(decision, receipt, groups, detail = null) {
   const last = task.agents?.at(-1);
   const live = Array.isArray(task.live) ? task.live : [];
   const localRole = (role) => Boolean(role && !["driver", "worker"].includes(role));
-  // The ticket's fixed terminal is the driver. Role agents are separate hc children; their
-  // tabs are opened from the live role list, not by stealing the driver's terminal block.
   const driver = live.find((agent) => typeof agent === "string"
     ? Boolean(agent)
     : agent?.address && !localRole(agent.role));
-  // With no live driver, only the driver's own history may supply the Terminal. A role agent is
-  // always a separate role tab, never a fallback driver.
   const address = typeof driver === "string" ? driver : driver?.address ?? last?.address;
-  const spawn = decision.actions?.find((a) => a.kind === "spawn_task")?.spawn;
+  const slug = group.slug ?? task.key?.split("#")[0];
   return {
-    decision: decision.id,
-    project: spawn?.project ?? null,
-    playbook: task.playbook ?? decision.playbook?.id ?? null,
+    work: work.id,
+    request: work.request_id ?? null,
+    project: work.project ?? null,
+    playbook: task.playbook ?? work.playbook ?? null,
+    space: work.space ?? task.space ?? null,
     ref: String(task.ref),
-    title: task.title ?? spawn?.title ?? decision.title ?? decision.why,
+    title: task.title ?? work.title,
     state: task.state ?? null,
     status: task.status ?? null,
     needs: task.needs ?? null,
-    why: task.why ?? null,
+    why: task.why ?? work.why ?? null,
     folder: group.folder,
     worktree: task.worktree ?? null,
     machine,
@@ -276,9 +246,7 @@ export function taskTarget(decision, receipt, groups, detail = null) {
     progress: task.progress ?? null,
     proof: task.proof ?? null,
     terminal: prefixed(machine, address),
-    key: (group.slug ?? task.key?.split("#")[0]) && task.id !== undefined
-      ? { machine, folder: group.folder, slug: group.slug ?? task.key.split("#")[0], id: task.id }
-      : null,
+    key: slug && task.id !== undefined ? { machine, folder: group.folder, slug, id: task.id } : null,
     log: last?.log ? { path: last.log, kind: last.agent ?? null } : null,
     note: address ? null : "This task hasn't started.",
   };
