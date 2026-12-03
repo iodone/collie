@@ -1946,7 +1946,7 @@ export default class Chat extends View {
   }
 
   taskSig() {
-    return [(this.spaceTasks ?? []).map((x) => `${x.ref}:${x.status}:${x.why ?? ""}:${x.report?.text ?? ""}:${x.report?.left ?? ""}`).join("|"),
+    return [(this.spaceTasks ?? []).map((x) => JSON.stringify([x.ref, x.status, x.why, x.title, x.summary, x.started_at, x.ready_at, x.done_at, x.live, x.report])).join("|"),
       (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}:${d.card?.created_at ?? ""}:${(d.card?.choices ?? []).map((c) => `${c.option}:${c.label}:${c.description ?? ""}`).join(",")}`).join("|")].join("||");
   }
 
@@ -2428,6 +2428,7 @@ export default class Chat extends View {
     transient.push(this.note?.id ?? "", this.note?.text ?? "", JSON.stringify([...(this.myReacts ?? new Map())]));
     const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end, transient,
       this.status(), this.taskSig?.(), this.firstTask, this.kind, this.addr, this.role, this.taskRef, this.t?.template,
+      this.tasks?.map((task) => [task.id, task.ref, task.title]), dayOf(Date.now()),
       [...(this.results ?? new Map())], Object.keys(this.views ?? {}).sort()]);
     if (this.rowsCache?.signature === signature) {
       this.rowCacheHits = (this.rowCacheHits ?? 0) + 1;
@@ -3948,24 +3949,32 @@ export default class Chat extends View {
     if (this.queuedFor !== rows) {
       this.queuedFor = rows;
       const contents = this.rowsCache?.rows === rows ? this.rowsCache.contents : rows.map((row) => this.rowContent(row));
-      for (let i = 0; i < rows.length; i++) if (this.measureContent.get(keys[i]) !== contents[i]) this.measureQueue.add(i);
+      this.measureQueue.clear();
+      // Only a newly derived row needs its changed suffix queued immediately. Visible rows
+      // are considered below on every range change, including a scroll back to evicted rows.
+      const previous = this.previousRows ?? [];
+      let common = 0;
+      while (common < previous.length && common < rows.length && contents[common] === this.previousContents?.[common]) common++;
+      for (let i = common; i < rows.length; i++) if (this.measureContent.get(keys[i]) !== contents[i]) this.measureQueue.add(i);
+      this.previousRows = rows;
+      this.previousContents = contents;
+    }
+    for (let i = lo; i < hi; i++) {
+      const content = this.rowsCache?.contents?.[i] ?? this.rowContent(rows[i]);
+      if (this.measureContent.get(keys[i]) !== content) this.measureQueue.add(i);
     }
     const near = this.anchor && Date.now() < this.anchor.until
       ? Math.max(0, rows.findIndex((r) => r.id === this.anchor.id))
       : this.range ? this.range.start : rows.length - 1;
-    const pending = [];
-    for (let distance = 0; distance < rows.length && pending.length < 60; distance++) {
-      for (const i of distance ? [near - distance, near + distance] : [near]) {
-        if (i < 0 || i >= rows.length || !this.measureQueue.has(i)) continue;
-        if (nearKeys.has(keys[i]) || !this.heights.has(keys[i])) pending.push(i);
-      }
-    }
+    // Queue membership is restricted to the current neighborhood, so measuring an empty
+    // queue never walks history and pending selection needs no sort.
+    const pending = [...this.measureQueue].filter((i) => nearKeys.has(keys[i])).slice(0, 60);
     // Markdown may lay out after its first frame: visible rows report a second time, without
     // revisiting old rows elsewhere in the conversation.
     const visibleAgain = keys.slice(this.range?.start ?? 0, this.range?.end ?? 0).map((key, offset) => offset + (this.range?.start ?? 0))
       .filter((i) => this.heights.has(keys[i]) && !this.measureQueue.has(i));
     const order = [...new Set([...pending, ...visibleAgain])].slice(0, 60);
-    this.measureQueue = new Set(order);
+    this.measureQueue = new Set(pending);
     return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
       .child(v_flex().w_full().children(order.map((i) => div().id(`m${this.measureGen}-${keys[i]}`).flex_none().w_full()
         .on_size_change((size, cx) => {

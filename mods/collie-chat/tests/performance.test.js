@@ -10,9 +10,16 @@ mock.module("herdr", () => ({
   nextCommand: async () => null, openOverlay: noop, knownAgents: () => [], machines: () => [],
   agents: () => [], panes: () => [], terminals: () => [], spaces: () => [],
 }));
-mock.module("gpui-kit", () => ({ View: class {}, div: noop, svg: noop, image: noop }));
+const element = () => {
+  const value = { id(value) { this.name = value; return this; }, child(child) { this.kid = child; return this; } };
+  for (const method of ["absolute", "top", "left", "w", "h", "overflow_hidden", "opacity", "w_full", "children", "flex_none"])
+    value[method] = function (...args) { if (method === "children") this.children = args[0]; return this; };
+  value.on_size_change = function (fn) { this.measure = fn; return this; };
+  return value;
+};
+mock.module("gpui-kit", () => ({ View: class {}, div: element, svg: noop, image: noop }));
 mock.module("gpui-base", () => ({
-  v_flex: noop, h_flex: noop, TextareaState: class {}, Textarea: noop, Scrollbar: noop,
+  v_flex: element, h_flex: noop, TextareaState: class {}, Textarea: noop, Scrollbar: noop,
   VirtualListScrollHandle: class {}, TextView: noop, v_virtual_list: noop, InputState: class {}, Input: noop,
 }));
 
@@ -124,6 +131,22 @@ describe("conversation row derivation stays correct when cached", () => {
     strip.label = "Some";
     expect(chat.rows()).not.toBe(before);
   });
+
+  test("task chip and task-news content changes invalidate rows", () => {
+    const chat = rowChat();
+    chat.conv.feed([{ off: chat.end++, kind: "L", data: JSON.stringify({ type: "user", timestamp: 1699999999000,
+      message: { role: "user", content: "hello" } }) }]);
+    chat.conv.feed([{ off: chat.end++, kind: "L", data: JSON.stringify({ type: "user", timestamp: 1700000000000,
+      message: { role: "user", content: "See COLL-1" } }) }]);
+    const before = chat.rows();
+    chat.tasks = [{ id: 1, ref: "COLL-1", title: "One" }];
+    const withChip = chat.rows();
+    expect(withChip).not.toBe(before);
+    chat.tasks[0].title = "Two";
+    expect(chat.rows()).not.toBe(withChip);
+    expect(Chat.prototype.taskSig.call({ spaceTasks: [{ ref: "A", title: "One" }] }))
+      .not.toBe(Chat.prototype.taskSig.call({ spaceTasks: [{ ref: "A", title: "Two" }] }));
+  });
 });
 
 describe("conversation measurement is bounded and incremental", () => {
@@ -200,5 +223,35 @@ describe("log notifications coalesce without delaying input handlers", () => {
     expect(queue).toHaveLength(1);
     queue.shift()({ notify: () => notifications.push("frame") });
     expect(notifications).toEqual(["frame"]);
+  });
+});
+
+describe("the measurement queue follows the viewport", () => {
+  test("scrolling back offers visible unmeasured rows again", () => {
+    const chat = rowChat();
+    const rows = Array.from({ length: 100 }, (_, index) => ({ kind: "agent", id: `a${index}`, text: `Message ${index}` }));
+    const keys = rows.map((row) => chat.key(row));
+    Object.assign(chat, { heights: new Map(), measuredAt: new Map(), measureContent: new Map(),
+      measureQueue: new Set(), currentRows: rows, currentKeys: keys, listH: 800, measureGen: 0 });
+    chat.frameNotify = new FrameNotify();
+    chat.sizes = new Array(rows.length).fill(40);
+    chat.rowOffsets = new Array(rows.length + 1).fill(0);
+    chat.totalHeight = rows.length * 40;
+    const measured = [];
+    chat.row = noop;
+    const boxes = () => {
+      const tree = chat.measurer(rows, keys, {});
+      return tree.kid.children;
+    };
+    chat.range = { start: 80, end: 100 };
+    for (const box of boxes()) {
+      const index = Number(box.name.split("-").at(-1));
+      measured.push(index);
+      box.measure({ height: 40 }, { timer: { after: noop }, notify: noop });
+    }
+    chat.range = { start: 0, end: 20 };
+    const visible = boxes();
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.map((box) => box.name)).toContain(`m0-${keys[0]}`);
   });
 });
