@@ -28,6 +28,7 @@ const ids = {
   case: "urn:collie:case:v1",
   result: "urn:collie:coordinator-result:v1",
   decision: "urn:collie:decision:v2",
+  delivery: "urn:collie:delivery:v1",
   event: "urn:collie:event:v1",
   message: "urn:collie:message:v1",
   receipt: "urn:collie:receipt:v1",
@@ -36,11 +37,12 @@ const ids = {
   task: "urn:collie:task:v1",
 };
 
-test("九个 schema 完整装载，Card 不再是持久协议", () => {
+test("十个 schema 完整装载，Card 不再是持久协议", () => {
   assert.deepEqual(docs.map((doc) => doc.name), [
     "case.schema.json",
     "coordinator-result.schema.json",
     "decision.schema.json",
+    "delivery.schema.json",
     "event.schema.json",
     "message.schema.json",
     "receipt.schema.json",
@@ -52,7 +54,7 @@ test("九个 schema 完整装载，Card 不再是持久协议", () => {
   assert.ok(docs.every((doc) => doc.schema.$id));
 });
 
-test("十个 fixtures 全部通过各自 schema", async () => {
+test("十一个 fixtures 全部通过各自 schema", async () => {
   for (const [name, target] of Object.entries(ids)) {
     assertValid(await fixture(name === "result" ? "coordinator-result" : name), target);
   }
@@ -81,7 +83,7 @@ test("schema 卫生检查拒绝空描述、占位词、未知关键字和失效�
   assert.throws(() => createValidator(badRef).validate(badRefData, ids.case), /\$ref 无法解析/);
 
   const loaded = await loadSchemaDocs(protocolDir);
-  assert.equal(loaded.length, 9);
+  assert.equal(loaded.length, 10);
 });
 
 test("Event 保持指令数据分离", async () => {

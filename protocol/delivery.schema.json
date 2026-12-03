@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:collie:delivery:v1",
+  "title": "Delivery",
+  "description": "不可变的外部动作成功事实；只记录已授权 emit_command 的实际结果，不改变 Decision 或 Task。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "decision_ref",
+    "action_ref",
+    "op",
+    "outcome",
+    "delivered_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^dl_[0-9a-z]{8,32}$",
+      "description": "Delivery 的不可变标识。"
+    },
+    "decision_ref": {
+      "type": "string",
+      "pattern": "^dc_[0-9a-z]{8,32}$",
+      "description": "包含已执行动作的不可变 Decision 标识。"
+    },
+    "action_ref": {
+      "type": "string",
+      "pattern": "^dc_[0-9a-z]{8,32}:(0|[1-9][0-9]*)$",
+      "description": "已执行的精确 Decision 动作引用。"
+    },
+    "op": {
+      "enum": ["merge", "comment", "close", "notify"],
+      "description": "已执行的外部操作类型。"
+    },
+    "outcome": {
+      "enum": ["merged", "commented", "closed", "notified"],
+      "description": "外部操作成功后的稳定结果标签。"
+    },
+    "delivered_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Delivery 成功事实的写入时刻。"
+    },
+    "result": {
+      "type": ["object", "array", "string", "number", "boolean", "null"],
+      "additionalProperties": true,
+      "description": "适配器返回的可选 JSON 结果元数据。"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["op"], "properties": { "op": { "const": "merge" } } },
+      "then": { "properties": { "outcome": { "const": "merged" } } }
+    },
+    {
+      "if": { "required": ["op"], "properties": { "op": { "const": "comment" } } },
+      "then": { "properties": { "outcome": { "const": "commented" } } }
+    },
+    {
+      "if": { "required": ["op"], "properties": { "op": { "const": "close" } } },
+      "then": { "properties": { "outcome": { "const": "closed" } } }
+    },
+    {
+      "if": { "required": ["op"], "properties": { "op": { "const": "notify" } } },
+      "then": { "properties": { "outcome": { "const": "notified" } } }
+    }
+  ]
+}

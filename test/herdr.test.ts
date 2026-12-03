@@ -118,12 +118,13 @@ describe("plugins/agent/herdr", () => {
     )).rejects.toThrow("done before a ready receipt");
   });
 
-  test("护栏未解除时不许 add，也不许发聊天", async () => {
+  test("Approval 由 service 管理，adapter 不用旧风险字段阻止结构合法的 spawn", async () => {
     const guarded = structuredClone(decision);
-    guarded.risk = { tags: ["outbound_message"], forced_waiting: true };
+    guarded.risk = { tags: ["change_permission"], requires_approval: true };
     const fake = fakeRunner([]);
-    await expect(spawnHerdrTask(guarded, rule, { run: fake.run })).rejects.toThrow("require a card");
-    expect(fake.calls).toEqual([]);
+    const spawned = await spawnHerdrTask(guarded, rule, { run: fake.run });
+    expect(spawned.ref).toBe("HAT-42");
+    expect(fake.calls.map((call) => call[0])).toEqual(["add", "start"]);
   });
 
   test("标题与 brief 在命令行边界再次校验", async () => {

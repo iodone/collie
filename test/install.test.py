@@ -170,13 +170,13 @@ class InstallTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2, msg=f"removed command {command} is still registered")
 
-    def test_installed_answer_cli_loads_without_source_tree(self):
+    def test_installed_reply_cli_loads_without_source_tree(self):
         self.install()
-        answer = self.root / ".local/bin/collie"
+        reply = self.root / ".local/bin/collie"
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
         result = subprocess.run(
-            [sys.executable, str(answer), "decision", "answer", "--root", str(self.root), "--decision", "dc_test", "--option", "later"],
+            [sys.executable, str(reply), "reply", "--root", str(self.root), "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotEqual(result.returncode, 0)

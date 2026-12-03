@@ -1,5 +1,5 @@
 import {
-  authorizedEmit,
+  deliveryAction,
   body,
   cliRunner,
   objectId,
@@ -14,7 +14,7 @@ const runGlab = cliRunner("glab");
 
 /** Payload: { repo, id, body?, sha?, merge_method?: "merge"|"squash"|"rebase" }. */
 export async function deliverGitlab(decision: Json, options: DeliveryOptions = {}): Promise<unknown> {
-  const egress = authorizedEmit(decision, "gitlab");
+  const egress = deliveryAction(decision, "gitlab");
   if (egress.op === "notify") throw new Error("gitlab delivery does not support notify");
   const data = await payload(egress);
   const repo = repository(data.repo);

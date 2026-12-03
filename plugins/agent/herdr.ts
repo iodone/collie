@@ -93,8 +93,6 @@ const taskRef = (result: Json): string => {
 };
 
 function spawnAction(decision: Json): Json {
-  if (decision.human_boundary?.chat_injection !== false) throw new Error("machine events must not enter chat");
-  if (decision.risk?.forced_waiting) throw new Error("guarded decisions require a card before dispatch");
   const actions = decision.actions?.filter((action: Json) => action.kind === "spawn_task") ?? [];
   if (actions.length !== 1) throw new Error(`M1 requires exactly one spawn_task action, got ${actions.length}`);
   const spawn = actions[0].spawn;
@@ -136,11 +134,13 @@ export async function spawnHerdrTask(
 
   const added = await run(args);
   const ref = taskRef(added);
-  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
-  return {
+  const task = {
     ref, folder, space,
     ...(rule.to.project ? { project: rule.to.project } : {}), previousState: "todo",
   };
+  await options.onSpawn?.(task);
+  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
+  return task;
 }
 
 export async function waitForHerdrReceipt(
@@ -216,6 +216,5 @@ export async function runHerdrTask(
   options: HerdrAgentOptions = {},
 ): Promise<Json> {
   const task = await spawnHerdrTask(decision, rule, options);
-  await options.onSpawn?.(task);
   return waitForHerdrReceipt(task, decision, options);
 }

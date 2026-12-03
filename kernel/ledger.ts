@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
-type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt"; payload: Json };
+type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery"; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
@@ -89,6 +89,7 @@ export class Ledger {
   get decisions(): Json[] { return this.latest("decision"); }
   get requests(): Json[] { return this.latest("request"); }
   get receipts(): Json[] { return this.latest("receipt"); }
+  get deliveries(): Json[] { return this.latest("delivery"); }
 
   pendingRequests(now: string = new Date().toISOString()): Json[] {
     const requests = this.requests;

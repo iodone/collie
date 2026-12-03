@@ -19,25 +19,10 @@ export function cliRunner(command: string): DeliveryRunner {
 }
 
 /**
- * An answered card is the only capability accepted by delivery. In particular,
- * risk.tags/forced_waiting and action.risk_tags are never treated as approval.
+ * Select the exact immutable action after service has authorized it.
+ * Risk tags are never treated as approval; service validates Approval Request + Reply before calling an adapter.
  */
-export function authorizedEmit(decision: Json, target: string): Json {
-  const card = decision?.card;
-  const answer = card?.answer;
-  const accepted = decision?.state === "open"
-    && decision?.human_boundary?.form === "card"
-    && decision?.human_boundary?.chat_injection === false
-    && card?.state === "decided"
-    && Array.isArray(card?.options)
-    && card.options.includes("accept")
-    && answer?.option === "accept"
-    && typeof answer?.by === "string"
-    && answer.by.trim().length > 0
-    && typeof answer?.at === "string"
-    && answer.at.length > 0;
-  if (!accepted) throw new Error("emit requires a waiting card answered with human accept");
-
+export function deliveryAction(decision: Json, target: string): Json {
   const actions = (decision.actions ?? []).filter((action: Json) =>
     action.kind === "emit_command" && action.egress?.target === target,
   );

@@ -1,5 +1,5 @@
 import {
-  authorizedEmit,
+  deliveryAction,
   cliRunner,
   payload,
   type DeliveryOptions,
@@ -10,7 +10,7 @@ const runLark = cliRunner("lark-cli");
 
 /** Payload: { text, chat_id? | user_id?, as: "bot"|"user" } (exactly one recipient). */
 export async function deliverIm(decision: Json, options: DeliveryOptions = {}): Promise<unknown> {
-  const egress = authorizedEmit(decision, "im");
+  const egress = deliveryAction(decision, "im");
   if (egress.op !== "notify") throw new Error("im delivery only supports notify");
   const data = await payload(egress);
   if (typeof data.text !== "string" || !data.text.trim()) throw new Error("payload.text must be non-empty");

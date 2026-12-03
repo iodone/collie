@@ -1,5 +1,5 @@
 import {
-  authorizedEmit,
+  deliveryAction,
   body,
   cliRunner,
   objectId,
@@ -14,7 +14,7 @@ const runGh = cliRunner("gh");
 
 /** Payload: { repo, id, body?, sha?, merge_method?: "merge"|"squash"|"rebase" }. */
 export async function deliverGithub(decision: Json, options: DeliveryOptions = {}): Promise<unknown> {
-  const egress = authorizedEmit(decision, "github");
+  const egress = deliveryAction(decision, "github");
   if (egress.op === "notify") throw new Error("github delivery does not support notify");
   const data = await payload(egress);
   const repo = repository(data.repo);

@@ -1,13 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyDecision, type CoordinateOptions } from "../kernel/coordinator.ts";
+import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
-import { runHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
-import { answerHerdrCard } from "../plugins/channel/herdr.ts";
+import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
@@ -17,12 +16,13 @@ import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { settle } from "../protocol/invariants.mjs";
-import { orphanTickets } from "../core/inbox-projection.js";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
+import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 
 const execFileAsync = promisify(execFile);
+const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
 const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
   try {
@@ -80,7 +80,7 @@ export class CollieService {
   readonly configDir: string;
   readonly collaboration: CollaborationRegistry;
   readonly #options: CollieServiceOptions;
-  readonly #pending = new Map<string, Json[]>();
+  readonly #tasks = new Map<string, Json>();
 
   constructor(options: CollieServiceOptions) {
     this.#options = options;
@@ -111,78 +111,115 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
-  #originInfo(decision: Json, initialCase?: Json): Json | null {
-    const first = initialCase ?? this.ledger.cases.find((item) => item.id === this.ledger.history("decision").find((revision) => revision.id === decision.id)?.case_ref);
-    const message = first?.message;
+  #at(): string {
+    return (this.#options.now ?? (() => new Date()))().toISOString();
+  }
+
+  #outcomePath(kind: "reply" | "commit", turnId: string): string {
+    return join(this.stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
+  }
+
+  #readOutcome(kind: "reply" | "commit", turnId: string): Json | null {
+    try { return JSON.parse(readFileSync(this.#outcomePath(kind, turnId), "utf8")); }
+    catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  #writeOutcome(kind: "reply" | "commit", turnId: string, outcome: Json): void {
+    const path = this.#outcomePath(kind, turnId);
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify(outcome), { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  #bindLane(decision: Json, fallback?: string): void {
+    let laneKey = decision.supersedes_ref ? this.ingress.laneForDecision(decision.supersedes_ref) : null;
+    if (!laneKey && decision.run?.task_ref) {
+      for (const candidate of [...this.ledger.decisions].reverse()) {
+        if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
+          laneKey = this.ingress.laneForDecision(candidate.id);
+          if (laneKey) break;
+        }
+      }
+    }
+    laneKey ??= fallback ?? null;
+    if (laneKey) {
+      try { this.ingress.bindDecision(laneKey, decision.id); }
+      catch (error) {
+        if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
+      }
+    }
+  }
+
+  #originInfo(fact: Json): Json | null {
+    const sourceCase = this.ledger.cases.find((item) => item.id === fact.case_ref);
+    const message = sourceCase?.message;
     if (!message) return null;
     return {
-      kind: first?.origin ?? decision.origin ?? "event",
-      source: first?.origin === "human" ? "chat" : message.source ?? "event",
+      kind: sourceCase.origin ?? fact.origin ?? "event",
+      source: sourceCase.origin === "human" ? "chat" : message.source ?? "event",
       title: message.title ?? null,
       received_at: message.received_at ?? null,
       occurrences: message.occurrences ?? 1,
     };
   }
 
-  #queueDecisions(): Json[] {
-    const cases = new Map(this.ledger.cases.map((item) => [item.id, item]));
-    const initialCases = new Map();
-    for (const revision of this.ledger.history("decision")) {
-      if (!initialCases.has(revision.id)) initialCases.set(revision.id, revision.case_ref);
+  #rememberTasks(groups: unknown): void {
+    if (!Array.isArray(groups)) return;
+    for (const group of groups) {
+      for (const task of Array.isArray(group?.tasks) ? group.tasks : []) {
+        if (typeof task?.ref === "string") this.#tasks.set(task.ref, structuredClone(task));
+      }
     }
-    const decisions = this.ledger.decisions.map((decision) => {
-      const initialCase = cases.get(initialCases.get(decision.id) ?? decision.case_ref);
-      return { ...decision, origin_info: this.#originInfo(decision, initialCase) };
-    });
-    return [...decisions, ...[...this.#pending.values()].flat()];
   }
 
-  #projectQueue(): void {
+  #queueFacts(): Json {
+    const requests = this.ledger.pendingRequests(this.#at());
+    const superseded = new Set(this.ledger.decisions.map((decision) => decision.supersedes_ref).filter(Boolean));
+    const approvalDecisions = new Set(requests.map((request) => request.action_ref?.split(":")[0]).filter(Boolean));
+    const decisions = this.ledger.decisions
+      .filter((decision) => !superseded.has(decision.id) && (decision.run?.task_ref || approvalDecisions.has(decision.id))
+        && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")))
+      .map((decision) => ({ ...decision, origin_info: this.#originInfo(decision) }));
+    return {
+      tasks: [...this.#tasks.values()].map((task) => structuredClone(task)),
+      decisions,
+      requests: requests.map((request) => ({ ...request, origin_info: this.#originInfo(request) })),
+    };
+  }
+
+  #projectQueue(groups?: unknown): void {
+    this.#rememberTasks(groups);
     const path = join(this.stateDir, "queue.json");
     const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ decisions: this.#queueDecisions() }), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify(this.#queueFacts()), { mode: 0o600 });
     renameSync(temporary, path);
   }
 
-  #startPending(dispatch: Dispatch): void {
-    const message = dispatch.message;
-    if (!message?.id) return;
-    const id = `pending:${message.id}`;
-    const pending = this.#pending.get(dispatch.space) ?? [];
-    if (pending.some((item) => item.id === id)) return;
-    pending.push({
-      id, pending: true, state: "open", decided_by: "coordinator",
-      decided_at: (this.#options.now ?? (() => new Date()))().toISOString(),
-      space: dispatch.space, actions: [], run: { task_ref: null, coordinator_ref: null },
-      why: "Coordinator 正在分析输入并生成 Decision",
-      origin_info: {
-        kind: "event", source: message.source ?? "event", title: message.title ?? null,
-        received_at: message.received_at ?? null, occurrences: message.occurrences ?? 1,
-      },
-    });
-    this.#pending.set(dispatch.space, pending);
-    this.#projectQueue();
-  }
-
-  #finishPending(dispatch: Dispatch): void {
-    const id = `pending:${dispatch.message?.id}`;
-    const pending = (this.#pending.get(dispatch.space) ?? []).filter((item) => item.id !== id);
-    if (pending.length) this.#pending.set(dispatch.space, pending);
-    else this.#pending.delete(dispatch.space);
-    this.#projectQueue();
-  }
-
-  #notifyNewTicket(decision: Json): void {
-    if (decision.decision_ref) return;
-    const origin = this.#originInfo(decision);
-    const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
-    const title = origin?.title ?? decision.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
+  #notify(id: string, title: string, body: string): void {
     const directory = join(this.stateDir, "notifications");
     mkdirSync(directory, { recursive: true });
-    const path = join(directory, `${decision.id}.json`);
+    const path = join(directory, `${id}.json`);
+    if (existsSync(path)) return;
     const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ id: decision.id, title: "New ticket", body: `${source} · ${title}` }), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify({ id, title, body }), { mode: 0o600 });
     renameSync(temporary, path);
+  }
+
+  #notifyNewTask(decision: Json): void {
+    const origin = this.#originInfo(decision);
+    const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
+    const title = origin?.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
+    this.#notify(decision.id, "New ticket", `${source} · ${title}`);
+  }
+
+  #notifyResult(result: CoordinatorResult): void {
+    if (result.request && this.ledger.pendingRequests(this.#at()).some((request) => request.request_id === result.request?.request_id)) {
+      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt);
+    }
   }
 
   #projectFolder(space: string, project?: string): string {
@@ -197,43 +234,51 @@ export class CollieService {
   }
 
   /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
-  async handleEvent(event: Json): Promise<{ status: string; event: Json; decisions: Json[] }> {
+  async handleEvent(event: Json): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
     const result = this.ingress.ingest(event);
     const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
     for (const item of normalized) this.ledger.append("event", item);
     this.#projectIngress();
     this.#projectQueue();
-    const decisions = [];
-    for (const dispatch of result.dispatches) decisions.push(await this.#dispatch(dispatch));
+    const results: CoordinatorResult[] = [];
+    for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
     this.#projectQueue();
-    return { status: result.status, event: result.event, decisions };
+    return { status: result.status, event: result.event, results };
   }
 
-  async process(event: Json): Promise<Json[]> {
-    return (await this.handleEvent(event)).decisions;
+  async process(event: Json): Promise<CoordinatorResult[]> {
+    return (await this.handleEvent(event)).results;
   }
 
   ticketShow(input: { decision?: string; ticket?: string }): Json {
-    const decision = this.ledger.decisions.find((item) =>
+    const decision = this.ledger.decisions.findLast((item) =>
       (input.decision && item.id === input.decision)
       || (input.ticket && item.run?.task_ref === input.ticket));
     if (!decision) throw new Error(`no decision for ${input.decision ?? input.ticket}`);
+    const taskRef = decision.run?.task_ref ?? null;
+    const receipt = taskRef ? this.ledger.receipts.findLast((item) => item.task?.id === taskRef) : null;
     return {
-      decision_id: decision.id, state: decision.state, space: decision.space,
-      ticket_ref: decision.run?.task_ref ?? null, project: decision.project ?? null,
-      playbook: decision.playbook?.name ?? null, kind: decision.run?.kind ?? "build", why: decision.why,
+      decision_id: decision.id, space: decision.space,
+      ticket_ref: taskRef, task_ref: taskRef,
+      task_state: this.#tasks.get(taskRef)?.state ?? receipt?.task?.state ?? null,
+      project: decision.project ?? null, playbook: decision.playbook?.name ?? null,
+      kind: decision.run?.kind ?? "build", why: decision.why,
+      decided_by: decision.decided_by, decided_at: decision.decided_at,
     };
   }
 
   async inboxSnapshot(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const groups = await run(["list", "--all", "--json", "--slim"]);
-    const decisions = this.#queueDecisions();
+    this.#projectQueue(groups);
+    const queue = this.#queueFacts();
     return {
-      decisions: [...decisions, ...orphanTickets(decisions, groups)],
+      ...queue,
       task_groups: groups,
       receipts: this.receiptList(),
+      deliveries: this.ledger.deliveries,
       decision_history: this.ledger.history("decision"),
+      replies: this.ledger.messages.filter((message) => message.type === "human.reply"),
     };
   }
 
@@ -332,41 +377,55 @@ export class CollieService {
     return prompt;
   }
 
-  async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<Json> {
+  async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
     const tasks = await herdrTaskSnapshot(dispatch.space, {
       ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
+    this.#rememberTasks([{ tasks: tasks.active }]);
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
     });
   }
 
-  #agentOptions(decision: Json): HerdrAgentOptions {
-    return {
-      ...this.#options.agent,
-      onSpawn: async (task) => {
-        const latest = this.ledger.decisions.find((item) => item.id === decision.id) ?? decision;
-        this.ledger.append("decision", { ...latest, state: "open", run: { ...latest.run, task_ref: task.ref } });
-        this.#projectQueue();
-        await this.#options.agent?.onSpawn?.(task);
-      },
-    };
+  async #recoverTaskDecision(decision: Json): Promise<Json> {
+    const taskRef = decision.run?.task_ref;
+    if (typeof taskRef !== "string" || !taskRef) throw new Error("recovery requires Decision.run.task_ref");
+    const folder = await this.#taskFolder(decision);
+    const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
+    if (persistedReceipt) {
+      const completed = await this.acceptReceipt(decision.id, persistedReceipt, folder);
+      return completed.decision ?? decision;
+    }
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const current = await run(["show", taskRef, "--folder", folder, "--json"]);
+    const stopped = current.state === "running"
+      && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
+    if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
+    const receipt = await waitForHerdrReceipt({
+      ref: taskRef, folder, space: decision.space,
+      ...(decision.project ? { project: decision.project } : {}), previousState: "running",
+    }, decision, this.#options.agent);
+    const completed = await this.acceptReceipt(decision.id, receipt, folder);
+    return completed.decision ?? decision;
   }
 
   async #executeSpawn(decision: Json, dispatch: Dispatch): Promise<Json> {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
-    if (decision.state !== "open" || !spawns.length) return decision;
+    if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
-    if (decision.decision_ref) throw new Error("continuation cannot spawn_task; continue the existing Task");
+    const existing = this.ledger.decisions.findLast((item) => item.supersedes_ref === decision.id && item.run?.task_ref);
+    if (existing) {
+      this.#bindLane(existing);
+      return this.#recoverTaskDecision(existing);
+    }
     const workspace = this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
     const folder = this.#projectFolder(decision.space, decision.project);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
-    // The kernel renders the trusted brief; the coordinator only points at data.
     const roleSettings = this.#taskSettings();
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
@@ -376,15 +435,13 @@ export class CollieService {
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
     const brief = renderBrief(dispatch, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
-    const executed = {
+    // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
+    const effective = {
       ...decision,
       actions: decision.actions.map((action: Json) => action.kind === "spawn_task"
         ? { ...action, spawn: { ...action.spawn, brief_ref: brief } }
         : action),
     };
-    this.ledger.append("decision", executed);
-    this.#projectQueue();
-    decision = executed;
     const driverProfile = this.#roleProfile("driver", roleSettings);
     const rule = {
       to: {
@@ -399,13 +456,61 @@ export class CollieService {
         ...(driverProfile.effort ? { effort: driverProfile.effort } : {}),
       },
     };
-    try {
-      const receipt = await runHerdrTask(decision, rule, this.#agentOptions(decision));
-      return await this.acceptReceipt(decision.id, receipt);
-    } catch (error) {
-      const latest = this.ledger.decisions.find((item) => item.id === decision.id) ?? decision;
-      return this.#taskFailure(latest, error);
+    let bound: Json | null = null;
+    const spawned = await spawnHerdrTask(effective, rule, {
+      ...this.#options.agent,
+      onSpawn: async (task) => {
+        bound = this.ledger.append("decision", {
+          ...decision,
+          id: ledgerId("dc"),
+          why: decision.why,
+          decided_by: "system",
+          decided_at: this.#at(),
+          occurrence: { ...decision.occurrence, round: decision.occurrence.round + 1 },
+          actions: [{ kind: "noop", risk_tags: [] }],
+          risk: { tags: [], requires_approval: false },
+          run: { kind: decision.run?.kind ?? "build", task_ref: task.ref },
+          supersedes_ref: decision.id,
+          proposal: null,
+        });
+        this.#bindLane(bound);
+        this.#tasks.set(task.ref, { ref: task.ref, space: task.space, folder: task.folder, state: "todo" });
+        this.#projectQueue();
+        this.#notifyNewTask(bound);
+        await this.#options.agent?.onSpawn?.(task);
+      },
+    });
+    if (!bound) throw new Error("spawn completed without a Task binding");
+    this.#tasks.set(spawned.ref, { ref: spawned.ref, space: spawned.space, folder: spawned.folder, state: "running" });
+    const receipt = await waitForHerdrReceipt(spawned, bound, this.#options.agent);
+    const completed = await this.acceptReceipt(bound.id, receipt, spawned.folder);
+    return completed.decision ?? bound;
+  }
+
+  async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
+    this.#notifyResult(result);
+    if (!result.decision) return result;
+    let decision = result.decision;
+    this.#bindLane(decision, dispatch.laneKey);
+    if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
+    if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
+      decision = await this.#executeSpawn(decision, dispatch);
+    } else if (decision.run?.task_ref && decision.actions.length === 0) {
+      const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
+      if (persistedReceipt || recovery) {
+        decision = await this.#recoverTaskDecision(decision);
+        return { ...result, decision };
+      }
+      const folder = await this.#taskFolder(decision);
+      await this.#taskCommand(decision, "start");
+      const receipt = await waitForHerdrReceipt({
+        ref: decision.run.task_ref, folder, space: decision.space,
+        ...(decision.project ? { project: decision.project } : {}), previousState: "ready",
+      }, decision, this.#options.agent);
+      const completed = await this.acceptReceipt(decision.id, receipt, folder);
+      decision = completed.decision ?? decision;
     }
+    return { ...result, decision };
   }
 
   /**
@@ -441,95 +546,110 @@ export class CollieService {
     this.ledger.append("message", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     const briefRef = join(this.stateDir, "briefs", `${message.id}.md`);
-    const decision = await this.#coordinate(dispatch, {
-      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "human", decided_by: "human", policy: this.#policy(space),
-      onDecision: () => this.#projectQueue(),
-      spaceNote: `新建 ticket：${title}`,
-      decide: () => ({
-        state: "open",
-        why: `新建 ticket：${title}`.slice(0, 140),
-        actions: [{
-          kind: "spawn_task", risk_tags: [],
-          spawn: {
-            title, brief_ref: briefRef, base: "current",
-            access: kind === "build" ? "edit" : "read",
-          },
-        }],
-        run: { kind },
-        origin: "human",
-        playbook: { name: playbook.name, version: playbook.version },
-        ...(project ? { project } : {}),
-      }),
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-    });
-    this.#projectQueue();
-    this.#notifyNewTicket(decision);
-    const executed = await this.#executeSpawn(decision, dispatch);
-    return { decision_id: executed.id, ticket_ref: executed.run?.task_ref ?? null };
-  }
-
-  /**
-   * Coordinator chat commits the Decision it produced. This is the chat counterpart of the
-   * helper's Decision JSON: one CoordinatorTurn/Case, one Decision contract. Explicit human
-   * commands (ticket.create) stay a separate `decided_by=human` path.
-   */
-  async commitDecision(input: { space?: string; project?: string; decision?: Json; turn_id?: string }): Promise<Json> {
-    const space = input.space;
-    if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
-    const decision = input.decision;
-    if (!decision || typeof decision !== "object" || Array.isArray(decision)) throw new Error("decision must be an object");
-    const continued = typeof decision.decision_ref === "string"
-      ? this.ledger.decisions.find((item) => item.id === decision.decision_ref)
-      : null;
-    const project = input.project ?? decision.project ?? continued?.project;
-    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
-    const folder = this.#projectFolder(space, project);
-    const playbookName = decision.playbook?.name ?? continued?.playbook?.name;
-    const playbook = playbookName
-      ? this.collaboration.playbook(playbookName)
-      : decision.run?.kind === "review" ? this.collaboration.playbook("review") : this.collaboration.playbook("feature");
-
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    const turnKey = `human:turn:${input.turn_id ?? decision.key ?? "untracked"}`;
-    const previousCase = this.ledger.cases.find((item) => item.message?.key === turnKey);
-    const existing = this.ledger.decisions.find((item) => item.key === turnKey)
-      ?? (previousCase ? this.ledger.decisions.find((item) => item.case_ref === previousCase.id) : null);
-    if (existing) return existing;
-    const id = ledgerId("msg");
-    const directory = join(this.stateDir, "turns");
-    mkdirSync(directory, { recursive: true });
-    const dataRef = join(directory, `${id}.json`);
-    const body = JSON.stringify({ origin: "human", decision });
-    writeFileSync(dataRef, body, { mode: 0o600 });
-    const message = humanMessage({
-      id, space, key: turnKey, type: "human.turn",
-      title: String(decision.why ?? "human turn").slice(0, 80),
-      dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-      ...(project ? { project } : {}),
-    });
-    this.ledger.append("message", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "human", decided_by: "coordinator",
-      playbook: { name: playbook.name, version: playbook.version },
-      policy: this.#policy(space),
-      onDecision: () => this.#projectQueue(),
-      spaceNote: `Coordinator chat：${String(decision.why ?? "").slice(0, 80)}`,
+      origin: "human", decided_by: "human", policy: this.#policy(space),
+      spaceNote: `新建 ticket：${title}`,
       decide: () => ({
-        ...decision,
-        origin: "human",
-        playbook: { name: playbook.name, version: playbook.version },
-        ...(project ? { project } : {}),
+        decision: {
+          why: `新建 ticket：${title}`.slice(0, 140),
+          actions: [{
+            kind: "spawn_task", risk_tags: [],
+            spawn: {
+              title, brief_ref: briefRef, base: "current",
+              access: kind === "build" ? "edit" : "read",
+            },
+          }],
+          run: { kind },
+          playbook: { name: playbook.name, version: playbook.version },
+          ...(project ? { project } : {}),
+        },
+        request: null,
+        message: null,
       }),
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
+    const executed = await this.#executeResult(result, dispatch);
     this.#projectQueue();
-    this.#notifyNewTicket(result);
-    return this.#executeSpawn(result, dispatch);
+    return { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
+  }
+
+  /** Persist and execute one Chat CoordinatorResult; independent Questions need no Decision. */
+  async commitCoordinatorResult(input: { space?: string; project?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
+    const space = input.space;
+    if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
+    const output = input.result;
+    if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("result must be a CoordinatorResult");
+    const turnId = input.turn_id ?? ledgerId("turn");
+    const turnKey = `human:turn:${turnId}`;
+    const previousMessage = this.ledger.messages.find((message) => message.key === turnKey);
+    const proposal = output.decision;
+    const continued = typeof proposal?.supersedes_ref === "string"
+      ? this.ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
+      : null;
+    const project = input.project ?? proposal?.project ?? continued?.project;
+    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
+    const playbookName = proposal?.playbook?.name ?? continued?.playbook?.name;
+    const playbook = proposal ? (playbookName
+      ? this.collaboration.playbook(playbookName)
+      : proposal.run?.kind === "review" ? this.collaboration.playbook("review") : this.collaboration.playbook("feature")) : null;
+
+    let message = previousMessage;
+    if (message) {
+      if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
+      const stored = JSON.parse(readFileSync(message.data_ref, "utf8"));
+      if (!isDeepStrictEqual(stored.result, output) || (message.project ?? null) !== (project ?? null)) {
+        throw new Error("turn_id reused with a different CoordinatorResult");
+      }
+      const completed = this.#readOutcome("commit", turnId);
+      if (completed) return completed as CoordinatorResult;
+    } else {
+      const at = this.#at();
+      const id = ledgerId("msg");
+      const directory = join(this.stateDir, "turns");
+      mkdirSync(directory, { recursive: true });
+      const dataRef = join(directory, `${id}.json`);
+      const body = JSON.stringify({ origin: "human", result: output });
+      message = humanMessage({
+        id, space, key: turnKey, type: "human.turn",
+        title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
+        dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        ...(project ? { project } : {}),
+      });
+      writeFileSync(dataRef, body, { mode: 0o600 });
+      this.ledger.append("message", message);
+    }
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message.id);
+    const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
+    const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
+    let result: CoordinatorResult;
+    if (previousCase && (persistedDecision || persistedRequest || (!proposal && !output.request && output.message !== null))) {
+      result = { decision: persistedDecision, request: persistedRequest, message: output.message ?? null };
+    } else {
+      result = await this.#coordinate(dispatch, {
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+        origin: "human", decided_by: "coordinator",
+        ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
+        policy: this.#policy(space),
+        spaceNote: `Coordinator chat：${message.title}`,
+        decide: () => ({
+          ...output,
+          ...(proposal ? { decision: {
+            ...proposal,
+            playbook: { name: playbook!.name, version: playbook!.version },
+            ...(project ? { project } : {}),
+          } } : {}),
+        }),
+        ...(this.#options.now ? { now: this.#options.now } : {}),
+        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+      });
+    }
+    const executed = await this.#executeResult(result, dispatch, false, Boolean(previousMessage));
+    this.#writeOutcome("commit", turnId, executed);
+    this.#projectQueue();
+    return executed;
   }
 
   /**
@@ -547,7 +667,7 @@ export class CollieService {
     if (typeof title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(title)) throw new Error("invalid title");
     const kind = input.kind ?? "build";
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
-    const existing = this.ledger.decisions.find((decision) => decision.run?.task_ref === taskRef && decision.state !== "settled");
+    const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
     const brief = typeof input.brief === "string" && input.brief.trim()
@@ -568,113 +688,95 @@ export class CollieService {
     const decision = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
       origin: "human", decided_by: "human", policy: this.#policy(space),
-      onDecision: () => this.#projectQueue(),
       spaceNote: `接入已有 task：${title}`,
       decide: () => ({
-        state: "open",
-        why: `接入已有 task：${title}`.slice(0, 140),
-        actions: [],
-        run: { task_ref: taskRef, kind },
+        decision: {
+          why: `接入已有 task：${title}`.slice(0, 140),
+          actions: [],
+          run: { task_ref: taskRef, kind },
+        },
+        request: null,
+        message: null,
       }),
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     this.#projectQueue();
-    this.#notifyNewTicket(decision);
-    return { decision_id: decision.id, ticket_ref: taskRef, adopted: true };
+    return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
   }
 
   /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
-  async #decideWithCoordinator(job: Json, space: string): Promise<Json> {
+  async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
-    const result = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
+    const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
       ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
       timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
     }));
-    return { ...result.decision, run: { ...result.decision.run, coordinator_ref: result.session } };
+    return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
   }
 
-  #coordinatorCard(error: unknown): Json {
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    const reason = String(error instanceof Error ? error.message : error)
-      .replace(/\s+/g, " ").trim().slice(0, 110) || "unknown error";
-    const question = `Coordinator 执行失败：${reason}`.slice(0, 200);
-    return {
-      state: "waiting", why: `Coordinator 执行失败：${reason}`.slice(0, 140),
-      actions: [{ kind: "ask", risk_tags: [], ask: { kind: "question", question, options: ["accept", "later", "drop"] } }],
-      card: { kind: "question", question, options: ["accept", "later", "drop"], state: "open", created_at: at, acked_at: null, answer: null, snooze_until: null, closed_at: null },
-    };
-  }
-
-  async #dispatch(dispatch: Dispatch): Promise<Json> {
+  async #dispatch(dispatch: Dispatch): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
-      const candidates = dispatch.message?.space_candidates ?? [];
+      const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
       const decide = candidates.length > 1
-        ? () => {
-          const at = (this.#options.now ?? (() => new Date()))().toISOString();
-          const question = `这条消息属于多个 space（${candidates.join(" / ")}），请选择 primary`;
+        ? () => ({
+          decision: null,
+          request: {
+            kind: "question",
+            prompt: `这条消息属于多个 space（${candidates.join(" / ")}），请选择 primary`,
+            context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
+          },
+          message: null,
+        })
+        : this.#options.decide ?? (async (job: Json): Promise<CoordinatorResult> => {
+          if (this.#options.coordinator) return this.#decideWithCoordinator(job, job.space.primary);
           return {
-            state: "waiting", why: question.slice(0, 140),
-            actions: [{ kind: "ask", risk_tags: [], ask: { kind: "question", question, options: ["accept", "drop"] } }],
-            card: { kind: "question", question, options: ["accept", "drop"], state: "open", created_at: at,
-              acked_at: null, answer: null, snooze_until: null, closed_at: null },
+            decision: null,
+            request: {
+              kind: "question", prompt: "这条事件需要怎么处理？",
+              context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
+            },
+            message: null,
           };
-        }
-        : this.#options.decide ?? (async (job: Json) => {
-        if (this.#options.coordinator) {
-          try {
-            return await this.#decideWithCoordinator(job, job.space.primary);
-          } catch (error) {
-            return this.#coordinatorCard(error);
-          }
-        }
-        const at = new Date().toISOString();
-        return {
-          state: "waiting", why: "没有配置 coordinator 执行器，交人判断",
-          actions: [{ kind: "ask", risk_tags: [], ask: { kind: "question", question: "这条事件需要怎么处理？", options: ["accept", "later", "drop"] } }],
-          card: { kind: "question", question: "这条事件需要怎么处理？", options: ["accept", "later", "drop"], state: "open", created_at: at, acked_at: null, answer: null, snooze_until: null, closed_at: null },
-        };
-      });
-      this.#startPending(dispatch);
-      let decision: Json;
-      try {
-        decision = await this.#coordinate(dispatch, {
-          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
-          policy: this.#policy(dispatch.space ?? ""),
-          onDecision: () => this.#projectQueue(),
-          ...(this.#options.now ? { now: this.#options.now } : {}),
-          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
         });
-      } finally {
-        this.#finishPending(dispatch);
+      const result = await this.#coordinate(dispatch, {
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
+        policy: this.#policy(dispatch.space ?? ""),
+        ...(this.#options.now ? { now: this.#options.now } : {}),
+        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+      });
+      if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
+      const executed = await this.#executeResult(result, dispatch);
+      if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
+        this.ingress.completeLane(dispatch.laneKey);
       }
-      this.ingress.bindDecision(dispatch.laneKey, decision.id);
-      if (decision.state === "settled") this.ingress.completeLane(dispatch.laneKey);
       this.#projectIngress();
-      this.#notifyNewTicket(decision);
-      return this.#executeSpawn(decision, dispatch);
+      this.#projectQueue();
+      return executed;
     }
     throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
   }
 
-  #recordOnly(dispatch: Dispatch): Json {
-    const decision = this.ledger.append("decision", recordOnlyDecision(dispatch, (this.#options.now ?? (() => new Date()))().toISOString()));
+  #recordOnly(dispatch: Dispatch): CoordinatorResult {
+    const request = this.ledger.append("request", recordOnlyRequest(dispatch, this.#at()));
+    const result = { decision: null, request, message: null };
+    this.#notifyResult(result);
     this.#projectQueue();
-    this.#notifyNewTicket(decision);
-    return decision;
+    return result;
   }
 
   async #taskDecision(task: Json): Promise<Json> {
     const ref = String(task.ref);
-    const existing = this.ledger.decisions.find((decision) => decision.run?.task_ref === ref && decision.state !== "settled");
+    this.#tasks.set(ref, structuredClone(task));
+    const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === ref);
     if (existing) return existing;
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
     });
-    return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id);
+    return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
 
   async #showTask(ref: string, folder?: string): Promise<Json> {
@@ -699,6 +801,7 @@ export class CollieService {
     if (command === "add") {
       const task = await run(args);
       const decision = await this.#taskDecision(task);
+      this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
     }
 
@@ -711,6 +814,7 @@ export class CollieService {
 
     if (command === "start") {
       const result = await this.#taskCommand(decision, "start", undefined, folder);
+      this.#tasks.set(ref, { ...task, ...result, state: "running" });
       return { ...result, decision_id: decision.id };
     }
 
@@ -728,13 +832,17 @@ export class CollieService {
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
       }, decision, this.#options.agent);
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
-      return { receipt, decision: completed };
+      return { receipt, decision: completed.decision ?? decision, result: completed };
     }
 
-    await this.#taskCommand(decision, command, "human", folder);
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    const outcome = command === "accept" ? "accepted" : "dropped";
-    return this.#commitDecision(this.#terminalDecision(decision, at, "human", outcome));
+    const receipt = this.ledger.receipts.findLast((item) => item.task?.id === ref);
+    const outcome = await this.reply({
+      space: decision.space, task_ref: ref,
+      ...(command === "accept" ? { receipt_ref: receipt?.id } : {}),
+      option: command === "accept" ? "accept" : "archive", message: "",
+      turn_id: `task:${command}:${ref}:${receipt?.id ?? task.state}`,
+    });
+    return { ...outcome, decision_id: decision.id };
   }
 
   async artifactCommand(args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
@@ -810,6 +918,8 @@ export class CollieService {
     } catch (error) {
       const taskRef = decision.run?.task_ref;
       if (typeof taskRef !== "string" || !taskRef) throw error;
+      const cachedFolder = this.#tasks.get(taskRef)?.folder;
+      if (typeof cachedFolder === "string" && cachedFolder) return cachedFolder;
       const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef, "--json"]);
       if (typeof view.folder !== "string" || !view.folder) throw error;
       return view.folder;
@@ -831,6 +941,7 @@ export class CollieService {
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
         const task = await run(["show", taskRef, "--folder", folder, "--json"]);
+        if (task?.state === "done") return task;
         if (typeof task?.error === "string" && task.error.includes(`No task ${taskRef}`)) {
           return { ref: taskRef, state: "done", missing: true };
         }
@@ -842,243 +953,293 @@ export class CollieService {
     }
   }
 
-  async #watchRework(decision: Json, folderOverride?: string): Promise<Json> {
-    const taskRef = decision.run?.task_ref;
-    if (typeof taskRef !== "string" || !taskRef) throw new Error("rework requires Decision.run.task_ref");
-    const folder = folderOverride ?? await this.#taskFolder(decision);
-    const receipt = await waitForHerdrReceipt({
-      ref: taskRef, folder, space: decision.space,
-      ...(decision.project ? { project: decision.project } : {}),
-      previousState: decision.receipt_ref ? "ready" : "running",
-    }, decision, this.#options.agent);
-    return this.acceptReceipt(decision.id, receipt);
-  }
-
-  #terminalDecision(decision: Json, at: string, by: "coordinator" | "human", outcome: string): Json {
-    const settled = settle(decision, { at, by, outcome });
-    return {
-      ...settled,
-      ...(decision.card ? { card: { ...decision.card, state: "closed", closed_at: at } } : {}),
-      human_boundary: { form: "none", chat_injection: false },
+  async reply(input: {
+    space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
+    option?: string; message: string; turn_id: string; snooze_until?: string;
+  }): Promise<Json> {
+    if (typeof input.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");
+    if (typeof input.message !== "string") throw new Error("reply message must be a string");
+    if (input.option === "later" && (!input.request_id || typeof input.snooze_until !== "string")) {
+      throw new Error("later requires request_id and snooze_until");
+    }
+    if (input.snooze_until !== undefined
+      && (typeof input.snooze_until !== "string" || !Number.isFinite(Date.parse(input.snooze_until)))) {
+      throw new Error("invalid snooze_until");
+    }
+    const previous = this.ledger.messages.find((message) => message.type === "human.reply" && message.reply?.turn_id === input.turn_id);
+    const request = input.request_id
+      ? this.ledger.requests.find((item) => item.request_id === input.request_id)
+      : null;
+    if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
+    const receipt = input.receipt_ref
+      ? this.ledger.receipts.find((item) => item.id === input.receipt_ref)
+      : null;
+    if (input.receipt_ref && !receipt) throw new Error(`unknown receipt: ${input.receipt_ref}`);
+    const taskRef = input.task_ref ?? request?.task_ref ?? receipt?.task?.id ?? null;
+    if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
+    if (request?.task_ref && taskRef !== request.task_ref) throw new Error("reply task_ref does not match Request");
+    if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
+    if (input.receipt_ref && request?.receipt_ref && input.receipt_ref !== request.receipt_ref) throw new Error("reply receipt_ref does not match Request");
+    const linked = taskRef ? this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef) : null;
+    const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
+    if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
+    if (request && request.space !== space) throw new Error("reply space does not match Request");
+    const directTaskReply = input.option === "archive" || input.option === "drop"
+      || (input.option === "accept" && request?.kind !== "approval");
+    if (input.option === "accept" && request?.kind !== "approval" && taskRef && !receipt) {
+      throw new Error("accept requires receipt_ref");
+    }
+    const reply = {
+      request_id: input.request_id ?? null,
+      task_ref: taskRef,
+      receipt_ref: input.receipt_ref ?? null,
+      option: input.option ?? null,
+      message: input.message,
+      turn_id: input.turn_id,
+      snooze_until: input.snooze_until ?? null,
     };
-  }
-
-  #commitDecision(decision: Json): Json {
-    const saved = this.ledger.append("decision", decision);
-    if (saved.state === "settled") {
-      const laneKey = this.ingress.laneForDecision(saved.id);
+    let message = previous;
+    if (message) {
+      if (!isDeepStrictEqual(message.reply, reply) || message.space_candidates?.[0] !== space) {
+        throw new Error("turn_id reused with a different Reply");
+      }
+      const completed = this.#readOutcome("reply", input.turn_id);
+      if (completed) return completed;
+    } else {
+      const at = this.#at();
+      const id = ledgerId("msg");
+      const directory = join(this.stateDir, "replies");
+      mkdirSync(directory, { recursive: true });
+      const dataRef = join(directory, `${id}.json`);
+      const body = JSON.stringify(reply);
+      message = humanMessage({
+        id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
+        title: (input.message || input.option || "Reply").slice(0, 80),
+        dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        ...(linked?.project ? { project: linked.project } : {}),
+      });
+      message.reply = reply;
+      if (taskRef) {
+        message.object = { kind: "task", id: taskRef };
+        const laneId = linked?.id ?? createHash("sha256").update(taskRef).digest("hex").slice(0, 16);
+        message.merge.lane_key = `task:${laneId}`;
+        message.merge.object_key = `task:${laneId}`;
+      }
+      const completeMessage = {
+        ref: message.id, key: message.key, source: message.source, type: message.type,
+        object: message.object, title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
+        hops: message.hops, received_at: message.received_at, lane_key: message.merge.lane_key,
+        object_key: message.merge.object_key, occurrences: message.merge.occurrences,
+        space_candidates: message.space_candidates, ...(message.project ? { project: message.project } : {}), reply,
+      };
+      const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
+      if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
+      writeFileSync(dataRef, body, { mode: 0o600 });
+      message = this.ledger.append("message", message);
+    }
+    const saved = message;
+    const savedIdentity = saved.id ?? saved.ref;
+    const priorReplies = this.ledger.messages.filter((item) => item.type === "human.reply" && (item.id ?? item.ref) !== savedIdentity);
+    const wasPending = request
+      ? pendingRequest(request, this.ledger.requests, priorReplies, this.#at())
+      : false;
+    let result: CoordinatorResult | null = null;
+    let delivery: Json | null = null;
+    if (directTaskReply && taskRef) {
+      const taskDecision = linked ?? { space, run: { kind: "build", task_ref: taskRef } };
+      await this.#taskCommand(taskDecision, input.option === "accept" ? "accept" : "done", "human");
+      this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done" });
+      const laneKey = linked ? this.ingress.laneForDecision(linked.id) : null;
       if (laneKey) this.ingress.completeLane(laneKey);
       this.#projectIngress();
+    } else if (request?.kind === "approval" && input.option === "accept" && wasPending) {
+      const decisionId = request.action_ref.split(":")[0];
+      const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+      if (!decision) throw new Error(`unknown decision: ${decisionId}`);
+      const receivedError = approvalError(request, saved, decision, this.ledger.requests, priorReplies, saved.received_at);
+      const currentError = approvalError(request, saved, decision, this.ledger.requests, priorReplies, this.#at());
+      if (receivedError || currentError) throw new Error(receivedError ?? currentError);
+      const actionIndex = Number(request.action_ref.split(":")[1]);
+      if (decision.actions[actionIndex]?.kind === "emit_command") {
+        delivery = await this.deliver(decisionId);
+      } else {
+        const sourceCase = this.ledger.cases.find((item) => item.id === request.case_ref);
+        const sourceRef = sourceCase?.message?.ref;
+        const source = this.ledger.messages.find((item) => (item.id ?? item.ref) === sourceRef)
+          ?? this.ledger.events.find((item) => item.id === sourceRef);
+        if (!source || !sourceCase) throw new Error("approval source Message is unavailable");
+        const dispatch: Dispatch = {
+          kind: "coordinator", laneKey: source.merge?.lane_key ?? sourceCase.message.lane_key,
+          space, message: source,
+        };
+        result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
+      }
+    } else if (input.option !== "later" && (!request || wasPending) && (this.#options.decide || this.#options.coordinator)) {
+      const requestCase = request ? this.ledger.cases.find((item) => item.id === request.case_ref) : null;
+      const sourceLane = request ? requestCase?.message?.lane_key : saved.merge.lane_key;
+      if (request && (!requestCase || typeof sourceLane !== "string")) throw new Error("request source Case is unavailable");
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, message: saved };
+      const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === savedIdentity);
+      const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
+      const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
+      const coordinated = previousCase && (persistedDecision || persistedRequest)
+        ? { decision: persistedDecision, request: persistedRequest, message: null }
+        : await this.#coordinate(dispatch, {
+          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+          decide: this.#options.decide ?? ((job: Json) => this.#decideWithCoordinator(job, space)),
+          origin: "human", decided_by: "coordinator", policy: this.#policy(space),
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+        });
+      result = await this.#executeResult(coordinated, dispatch, false, Boolean(previous));
     }
-    this.#projectQueue();
-    return saved;
-  }
-
-  async #finalizeAnswer(decision: Json, answered: Json, answer: Json): Promise<Json> {
-    if (!decision.run?.task_ref) return answered;
-    if (answer.option === "archive") {
-      await this.#taskCommand(decision, "done", "human");
-      return this.#terminalDecision(answered, answer.at, "human", "archived");
-    }
-    if (answer.option === "drop") {
-      await this.#taskCommand(decision, "done", "human");
-      return this.#terminalDecision(answered, answer.at, "human", "dropped");
-    }
-    if (answer.option === "rework") {
-      await this.#taskCommand(decision, "start");
-      return answered;
-    }
-    if (answer.option === "accept" && decision.receipt_ref) {
-      await this.#taskCommand(decision, "accept", "human");
-      return this.#terminalDecision(answered, answer.at, "human", "accepted");
-    }
-    return answered;
-  }
-
-  async answerCard(decisionId: string, answer: Json): Promise<Json> {
-    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
-    if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    const result = await answerHerdrCard(decision, answer, {
-      beforeCommit: async (answered) => {
-        const finalized = await this.#finalizeAnswer(decision, answered, answer);
-        return this.#commitDecision(finalized);
-      },
-    });
-    if (answer.option === "rework" && decision.run?.task_ref) {
-      try {
-        const reworked = await this.#watchRework(result.decision);
-        return { ...result, decision: reworked };
-      } catch (error) {
-        const latest = this.ledger.decisions.find((item) => item.id === decisionId) ?? result.decision;
-        return { ...result, decision: this.#taskFailure(latest, error) };
+    if (request?.kind === "question" && wasPending) {
+      const sourceLane = this.ledger.cases.find((item) => item.id === request.case_ref)?.message?.lane_key;
+      const noActiveWork = !result?.request && (!result?.decision
+        || (result.decision.actions.every((action: Json) => action.kind === "noop") && !result.decision.run?.task_ref));
+      if (sourceLane && noActiveWork) {
+        try { this.ingress.completeLane(sourceLane); }
+        catch (error) {
+          if (!(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
+        }
+        this.#projectIngress();
       }
     }
-    // An accepted outbound action is now authorized: execute the same Decision's egress.
-    // A Card for a mere question has no emit_command and returns unchanged.
-    const latest = this.ledger.decisions.find((item) => item.id === decisionId);
-    if (answer.option === "accept" && latest?.state === "open"
-      && latest.actions.some((action: Json) => action.kind === "emit_command")) {
-      const delivered = await this.deliver(decisionId);
-      return { ...result, decision: delivered, delivered: true };
-    }
-    return result;
+    const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
+    this.#writeOutcome("reply", input.turn_id, outcome);
+    this.#projectQueue();
+    return outcome;
   }
 
-  #budgetTodo(decision: Json): void {
-    if (decision.state !== "open" || !String(decision.why ?? "").startsWith("全局预算 ")) {
-      throw new Error("decision is not a budget-deferred Todo");
-    }
-  }
-
-  async runDecision(decisionId: string): Promise<Json> {
-    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
-    if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    if (decision.state !== "open") throw new Error("decision is not an open Todo");
-    if (decision.run?.task_ref) {
-      await this.#taskCommand(decision, "start");
-      return decision;
-    }
-    this.#budgetTodo(decision);
-    const message = this.ledger.messages.find((item) => item.id === decision.event_ref);
-    if (!message) throw new Error(`missing source Message for budget Todo: ${decisionId}`);
+  async retryMessage(messageId: string): Promise<CoordinatorResult> {
+    const failedCase = this.ledger.cases.find((item) => item.id === messageId);
+    const source = this.ledger.messages.find((item) => item.id === (failedCase?.message?.ref ?? messageId))
+      ?? this.ledger.events.find((item) => item.id === (failedCase?.message?.ref ?? messageId));
+    if (!source) throw new Error(`unknown source Message or Case: ${messageId}`);
+    const space = failedCase?.space?.primary ?? source.space_candidates?.[0];
+    if (typeof space !== "string") throw new Error("source has no resolved space");
     const dispatch: Dispatch = {
-      kind: "coordinator",
-      laneKey: message.merge?.lane_key ?? decision.occurrence.object_key,
-      space: decision.space,
-      message,
+      kind: "coordinator", laneKey: source.merge?.lane_key ?? `message:${source.id}`, space, message: source,
     };
-    const result = await this.#coordinate(dispatch, {
-      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "event", decisionId,
-      decide: this.#options.decide ?? (this.#options.coordinator
-        ? async (job) => this.#decideWithCoordinator(job, decision.space)
-        : () => ({ state: "open", why: decision.why, actions: decision.actions ?? [{ kind: "noop", risk_tags: [] }], run: decision.run })),
-      policy: this.#policy(decision.space),
-      ignoreBudget: true,
-      onDecision: () => this.#projectQueue(),
-    });
-    return this.#executeSpawn(result, dispatch);
-  }
-
-  async archiveDecision(decisionId: string): Promise<Json> {
-    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
-    if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    if (decision.state === "settled") throw new Error("decision is already settled");
-    if (decision.run?.task_ref) await this.#taskCommand(decision, "done", "human");
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    return this.#commitDecision(this.#terminalDecision(decision, at, "human", "archived"));
+    return this.#dispatch(dispatch);
   }
 
   async deliver(decisionId: string): Promise<Json> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-    const actions = decision.actions.filter((action: Json) => action.kind === "emit_command");
-    if (actions.length !== 1) throw new Error(`expected one emit_command, got ${actions.length}`);
-    if (decision.state === "settled") return decision;
-    const target = actions[0].egress.target;
+    const indexes = decision.actions.flatMap((action: Json, index: number) => action.kind === "emit_command" ? [index] : []);
+    if (indexes.length !== 1) throw new Error(`expected one emit_command, got ${indexes.length}`);
+    const actionIndex = indexes[0];
+    const action = decision.actions[actionIndex];
+    const actionRef = `${decision.id}:${actionIndex}`;
+    const recorded = this.ledger.deliveries.find((item) => item.decision_ref === decision.id && item.action_ref === actionRef);
+    if (recorded) return recorded;
+
+    const replies = this.ledger.messages.filter((message) => message.type === "human.reply");
+    const requests = this.ledger.requests.filter((request) => request.kind === "approval" && request.action_ref === actionRef);
+    const authorized = requests.some((request) => replies.some((reply) => {
+      if (reply.reply?.request_id !== request.request_id || reply.reply?.option !== "accept") return false;
+      const identity = reply.id ?? reply.ref;
+      const prior = replies.filter((candidate) => (candidate.id ?? candidate.ref) !== identity);
+      return approvalError(request, reply, decision, this.ledger.requests, prior, reply.received_at) === null
+        && approvalError(request, reply, decision, this.ledger.requests, prior, this.#at()) === null;
+    }));
+    if (!authorized) throw new Error("emit requires a current Approval Request and final human accept");
+
+    const target = action.egress.target;
     const deliver = { gitlab: deliverGitlab, github: deliverGithub, im: deliverIm }[target];
     if (!deliver) throw new Error(`unsupported delivery target: ${target}`);
-    await deliver(decision, { ...(this.#options.delivery?.[target] ? { run: this.#options.delivery[target] } : {}) });
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    const outcome = { merge: "merged", comment: "commented", close: "dropped", notify: "commented" }[actions[0].egress.op];
-    return this.#commitDecision(this.#terminalDecision(decision, at, "coordinator", outcome));
-  }
-
-  #taskFailure(decision: Json, error: unknown): Json {
-    const at = (this.#options.now ?? (() => new Date()))().toISOString();
-    const reason = String(error instanceof Error ? error.message : error).replace(/\s+/g, " ").trim().slice(0, 180) || "task failed";
-    const question = `Task 未交付：${reason}`.slice(0, 200);
-    const next = {
-      ...decision,
-      state: "waiting",
-      why: question.slice(0, 140),
-      human_boundary: { form: "card", chat_injection: false },
-      actions: [{ kind: "ask", risk_tags: [], ask: { kind: "alert", question, options: ["accept", "drop", "rework"] } }],
-      card: { kind: "alert", question, options: ["accept", "drop", "rework"], state: "open", created_at: at,
-        acked_at: null, answer: null, snooze_until: null, closed_at: null },
+    const output = await deliver(decision, { ...(this.#options.delivery?.[target] ? { run: this.#options.delivery[target] } : {}) });
+    const fact = {
+      id: ledgerId("dl"), decision_ref: decision.id, action_ref: actionRef,
+      op: action.egress.op,
+      outcome: { merge: "merged", comment: "commented", close: "closed", notify: "notified" }[action.egress.op],
+      delivered_at: this.#at(),
+      ...(output !== undefined ? { result: output } : {}),
     };
-    const saved = this.ledger.append("decision", next);
+    const saved = this.ledger.append("delivery", fact);
+    const laneKey = this.ingress.laneForDecision(decision.id);
+    if (laneKey && !decision.run?.task_ref) this.ingress.completeLane(laneKey);
+    this.#projectIngress();
     this.#projectQueue();
     return saved;
   }
 
-  async #beforeReceiptCommit(linked: Json, candidate: Json, folder?: string): Promise<Json> {
-    if (candidate.actions.some((action: Json) => action.kind === "spawn_task")) {
-      throw new Error("a ready receipt must continue the same task, not spawn another");
-    }
-    if (candidate.state === "settled") {
-      if (candidate.settled.outcome === "accepted") await this.#taskCommand(linked, "accept", "coordinator", folder);
-      else await this.#taskCommand(linked, "done", "coordinator", folder);
-      return this.#terminalDecision(candidate, candidate.settled.at, "coordinator", candidate.settled.outcome);
-    }
-    if (candidate.state === "open") await this.#taskCommand(linked, "start", undefined, folder);
-    return candidate;
-  }
-
-  async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<Json> {
+  async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
-    const receiptDir = join(this.stateDir, "receipts");
-    mkdirSync(receiptDir, { recursive: true });
-    const body = JSON.stringify(receipt);
-    const receiptPath = join(receiptDir, `${receipt.id}.json`);
-    writeFileSync(receiptPath, body, { mode: 0o600 });
-    this.ledger.append("receipt", receipt);
-    const linked = this.ledger.append("decision", { ...decision, receipt_ref: receipt.id });
-    if (decision.run?.task_ref) {
-      try {
-        const releaseFolder = folder ?? await this.#taskFolder(decision);
-        await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", decision.run.task_ref, "--folder", releaseFolder, "--json"]);
-      } catch (error) {
-        console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
+    if (receipt.task?.id !== decision.run?.task_ref) throw new Error(`receipt ${receipt.id} belongs to another Task`);
+    const existing = this.ledger.receipts.find((item) => item.id === receipt.id);
+    let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === receipt.id);
+    if (existing && !message) return { decision, request: null, message: null };
+
+    if (!existing) {
+      const receiptDir = join(this.stateDir, "receipts");
+      mkdirSync(receiptDir, { recursive: true });
+      const body = JSON.stringify(receipt);
+      const receiptPath = join(receiptDir, `${receipt.id}.json`);
+      writeFileSync(receiptPath, body, { mode: 0o600 });
+      message = {
+        id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
+        object: { kind: "task", id: receipt.task.id },
+        title: receipt.summary, data_ref: receiptPath,
+        data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+        hops: decision.occurrence.hops, received_at: receipt.received_at,
+        merge: {
+          lane_key: `task:${decision.id}`, object_key: decision.occurrence.object_key,
+          first_seen_at: receipt.received_at, occurrences: 1,
+        },
+        space_candidates: [decision.space],
+        ...(decision.project ? { project: decision.project } : {}),
+      };
+      this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "message", payload: message }]);
+      if (receipt.task?.id) {
+        try {
+          const releaseFolder = folder ?? await this.#taskFolder(decision);
+          await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
+        } catch (error) {
+          console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
+        }
       }
     }
-    const message = {
-      id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
-      object: { kind: decision.occurrence.kind, id: decision.run.task_ref },
-      title: receipt.summary, data_ref: receiptPath,
-      data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
-      hops: decision.occurrence.hops, received_at: receipt.received_at,
-      merge: {
-        lane_key: `task:${decision.id}`, object_key: decision.occurrence.object_key,
-        first_seen_at: receipt.received_at, occurrences: 1,
-      },
-      space_candidates: [decision.space],
-      ...(decision.project ? { project: decision.project } : {}),
-    };
-    this.ledger.append("message", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space: decision.space, message };
-    const fallback = () => {
-      const question = "任务已 ready，要接受这次交付吗？";
-      return {
-        state: "waiting", why: "等待人验收 ready 交付",
-        actions: [{ kind: "ask", risk_tags: [], ask: { kind: "accept", question, options: ["accept", "rework", "archive"] } }],
-        card: { kind: "accept", question, options: ["accept", "rework", "archive"], state: "open", created_at: receipt.received_at,
-          acked_at: null, answer: null, snooze_until: null, closed_at: null },
-      };
-    };
-    const decide = this.#options.decide ?? (this.#options.coordinator
-      ? async (job: Json) => {
-        try { return await this.#decideWithCoordinator(job, decision.space); }
-        catch (error) { return this.#coordinatorCard(error); }
-      }
-      : fallback);
-    const saved = await this.#coordinate(dispatch, {
-      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
-      decisionId, origin: decision.origin, policy: this.#policy(decision.space),
-      onDecision: () => this.#projectQueue(),
-      beforeCommit: (candidate) => this.#beforeReceiptCommit(linked, candidate, folder),
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-    });
-    const completed = saved.state === "open" ? await this.#watchRework(saved, folder) : saved;
-    const laneKey = this.ingress.laneForDecision(decisionId);
-    if (laneKey) this.ingress.completeLane(laneKey);
-    this.#projectIngress();
+    this.#tasks.set(receipt.task.id, { ...this.#tasks.get(receipt.task.id), ...receipt.task, ref: receipt.task.id, folder: folder ?? this.#tasks.get(receipt.task.id)?.folder });
     this.#projectQueue();
-    return completed;
+    const priorReceipts = this.ledger.receipts.filter((item) => item.id !== receipt.id && item.task?.id === receipt.task.id);
+    if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
+
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
+    const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
+    const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
+    const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
+    let result: CoordinatorResult;
+    if (previousCase && (persistedDecision || persistedRequest)) {
+      result = { decision: persistedDecision, request: persistedRequest, message: null };
+    } else {
+      const decide = this.#options.decide ?? (this.#options.coordinator
+        ? async (job: Json) => this.#decideWithCoordinator(job, decision.space)
+        : () => ({
+          decision: {
+            why: "任务已 ready，等待人验收",
+            actions: [{ kind: "noop", risk_tags: [] }],
+            run: { kind: decision.run?.kind ?? "build", task_ref: receipt.task.id },
+          },
+          request: null,
+          message: null,
+        }));
+      result = await this.#coordinate(dispatch, {
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
+        origin: decision.origin, policy: this.#policy(decision.space),
+        ...(this.#options.now ? { now: this.#options.now } : {}),
+        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+      });
+    }
+    if (result.decision?.actions?.some((action: Json) => action.kind === "spawn_task")) {
+      throw new Error("a ready receipt must continue the same task, not spawn another");
+    }
+    return this.#executeResult(result, dispatch, false, Boolean(existing));
   }
+
 
   /** Optional directory intake; source adapters write one immutable Event JSON per file. */
   async drain(directory: string): Promise<Json[]> {

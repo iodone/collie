@@ -6,29 +6,13 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/answer", "/ticket", "/ticket/adopt", "/decision", "/decision/run", "/decision/archive", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
   const body = JSON.stringify(value);
   response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
   response.end(body);
-}
-
-function deliveryError(error: unknown, attempt = 1) {
-  const message = error instanceof Error ? error.message : String(error);
-  let code = "invalid_decision";
-  let field: string | null = null;
-  if (/unknown playbook/i.test(message)) { code = "unknown_playbook"; field = "playbook.name"; }
-  else if (/invalid project|no project folder/i.test(message)) { code = "invalid_project"; field = "project"; }
-  else if (/invalid space/i.test(message)) { code = "invalid_space"; field = "space"; }
-  else if (/budget/i.test(message)) { code = "budget_exhausted"; }
-  else if (/timeout|temporarily|busy|unavailable/i.test(message)) { code = "retryable"; }
-  const retryable = code === "retryable";
-  return {
-    ok: false,
-    error: { code, field, message, retryable, attempt, max_attempts: 3 },
-  };
 }
 
 function readBody(request: IncomingMessage): Promise<string> {
@@ -50,7 +34,7 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
     // The TCP ingress listener exposes only the two external ingress contracts. Local
-    // command routes (/ticket, /decision, /answer, ...) stay on the Unix socket.
+    // command routes (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
     if (ingressOnly && url !== "/v1/ingress" && !url.startsWith("/v1/in/") && url !== "/health") {
       return send(response, 404, { error: "not found" });
     }
@@ -131,25 +115,19 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.artifactCommand(input.argv, input.cwd, input.env)
         : url === "/coordinator/restart"
           ? await service.restartCoordinator(input)
-        : url === "/decision/run"
-          ? await service.runDecision(input.decisionId)
-          : url === "/decision/archive"
-            ? await service.archiveDecision(input.decisionId)
-          : url === "/decision"
-              ? await service.commitDecision({ space: input.space, project: input.project, decision: input.decision, turn_id: input.turn_id })
+        : url === "/coordinator/result"
+          ? await service.commitCoordinatorResult({ space: input.space, project: input.project, result: input.result, turn_id: input.turn_id })
+        : url === "/coordinator/retry"
+          ? await service.retryMessage(input.message)
+        : url === "/reply"
+          ? await service.reply(input)
         : url === "/ticket"
           ? await service.createTicket({ space: input.space, project: input.project, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
           : url === "/ticket/adopt"
             ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind })
-            : url === "/deliver"
-              ? await service.deliver(input.decisionId)
-              : await service.answerCard(input.decisionId, input.answer);
+            : await service.deliver(input.decisionId);
       send(response, 200, result);
     } catch (error) {
-      if (url === "/decision") {
-        const attempt = Number(input.attempt ?? 1);
-        return send(response, 400, deliveryError(error, Number.isFinite(attempt) ? attempt : 1));
-      }
       send(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   };
