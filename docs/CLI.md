@@ -31,14 +31,12 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 |---|---|
 | `collie roles list` | 读取当前 Role / Playbook registry |
 | `collie roles reload` | 让 service 重新读取 Role / Playbook 文件 |
-| `collie ticket create` | 从 title + brief 创建 Ticket 和 spawn Decision |
-| `collie ticket adopt` | 给已有 task 补一条持久 Decision |
-| `collie ticket show` | 由 service 返回 Decision、Task 与 Receipt 的一致投影 |
-| `collie decision commit` | 提交一个已经判断好的 Decision JSON |
-| `collie decision answer` | 回答 waiting Card，支持 accept / rework / archive / drop / later |
-| `collie decision run` | 立即执行一个 open Todo；已有 Task 时启动同一 Task |
-| `collie decision archive` | 归档任何尚未 settled 的 Decision，并终结其已有 Task |
-| `collie decision deliver` | 重试一个已授权 Decision 的 `emit_command` |
+| `collie ticket create` | 从 title + brief 创建 Ticket 和不可变 spawn Decision |
+| `collie ticket adopt` | 给已有 task 补一条引用该 Task 的不可变 Decision |
+| `collie ticket show` | 由 service 返回关联 Decision、Task、Request 与 Receipt 的一致投影 |
+| `collie coordinator commit` | 校验并提交 CoordinatorResult envelope（Decision / Request / chat message） |
+| `collie reply` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
+| `collie decision deliver` | 重试仍具 current valid Approval Request 和结构化 final Reply 授权的 `emit_command` |
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
@@ -105,50 +103,119 @@ stdout 是 JSON：
 
 一个命令只创建一个 Decision 和 task。标题或 brief 不合法时返回非零退出码，stderr 是错误原因。
 
-### 3.3 `collie decision commit`
+### 3.3 `collie coordinator commit`
 
 ```sh
-collie decision commit \
+collie coordinator commit \
   --space <space> \
-  --file /tmp/decision.json \
+  --file /tmp/coordinator-result.json \
   --turn-id turn-123
 ```
 
-`--file -` 从 stdin 读。文件是 `urn:collie:decision:v1`：
+`--file -` 从 stdin 读。文件是 `CoordinatorResult` envelope，至少包含一个非空输出：
 
 ```json
 {
-  "state": "settled",
-  "why": "这次问题只需要状态说明",
-  "actions": [],
-  "settled": {
-    "at": "2026-11-24T00:00:00Z",
-    "by": "coordinator",
-    "outcome": "dropped"
-  }
+  "decision": {
+    "id": "dc_noop2026",
+    "key": "human:turn-123",
+    "space": "collie",
+    "origin": "human",
+    "event_ref": null,
+    "case_ref": "ca_noop2026",
+    "why": "该输入不需要 dispatch、continuation 或 delivery",
+    "decided_by": "coordinator",
+    "decided_at": "2026-11-24T00:00:00Z",
+    "actions": [{ "kind": "noop", "risk_tags": [] }]
+  },
+  "request": null,
+  "message": null
+}
+```
+
+独立 Question Request 不需要伪造 Decision：
+
+```json
+{
+  "decision": null,
+  "request": {
+    "kind": "question",
+    "request_id": "req_scope01",
+    "prompt": "这次修改应保持哪个接口兼容？",
+    "context_ref": "ca_scope01"
+  },
+  "message": null
 }
 ```
 
 service 会：
 
-- 写一条 human Message；
-- 调 `coordinate()` 校验 schema；
-- 固定 `id`、`key`、`space`、`event_ref`、`occurrence` 等身份字段；
-- 执行 `spawn_task`，或把 `waiting` 投影成 Card。
+- 校验 `--space`、完整 CoordinatorResult schema、来源引用和 action guard，确保 `decision`、`request`、`message` 至少一个非空；
+- 直接追加 envelope 中有效的不可变 Decision 和 / 或独立 Request，只 dispatch Decision actions；Request 永不嵌入 Decision；
+- 允许 headless Event 与交互 Chat 都提交 `decision=null` 的 Question Request；自然语言 `message` 只允许 Chat，Event 必须为 null；
+- 为 Decision 中需要高风险授权的精确 action 创建独立 Approval Request；
+- 对 noop 判断不创建 active Work，也不发送通知；只有实际新 Task 或可行动 Request 才通知。
 
-`--turn-id` 用于幂等重试；同一个 turn id 只落一次。
+Decision 只表示 dispatch / continuation / delivery / noop 判断，不包含 Question、Approval、Request、Card、Accept / Archive / drop / finalization 或其状态。Coordinator 需要业务提问时填写独立 `request`；只需要自然语言回答时仅在 Chat 填写 `message`。
 
-### 3.4 `collie decision answer / deliver`
+Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox Work，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
+
+### 3.4 `collie reply / collie decision deliver`
+
+回答独立 Question Request、批准 Approval Request，或 snooze 一个 Request：
 
 ```sh
-collie decision answer --decision dc_... --option accept
-collie decision answer --decision dc_... --option rework --note "..." --file path --line N
-collie decision answer --decision dc_... --option archive
-collie decision answer --decision dc_... --option drop
-collie decision answer --decision dc_... --option later --snooze 2026-11-18T09:00:00Z
+collie reply \
+  --request-id req_question_... \
+  --message "采用方案 B，并保留现有接口" \
+  --turn-id turn-124
+
+collie reply \
+  --request-id req_approval_... \
+  --option accept \
+  --turn-id turn-125
+
+collie reply \
+  --request-id req_snooze_... \
+  --option later \
+  --snooze 2026-11-18T09:00:00Z \
+  --turn-id turn-126
 ```
 
-所有 Card answer 都经过这个公开 CLI 和 service `/answer`，不再使用独立的 `collie-answer` helper。`rework` 必须提供 note；`later` 可带 snooze 时间。
+普通 ready Task 不需要 Request；可直接接受交付、归档 Task，或发送自由文本 steering：
+
+```sh
+collie reply \
+  --task COLL-42 \
+  --receipt rc_... \
+  --option accept \
+  --turn-id turn-127
+
+collie reply \
+  --task COLL-42 \
+  --option archive \
+  --turn-id turn-128
+
+collie reply \
+  --task COLL-42 \
+  --receipt rc_... \
+  --message "继续修改：补充边界条件检查" \
+  --turn-id turn-129
+```
+
+Request 是独立、不可变的人类输入请求，包含 `kind: question | approval`、稳定 `request_id`、prompt、可选 `context_ref`、Task / Receipt refs、`action_ref` 和 `supersedes_ref`。`context_ref` 指向 UI 用于推导建议的不可变来源 facts。Question Request 可以不关联 Task 或 Decision；Approval Request 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。Request 不是 Decision action，也不保存 reply options 或 Suggestions。
+
+Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task_ref`、`receipt_ref`、`option`、`message`、`snooze_until` 和幂等 `turn_id`。回答 Request 时携带匹配的 `request_id`；普通 Task steering 不需要 `request_id`。`later` 是带 `snooze_until` 的 Reply，到期后同一 Request 重新成为 pending。
+
+Inbox active items 来自 Task 和 pending Requests。匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze，不是 final。Pending Request 是没有 final Reply、未被后续 Request 的 `supersedes_ref` 取代，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）的 Request。snooze 到期后同一 Request 重新 pending，即使 later Reply 仍存在。
+
+orphan Task 和没有 Task 或 Decision 的有效 Question Request 都保持可见；Coordinator 调用等待、noop、内部失败和已取代历史不创建 active Work。Settled 必须同时满足 Task `done` 和没有 current pending Request；仅 Task done 但仍有 pending Request 时不是 Settled。
+
+所有 Suggestions（包括 Accept / Reply / Archive 和 Request custom choices）都只在 render-time 根据当前 Task / Request context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Coordinator 判断需要 dispatch、continue 或 deliver 时才追加 Decision。
+
+Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，无需先创建 Request。Accept / Archive 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代。未如此处理的 linked Request 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Coordinator 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
+
+Card 只是 Task、Request、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Work。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不执行 guarded action。
 
 #### Retry delivery
 
@@ -156,19 +223,9 @@ collie decision answer --decision dc_... --option later --snooze 2026-11-18T09:0
 collie decision deliver --decision dc_...
 ```
 
-当 Decision 含 `emit_command`，并且人在 Card 上选择 accept 后，service 会自动 delivery。
-如果 delivery 失败，使用此命令重试。
+当不可变 Decision 含 `emit_command`，service guard 为其精确 action 创建 Approval Request。只有 Approval Request 仍 current、unsuperseded、未 snooze 且有效，并收到通过 `request_id + action_ref` 校验的结构化 final Reply 后，service 才自动 delivery。失败时该命令只重试同一已授权 `emit_command`，并在重试时重新确认同一授权仍有效；不会重新解释授权、修改 Decision 或推进 Task。对 superseded 或 snoozed Request 的 late Replies 仅是历史，不能触发 delivery。merge / comment 等结果来自独立 Delivery facts，Task `done` 不隐式交付或关闭 PR。
 
-### 3.5 `collie decision run / archive`
-
-```sh
-collie decision run --decision dc_...
-collie decision archive --decision dc_...
-```
-
-`run` 接受 `state=open` 的 Todo，对已有 Task 直接 `start` 同一个 Task，不唤醒 Coordinator、不重复 spawn；尚无 Task 时只支持预算耗尽的 Decision，并重新进入 Coordinator。`archive` 接受任何尚未 settled 的 Decision，对已有 Task 执行 `done`，再把 Decision 结算为 `archived`。其它护栏与 playbook 不变。
-
-### 3.6 `collie ticket show`
+### 3.5 `collie ticket show`
 
 ```sh
 collie ticket show --decision dc_...
@@ -180,17 +237,20 @@ collie ticket show --ticket COLL-42
 ```json
 {
   "decision_id": "dc_...",
-  "state": "open",
   "space": "...",
   "ticket_ref": "COLL-42",
+  "task_ref": "COLL-42",
+  "task_state": "running",
   "project": "collie",
   "playbook": "feature",
   "kind": "build",
-  "why": "新建 ticket：..."
+  "why": "新建 ticket：...",
+  "decided_by": "coordinator",
+  "decided_at": "2026-11-24T00:00:00Z"
 }
 ```
 
-### 3.7 `collie ticket adopt`
+### 3.6 `collie ticket adopt`
 
 ```sh
 collie ticket adopt \
@@ -200,8 +260,7 @@ collie ticket adopt \
   --kind review
 ```
 
-用于已经由 `collie task` 直接创建、但没有 Decision 的 orphan task。
-它补一条不 spawn 的 Decision，让 Inbox 能继续投影，不会重复派工。
+用于已经由 `collie task` 直接创建、但没有 Decision 的 orphan task。它追加一条不 spawn、引用同一 Task 的不可变 Decision，补充判断来源与业务上下文，不会重复派工。adopt 前 orphan Task 也保持在 Inbox 可见。
 
 ## 4. Task 命令
 
@@ -217,11 +276,11 @@ collie ticket adopt \
 | `collie task status <task> "<progress>" [--done 40] [--left 5m]` | 更新 `running` Task 的进度，不改变状态 |
 | `collie task ready <task> --summary "..." --details "..." --proof "..."` | `running → ready`，提交通用 receipt |
 | `collie task accept <task>` | 仅 `ready → done`；接受交付，不执行 merge、PR 或其他 delivery |
-| `collie task done <task>` | drop / finalization → `done`；由 service 调用 |
+| `collie task done <task>` | Archive / finalization → `done`；由 service 调用 |
 
 所有 `<task>` 都使用 canonical Task ref（例如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路不使用 key 或 id 兼容回退。`collie task` 将九个子命令统一交给 service，service 再调用私有 adapter。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
 
-`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，adapter 已成功但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。
+`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，adapter 已成功但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收 Work、接受 Task 或清除 active Work。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
@@ -237,7 +296,7 @@ collie task ready COLL-42 \
   --proof "art-login-proof-a1b2"
 ```
 
-Coordinator 或人选择 accept / drop 后由 service 终结 Task；选择 rework 时，service 对同一 Task 调用 `start`。`start` 也用于 terminal 已移除的 stopped-running Task 原地恢复，不新建 Task。`drop` 是 Card 选项，不是 `collie task` 子命令。merge / comment / close 由 playbook / Decision delivery 控制，与 Task accept 无关。
+人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先创建 Request 或新 Decision。finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。Task done 但仍有 current pending Request 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Coordinator 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
 Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Ticket 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 
@@ -301,6 +360,7 @@ collie coordinator restart <terminal>
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`；`collie intake event` 是 native client 的 CLI 包装。
+- 当前格式只支持不可变 Decision / Request / Reply 和四态 Task。旧 Decision `open / waiting / settled`、`Decision.settled`、Decision 内嵌 ask / Request / Card、持久化 Card answer 及旧 Decision 生命周期命令格式均不受支持；没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是启用当前版本前的运维操作，不属于本命令面。
 
 ## 9. 相关文档
 

@@ -1,11 +1,31 @@
 ---
 name: collie-cli
-description: Operate Collie through its CLI. Use when creating, continuing, reviewing, verifying, or delivering a Task; read actual Task and Decision state instead of guessing from chat.
+description: Operate Collie through its CLI. Use when creating, continuing, reviewing, verifying, or delivering a Task; read actual Task, Request, and Decision facts instead of guessing from chat.
 ---
 
 # Collie CLI
 
-Use `collie` to judge, create, continue, and deliver Tasks. Read current state from the command output.
+Use `collie` to judge, create, continue, and deliver Tasks. Read current facts from the command output.
+
+## CoordinatorResult, Decision, and Request
+
+All Coordinator output uses one envelope with at least one non-null output:
+
+```ts
+type CoordinatorResult = {
+  decision: Decision | null
+  request: Request | null
+  message: string | null
+}
+```
+
+Use `collie coordinator commit` for this envelope. The service appends a valid Decision and / or Request directly and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent Question Request; neither may fabricate a Decision just to ask. Natural-language `message` is Chat-only and must be null for Event.
+
+A Decision is an immutable judgment only about dispatching or continuing work, delivery, or noop. It has no lifecycle state and never contains a Question, Approval Request, Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
+
+A Question Request is an immutable human-input fact with `kind: question`, `request_id`, `prompt`, optional `context_ref`, Task / Receipt refs, and optional `supersedes_ref`; it may exist without a Task or Decision. A service guard produces an Approval Request for an exact Decision action and links it with immutable `action_ref`.
+
+Requests never persist reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Archive and custom choices, exist only at render time and are not Decisions or an executable choice contract.
 
 ## Read the registry
 
@@ -35,26 +55,34 @@ collie ticket create \
 
 ## Continue an existing Task
 
-Read `snapshot.active` in the current Case. When the input belongs to an existing target, put its `decision_id` in `decision_ref` and commit a new Decision:
+Read `snapshot.active` in the current Case. When the input belongs to an existing target, commit a new immutable Decision referencing the same `task_ref`. Optionally set `supersedes_ref` to the prior Decision:
 
 ```json
 {
-  "decision_ref": "dc_existing01",
-  "state": "open",
-  "why": "Continue the existing Task with the new requirement",
-  "actions": [],
-  "run": { "kind": "verify" }
+  "decision": {
+    "supersedes_ref": "dc_previous01",
+    "why": "Continue the existing Task with the new requirement",
+    "decided_by": "coordinator",
+    "decided_at": "2026-11-24T00:00:00Z",
+    "actions": [],
+    "run": { "kind": "verify", "task_ref": "COLL-42" }
+  },
+  "request": null,
+  "message": null
 }
 ```
 
 ```sh
-collie decision commit --space <space> --file <path|-> [--project <project>] [--turn-id <id>]
+collie coordinator commit --space <space> --file <path|-> [--project <project>] [--turn-id <id>]
 ```
 
-- `--file -` reads the Decision JSON from stdin.
+- `--file -` reads the CoordinatorResult envelope from stdin.
 - Reuse the same `--turn-id` when retrying.
-- Continuing an existing Task uses its current Task ref; use `spawn_task` only for a separate goal.
+- Continuing an existing Task always appends a new Decision and reuses its current Task ref; never revise the old Decision or create a same-ID revision.
+- `supersedes_ref` is optional; continuation and `spawn_task` are mutually exclusive.
+- Use `spawn_task` only for a separate goal.
 - `run.kind` describes the current action: `build`, `review`, or `verify`.
+- A human Reply does not itself create a Decision. Commit a continuation only after the Coordinator judges that work should continue.
 
 ## Read Task and Ticket state
 
@@ -83,21 +111,39 @@ Use the canonical Task ref, such as `COLL-42`, throughout the Task, Decision, Re
 
 Drivers record `status` and finish each round at `ready`. Every ready round adds its own Receipt; earlier rounds remain available in Receipts and the Detail delivery history.
 
-## Operate a Todo
+## Reply to Requests and Tasks
+
+Answer a Question Request with free-form text, approve an Approval Request, or snooze a Request:
 
 ```sh
-collie decision run --decision <decision_id>
-collie decision archive --decision <decision_id>
+collie reply --request-id <request_id> --message "<answer>" --turn-id <id>
+collie reply --request-id <approval_request_id> --option accept --turn-id <id>
+collie reply --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
 ```
 
-- Run now starts the current Task immediately.
-- Archive finishes the current Task and settles its Decision as `archived`.
+An ordinary ready Task needs no Request. Accept its Receipt, archive it, or send steering directly:
+
+```sh
+collie reply --task <task_ref> --receipt <receipt_ref> --option accept --turn-id <id>
+collie reply --task <task_ref> --option archive --turn-id <id>
+collie reply --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
+```
+
+- Reply is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
+- Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior Request or new Decision; service writes human Reply + Task `done`.
+- Task finalization never implicitly resolves or supersedes linked Requests. Only an explicit final non-`later` Reply answers a Request, or an explicit later Request supersedes it with `supersedes_ref`. Otherwise linked Requests remain pending; Settled = Task `done` AND no current pending Request.
+- Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Coordinator judgment to dispatch, continue, or deliver does.
+- A final Reply matches `request_id` and has a non-`later` option or a substantive answer. `later` only snoozes. Inbox active items derive from Tasks and pending Requests: no final Reply, not superseded, and the current time is later than the latest `snooze_until` across all `later` Replies (immediately pending when none exists). Expiry makes the same Request pending again despite the retained later Reply.
+- High-risk execution requires the Approval Request to remain current, unsuperseded, unsnoozed, and valid, plus a structured final Reply matching `request_id` and the original immutable `action_ref`. Late Replies to superseded or snoozed Requests are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
+- Pending Coordinator invocations and internal failures create no Decision, Request, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable Request notifies.
 
 ## Retry an authorized delivery
 
 ```sh
 collie decision deliver --decision <decision_id>
 ```
+
+Use this only to retry the same authorized `emit_command`. The Approval Request must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final Reply against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late Replies to superseded or snoozed Requests are history only. Retry does not rewrite the Decision, create a Request, or advance the Task.
 
 ## Publish and inspect Artifacts
 
@@ -114,3 +160,4 @@ Use the returned Artifact id as the `proof` value for `collie task ready`. The A
 
 - Report stdout, stderr, and the exit code accurately.
 - On failure, return the original error and stop; do not claim success.
+- Old Decision / Card lifecycles, Decision-embedded Ask / Request formats, and old Decision lifecycle commands are unsupported. There is no migration, dual-read, dual-write, fallback, or compatibility layer.
