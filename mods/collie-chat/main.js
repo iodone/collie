@@ -988,7 +988,7 @@ export default class Chat extends View {
         const pane = this.myPane();
         if (!mine || !pane) return;
         // collie-task would resume the same gone session again: its task starts it anew.
-        if (t.labels?.["herdr.task"]) throw new Error("ask the Assistant to resume its task.");
+        if (t.labels?.["herdr.task"]) throw new Error("ask the Coordinator to resume its task.");
         this.swapping = true;
         const next = await agent.restart(t, { argv: [...fresh, msg], resume: true, base: fresh }, pane);
         this.follow_to(next);
@@ -1575,7 +1575,7 @@ export default class Chat extends View {
   // message as its task; then the chat follows it as usual.
   startAgent(msg, cx, thenTerminal = false) {
     const pane = this.slotPane();
-    if (!pane) { toast({ title: "Couldn't start the Assistant", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
+    if (!pane) { toast({ title: "Couldn't start the Coordinator", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
     const rec = this.slotRec();
     const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
     const machine = space?.machine ?? null;
@@ -1594,7 +1594,7 @@ export default class Chat extends View {
     // back (adoptSlot); nothing is lost meanwhile.
     if (machine && !online(machine)) {
       if (msg) Object.assign(p, { waiting: WORDS.offline(machine), machine, msg });
-      else toast({ title: `${machine} is offline`, body: "Its Assistant starts when it's back." });
+      else toast({ title: `${machine} is offline`, body: "Its Coordinator starts when it's back." });
       cx.notify();
       return true;
     }
@@ -1663,7 +1663,7 @@ export default class Chat extends View {
       if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = { text: [words, task].filter(Boolean).join("\n\n"), msg };
       if (r.code !== 0 && !late || !out.address) {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
-        if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
+        if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Coordinator" : this.role} didn't start`, body: p.failed, level: "error" });
         this.phase = "fresh";
         cx.notify();
         return;
@@ -2627,8 +2627,8 @@ export default class Chat extends View {
 
   // The empty box's words: whom it writes to.
   placeholder() {
-    if (this.role === "coordinator" || assistant(this.t)) return "Message the Assistant";
-    if (this.thread && this.taskRef) return `Message ${this.taskRef}`;
+    if (this.role === "coordinator" || assistant(this.t)) return "Message the Coordinator";
+    if (this.thread && this.taskRef) return `Message Driver@${this.taskRef}`;
     return `Message ${agent.NAMES[this.kind] ?? "the agent"}`;
   }
 
@@ -2970,7 +2970,7 @@ export default class Chat extends View {
     if ((this.phase === "starting" || this.phase === "finding") && this.role && this.pending.length) {
       return h_flex().id("chat-status").flex_none().w_full().max_w(COLUMN + 36).mx_auto().h(30).px(18).gap(8).items_center().text_size(12).text_color(t.muted)
         .child(svg("mods/collie-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
-        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "coordinator" ? "Assistant" : this.role}…`));
+        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "coordinator" ? "Coordinator" : this.role}…`));
     }
     if (st === "working") {
       // What it is doing, in plain words, for how long, and Stop. The line has the composer box's

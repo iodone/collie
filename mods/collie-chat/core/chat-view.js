@@ -1,4 +1,4 @@
-// Shared core: the source is core/chat-view.js; bin/sync-shared copies it into mods/collie-chat/core/. Edit it here.
+import { roleName, taskRefFromName } from "./role-names.js";
 // The chat's rows as the window's chat (mods/collie-chat) draws them and the web app's chat (web/plugins/chat) draws them
 // too: their words, a message's time, who sent a message, a launch brief's label, a task's news line, and
 // how images under a message are sized. Plain JS: no herdr, node or DOM.
@@ -27,11 +27,11 @@ export const WORDS = {
   notNow: "It couldn't take it now",
   ended: "This task's agent has ended.",
   resuming: "Resuming…",
-  emptyTitle: "What should the Assistant do?",
+  emptyTitle: "What should the Coordinator do?",
   emptyBody: "It plans the work, starts a task for each part and keeps you posted.",
   late: "Not in the conversation. Check the terminal.",
   // an Assistant asked for on a machine that's offline: its first message waits for it
-  offline: (machine) => `${machine} is offline. The Assistant starts when it's back.`,
+  offline: (machine) => `${machine} is offline. The Coordinator starts when it's back.`,
   stopping: "Stopping…",
   working: "Working",
   asked: "Asked you",
@@ -50,7 +50,7 @@ export const WORDS = {
   notFoundBody: "Chat reads the agent's own session log, and Herdr can't tell which one this agent writes. Rather than show the wrong one, it shows none.",
   noAgent: "No agent to show",
   noAgentBody: "This chat pane isn't tied to an agent.",
-  startingAssistant: "Starting the Assistant…",
+  startingAssistant: "Starting the Coordinator…",
   sessionGone: "Earlier session was gone, starting a new one…",
 };
 
@@ -63,7 +63,7 @@ export const FRESH = "Your earlier session is gone, so this is a new one that re
 // words, after the front matter).
 export function lostMessage({ ref = null, template = null } = {}) {
   let msg = `<restart>${FRESH}</restart>`;
-  if (ref) msg += `\n\nYou work on task ${ref}: read its brief with \`collie-task show ${ref}\` and carry on from what is already done.`;
+  if (ref) msg += `\n\nYou work on task ${ref}: read its brief with \`collie task show ${ref}\` and carry on from what is already done.`;
   const body = String(template ?? "").split(/^---[ \t]*$/m).slice(2).join("---").trim();
   if (body) msg = `${msg}\n\n${body}`;
   return msg;
@@ -180,10 +180,10 @@ export function senderName(from, text = null, { find = () => null, machine = nul
   // Where it runs (null: here), said when that isn't where the chat's agent is.
   const at = local ? null : full.includes("/") ? full.split("/")[0] : null;
   const away = at !== machine && (at ?? here) ? ` on ${machineName(at ?? here) || (at ?? here)}` : "";
-  if (l["herdr.role"] === "reviewer" || /\breview/i.test(name)) return "Reviewer";
-  if (l["herdr.role"] === "coordinator" || /^(herdr-)?coordinator\b/.test(k?.template ?? "") || /^coord/i.test(name)) return `Assistant${away}`;
-  const task = taskOf(full) ?? (local ? taskOf(local) : null) ?? /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/i.exec(name)?.slice(1, 3).join("-").toUpperCase();
-  if (task) return `${task}${away}`;
+  const task = taskOf(full) ?? (local ? taskOf(local) : null) ?? taskRefFromName(name);
+  const role = l["herdr.role"] ?? (/\breview/i.test(name) ? "reviewer" : /^(herdr-)?coordinator\b/.test(k?.template ?? "") || /^coord/i.test(name) ? "coordinator" : null);
+  if (role === "coordinator") return `${roleName(role)}${away}`;
+  if (role || task) return `${roleName(role ?? "driver", task)}${away}`;
   if (!name && signed && / on /.test(signed)) return signed;
   return `${name || signed || "Another agent"}${away}`;
 }
@@ -197,7 +197,7 @@ export function fromName(x, sender = (f) => f, { machineName = (m) => m, here = 
   const a = x?.assistant;
   if (!a) return sender(x?.from, x?.text);
   const m = a.machine && a.machine !== here ? machineName(a.machine) || a.machine : null;
-  return `Assistant${m ? ` on ${m}` : ""}${a.space ? ` · ${a.space}` : ""}`;
+  return `Coordinator${m ? ` on ${m}` : ""}${a.space ? ` · ${a.space}` : ""}`;
 }
 
 // Whom a message the chat's agent sent went to (a "sent" item: { to, how }): a terminal by senderName ("SHEP-4",
@@ -207,15 +207,15 @@ export function sentTo(x, sender = (f) => f) {
   const to = String(x?.to ?? "");
   const address = /^([\w.>-]+\/)?t\d[0-9a-z]*$/.test(to);
   if (x?.how !== "assistant") return address ? sender(to.split(">").pop()) : to;
-  if (!address) return `Assistant · ${to}`;
-  return String(sender(to.split(">").pop())).replace(/^(Another agent|t\d[0-9a-z]*)\b/, "Assistant");
+  if (!address) return `Coordinator · ${to}`;
+  return String(sender(to.split(">").pop())).replace(/^(Another agent|t\d[0-9a-z]*)\b/, "Coordinator");
 }
 
 // Who the chat's own agent is in its group chat: "Assistant" for a space's, its task's ref for a task's worker, else
 // its CLI's name ("Claude").
 export function selfName({ assistant = false, task = null, kind = null } = {}) {
-  if (assistant) return "Assistant";
-  if (task) return task;
+  if (assistant) return "Coordinator";
+  if (task) return roleName("driver", task);
   return { claude: "Claude", codex: "Codex" }[kind] ?? "Agent";
 }
 
@@ -352,7 +352,7 @@ export function subagentCli(k) {
 
 // "Reviewer · Codex"
 export function subagentTitle(s) {
-  const role = s.role && s.role !== "helper" ? s.role[0].toUpperCase() + s.role.slice(1) : "Agent";
+  const role = roleName(s.role ?? "helper", s.task);
   return [role, AGENTS[s.cli] ?? (s.cli ? s.cli[0].toUpperCase() + s.cli.slice(1) : null)].filter(Boolean).join(" · ");
 }
 
@@ -375,7 +375,7 @@ export function subagentsOf(terms, addr, now = Date.now()) {
     const s = {
       address: k.address, role: roleOf(k), cli: subagentCli(k), status: subagentStatus(k),
       at: k.created_ms ?? now, since: k.status_ms ?? k.created_ms ?? now,
-      name: k.name ?? null, ...(ended ? { ended: k.finished_ms ?? now } : {}),
+      name: k.name ?? null, task: taskRefFromName(k.name), ...(ended ? { ended: k.finished_ms ?? now } : {}),
     };
     out.push({ ...s, title: subagentTitle(s) });
   }
