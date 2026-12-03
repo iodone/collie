@@ -740,6 +740,7 @@ def cmd_scheduler(args):
 def cmd_track(args):
     """Background: records an agent's session while it runs."""
     seen = None
+    ran_agent = False
     shell_since = None
     launch_started_at = time.monotonic()
 
@@ -788,7 +789,7 @@ def cmd_track(args):
                     return
                 return ended(now())
             recovering = bool(current and (current.get("resume") or current.get("resume_failed") or current.get("fallback_failed")))
-            if not recovering and not seen and now() - (current or {}).get("at", 0) > 15000:
+            if not recovering and not ran_agent and not seen and now() - (current or {}).get("at", 0) > 15000:
                 with Store(locate(args.folder)) as s:
                     task = s.find(args.id)
                     current = next((a for a in task["agents"] if a["address"] == args.address), None)
@@ -799,6 +800,7 @@ def cmd_track(args):
                 return ended(int(shell_since * 1000))
         else:
             shell_since = None
+            ran_agent = True
             recovering = False
             with Store(locate(args.folder)) as s:
                 current = next((a for a in s.find(args.id)["agents"] if a["address"] == args.address), None)

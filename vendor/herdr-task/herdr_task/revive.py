@@ -103,7 +103,7 @@ def lost_message(ref=None, template=None):
     """A new agent's first message once its session is gone (core/chat-view.js lostMessage)."""
     msg = f"<restart>{FRESH}</restart>"
     if ref:
-        msg += f"\n\nYou work on task {ref}: read its brief with `collie-task show {ref}` and carry on from what is already done."
+        msg += f"\n\nYou work on task {ref}: read its brief with `collie task show {ref}` and carry on from what is already done."
     body = "---".join(re.split(r"^---[ \t]*$", template or "", flags=re.M)[2:]).strip()
     if body:
         msg += f"\n\n{body}"
@@ -147,8 +147,8 @@ def watched(k):
 
 
 def task_ref(k):
-    """A task agent's task id (herdr-task names its agents shep-30-fix-login)."""
-    m = re.match(r"^([a-z][a-z0-9]*)-(\d+)(?:-|$)", k.get("name") or "")
+    """A task agent's task id from its old title-based or new role-based name."""
+    m = re.match(r"^(?:[a-z]+-)?([a-z][a-z0-9]*)-(\d+)(?:-|$)", k.get("name") or "")
     return f"{m.group(1).upper()}-{m.group(2)}" if m and (k.get("labels") or {}).get("herdr.task") else None
 
 

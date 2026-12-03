@@ -63,7 +63,6 @@ collie ticket show --decision <decision_id>
 collie ticket show --ticket <task_ref>
 collie task list --json
 collie task show <task> --json
-collie task show <task_ref> --json
 ```
 
 ## Work on a Task
@@ -73,6 +72,7 @@ collie task show <task_ref> --json
 | `collie task add <title> [--prompt <brief>]` | Create a `todo` Task. |
 | `collie task list --json` | List Tasks. |
 | `collie task show <task> --json` | Read one Task. |
+| `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
 | `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. |

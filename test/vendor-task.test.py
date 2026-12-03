@@ -504,6 +504,37 @@ class VendorInternalsTest(unittest.TestCase):
         launch.assert_not_called()
         sleep.assert_called_once_with(5)
 
+    def test_tracker_does_not_call_a_started_agent_a_failed_launch(self):
+        folder = self.make_store("tracker-started")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Started without a session")
+            task.update(state="running", space="alpha", agents=[{
+                "address": "started", "agent": "codex", "argv": ["codex"], "at": 1,
+            }])
+            s.dirty = True
+        terminals = [
+            {"state": "live", "status": {"state": "working"}, "foreground": {"name": "codex", "pid": 42}, "labels": {}},
+            {"state": "live", "status": {"state": "idle"}, "foreground": {"name": "fish", "pid": 43}, "labels": {}},
+            None,
+        ]
+        args = SimpleNamespace(folder=str(folder), id=42, address="started")
+        with mock.patch.object(self.automations, "hc_json", side_effect=terminals), \
+                mock.patch.object(self.automations, "session_of", return_value=(None, None)), \
+                mock.patch.object(self.automations, "agent_running", side_effect=[True, False]), \
+                mock.patch.object(self.automations.time, "time", side_effect=[100, 101, 102]), \
+                mock.patch.object(self.automations.time, "sleep"):
+            self.automations.cmd_track(args)
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.find(42)
+            self.assertNotIn("attention", task)
+
+    def test_revive_handoff_understands_role_names_and_uses_public_cli(self):
+        terminal = {"name": "driver-coll-42", "labels": {"herdr.task": "coll#42"}}
+        self.assertEqual(self.revive.task_ref(terminal), "COLL-42")
+        message = self.revive.lost_message("COLL-42")
+        self.assertIn("collie task show COLL-42", message)
+        self.assertNotIn("collie-task", message)
+
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)
 

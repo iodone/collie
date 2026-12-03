@@ -801,7 +801,7 @@ export default class Inbox extends View {
         this.agentTerms = await Promise.all(listed.map(async (term) => {
           const detail = await exec("hc", ["get", term.address, "--json"]);
           const full = JSON.parse(detail.stdout || "{}");
-          return { ...term, status: term.status ?? full.status ?? null, labels: full.labels ?? null };
+          return { ...term, name: full.name ?? term.name, status: term.status ?? full.status ?? null, labels: full.labels ?? null };
         }));
       } catch { this.agentTerms = terminals(); }
       this.agentTermsBusy = false;
