@@ -581,6 +581,7 @@ function codexStep(name, args) {
 export class Conversation {
   constructor(kind) {
     this.kind = kind;
+    this.version = 0;
     this.items = [];
     // The Autopilot wake whose turn runs now (its line fills in as it goes: pilotLine()).
     this.pilot = null;
@@ -807,6 +808,7 @@ export class Conversation {
   }
 
   feed(records) {
+    this.version++;
     for (const r of records) {
       if (r.kind === "R") {
         const ids = r.data.split(" ").filter(Boolean);

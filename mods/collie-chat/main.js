@@ -53,6 +53,7 @@ import * as mentions from "./core/mentions.js";
 import * as agent from "./agent.js";
 import { cleanCommand } from "./core/clean-env.js";
 import * as choices from "./settings.js";
+import { FrameNotify } from "./core/frame-notify.js";
 
 import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
@@ -225,6 +226,8 @@ export default class Chat extends View {
     this.machine = this.addr?.includes("/") ? this.addr.split("/")[0] : null;
     this.phase = "finding";
     this.conv = null;
+    this.convGeneration = (this.convGeneration ?? 0) + 1;
+    this.rowsCache = null;
     this.path = null;
     this.reset();
     this.pending = [];
@@ -233,9 +236,18 @@ export default class Chat extends View {
     this.pinned = true;
     this.width = 600;
     this.heights = new Map();
-    // When each row's height was first measured: kept measuring a few seconds after (measurer).
+    // A row's last measured content and time, both bounded with heights (setHeight()).
     this.measuredAt = new Map();
-    this.heightsFor = 0;
+    this.heightsFor = Math.floor(this.width / 8);
+    this.totalHeight = 0;
+    this.sizes = [];
+    this.rowOffsets = [];
+    this.offsetPrefix = 0;
+    this.heightReads = 0;
+    this.heightHits = 0;
+    this.measureQueue = new Set();
+    this.measureContent = new Map();
+    this.frameNotify = new FrameNotify();
     // Bumped whenever the heights are forgotten: the measuring boxes get new ids with it, so
     // each reports its size again. A box that kept its id reports only a change, and a row
     // whose height came out the same at the new width then stayed on its guess (squeezed).
@@ -446,7 +458,7 @@ export default class Chat extends View {
     cx.timer.every(1500, (cx) => {
       if (!this.blank) return;
       this.blank = false;
-      this.heights.clear(); this.measuredAt.clear(); this.measureGen++;
+      this.resetHeights();
       this.anchor = null; this.pinned = true; this.stick = true;
       cx.notify();
     });
@@ -1144,7 +1156,7 @@ export default class Chat extends View {
       this.rebuild();
       this.stick = true;
       this.phase = "ready";
-      cx.notify();
+      this.frameNotify.schedule(cx, this);
       return;
     }
     const r = await this.log(["tail", path, String(this.end)]);
@@ -1171,7 +1183,7 @@ export default class Chat extends View {
     }
     this.settlePending();
     this.stick = true;
-    cx.notify();
+    this.frameNotify.schedule(cx, this);
   }
 
   // The page before what is shown, when the person reaches the top. The row that was first
@@ -1242,7 +1254,7 @@ export default class Chat extends View {
         await this.flag();
         // Its own start screen, while it has no session (or a card is still open).
         const k = this.ownTerminal();
-        if (k && (starting(k) || openCard(this.addr))) { await this.screens.tick(this.addr, k); cx.notify(); }
+        if (k && (starting(k) || openCard(this.addr))) { await this.screens.tick(this.addr, k); this.frameNotify.schedule(cx, this); }
         // The first message hc couldn't hand over (startAgent): once the agent is idle with no screen to answer.
         if (this.firstSend && k?.turn > 0) this.firstSend = null;
         if (this.firstSend && k?.status?.state === "idle" && !openCard(this.addr)) {
@@ -1256,10 +1268,10 @@ export default class Chat extends View {
         this.drainQueue(cx);
         // Dragged to the top with the scrollbar: no wheel said so.
         if (this.start && (this.range?.start ?? 9) <= 1) this.loadEarlier(cx);
-        if (this.error) { this.error = null; cx.notify(); }
+        if (this.error) { this.error = null; this.frameNotify.schedule(cx, this); }
       } catch (e) {
         this.error = String(e?.message ?? e);
-        cx.notify();
+        this.frameNotify.schedule(cx, this);
       }
       const working = this.status() === "working" || this.pending.length > 0 || starting(this.ownTerminal());
       if (!this.machine && this.path) {
@@ -1924,7 +1936,7 @@ export default class Chat extends View {
   }
 
   taskSig() {
-    return [(this.spaceTasks ?? []).map((x) => `${x.ref}:${x.status}:${x.why ?? ""}:${x.report?.text ?? ""}:${x.report?.left ?? ""}`).join("|"),
+    return [(this.spaceTasks ?? []).map((x) => JSON.stringify([x.ref, x.status, x.why, x.title, x.summary, x.started_at, x.ready_at, x.done_at, x.live, x.report])).join("|"),
       (this.spaceDecisions ?? []).map((d) => `${d.id}:${d.state}:${d.run?.task_ref ?? ""}:${d.decided_at ?? ""}:${d.settled?.at ?? ""}:${d.card?.created_at ?? ""}:${(d.card?.choices ?? []).map((c) => `${c.option}:${c.label}:${c.description ?? ""}`).join(",")}`).join("|")].join("||");
   }
 
@@ -2397,6 +2409,30 @@ export default class Chat extends View {
   // ---- the conversation's rows ----------------------------------------------------------------
 
   rows() {
+    const version = `${this.convGeneration ?? 0}:${this.conv?.version ?? 0}`;
+    const opened = [...(this.opened ?? [])].sort().join("\u001f");
+    const findQuery = this.findQuery();
+    const cardsSig = this.timelineCards().map((card) => `${card.id}:${JSON.stringify(card.strips, (key, value) => ["fn", "state", "owner"].includes(key) ? undefined : value)}`).join("\u001f");
+    const unfolded = [...(this.unfolded ?? [])].sort().join("\u001f");
+    const transient = [...(this.pending ?? []), ...(this.replied ?? []), ...(this.askEnds ?? [])].map((x) => this.rowContent(x));
+    transient.push(this.note?.id ?? "", this.note?.text ?? "", JSON.stringify([...(this.myReacts ?? new Map())]));
+    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end, transient,
+      this.status(), this.taskSig?.(), this.firstTask, this.kind, this.addr, this.role, this.taskRef, this.t?.template,
+      this.tasks?.map((task) => [task.id, task.ref, task.title]), dayOf(Date.now()),
+      [...(this.results ?? new Map())], Object.keys(this.views ?? {}).sort()]);
+    if (this.rowsCache?.signature === signature) {
+      this.rowCacheHits = (this.rowCacheHits ?? 0) + 1;
+      return this.rowsCache.rows;
+    }
+    const rows = this.spaced(this.buildRows());
+    this.rowCacheMisses = (this.rowCacheMisses ?? 0) + 1;
+    const keys = rows.map((row) => this.key(row));
+    const contents = rows.map((row) => this.rowContent(row));
+    this.rowsCache = { signature, rows, keys, contents };
+    return rows;
+  }
+
+  buildRows() {
     const out = [];
     // The rows from `from` on are one message's block (spaced()).
     const block = (from, blk) => { for (let k = from; k < out.length; k++) out[k] = { ...out[k], blk }; };
@@ -2539,7 +2575,7 @@ export default class Chat extends View {
     }
     if (this.note) out.push({ kind: "note", id: this.note.id, text: this.note.text });
     if (out.length) out.push({ kind: "end", id: "end" });
-    return this.spaced(out);
+    return out;
   }
 
   // How a long reply folds, or null when it's short (or holds what Find looks for): { open,
@@ -2647,7 +2683,93 @@ export default class Chat extends View {
     const found = q && String(x.text ?? x.code ?? "").toLowerCase().includes(q.toLowerCase()) ? `|f:${q}` : "";
     const open = (x.kind === "tools" || x.kind === "brief") && this.opened.has(x.id);
     const shown = open && x.steps ? x.steps.filter((s) => this.results.get(s.id) != null).length : 0;
-    return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.text?.length ?? x.code?.length ?? 0}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
+    const streaming = x.streaming === true;
+    return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}${streaming ? "|streaming" : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
+  }
+
+  rowContent(x) {
+    return JSON.stringify([x.text, x.code, x.steps?.map((step) => [step.line, step.out]), x.paths, x.files,
+      x.pills, x.sig, x.clip, x.closed, x.failed, x.late, x.waiting, x.delivered, x.open]);
+  }
+
+  height(key, fallback) {
+    this.heightReads++;
+    const value = this.heights.get(key);
+    if (value === undefined) return fallback;
+    this.heightHits++;
+    this.heights.delete(key);
+    this.heights.set(key, value);
+    this.measuredAt.set(key, this.measuredAt.get(key));
+    return value;
+  }
+
+  setHeight(key, height, content, protectedKeys = new Set()) {
+    this.heights.delete(key);
+    this.heights.set(key, height);
+    this.measuredAt.set(key, Date.now());
+    this.measureContent.set(key, content);
+    const index = this.currentIndexes?.get(key) ?? -1;
+    if (index >= 0) this.updateSize(index, height);
+    this.estimates?.delete(key);
+    const limit = Math.max(2, (this.currentRows?.length ?? 0) * 2);
+    for (const old of this.heights.keys()) {
+      if (this.heights.size <= limit) break;
+      if (protectedKeys.has(old) || old === key) continue;
+      // An off-screen row may be protected by a stale range from the previous frame.
+      const evicted = this.currentIndexes?.get(old) ?? -1;
+      const visible = this.range && evicted >= this.range.start && evicted < this.range.end;
+      if (visible) continue;
+      if (evicted >= 0) this.updateSize(evicted, this.guess(this.currentRows[evicted]));
+      this.heights.delete(old);
+      this.measuredAt.delete(old);
+      this.measureContent.delete(old);
+      this.estimates?.delete(old);
+    }
+    if (this.estimates) for (const old of this.estimates.keys()) {
+      if (this.estimates.size <= limit) break;
+      if (protectedKeys.has(old) || this.heights.has(old)) continue;
+      this.estimates.delete(old);
+    }
+  }
+
+  resetHeights(ratio = 1) {
+    if (ratio !== 1) for (const [key, height] of this.heights) {
+      this.estimates ??= new Map();
+      this.estimates.set(key, height * ratio);
+    }
+    this.heights.clear(); this.measuredAt.clear(); this.measureContent.clear();
+    this.measureQueue.clear();
+    this.measureGen++;
+    if (this.currentRows) this.prepareSizes(this.currentRows, this.currentKeys);
+  }
+
+  updateSize(index, height) {
+    const previous = this.sizes[index] ?? 0;
+    this.sizes[index] = height;
+    this.totalHeight += height - previous;
+    this.offsetPrefix = Math.min(this.offsetPrefix, index);
+  }
+
+  prepareSizes(rows, keys) {
+    this.currentRows = rows;
+    this.currentKeys = keys;
+    this.currentIndexes = new Map(keys.map((key, index) => [key, index]));
+    this.sizes = new Array(rows.length);
+    this.rowOffsets = new Array(rows.length + 1);
+    for (let i = 0; i < rows.length; i++) {
+      const measured = this.height(keys[i], this.estimates?.get(keys[i]));
+      const guess = this.guess(rows[i]);
+      this.sizes[i] = Number.isFinite(measured ?? guess) && (measured ?? guess) > 0 ? Math.min(measured ?? guess, 40000) : 60;
+    }
+    this.totalHeight = this.sizes.reduce((total, height) => total + height, 0);
+    for (let i = 0; i < rows.length; i++) this.rowOffsets[i + 1] = this.rowOffsets[i] + this.sizes[i];
+    this.offsetPrefix = rows.length;
+  }
+
+  offsetAt(index) {
+    for (let i = this.offsetPrefix; i < index; i++) this.rowOffsets[i + 1] = this.rowOffsets[i] + this.sizes[i];
+    this.offsetPrefix = Math.max(this.offsetPrefix, index);
+    return this.rowOffsets[index] ?? 0;
   }
 
   // A row's height before it is measured: bands and gaps are as tall as spaced() made them.
@@ -3708,16 +3830,17 @@ export default class Chat extends View {
     // What sits under the list (an ask card, the working line) changes its height: stay on the newest.
     const below = `${this.asks.length}|${this.sasks.map((a) => a.name + (a.kept ? "+" : "")).join(",")}|${this.wasks.map((a) => a.id).join(",")}|${[this.addr, ...this.workerTasks().keys()].map((a) => openCard(a)?.id ?? "").join("")}|${st}|${this.focused}|${this.queue.length}|${this.files.length}|${Boolean(this.quote)}`;
     if (below !== this.below) { this.below = below; if (this.pinned) this.stick = true; }
-    if (Math.abs(this.heightsFor - this.width) > 1) { this.heights.clear(); this.measuredAt.clear(); this.heightsFor = this.width; this.measureGen++; }
-    const keys = rows.map((x) => this.key(x));
-    // Every size a real number of pixels: one NaN, zero or runaway height leaves the list blank.
-    const sizes = rows.map((x, i) => {
-      const h = this.heights.get(keys[i]) ?? this.guess(x);
-      return Number.isFinite(h) && h > 0 ? Math.min(h, 40000) : 60;
-    });
+    const widthBucket = Math.floor(this.width / 8);
+    if (this.heightsFor !== widthBucket) {
+      this.resetHeights(widthBucket / (this.heightsFor || widthBucket));
+      this.heightsFor = widthBucket;
+    }
+    const keys = this.rowsCache?.rows === rows ? this.rowsCache.keys : rows.map((x) => this.key(x));
+    if (this.currentRows !== rows || this.sizes.length !== rows.length) this.prepareSizes(rows, keys);
+    const sizes = this.sizes;
     this.follow_bottom(rows);
     // Following the newest, the list sits at its end: the scroll position is exactly that.
-    if (this.pinned && this.listH) this.scrollTop = Math.max(0, sizes.reduce((a, b) => a + b, 0) - (this.listH - 8));
+    if (this.pinned && this.listH) this.scrollTop = Math.max(0, this.totalHeight - (this.listH - 8));
     const body = rows.length === 0
       ? this.notice(t, "No messages", "Write to the agent below.")
       : v_flex().relative().flex_1().min_h(0).pt(8)
@@ -3748,7 +3871,7 @@ export default class Chat extends View {
           this.range = range;
           if (rows.length && !(range.end > range.start)) this.blank = true;
           // The first row on screen bounds the scroll position: keep the estimate inside it.
-          const top = sizes.slice(0, range.start).reduce((a, b) => a + b, 0);
+          const top = this.offsetAt(range.start);
           if ((this.scrollTop ?? 0) < top || (this.scrollTop ?? 0) >= top + (sizes[range.start] ?? 0)) this.scrollTop = top;
           return rows.slice(range.start, range.end).map((x, j) => {
             const flash = this.flash && (x.id === this.flash.id || String(x.id).startsWith(`${this.flash.id}:`));
@@ -3800,27 +3923,49 @@ export default class Chat extends View {
   // Rows not measured yet, drawn once out of sight at the list's width; their heights go to
   // the list, which then places every row exactly. Those near what is shown go first.
   measurer(rows, keys, t) {
+    const visible = Math.max(1, Math.ceil((this.listH ?? 800) / 40));
+    const lo = Math.max(0, (this.range?.start ?? rows.length - 1) - visible);
+    const hi = Math.min(rows.length, (this.range?.end ?? rows.length) + visible);
+    const nearKeys = new Set(keys.slice(lo, hi));
+    if (this.queuedFor !== rows) {
+      this.queuedFor = rows;
+      const contents = this.rowsCache?.rows === rows ? this.rowsCache.contents : rows.map((row) => this.rowContent(row));
+      this.measureQueue.clear();
+      // Only a newly derived row needs its changed suffix queued immediately. Visible rows
+      // are considered below on every range change, including a scroll back to evicted rows.
+      const previous = this.previousRows ?? [];
+      let common = 0;
+      while (common < previous.length && common < rows.length && contents[common] === this.previousContents?.[common]) common++;
+      for (let i = common; i < rows.length; i++) if (this.measureContent.get(keys[i]) !== contents[i]) this.measureQueue.add(i);
+      this.previousRows = rows;
+      this.previousContents = contents;
+    }
+    for (let i = lo; i < hi; i++) {
+      const content = this.rowsCache?.contents?.[i] ?? this.rowContent(rows[i]);
+      if (this.measureContent.get(keys[i]) !== content) this.measureQueue.add(i);
+    }
     const near = this.anchor && Date.now() < this.anchor.until
       ? Math.max(0, rows.findIndex((r) => r.id === this.anchor.id))
       : this.range ? this.range.start : rows.length - 1;
-    // Rows never measured, nearest first; and, measured again, the rows on screen and those
-    // measured in the last few seconds: markdown can lay out a moment after its first frame (a
-    // long message first measures as one line), so a height is never taken once and kept.
-    const now = Date.now();
-    const lo = Math.max(0, (this.range?.start ?? rows.length) - 2), hi = Math.min(rows.length, (this.range?.end ?? 0) + 2);
-    const fresh = rows.map((_, i) => i).filter((i) => !this.heights.has(keys[i]))
-      .sort((a, b) => Math.abs(a - near) - Math.abs(b - near)).slice(0, 30);
-    const again = rows.map((_, i) => i).filter((i) => this.heights.has(keys[i]) && ((i >= lo && i < hi) || now - (this.measuredAt.get(keys[i]) ?? 0) < 4000));
-    const order = [...new Set([...fresh, ...again])].slice(0, 60);
+    // Queue membership is restricted to the current neighborhood, so measuring an empty
+    // queue never walks history and pending selection needs no sort.
+    const pending = [...this.measureQueue].filter((i) => nearKeys.has(keys[i])).slice(0, 60);
+    // Markdown may lay out after its first frame: visible rows report a second time, without
+    // revisiting old rows elsewhere in the conversation.
+    const visibleAgain = keys.slice(this.range?.start ?? 0, this.range?.end ?? 0).map((key, offset) => offset + (this.range?.start ?? 0))
+      .filter((i) => this.heights.has(keys[i]) && !this.measureQueue.has(i));
+    const order = [...new Set([...pending, ...visibleAgain])].slice(0, 60);
+    this.measureQueue = new Set(pending);
     return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
       .child(v_flex().w_full().children(order.map((i) => div().id(`m${this.measureGen}-${keys[i]}`).flex_none().w_full()
         .on_size_change((size, cx) => {
-          if (!this.measuredAt.has(keys[i])) this.measuredAt.set(keys[i], Date.now());
-          if (this.heights.get(keys[i]) === size.height) return;
-          this.heights.set(keys[i], size.height);
+          const content = this.rowContent(rows[i]);
+          if (this.measureContent.get(keys[i]) === content && this.heights.get(keys[i]) === size.height) return;
+          this.measureQueue.delete(i);
+          this.setHeight(keys[i], size.height, content, new Set(keys.slice(this.range?.start ?? 0, this.range?.end ?? 0)));
           if (this.pinned) this.stick = true;
           if (this.anchor && Date.now() < this.anchor.until) this.reanchor = true;
-          cx.notify();
+          this.frameNotify.schedule(cx, this);
         })
         .child(this.row(rows[i], t, "m-")))));
   }
