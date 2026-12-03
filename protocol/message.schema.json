@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:collie:message:v1",
   "title": "Message",
-  "description": "进入 Coordinator 的一条消息。Event 与人的消息只在 source 和去重/归并语义上不同；正文一律通过 data_ref 指向磁盘，不内联。",
+  "description": "进入 Coordinator 的 Event 或人类消息；正文通过 data_ref 指向磁盘。type=human.reply 时携带独立 Reply，其他消息类型不得携带。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,70 +22,70 @@
     "ref": {
       "type": "string",
       "pattern": "^(ev|msg)_[0-9a-z]{8,32}$",
-      "description": "代表事件 id（Event.id）。"
+      "description": "Message 的不可变标识。"
     },
     "key": {
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "description": "去重键 (source,key) 的拼合形式，与 Event.key 一致。"
+      "description": "来源内的去重键。"
     },
     "type": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
-      "description": "事件 type，coordinator 判断的起点。"
+      "description": "点分消息类型；人类回复固定为 human.reply。"
     },
     "hops": {
       "type": "integer",
       "minimum": 0,
-      "description": "当前跳数（原样带入，不在 Case 里改）。coordinator 读它做熔断判断的依据之一。"
+      "description": "当前委派深度，由 service 原样带入。"
     },
     "lane_key": {
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "description": "归并泳道（rule_id:object_key），与 Event.merge.lane_key 一致。"
+      "description": "消息归并泳道。"
     },
     "object_key": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]*:.+$",
-      "description": "绑定对象键，priority 计数与卡片合并的单位。"
+      "description": "消息绑定的稳定对象键。"
     },
     "occurrences": {
       "type": "integer",
       "minimum": 1,
-      "description": "泳道累计事件数。>1 表示这是『4 个 commit 判一次』的那一次。"
+      "description": "该泳道累计消息数。"
     },
     "source": {
       "type": "string",
       "minLength": 1,
       "maxLength": 80,
-      "description": "message 来源，例如 gitlab / github / human。"
+      "description": "消息来源；Reply 必须为 human。"
     },
     "title": {
       "type": "string",
       "maxLength": 200,
-      "description": "给人看的标题。"
+      "description": "可选的展示标题。"
     },
     "data_ref": {
       "type": "string",
       "pattern": "^/[^\\s]+$",
-      "description": "正文文件绝对路径。"
+      "description": "正文的本地绝对路径，不内联外部正文。"
     },
     "data_digest": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$",
-      "description": "正文摘要。"
+      "description": "data_ref 正文的 SHA-256 摘要。"
     },
     "received_at": {
       "type": "string",
       "format": "date-time",
-      "description": "收到消息的时刻。"
+      "description": "消息接收时刻。"
     },
     "project": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-      "description": "项目。"
+      "description": "可选项目分组。"
     },
     "space_candidates": {
       "type": "array",
@@ -95,34 +95,111 @@
       },
       "minItems": 1,
       "maxItems": 8,
-      "description": "候选 space。"
+      "description": "可选的候选 space。"
     },
     "object": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "kind",
-        "id"
-      ],
-      "description": "消息绑定对象。",
+      "required": ["kind", "id"],
+      "description": "消息绑定的业务对象。",
       "properties": {
         "kind": {
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "对象种类。"
+          "description": "对象种类，不被开发场景枚举锁死。"
         },
         "id": {
           "type": "string",
           "minLength": 1,
           "maxLength": 240,
-          "description": "对象标识。"
+          "description": "来源系统内的对象标识。"
         },
         "url": {
           "type": "string",
-          "description": "对象链接。"
+          "description": "可选的对象链接。"
         }
       }
+    },
+    "reply": {
+      "$ref": "#/$defs/reply",
+      "description": "人类 Reply 的结构化引用与正文；仅 human.reply 可携带。"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["type"], "properties": { "type": { "const": "human.reply" } } },
+      "then": {
+        "required": ["reply"],
+        "properties": {
+          "source": { "const": "human" },
+          "reply": { "type": "object" }
+        }
+      },
+      "else": {
+        "not": { "required": ["reply"] }
+      }
+    }
+  ],
+  "$defs": {
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "task_ref", "receipt_ref", "option", "message", "turn_id", "snooze_until"],
+      "description": "不可变人类回复；request_id 可空以支持普通 steering，later 必须绑定 Request 和到期时刻。",
+      "properties": {
+        "request_id": {
+          "type": ["string", "null"],
+          "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
+          "description": "被回答的 Request；普通 Task steering 为 null。"
+        },
+        "task_ref": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "可选 canonical Task ref。"
+        },
+        "receipt_ref": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "可选 Receipt 引用。"
+        },
+        "option": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "可选结构化选项；accept 才可授权 Approval，later 仅表示 snooze。"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 20000,
+          "description": "自由文本回复；纯结构化 accept 可为空字符串。"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "一次人类输入的幂等标识。"
+        },
+        "snooze_until": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "later 的到期时刻；非 later 通常为 null。"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["option"], "properties": { "option": { "const": "later" } } },
+          "then": {
+            "required": ["request_id", "snooze_until"],
+            "properties": {
+              "request_id": { "type": "string" },
+              "snooze_until": { "type": "string" }
+            }
+          }
+        }
+      ]
     }
   }
 }

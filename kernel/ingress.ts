@@ -10,7 +10,6 @@ export interface Dispatch {
   message: Json;
   /** Kept for external Event callers; human Messages need not carry it. */
   event?: Json;
-  cardRequired?: boolean;
 }
 
 interface Lane {
@@ -30,8 +29,7 @@ const objectKey = (event: Json): string => {
 function spaceFor(event: Json): string {
   const candidates = event.space_candidates ?? [];
   if (!candidates.length) throw new Error(`event ${event.id} has no space candidates`);
-  // Multiple candidates are resolved to the first deterministically; the full candidate
-  // list stays on the Message and the service turns it into a Card before any side effect.
+  // Multiple candidates resolve deterministically; the full candidate list stays on the Message.
   return candidates[0];
 }
 
@@ -72,7 +70,7 @@ export class Ingress {
 
     if (acceptable.record_only) {
       const dispatch: Dispatch = {
-        kind: "record_only", laneKey, space: spaceFor(input), message: event, event, cardRequired: true,
+        kind: "record_only", laneKey, space: spaceFor(input), message: event, event,
       };
       this.#lanes.set(laneKey, { event, open: old?.open ?? false, dispatch });
       return { status: "recorded", event, dispatches: [dispatch] };

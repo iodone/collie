@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:collie:coordinator-result:v1",
+  "title": "CoordinatorResult",
+  "description": "Coordinator 的统一输出信封，至少包含一个非空 Decision、Request 或自然语言 message。message 只允许交互 Chat；Event 入口必须另作来源校验。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "request", "message"],
+  "properties": {
+    "decision": {
+      "description": "可选的不可变 Decision；独立 Question 或自然语言回答时为 null。",
+      "anyOf": [
+        { "$ref": "urn:collie:decision:v2" },
+        { "type": "null" }
+      ]
+    },
+    "request": {
+      "description": "可选的独立 Question 或 Approval Request。",
+      "anyOf": [
+        { "$ref": "urn:collie:request:v1" },
+        { "type": "null" }
+      ]
+    },
+    "message": {
+      "type": ["string", "null"],
+      "pattern": "\\S",
+      "maxLength": 20000,
+      "description": "仅用于交互 Chat 的非空自然语言回复；Event 必须为 null。"
+    }
+  },
+  "anyOf": [
+    {
+      "required": ["decision"],
+      "properties": { "decision": { "type": "object" } }
+    },
+    {
+      "required": ["request"],
+      "properties": { "request": { "type": "object" } }
+    },
+    {
+      "required": ["message"],
+      "properties": { "message": { "type": "string" } }
+    }
+  ]
+}

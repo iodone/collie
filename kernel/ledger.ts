@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { pendingRequest } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
-type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "receipt"; payload: Json };
+type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt"; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
@@ -22,7 +23,8 @@ export class Ledger {
       if (saved.version !== 1 || !Array.isArray(saved.entries)) throw new Error("invalid collie ledger");
       ledger.#entries = saved.entries;
       for (const entry of ledger.#entries) {
-        if (entry.payload.id) ledger.#sequences.set(entry.payload.id, entry.seq);
+        const identity = entry.payload.request_id ?? entry.payload.id;
+        if (identity) ledger.#sequences.set(identity, entry.seq);
       }
     }
     return ledger;
@@ -43,30 +45,38 @@ export class Ledger {
         return duplicate;
       }
     }
-    if (payload.id && this.#sequences.has(payload.id) && kind !== "decision") {
-      throw new Error(`duplicate ${kind} id: ${payload.id}`);
-    }
-    const previousSeq = payload.id ? this.#sequences.get(payload.id) : undefined;
-    const entry = { seq: this.#entries.length + 1, kind, payload: structuredClone(payload) };
-    this.#entries.push(entry);
-    if (payload.id) this.#sequences.set(payload.id, entry.seq);
-    try { this.#write(); } catch (error) {
-      this.#entries.pop();
-      if (payload.id) {
-        if (previousSeq === undefined) this.#sequences.delete(payload.id);
-        else this.#sequences.set(payload.id, previousSeq);
+    return this.appendMany([{ kind, payload }])[0];
+  }
+
+  appendMany(entries: { kind: Entry["kind"]; payload: Json }[]): Json[] {
+    if (!entries.length) return [];
+    const previousLength = this.#entries.length;
+    const previousSequences = new Map(this.#sequences);
+    try {
+      for (const { kind, payload } of entries) {
+        const identity = payload.request_id ?? payload.id;
+        if (identity && this.#sequences.has(identity)) throw new Error(`duplicate ${kind} id: ${identity}`);
+        const entry = { seq: this.#entries.length + 1, kind, payload: structuredClone(payload) };
+        this.#entries.push(entry);
+        if (identity) this.#sequences.set(identity, entry.seq);
       }
+      this.#write();
+      return entries.map((entry) => structuredClone(entry.payload));
+    } catch (error) {
+      this.#entries.length = previousLength;
+      this.#sequences = previousSequences;
       throw error;
     }
-    return structuredClone(payload);
   }
 
   latest<T extends Json = Json>(kind: Entry["kind"]): T[] {
-    const revisions = new Map<string, T>();
+    const facts = new Map<string, T>();
     for (const entry of this.#entries) {
-      if (entry.kind === kind) revisions.set(entry.payload.id ?? String(entry.seq), structuredClone(entry.payload));
+      if (entry.kind === kind) {
+        facts.set(entry.payload.request_id ?? entry.payload.id ?? String(entry.seq), structuredClone(entry.payload));
+      }
     }
-    return [...revisions.values()];
+    return [...facts.values()];
   }
 
   history<T extends Json = Json>(kind: Entry["kind"]): T[] {
@@ -77,15 +87,12 @@ export class Ledger {
   get messages(): Json[] { return this.latest("message"); }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
+  get requests(): Json[] { return this.latest("request"); }
   get receipts(): Json[] { return this.latest("receipt"); }
 
-  waiting(): Json[] {
-    const time = (value: unknown) => typeof value === "string" ? Date.parse(value) || 0 : 0;
-    return this.decisions.filter((decision) => decision.state === "waiting").sort((a, b) =>
-      Number(Boolean(a.hold)) - Number(Boolean(b.hold))
-      || (a.priority?.value ?? 5) - (b.priority?.value ?? 5)
-      || time(a.decided_at ?? a.card?.created_at) - time(b.decided_at ?? b.card?.created_at)
-      || String(a.id).localeCompare(String(b.id)),
-    );
+  pendingRequests(now: string = new Date().toISOString()): Json[] {
+    const requests = this.requests;
+    const replies = this.messages.filter((message) => message.type === "human.reply");
+    return requests.filter((request) => pendingRequest(request, requests, replies, now));
   }
 }

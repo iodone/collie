@@ -1,21 +1,20 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { applyGuard, checkBudget, checkPriorityChange, nextHops, settle } from "../protocol/invariants.mjs";
+import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 
 type Json = Record<string, any>;
-const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
-const assertValid = (value: Json, urn: string) => {
-  const result = protocol.validate(value, urn);
-  if (!result.valid) throw new Error(`${urn}: ${JSON.stringify(result.errors)}`);
-};
-
+export interface CoordinatorResult {
+  decision: Json | null;
+  request: Json | null;
+  message: string | null;
+}
 export interface CoordinateOptions {
   ledger: Ledger;
   ruleset: Json;
-  decide: (job: Json) => Promise<Json> | Json;
+  decide: (job: Json) => Promise<Partial<CoordinatorResult>> | Partial<CoordinatorResult>;
   now?: () => Date;
   spaceNote?: string;
   running?: Json[];
@@ -26,152 +25,165 @@ export interface CoordinateOptions {
   decided_by?: "system" | "coordinator" | "human";
   playbook?: { name: string; version: number };
   catalog?: Json;
-  onDecision?: (decision: Json) => void;
-  decisionId?: string;
-  beforeCommit?: (decision: Json) => Promise<Json> | Json;
-  /** Run a deferred budget Todo immediately without creating another waiting Card. */
   ignoreBudget?: boolean;
 }
 
+const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
+const assertValid = (value: unknown, urn: string) => {
+  const result = protocol.validate(value, urn);
+  if (!result.valid) throw new Error(`${urn}: ${JSON.stringify(result.errors)}`);
+};
 const messageOf = (dispatch: Dispatch): Json => dispatch.message ?? dispatch.event;
 
-function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[]): Json[] {
+function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
-  const byRef = new Map(tasks.map((task) => [String(task.ref), task]));
-  const active = ledger.decisions
-    .filter((decision) => decision.space === space && ["open", "waiting"].includes(decision.state))
-    .sort((a, b) => Date.parse(b.decided_at ?? "") - Date.parse(a.decided_at ?? "") || String(b.id).localeCompare(String(a.id)))
-    .slice(0, RECENT_DECISIONS_MAX)
-    .map((decision) => {
-      const spawn = decision.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
-      const task = decision.run?.task_ref ? byRef.get(String(decision.run.task_ref)) : null;
-      return {
-        decision_id: decision.id, task_ref: decision.run?.task_ref ?? null, kind: decision.run?.kind ?? null,
-        goal: String(spawn?.title ?? decision.title ?? decision.why ?? decision.id).slice(0, 200),
-        detail_ref: spawn?.brief_ref ?? null,
-        decision_state: decision.state, task_state: task?.state ?? null,
-      };
-    });
-  const linked = new Set(active.map((item) => item.task_ref).filter(Boolean));
-  const orphans = tasks.filter((task) => !linked.has(String(task.ref)))
-    .sort((a, b) => String(a.ref).localeCompare(String(b.ref)))
-    .map((task) => ({
-      decision_id: null, task_ref: String(task.ref), kind: null,
-      goal: String(task.title ?? task.ref).slice(0, 200), detail_ref: null,
-      decision_state: null, task_state: task.state,
+  const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
+    const decision = ledger.decisions.findLast((item) => item.space === space && item.run?.task_ref === task.ref);
+    const spawn = decision?.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
+    return {
+      decision_id: decision?.id ?? task.decision_id ?? null,
+      task_ref: String(task.ref),
+      request_id: null,
+      context_ref: task.context_ref ?? null,
+      kind: decision?.run?.kind ?? (["build", "review", "verify"].includes(task.kind) ? task.kind : null),
+      goal: String(task.title ?? task.ref).slice(0, 200),
+      detail_ref: task.brief_ref ?? spawn?.brief_ref ?? null,
+      task_state: task.state,
+    };
+  });
+  const activeRequests = ledger.pendingRequests(at)
+    .filter((request) => request.space === space)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.request_id).localeCompare(String(b.request_id)))
+    .map((request) => ({
+      decision_id: request.action_ref?.split(":")[0] ?? null,
+      task_ref: request.task_ref ?? null,
+      request_id: request.request_id,
+      context_ref: request.context_ref ?? null,
+      kind: null,
+      goal: String(request.prompt).slice(0, 200),
+      detail_ref: null,
+      task_state: tasks.find((task) => task.ref === request.task_ref)?.state ?? null,
     }));
-  return [...active, ...orphans].slice(0, RECENT_DECISIONS_MAX);
+  return [...activeTasks, ...activeRequests].slice(0, RECENT_DECISIONS_MAX);
 }
 
-const baseDecision = (dispatch: Dispatch, at: string, caseRef: string | null, meta: Json = {}): Json => {
+function buildRequest(
+  dispatch: Dispatch,
+  at: string,
+  caseRef: string | null,
+  createdBy: "coordinator" | "system",
+  proposal: Json,
+): Json {
+  if (!dispatch.space) throw new Error("request requires a resolved space");
+  return {
+    kind: proposal.kind,
+    request_id: ledgerId("req"),
+    space: dispatch.space,
+    case_ref: caseRef,
+    prompt: proposal.prompt,
+    context_ref: proposal.context_ref ?? null,
+    task_ref: proposal.task_ref ?? null,
+    receipt_ref: proposal.receipt_ref ?? null,
+    action_ref: proposal.action_ref ?? null,
+    supersedes_ref: proposal.supersedes_ref ?? null,
+    created_at: at,
+    created_by: createdBy,
+  };
+}
+
+function buildDecision(
+  dispatch: Dispatch,
+  options: CoordinateOptions,
+  at: string,
+  caseRef: string | null,
+  proposal: Json,
+  round: number,
+  decidedBy: "system" | "coordinator" | "human" = options.decided_by ?? "coordinator",
+): Json {
+  if (!dispatch.space) throw new Error("decision requires a resolved space");
   const message = messageOf(dispatch);
+  const project = proposal.project ?? message.project;
+  const run = { kind: proposal.run?.kind ?? "build", task_ref: proposal.run?.task_ref ?? null };
+  const proposalAction = proposal.actions?.find((action: Json) => action.kind === "propose_policy");
   return {
-  id: ledgerId("dc"),
-  key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
-  space: dispatch.space,
-  ...(message.project ? { project: message.project } : {}),
-  space_candidates: message.space_candidates ?? [dispatch.space],
-  event_ref: message.source === "human" ? null : message.id,
-  case_ref: caseRef,
-  state: "open",
-  decided_by: "coordinator",
-  decided_at: at,
-  occurrence: {
-    object_key: message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
-    kind: message.object?.kind ?? "none",
-    round: 1,
-    hops: message.hops ?? 0,
-  },
-  risk: { tags: [], forced_waiting: false },
-  run: { task_ref: null, coordinator_ref: null },
-  human_boundary: { form: "none", chat_injection: false },
-  priority: null,
-  hold: null,
-  card: null,
-  receipt_ref: null,
-  proposal: null,
-  ack: null,
-  settled: null,
-  ...meta,
-  };
-};
-
-function budgetDecision(dispatch: Dispatch, at: string, reason: string): Json {
-  return {
-    ...baseDecision(dispatch, at, null),
-    state: "open",
-    why: reason,
-    decided_by: "system",
-    actions: [],
-    human_boundary: { form: "none", chat_injection: false },
-    card: null,
+    id: ledgerId("dc"),
+    key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
+    space: dispatch.space,
+    origin: options.origin ?? (message.source === "human" ? "human" : "event"),
+    playbook: proposal.playbook ?? options.playbook ?? null,
+    ...(project ? { project } : {}),
+    space_candidates: message.space_candidates ?? [dispatch.space],
+    event_ref: message.source === "human" ? null : message.id,
+    case_ref: caseRef,
+    why: proposal.why,
+    decided_by: decidedBy,
+    decided_at: at,
+    occurrence: {
+      object_key: message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
+      kind: message.object?.kind ?? "none",
+      round,
+      hops: message.hops ?? 0,
+    },
+    actions: proposal.actions,
+    risk: { tags: [], requires_approval: false },
+    run,
+    proposal: proposalAction?.rule ? { ...proposalAction.rule } : null,
+    ...(proposal.supersedes_ref ? { supersedes_ref: proposal.supersedes_ref } : {}),
   };
 }
 
-export function recordOnlyDecision(dispatch: Dispatch, at: string): Json {
-  const question = "委派跳数已熔断，请检查这条链";
-  const decision = {
-    ...baseDecision(dispatch, at, null),
-    state: "waiting",
-    why: `hops ${messageOf(dispatch).hops ?? 0} 超过上限，只记录不再派发`,
-    decided_by: "system",
-    actions: [{ kind: "ask", risk_tags: [], ask: { kind: "alert", question, options: ["drop"] } }],
-    human_boundary: { form: "card", chat_injection: false },
-    card: { kind: "alert", question, options: ["drop"], state: "open", created_at: at,
-      acked_at: null, answer: null, snooze_until: null, closed_at: null },
-  };
-  assertValid(decision, "urn:collie:decision:v1");
-  return decision;
+function validateApproval(request: Json | null, decision: Json | null): void {
+  if (request?.kind !== "approval") return;
+  const match = typeof request.action_ref === "string" ? /^(.+):(\d+)$/.exec(request.action_ref) : null;
+  const index = match ? Number(match[2]) : -1;
+  if (!decision || match?.[1] !== decision.id || !decision.actions[index]) {
+    throw new Error("approval action_ref must identify an action in the returned Decision");
+  }
 }
 
-export async function coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<Json> {
+export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
+  const request = buildRequest(dispatch, at, null, "system", {
+    kind: "question",
+    prompt: `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`,
+  });
+  assertValid(request, "urn:collie:request:v1");
+  return request;
+}
+
+export async function coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
   if (dispatch.kind !== "coordinator") throw new Error(`coordinate only accepts coordinator dispatches, got ${dispatch.kind}`);
+  if (!dispatch.space) throw new Error("coordinate requires a resolved space");
   const { ledger, ruleset, decide } = options;
   const at = (options.now ?? (() => new Date()))().toISOString();
   const message = messageOf(dispatch);
-  const candidates = message.space_candidates ?? [dispatch.space];
-  const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
-    decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
-  }));
-  const queue = ledger.waiting().slice(0, RECENT_DECISIONS_MAX).map((decision) => ({ key: decision.key, why: decision.why.slice(0, 40) }));
-  let existing = options.decisionId
-    ? ledger.decisions.find((decision) => decision.id === options.decisionId)
-    : null;
-  if (options.decisionId && !existing) throw new Error(`unknown decision: ${options.decisionId}`);
-  if (existing?.state === "settled") throw new Error(`decision is already settled: ${existing.id}`);
-  const origin = existing?.origin === "human" ? "human" : options.origin ?? "event";
-  const baseFor = (caseRef: string | null): Json => existing ? {
-    ...existing,
-    case_ref: caseRef,
-    state: "open",
-    decided_by: options.decided_by ?? "coordinator",
-    decided_at: at,
-    card: null,
-    settled: null,
-    human_boundary: { form: "none", chat_injection: false },
-  } : baseDecision(dispatch, at, caseRef, { origin, ...(options.playbook ? { playbook: options.playbook } : {}) });
+  const origin = options.origin ?? (message.source === "human" ? "human" : "event");
+  const occurrenceKey = message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`;
+  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === occurrenceKey).length + 1;
 
   const budget = checkBudget(ledger.cases, at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
-    const fallback = budgetDecision(dispatch, at, `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 coordinator`);
-    const decision = existing ? {
-      ...existing,
-      state: "open",
-      why: fallback.why,
-      decided_by: "system",
-      decided_at: at,
-      case_ref: null,
-      actions: [],
-      human_boundary: fallback.human_boundary,
-      card: null,
-      settled: null,
-    } : fallback;
-    assertValid(decision, "urn:collie:decision:v1");
-    return ledger.append("decision", decision);
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, null, {
+      why: `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 coordinator`,
+      actions: [{ kind: "noop", risk_tags: [] }],
+      run: { kind: "build", task_ref: null },
+    }, nextRound(), "system");
+    const decision = applyGuard(candidate, ruleset, { authoritative: { hops: message.hops ?? 0 } }).decision;
+    const result = { decision, request: null, message: null };
+    assertValid(result, "urn:collie:coordinator-result:v1");
+    ledger.append("decision", decision);
+    return result;
   }
 
+  const candidates = message.space_candidates ?? [dispatch.space];
+  const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
+    decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
+  }));
+  const active = activeSnapshot(ledger, dispatch.space, options.activeTasks ?? [], at);
+  const queue = active.map((item) => ({
+    task_ref: item.task_ref, request_id: item.request_id, goal: item.goal,
+  }));
   const job: Json = {
     id: ledgerId("ca"), created_at: at, origin, playbook: options.playbook ?? null,
     ...(options.catalog ? { catalog: options.catalog } : {}),
@@ -184,7 +196,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
       hops: message.hops ?? 0, received_at: message.received_at,
       lane_key: message.merge?.lane_key ?? `message:${message.id}`,
-      object_key: message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
+      object_key: occurrenceKey,
       occurrences: message.merge?.occurrences ?? 1,
       ...(message.project ? { project: message.project } : {}),
       ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
@@ -192,7 +204,8 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
-      queue, running: options.running ?? [], recent, active: activeSnapshot(ledger, dispatch.space, options.activeTasks ?? []), rules_version: ruleset.version,
+      queue, running: options.running ?? [], recent, active,
+      rules_version: ruleset.version,
       policy: (options.policy ?? "").slice(0, 2000),
       budget: {
         scope: "global", limit: budget.limit, used: budget.used + (origin === "event" ? 1 : 0), remaining: budget.remaining - (origin === "event" ? 1 : 0),
@@ -202,11 +215,10 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     memory: { ledger_ref: ledger.path, recent_decisions: recent.length },
     instruction: {
       role_prompt_ref: options.rolePromptRef ?? resolve(new URL("../templates/coordinator.md", import.meta.url).pathname),
-      output_contract: "urn:collie:decision:v1",
+      output_contract: "urn:collie:coordinator-result:v1",
     },
   };
-  const trimmed = JSON.stringify(job.snapshot);
-  if (Buffer.byteLength(trimmed) > SNAPSHOT_BYTES_MAX) {
+  if (Buffer.byteLength(JSON.stringify(job.snapshot)) > SNAPSHOT_BYTES_MAX) {
     job.snapshot.truncated = true;
     while (Buffer.byteLength(JSON.stringify(job.snapshot)) > SNAPSHOT_BYTES_MAX - 96) {
       if (job.snapshot.recent.length) job.snapshot.recent.pop();
@@ -224,96 +236,78 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   ledger.append("case", job);
 
   const output = await decide(structuredClone(job));
-  if (output.decision_ref !== undefined && output.decision_ref !== null) {
-    const target = typeof output.decision_ref === "string"
-      ? ledger.decisions.find((decision) => decision.id === output.decision_ref)
+  if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("CoordinatorResult must be an object");
+  const proposal = output.decision ?? null;
+  const outputRequest = output.request ?? null;
+  const naturalMessage = output.message ?? null;
+  if (!proposal && !outputRequest && naturalMessage === null) throw new Error("CoordinatorResult requires at least one non-null field");
+  if (origin !== "human" && naturalMessage !== null) throw new Error("natural message is allowed only for human origin");
+  if (naturalMessage !== null && typeof naturalMessage !== "string") throw new Error("CoordinatorResult.message must be a string or null");
+
+  let decision: Json | null = null;
+  let request: Json | null = null;
+  if (proposal) {
+    if (typeof proposal !== "object" || Array.isArray(proposal)) throw new Error("CoordinatorResult.decision must be an object or null");
+    if (!proposal.why || proposal.why.length > 140) throw new Error("coordinator decision requires why ≤ 140 chars");
+    if (!Array.isArray(proposal.actions)) throw new Error("coordinator decision requires actions");
+    const spawns = proposal.actions.filter((action: Json) => action.kind === "spawn_task");
+    if (spawns.length > 1) throw new Error("a Decision allows one spawn_task action");
+    const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
+    if (continuation && proposal.run?.task_ref == null) throw new Error("continuation requires run.task_ref");
+    if (continuation && spawns.length) throw new Error("continuation cannot spawn_task; continue the existing Task");
+    const target = proposal.supersedes_ref
+      ? ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;
-    if (!target || target.state === "settled") throw new Error(`unknown or settled decision_ref: ${String(output.decision_ref)}`);
-    if (target.space !== dispatch.space) throw new Error("decision_ref must belong to the current space");
-    if (existing && existing.id !== target.id) throw new Error("decision_ref conflicts with the current Decision");
-    existing = target;
-  }
-
-  const thinking = {
-    ...baseFor(job.id),
-    state: "open",
-    why: "Coordinator 正在分析输入并生成 Decision",
-    actions: [],
-  };
-  ledger.append("decision", thinking);
-  options.onDecision?.(thinking);
-
-  const occurrenceKey = message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`;
-  const round = existing ? existing.occurrence.round + 1
-    : ledger.decisions.filter((decision) => decision.id !== thinking.id && decision.occurrence.object_key === occurrenceKey).length + 1;
-  const base = baseFor(job.id);
-  const candidate = {
-    ...base, ...output,
-    // Identity comes from the Message and the kernel, never from the coordinator's JSON.
-    id: thinking.id, key: base.key, space: base.space, space_candidates: base.space_candidates, event_ref: base.event_ref,
-    case_ref: job.id, origin, decided_by: options.decided_by ?? "coordinator", decided_at: at,
-    occurrence: { ...base.occurrence, round },
-    run: { ...base.run, ...output.run, ...(existing ? { task_ref: existing.run?.task_ref ?? null } : {}) },
-    human_boundary: { form: output.state === "waiting" ? "card" : "none", chat_injection: false },
-    priority: base.priority ?? null,
-    hold: base.hold ?? null,
-    proposal: base.proposal ?? null,
-  };
-  if (!candidate.why || candidate.why.length > 140) throw new Error("coordinator decision requires why ≤ 140 chars");
-  if (!Array.isArray(candidate.actions)) throw new Error("coordinator decision requires actions");
-  if (candidate.decision_ref && candidate.actions.some((action: Json) => action.kind === "spawn_task")) {
-    throw new Error("continuation cannot spawn_task; continue the existing Task");
-  }
-
-  // Project the non-spawn actions onto the Decision. Inbox reads these fields for ordering
-  // and attention; task-internal priority is the driver's concern, not a second state machine.
-  const priorityAction = candidate.actions.find((action: Json) => action.kind === "priority");
-  if (priorityAction?.priority) {
-    candidate.priority = { value: priorityAction.priority.value, set_at: at };
-    const check = checkPriorityChange(ledger.decisions, candidate, at, {
+    if (proposal.supersedes_ref && !target) throw new Error(`unknown supersedes_ref: ${proposal.supersedes_ref}`);
+    if (target && target.space !== dispatch.space) throw new Error("supersedes_ref must belong to the current space");
+    const round = target ? target.occurrence.round + 1 : nextRound();
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, job.id, proposal, round);
+    if (spawns.length) {
+      const step = nextHops(candidate, { max_hops: ruleset.max_hops });
+      if (!step.dispatch) {
+        if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator Request");
+        request = buildRequest(dispatch, at, job.id, "system", {
+          kind: "question", prompt: step.reason.slice(0, 200), task_ref: null,
+        });
+        const overflow = { decision: null, request, message: naturalMessage };
+        assertValid(overflow, "urn:collie:coordinator-result:v1");
+        ledger.append("request", request);
+        return overflow;
+      }
+      candidate.occurrence = step.decision.occurrence;
+    }
+    const priorityIndexes = candidate.actions.flatMap((action: Json, index: number) => action.kind === "priority" ? [index] : []);
+    const priority = priorityIndexes.length ? checkPriorityChange(ledger.decisions, candidate, at, {
       max_changes: ruleset.priority_changes_per_24h,
+    }) : null;
+    if (priority && !priority.allowed && priorityIndexes.length > 1) {
+      throw new Error("multiple priority actions require separate Decisions when approval is required");
+    }
+    const priorityIndex = priorityIndexes[0] ?? -1;
+    const guarded = applyGuard(candidate, ruleset, {
+      authoritative: { hops: candidate.occurrence.hops },
+      ...(priority && !priority.allowed ? { approval: { action_index: priorityIndex, prompt: priority.reason.slice(0, 200) } } : {}),
     });
-    if (!check.allowed) {
-      const question = check.reason.slice(0, 200);
-      candidate.state = "waiting";
-      candidate.human_boundary = { form: "card", chat_injection: false };
-      candidate.actions = [{ kind: "ask", risk_tags: [], ask: { kind: "alert", question, options: ["accept", "drop"] } }];
-      candidate.card = {
-        kind: "approval", question, options: ["accept", "drop"], state: "open", created_at: at,
-        acked_at: null, answer: null, snooze_until: null, closed_at: null,
-      };
-    }
+    decision = guarded.decision;
+    if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a coordinator Request");
+    if (guarded.approval) request = buildRequest(dispatch, at, job.id, "system", guarded.approval);
   }
-  const holdAction = candidate.actions.find((action: Json) => action.kind === "hold");
-  if (holdAction?.hold) candidate.hold = { until: holdAction.hold.until ?? null, reason: holdAction.hold.reason };
-  const proposalAction = candidate.actions.find((action: Json) => action.kind === "propose_policy");
-  if (proposalAction?.rule) candidate.proposal = { ...proposalAction.rule };
-
-  // Delegation is one hop deeper. The input Message's hops are the base; only a spawn
-  // increments it. At the limit, do not dispatch: record the Decision as an alert Card.
-  let hops = message.hops ?? 0;
-  if (candidate.state === "open" && candidate.actions.some((action: Json) => action.kind === "spawn_task")) {
-    const step = nextHops(candidate, { max_hops: ruleset.max_hops });
-    hops = step.hops;
-    candidate.occurrence = step.decision.occurrence;
-    if (!step.dispatch) {
-      const question = step.reason.slice(0, 200);
-      candidate.state = "waiting";
-      candidate.why = step.reason.slice(0, 140);
-      candidate.human_boundary = { form: "card", chat_injection: false };
-      candidate.actions = [{ kind: "ask", risk_tags: [], ask: { kind: "alert", question, options: ["drop"] } }];
-      candidate.card = {
-        kind: "alert", question, options: ["drop"], state: "open", created_at: at,
-        acked_at: null, answer: null, snooze_until: null, closed_at: null,
-      };
+  if (outputRequest) {
+    if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("CoordinatorResult.request must be an object or null");
+    if (outputRequest.supersedes_ref) {
+      const target = ledger.requests.find((item) => item.request_id === outputRequest.supersedes_ref);
+      if (!target) throw new Error(`unknown request supersedes_ref: ${outputRequest.supersedes_ref}`);
+      if (target.space !== dispatch.space) throw new Error("request supersedes_ref must belong to the current space");
     }
+    request = buildRequest(dispatch, at, job.id, "coordinator", outputRequest);
   }
-  const guarded = applyGuard(candidate, ruleset, { authoritative: { hops } }).decision;
-  const finalized = guarded.state === "settled" && !guarded.settled
-    ? settle(guarded, { at, by: "coordinator", outcome: "dropped" })
-    : guarded;
-  assertValid(finalized, "urn:collie:decision:v1");
-  const committed = options.beforeCommit ? await options.beforeCommit(finalized) : finalized;
-  assertValid(committed, "urn:collie:decision:v1");
-  return ledger.append("decision", committed);
+  validateApproval(request, decision);
+  const result = { decision, request, message: naturalMessage };
+  assertValid(result, "urn:collie:coordinator-result:v1");
+  const facts = [
+    ...(decision ? [{ kind: "decision" as const, payload: decision }] : []),
+    ...(request ? [{ kind: "request" as const, payload: request }] : []),
+  ];
+  ledger.appendMany(facts);
+  return result;
 }

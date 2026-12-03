@@ -5,7 +5,7 @@
 // 为什么这样写才诚实：关键字走白名单——遇到本文件没实现的关键字直接报错，
 // 而不是悄悄跳过。这样 schema 里不可能藏一个「以为在约束、其实没人执行」的字段。
 //
-// 支持的子集（够覆盖 protocol/ 全部七个 schema）：
+// 支持的子集（够覆盖 protocol/ 全部九个 schema）：
 //   $schema $id $defs $comment title description default examples
 //   type required properties additionalProperties
 //   enum const

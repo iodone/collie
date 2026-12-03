@@ -1,0 +1,18 @@
+{
+  "decision": null,
+  "request": {
+    "kind": "question",
+    "request_id": "req_scope01",
+    "space": "collie",
+    "case_ref": "ca_01h9z3k7m2n4p6q8",
+    "prompt": "这次修改应保持哪个接口兼容？",
+    "context_ref": "ca_01h9z3k7m2n4p6q8",
+    "task_ref": null,
+    "receipt_ref": null,
+    "action_ref": null,
+    "supersedes_ref": null,
+    "created_at": "2026-11-13T10:01:00Z",
+    "created_by": "coordinator"
+  },
+  "message": null
+}

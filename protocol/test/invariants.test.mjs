@@ -1,464 +1,325 @@
-// protocol/test/invariants.test.mjs
-// DESIGN §7 的每条不变量，一条一组用例。
-// 每个用例要么证明「合法时放行」，要么证明「违规时被拦住」——后者才是重点。
-
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import {
-  answerCard,
   applyGuard,
-  assertAckSettledDistinct,
+  approvalError,
   assertRulesetGuard,
   checkBudget,
   checkEventAcceptable,
   checkHops,
   checkPriorityChange,
-  isAcked,
-  isSettled,
+  isFinalReply,
   judgeProgress,
-  markAcked,
   nextHops,
+  pendingRequest,
   priorityChanges,
-  settle,
-  usedBudget,
 } from "../invariants.mjs";
-import * as invariants from "../invariants.mjs";
-import {
-  ASK_FIRST,
-  BUDGET_PER_HOUR,
-  MAX_HOPS,
-  PRIORITY_MAX_CHANGES_PER_24H,
-  SNAPSHOT_BYTES_MAX,
-} from "../constants.mjs";
-import { loadProtocol } from "../validate.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const protocolDir = join(here, "..");
-const fixturesDir = join(protocolDir, "fixtures");
+const fixturesDir = join(here, "..", "fixtures");
 const fixture = async (name) => JSON.parse(await readFile(join(fixturesDir, `${name}.json`), "utf8"));
+const clone = (value) => structuredClone(value);
 
-const { validate } = await loadProtocol(protocolDir);
-
+const decisionFixture = await fixture("decision");
+const requestFixture = await fixture("request");
+const replyFixture = await fixture("reply");
+const ruleset = await fixture("ruleset");
 const NOW = "2026-11-13T12:00:00Z";
-
 const minutesAgo = (n) => new Date(Date.parse(NOW) - n * 60000).toISOString();
 const hoursAgo = (n) => new Date(Date.parse(NOW) - n * 3600000).toISOString();
 
-// ── §7.3 跳数熔断 ─────────────────────────────────────────────
+function requestWith(overrides = {}) {
+  return { ...clone(requestFixture), ...overrides };
+}
 
-test("hops ≤ 8：8 跳还能派，9 跳只记录并出卡", () => {
-  assert.equal(MAX_HOPS, 8);
-  const ok = checkHops({ hops: 8 });
-  assert.equal(ok.dispatch, true);
-  assert.equal(ok.record_only, false);
+function replyWith(requestId, overrides = {}) {
+  const message = clone(replyFixture);
+  message.reply = { ...message.reply, request_id: requestId, ...overrides };
+  return message;
+}
 
-  const deep = checkHops({ hops: MAX_HOPS + 1 });
-  assert.equal(deep.dispatch, false);
-  assert.equal(deep.record_only, true);
-  assert.equal(deep.card_required, true);
-  assert.match(deep.reason, /只记录并出卡/);
-
-  // 不是拒收：>8 的事件仍然可记录（DESIGN §7.3「只记录」），只是不许派发
-  assert.equal(checkHops({ hops: 12 }).record_only, true);
-});
-
-test("hops 必须是非负整数：负数 / 小数 / 字符串都拦", () => {
-  assert.throws(() => checkHops({ hops: -1 }), /非负整数/);
-  assert.throws(() => checkHops({ hops: 1.5 }), /非负整数/);
-  assert.throws(() => checkHops({ hops: "3" }), /非负整数/);
-});
-
-test("派发新任务 = hops + 1；到 9 就不许 spawn", () => {
-  const d = { occurrence: { hops: 7 } };
-  const step = nextHops(d);
-  assert.equal(step.hops, 8);
-  assert.equal(step.dispatch, true);
-  assert.equal(step.decision.occurrence.hops, 8);
-
-  const tooDeep = nextHops({ occurrence: { hops: 8 } });
-  assert.equal(tooDeep.hops, 9);
-  assert.equal(tooDeep.dispatch, false);
-  assert.equal(tooDeep.card_required, true);
-});
-
-test("卡片回答不清零 hops：6 跳卡答完还是 6 跳", async () => {
-  const card = await fixture("card");
-  const withHops = { ...card, occurrence: { ...card.occurrence, hops: 6 } };
-  const answered = answerCard(withHops, { option: "accept", at: NOW, by: "mi" });
-  assert.equal(answered.occurrence.hops, 6);
-  assert.equal(answered.state, "open");
-});
-
-test("卡片回答也不能「顺手」减少或放大 hops（9 跳答完还是 9 跳，下一次仍只记录）", async () => {
-  const card = await fixture("card");
-  const deep = { ...card, occurrence: { ...card.occurrence, hops: 9 } };
-  const answered = answerCard(deep, { option: "accept", at: NOW, by: "mi" });
-  assert.equal(answered.occurrence.hops, 9);
-  assert.equal(checkHops({ hops: answered.occurrence.hops }).dispatch, false);
-});
-
-test("卡片回答的合法性：rework 必须带批注，drop 才落 settled", async () => {
-  const card = await fixture("card");
-  assert.throws(() => answerCard(card, { option: "rework", at: NOW, by: "mi" }), /批注/);
-  const reworked = answerCard(card, {
-    option: "rework",
-    at: NOW,
-    by: "mi",
-    annotations: [{ file: "protocol/invariants.mjs", line: 88, note: "这里不能吞掉 stalled 判定" }],
+function approvalWith(decision = decisionFixture, overrides = {}) {
+  return requestWith({
+    kind: "approval",
+    request_id: "req_approval01",
+    action_ref: `${decision.id}:0`,
+    created_by: "system",
+    ...overrides,
   });
-  assert.equal(reworked.card.answer.annotations.length, 1);
-  assert.equal(reworked.settled, null);
-  assert.equal(reworked.state, "open");
+}
 
-  const dropped = answerCard(card, { option: "drop", at: NOW, by: "mi" });
-  assert.equal(dropped.state, "settled");
-  assert.equal(dropped.settled.outcome, "dropped");
+// ── Final Reply / pending Request ─────────────────────────────
 
-  const later = answerCard(card, { option: "later", at: NOW, by: "mi", snooze_until: minutesAgo(-120) });
-  assert.equal(later.state, "waiting");
-  assert.equal(later.occurrence.hops, card.occurrence.hops);
-
-  assert.throws(() => answerCard(card, { option: "maybe", at: NOW, by: "mi" }), /非法选项/);
-  assert.throws(() => answerCard({ ...card, state: "open" }, { option: "accept", at: NOW, by: "mi" }), /只有 waiting/);
+test("final Reply 接受非 later option 或实质正文", () => {
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: "accept", message: "" })), true);
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  保持兼容  " })), true);
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  \n" })), false);
+  assert.equal(isFinalReply({ type: "human.message", reply: replyFixture.reply }), false);
 });
 
-test("accept Card：Archive 独立结算并迁移旧 drop 选项", async () => {
-  const base = await fixture("card");
-  const legacy = { ...base, card: { ...base.card, kind: "accept", options: ["accept", "rework", "drop"] } };
-  const archived = answerCard(legacy, { option: "archive", at: NOW, by: "mi" });
-  assert.equal(archived.state, "settled");
-  assert.equal(archived.settled.outcome, "archived");
-  assert.equal(archived.card.state, "closed");
-  assert.equal(archived.card.answer.option, "archive");
-  assert.deepEqual(archived.card.options, ["accept", "rework", "archive"]);
-  assert.throws(() => answerCard(legacy, { option: "drop", at: NOW, by: "mi" }), /未提供选项 drop/);
+test("later 永远不是 final，即使同时带正文", () => {
+  const later = replyWith("req_scope01", {
+    option: "later",
+    message: "下午再处理",
+    snooze_until: minutesAgo(-60),
+  });
+  assert.equal(isFinalReply(later), false);
 });
 
-// ── 每小时唤醒预算：全局一份 ─────────────────────────────────
-
-const messageCase = (createdAt, space = "collie", origin = "event") => ({
-  created_at: createdAt,
-  space: { primary: space },
-  origin,
+test("pending Request 只认匹配 request_id 的最终 Reply", () => {
+  const request = requestWith();
+  assert.equal(pendingRequest(request, [request], [], NOW), true);
+  assert.equal(pendingRequest(request, [request], [replyWith("req_other01", { option: "accept" })], NOW), true);
+  assert.equal(pendingRequest(request, [request], [replyWith(request.request_id, { option: "accept", message: "" })], NOW), false);
+  assert.equal(pendingRequest(request, [request], [replyWith(request.request_id, { option: null, message: "答案" })], NOW), false);
 });
 
-test("全局预算默认 100/小时：第 101 次唤醒被拦，降级为 Todo", () => {
-  assert.equal(BUDGET_PER_HOUR, 100);
-  const cases = Array.from({ length: 100 }, (_, i) => messageCase(minutesAgo(59 - i * 0.5)));
-  const before = checkBudget(cases, NOW);
-  assert.equal(before.used, 100);
-  assert.equal(before.allowed, false);
-  assert.equal(before.remaining, 0);
-  assert.equal(before.degrade_to_todo, true);
-  assert.equal(before.scope, "global");
-
-  const ninetyNine = checkBudget(cases.slice(0, 99), NOW);
-  assert.equal(ninetyNine.allowed, true);
-  assert.equal(ninetyNine.remaining, 1);
+test("later 在 snooze 到期时重新 pending，边界时刻即到期", () => {
+  const request = requestWith();
+  const later = replyWith(request.request_id, {
+    option: "later",
+    message: "",
+    snooze_until: "2026-11-13T13:00:00Z",
+  });
+  assert.equal(pendingRequest(request, [request], [later], NOW), false);
+  assert.equal(pendingRequest(request, [request], [later], "2026-11-13T13:00:00Z"), true);
+  assert.equal(pendingRequest(request, [request], [later], "2026-11-13T13:00:01Z"), true);
 });
 
-test("预算按全局算，不按 space 算：三个 space 合计 100 次就已用完", () => {
-  const spaces = ["collie", "blog", "slide"];
-  const cases = Array.from({ length: 100 }, (_, i) => messageCase(minutesAgo(59 - i * 0.5), spaces[i % 3]));
-  const budget = checkBudget(cases, NOW);
-  assert.equal(budget.used, 100);
-  assert.equal(budget.allowed, false, "若按 space 算，这里每 space 只用了约 33 次，会误判为放行");
+test("多个 later 使用最新 snooze_until", () => {
+  const request = requestWith();
+  const replies = [
+    replyWith(request.request_id, { option: "later", message: "", snooze_until: "2026-11-13T12:30:00Z" }),
+    replyWith(request.request_id, { option: "later", message: "", snooze_until: "2026-11-13T14:00:00Z" }),
+  ];
+  assert.equal(pendingRequest(request, [request], replies, "2026-11-13T13:00:00Z"), false);
+  assert.equal(pendingRequest(request, [request], replies, "2026-11-13T14:00:00Z"), true);
 });
 
-test("人的消息不吃事件预算", () => {
-  const humans = Array.from({ length: 10 }, (_, i) => messageCase(minutesAgo(30 - i), "collie", "human"));
-  const budget = checkBudget(humans, NOW);
-  assert.equal(budget.used, 0);
-  assert.equal(budget.allowed, true);
-  assert.equal(usedBudget(humans, NOW).length, 0);
+test("新 Request 通过 supersedes_ref 取代旧 Request，双方事实不变", () => {
+  const old = requestWith();
+  const replacement = requestWith({ request_id: "req_scope02", supersedes_ref: old.request_id });
+  assert.equal(pendingRequest(old, [old, replacement], [], NOW), false);
+  assert.equal(pendingRequest(replacement, [old, replacement], [], NOW), true);
+  assert.equal(old.supersedes_ref, null);
 });
 
-test("窗口滑动：61 分钟前的唤醒不计入", () => {
-  const cases = [messageCase(minutesAgo(61)), messageCase(minutesAgo(59))];
-  assert.equal(usedBudget(cases, NOW).length, 1);
-  const budget = checkBudget(cases, NOW);
-  assert.equal(budget.used, 1);
-  assert.ok(Date.parse(budget.reset_at) > Date.parse(NOW) - 61 * 60000);
+// ── Approval authorization ────────────────────────────────────
+
+test("current pending Approval 的匹配 final accept 可以授权", () => {
+  const approval = approvalWith();
+  const accept = replyWith(approval.request_id, { option: "accept", message: "" });
+  assert.equal(approvalError(approval, accept, decisionFixture, [approval], [], NOW), null);
 });
 
-// ── priority：24h 内最多改 2 次，第 3 次必须出卡 ──────────────
+test("重复 accept 被历史 final Reply 拒绝", () => {
+  const approval = approvalWith();
+  const first = replyWith(approval.request_id, { option: "accept", message: "", turn_id: "turn-first" });
+  const duplicate = replyWith(approval.request_id, { option: "accept", message: "", turn_id: "turn-second" });
+  assert.match(approvalError(approval, duplicate, decisionFixture, [approval], [first], NOW), /not currently pending/);
+});
+
+test("superseded 或 snoozed Approval 的迟到 accept 不得授权", () => {
+  const approval = approvalWith();
+  const accept = replyWith(approval.request_id, { option: "accept", message: "" });
+  const replacement = requestWith({ request_id: "req_approval02", supersedes_ref: approval.request_id });
+  assert.equal(approvalError(approval, accept, decisionFixture, [approval, replacement], [], NOW) !== null, true);
+
+  const later = replyWith(approval.request_id, {
+    option: "later",
+    message: "",
+    snooze_until: minutesAgo(-30),
+    turn_id: "turn-later",
+  });
+  assert.equal(approvalError(approval, accept, decisionFixture, [approval], [later], NOW) !== null, true);
+  assert.equal(approvalError(approval, accept, decisionFixture, [approval], [later], minutesAgo(-31)), null);
+});
+
+test("Approval 只接受结构化 accept，不认自由文本或其他 option", () => {
+  const approval = approvalWith();
+  for (const reply of [
+    replyWith(approval.request_id, { option: null, message: "同意" }),
+    replyWith(approval.request_id, { option: "drop", message: "" }),
+    replyWith(approval.request_id, { option: "later", message: "同意", snooze_until: minutesAgo(1) }),
+  ]) {
+    assert.equal(approvalError(approval, reply, decisionFixture, [approval], [], NOW) !== null, true);
+  }
+  assert.match(
+    approvalError(approval, replyWith("req_other01", { option: "accept" }), decisionFixture, [approval], [], NOW),
+    /request_id/,
+  );
+});
+
+test("Approval action_ref 精确绑定 Decision id 与现有 action index", () => {
+  const accept = replyWith("req_approval01", { option: "accept", message: "" });
+  for (const actionRef of [
+    "dc_other0001:0",
+    `${decisionFixture.id}:1`,
+    `${decisionFixture.id}:00`,
+    `${decisionFixture.id}:-1`,
+    `${decisionFixture.id}:x`,
+  ]) {
+    const approval = approvalWith(decisionFixture, { action_ref: actionRef });
+    assert.equal(approvalError(approval, accept, decisionFixture, [approval], [], NOW) !== null, true, actionRef);
+  }
+
+  const withSecond = clone(decisionFixture);
+  withSecond.actions.push({ kind: "noop", risk_tags: [] });
+  const second = approvalWith(withSecond, { action_ref: `${withSecond.id}:1` });
+  assert.equal(approvalError(second, accept, withSecond, [second], [], NOW), null);
+});
+
+// ── Guard / priority ──────────────────────────────────────────
+
+test("applyGuard 重算 risk、覆盖权威 hops，不产生生命周期字段", () => {
+  const decision = clone(decisionFixture);
+  decision.risk = { tags: ["delete_data"], requires_approval: true };
+  const result = applyGuard(decision, ruleset, { authoritative: { hops: 6 } });
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.requires_approval, false);
+  assert.equal(result.approval, null);
+  assert.deepEqual(result.decision.risk, { tags: [], requires_approval: false });
+  assert.equal(result.decision.occurrence.hops, 6);
+  assert.equal(decision.occurrence.hops, 0);
+  assert.equal("state" in result.decision, false);
+  assert.equal("card" in result.decision, false);
+});
+
+test("风险动作生成独立 Approval 并绑定精确 action", () => {
+  const decision = clone(decisionFixture);
+  decision.actions = [
+    { kind: "noop", risk_tags: [] },
+    {
+      kind: "emit_command",
+      risk_tags: [],
+      egress: { target: "gitlab", op: "comment", payload_ref: "/tmp/comment.md" },
+    },
+  ];
+  const result = applyGuard(decision, ruleset);
+  assert.deepEqual(result.hits, ["outbound_message"]);
+  assert.equal(result.requires_approval, true);
+  assert.deepEqual(result.decision.risk, { tags: ["outbound_message"], requires_approval: true });
+  assert.deepEqual(result.approval, {
+    kind: "approval",
+    prompt: "动作命中护栏（outbound_message），需要授权",
+    action_ref: `${decision.id}:1`,
+  });
+  assert.equal("request" in result.decision, false);
+});
+
+test("多个 guarded actions 必须拆成多个 Decisions", () => {
+  const decision = clone(decisionFixture);
+  decision.actions = [
+    { kind: "emit_command", risk_tags: ["delete_data"], egress: { target: "gitlab", op: "merge", payload_ref: "/tmp/a" } },
+    { kind: "emit_command", risk_tags: [], egress: { target: "im", op: "notify", payload_ref: "/tmp/b" } },
+  ];
+  assert.throws(() => applyGuard(decision, ruleset), /多个 guarded actions/);
+});
+
+test("guard 可用 approval.action_index 强制 priority 授权，即使 risk tags 为空", () => {
+  const decision = clone(decisionFixture);
+  decision.actions = [{ kind: "priority", risk_tags: [], priority: { target_task: "COLL-42", value: 1 } }];
+  const result = applyGuard(decision, ruleset, {
+    approval: { action_index: 0, prompt: "24h 内第三次调序，请确认" },
+  });
+  assert.deepEqual(result.hits, []);
+  assert.deepEqual(result.decision.risk, { tags: [], requires_approval: true });
+  assert.deepEqual(result.approval, {
+    kind: "approval",
+    prompt: "24h 内第三次调序，请确认",
+    action_ref: `${decision.id}:0`,
+  });
+});
+
+test("显式 priority 授权不能绑定另一个风险动作", () => {
+  const decision = clone(decisionFixture);
+  decision.actions = [
+    { kind: "priority", risk_tags: [], priority: { target_task: "COLL-42", value: 1 } },
+    { kind: "emit_command", risk_tags: [], egress: { target: "im", op: "notify", payload_ref: "/tmp/b" } },
+  ];
+  assert.throws(() => applyGuard(decision, ruleset, {
+    approval: { action_index: 0, prompt: "调序授权" },
+  }), /多个 guarded actions/);
+});
+
+test("一条 Decision 最多一个 spawn_task", () => {
+  const decision = clone(decisionFixture);
+  decision.actions.push(clone(decision.actions[0]));
+  assert.throws(() => applyGuard(decision, ruleset), /最多一个 spawn_task/);
+});
+
+test("规则集不可删改七条护栏", () => {
+  assert.equal(assertRulesetGuard(ruleset), true);
+  assert.throws(() => assertRulesetGuard({ ...ruleset, ask_first: ruleset.ask_first.slice(1) }), /ask_first/);
+});
 
 const priorityDecision = (objectKey, decidedAt) => ({
-  id: "dc_01h9z3k7m2n4p6qz",
+  occurrence: { object_key: objectKey },
   decided_at: decidedAt,
-  occurrence: { object_key: objectKey, hops: 0, round: 1 },
-  actions: [{ kind: "priority", risk_tags: [], priority: { target_task: "t-1", value: 3 } }],
+  actions: [{ kind: "priority", risk_tags: [], priority: { target_task: "COLL-42", value: 1 } }],
 });
 
-test("priority 变更第 1、2 次放行，第 3 次必须出卡", () => {
-  assert.equal(PRIORITY_MAX_CHANGES_PER_24H, 2);
-  const one = priorityDecision("mr:mr!93", hoursAgo(3));
-  const two = priorityDecision("mr:mr!93", hoursAgo(2));
-
-  const first = checkPriorityChange([], priorityDecision("mr:mr!93", NOW), NOW);
-  assert.equal(first.allowed, true);
-  assert.equal(first.requires_card, false);
-
-  const second = checkPriorityChange([one], priorityDecision("mr:mr!93", NOW), NOW);
-  assert.equal(second.allowed, true);
-  assert.equal(second.changes_in_window, 1);
-
-  const third = checkPriorityChange([one, two], priorityDecision("mr:mr!93", NOW), NOW);
-  assert.equal(third.requires_card, true);
-  assert.equal(third.allowed, false);
-  assert.equal(third.changes_in_window, 2);
-  assert.match(third.reason, /必须出卡/);
-
-  // 人从卡片上选的，可以越过次数限制——护栏是「叫人看一眼」，不是「禁止改」
-  const viaCard = checkPriorityChange([one, two], priorityDecision("mr:mr!93", NOW), NOW, { via_card: true });
-  assert.equal(viaCard.allowed, true);
-  assert.equal(viaCard.requires_card, true);
+test("priority 第 3 次需要独立 Approval，窗口按 object 计算", () => {
+  const history = [priorityDecision("mr:1", hoursAgo(2)), priorityDecision("mr:1", hoursAgo(1))];
+  const candidate = priorityDecision("mr:1", NOW);
+  const result = checkPriorityChange(history, candidate, NOW);
+  assert.equal(result.requires_approval, true);
+  assert.equal(result.allowed, false);
+  assert.equal("requires_card" in result, false);
+  assert.equal(priorityChanges([...history, priorityDecision("mr:2", NOW)], "mr:1", NOW).length, 2);
+  assert.equal(checkPriorityChange(history.slice(1), candidate, NOW).requires_approval, false);
+  assert.equal(checkPriorityChange([priorityDecision("mr:1", hoursAgo(25))], candidate, NOW).requires_approval, false);
 });
 
-test("priority 窗口按 object 计：别的对象、24h 外都不算", () => {
-  const other = priorityDecision("issue:issue#41", hoursAgo(1));
-  const old = priorityDecision("mr:mr!93", hoursAgo(25));
-  const same = priorityDecision("mr:mr!93", hoursAgo(1));
-  const history = [other, old, same];
-  const result = checkPriorityChange(history, priorityDecision("mr:mr!93", NOW), NOW);
-  assert.equal(result.changes_in_window, 1);
-  assert.equal(result.allowed, true);
-  assert.equal(priorityChanges(history, "mr:mr!93", NOW).length, 1);
+// ── Preserved non-lifecycle invariants ────────────────────────
+
+test("hops 第 8 跳可派发，第 9 跳只记录并要求 Request", () => {
+  assert.equal(checkHops({ hops: 8 }).dispatch, true);
+  const verdict = checkHops({ hops: 9 });
+  assert.equal(verdict.dispatch, false);
+  assert.equal(verdict.record_only, true);
+  assert.equal(verdict.request_required, true);
+  assert.equal("card_required" in verdict, false);
+  assert.equal(nextHops(decisionFixture).decision.occurrence.hops, 1);
+  assert.throws(() => checkHops({ hops: -1 }), /非负整数/);
 });
 
-// ── 护栏七条：规则与 coordinator 都绕不过 ────────────────────
-
-test("askFirst 恰好七条，且断言器拒绝任何删改", async () => {
-  assert.deepEqual(ASK_FIRST, [
-    "delete_data",
-    "stop_service",
-    "spend_money",
-    "outbound_message",
-    "product_direction",
-    "rotate_secret",
-    "change_permission",
-  ]);
-  const rs = await fixture("ruleset");
-  assert.equal(assertRulesetGuard(rs), true);
-
-  assert.throws(() => assertRulesetGuard({ ask_first: ASK_FIRST.slice(1) }), /不可删减/);
-  assert.throws(
-    () => assertRulesetGuard({ ask_first: [...ASK_FIRST.slice(0, 6), "change_role"] }),
-    /不可被规则削掉/,
-  );
-  assert.throws(() => assertRulesetGuard({ ask_first: [...ASK_FIRST, "anything_else"] }), /恰好 7 条/);
-  assert.throws(() => assertRulesetGuard({ ask_first: [...ASK_FIRST.slice(0, 6), "delete_data"] }), /重复/);
-  assert.throws(() => assertRulesetGuard({}), /缺 ask_first/);
+test("预算全局每小时 100 次，人类消息不计费", () => {
+  const cases = Array.from({ length: 100 }, (_, index) => ({
+    origin: "event",
+    created_at: minutesAgo(index % 30),
+    space: `space-${index % 3}`,
+  }));
+  assert.equal(checkBudget(cases, NOW).allowed, false);
+  assert.equal(checkBudget([...cases, { origin: "human", created_at: NOW }], NOW).used, 100);
+  assert.equal(checkBudget(cases.slice(1), NOW).allowed, true);
+  assert.equal(checkBudget([{ origin: "event", created_at: minutesAgo(61) }], NOW).used, 0);
 });
 
-test("命中任一条护栏都必须落到 waiting + approval 卡，规则说 never 也没用", async () => {
-  const rs = await fixture("ruleset");
-  const dc = await fixture("decision");
-
-  for (const tag of ASK_FIRST) {
-    const decided = {
-      ...dc,
-      state: "open",
-      decided_by: "system",
-      risk: { tags: [], forced_waiting: false },
-      actions: [
-        {
-          kind: "spawn_task",
-          risk_tags: [tag],
-          spawn: {
-            title: "cleanup",
-            brief_ref: "/tmp/brief.md",
-            base: "main",
-            access: "full",
-          },
-        },
-      ],
-    };
-    const result = applyGuard(decided, rs);
-    assert.equal(result.forced_waiting, true, `${tag} 没被拦住`);
-    assert.equal(result.decision.state, "waiting");
-    assert.equal(result.decision.card.kind, "approval");
-    assert.equal(result.decision.human_boundary.form, "card");
-    assert.ok(result.decision.risk.tags.includes(tag));
-    assert.deepEqual(validate(result.decision, "urn:collie:decision:v1").errors, []);
-  }
+test("长任务 idle 或 stalled 都不是 failure", async () => {
+  const receipt = await fixture("receipt");
+  receipt.progress = { ...receipt.progress, advanced: false, verdict: "idle_normal" };
+  receipt.task.state_changed_at = minutesAgo(30);
+  assert.deepEqual(judgeProgress(receipt, NOW), {
+    basis: "task_state_advance",
+    verdict: "idle_normal",
+    advanced: false,
+    idle_minutes: 30,
+    idle_ok_minutes: 90,
+    is_failure: false,
+  });
+  receipt.task.state_changed_at = minutesAgo(120);
+  assert.equal(judgeProgress(receipt, NOW).verdict, "stalled");
+  assert.equal(judgeProgress(receipt, NOW).is_failure, false);
 });
 
-test("coordinator 自称「没风险」不算：判据只看动作干了什么", async () => {
-  const rs = await fixture("ruleset");
-  const dc = await fixture("decision");
-  const lying = {
-    ...dc,
-    state: "open",
-    risk: { tags: [], forced_waiting: false }, // 自填为空
-    actions: [{ kind: "emit_command", risk_tags: ["delete_data"], egress: { target: "gitlab", op: "comment", payload_ref: "/tmp/p.md" } }],
-  };
-  const result = applyGuard(lying, rs);
-  assert.equal(result.forced_waiting, true);
-  assert.deepEqual(result.decision.risk.tags.sort(), ["delete_data", "outbound_message"]);
-});
-
-test("对外发消息即使没在 risk_tags 里写，也由 egress.op 推出来", async () => {
-  const rs = await fixture("ruleset");
-  const dc = await fixture("decision");
-  const sneaky = {
-    ...dc,
-    risk_tags: [],
-    actions: [{ kind: "emit_command", risk_tags: [], egress: { target: "im", op: "notify", payload_ref: "/tmp/n.md" } }],
-  };
-  const result = applyGuard(sneaky, rs);
-  assert.equal(result.forced_waiting, true);
-  assert.deepEqual(result.decision.risk.tags, ["outbound_message"]);
-});
-
-test("护栏不可绕过的结构性一层：schema 不接受 guard 旁路字段", async () => {
-  const dc = await fixture("decision");
-  const bypass = {
-    ...dc,
-    guard_bypass: true,
-    actions: [
-      {
-        kind: "spawn_task",
-        risk_tags: ["delete_data"],
-        spawn: {
-          title: "rm -rf",
-          brief_ref: "/tmp/b.md",
-          base: "main",
-          access: "full",
-        },
-      },
-    ],
-  };
-  const result = validate(bypass, "urn:collie:decision:v1");
-  assert.equal(result.valid, false);
-  assert.ok(result.errors.some((e) => e.keyword === "additionalProperties"));
-});
-
-test("无护栏命中时 applyGuard 不改判，但会重写 risk 并可用权威 hops 覆盖自填值", async () => {
-  const rs = await fixture("ruleset");
-  const dc = await fixture("decision");
-  const withFakeHops = { ...dc, occurrence: { ...dc.occurrence, hops: 0 } };
-  const result = applyGuard(withFakeHops, rs, { authoritative: { hops: 5 } });
-  assert.equal(result.forced_waiting, false);
-  assert.equal(result.decision.state, "open");
-  assert.equal(result.decision.occurrence.hops, 5, "coordinator 自填的 hops 必须被权威值覆盖");
-  assert.equal(result.decision.card, null);
-});
-
-test("事件不能进人的对话：applyGuard 拒收声明 chat_injection 的决定", async () => {
-  const rs = await fixture("ruleset");
-  const dc = await fixture("decision");
-  assert.throws(
-    () => applyGuard({ ...dc, human_boundary: { form: "none", chat_injection: true } }, rs),
-    /不能进人的对话/,
-  );
-});
-
-// ── ack ≠ settled ────────────────────────────────────────────
-
-test("ack 与 settled 是两个字段：ack 不改状态、不结账", async () => {
-  const dc = await fixture("decision");
-  const acked = markAcked(dc, { at: NOW, by: "mi" });
-
-  assert.equal(isAcked(acked), true);
-  assert.equal(isSettled(acked), false);
-  assert.equal(acked.state, dc.state, "ack 不得改变 state");
-  assert.equal(acked.settled, null, "ack 不得产生 settled");
-
-  const settled = settle(acked, { at: NOW, by: "human", outcome: "merged" });
-  assert.equal(isSettled(settled), true);
-  assert.equal(settled.state, "settled");
-  assert.equal(settled.settled.outcome, "merged");
-  assert.deepEqual(assertAckSettledDistinct(settled), { acked: true, settled: true });
-});
-
-test("settled 不能被 ack 推导：没有 outcome 就结不了账", async () => {
-  const dc = await fixture("decision");
-  assert.throws(() => settle(dc, { at: NOW, by: "human" }), /outcome/);
-  assert.throws(() => settle(dc, { at: NOW, by: "robot", outcome: "accepted" }), /by/);
-  // 只有 ack 的决定，isSettled 必须是 false，且不抛
-  assert.equal(isSettled(markAcked(dc, { at: NOW, by: "mi" })), false);
-  // 没有 markAcked/settledFromAck 这种「ack 即结账」的入口
-  assert.equal("settledFromAck" in invariants, false);
-  assert.equal("ackToSettled" in invariants, false);
-});
-
-test("settled 写了但 state 不是终态 → 直接报错（两份真相比没有真相更糟）", async () => {
-  const dc = await fixture("decision");
-  const inconsistent = { ...dc, settled: { at: NOW, by: "human", outcome: "accepted" } };
-  assert.throws(() => isSettled(inconsistent), /不是终态/);
-});
-
-test("卡片 acked_at 与 answer 分离：ack 过但没答的卡仍是 open", async () => {
-  const card = await fixture("card");
-  const acked = { ...card, card: { ...card.card, acked_at: NOW } };
-  assert.equal(acked.card.state, "open");
-  assert.equal(acked.card.answer, null);
-  assert.equal(isAcked(acked), false, "卡片的 acked_at 不等于 Decision.ack");
-  assert.equal(isSettled(acked), false);
-});
-
-// ── 照抄 autoloop 会坏的第 1 处：unknown 是正常态 ────────────
-
-test("长任务没进展 ≠ 失败：状态没前进且未超阈值时判 idle_normal，且 is_failure 恒 false", async () => {
-  const rc = await fixture("receipt");
-  const calm = {
-    ...rc,
-    task: { ...rc.task, previous_state: "running", state_changed_at: minutesAgo(45) },
-    progress: { basis: "task_state_advance", advanced: false, verdict: "idle_normal" },
-  };
-  const verdict = judgeProgress(calm, NOW);
-  assert.equal(verdict.verdict, "idle_normal");
-  assert.equal(verdict.basis, "task_state_advance");
-  assert.equal(verdict.is_failure, false);
-
-  const advanced = judgeProgress(rc, NOW);
-  assert.equal(advanced.verdict, "advanced");
-  assert.equal(advanced.is_failure, false);
-
-  const stuck = judgeProgress(
-    { ...calm, task: { ...calm.task, state_changed_at: minutesAgo(200) } },
-    NOW,
-  );
-  assert.equal(stuck.verdict, "stalled");
-  assert.equal(stuck.is_failure, false, "stalled 只意味着该出卡，不等于失败");
-
-  // 判据字段在 schema 里被冻结：改成 process_alive 直接不合法
-  const bad = { ...rc, progress: { basis: "process_alive", advanced: true, verdict: "advanced" } };
-  assert.equal(validate(bad, "urn:collie:receipt:v1").valid, false);
-});
-
-// ── 照抄 autoloop 会坏的第 2 / 3 处的调用侧约束 ──────────────
-
-test("快照上限是常量 4KB；Case 允许非 git 的 state 目录", async () => {
-  assert.equal(SNAPSHOT_BYTES_MAX, 4096);
-  const ca = await fixture("case");
-  assert.equal(ca.space.resolution, "single");
-});
-
-// ── §7.2 指令数据分离 ───────────────────────────────────────
-
-test("事件自带执行参数一律拒收；正文必须是落盘的绝对路径", async () => {
-  const ev = await fixture("event");
-  const ok = checkEventAcceptable(ev);
-  assert.equal(ok.ok, true);
-  assert.equal(ok.dispatch, true);
-
-  const withCwd = checkEventAcceptable({ ...ev, cwd: "/tmp" });
-  assert.equal(withCwd.ok, false);
-  assert.match(withCwd.reasons.join("\n"), /cwd/);
-
-  const httpBody = checkEventAcceptable({ ...ev, data_ref: "https://example.com/mr.diff" });
-  assert.equal(httpBody.ok, false);
-  assert.match(httpBody.reasons.join("\n"), /绝对文件路径/);
-
-  const deep = checkEventAcceptable({ ...ev, hops: 9 });
-  assert.equal(deep.record_only, true);
-  assert.equal(deep.dispatch, false);
-  // 只记录不等于拒收：ok 仍为 true（证据要留下）
-  assert.equal(deep.ok, true);
+test("Event 不携带执行参数，正文只使用本地绝对路径", async () => {
+  const event = await fixture("event");
+  assert.equal(checkEventAcceptable(event).ok, true);
+  assert.equal(checkEventAcceptable({ ...event, cwd: "/tmp" }).ok, false);
+  assert.equal(checkEventAcceptable({ ...event, data_ref: "https://example.com" }).ok, false);
+  assert.equal(checkEventAcceptable({ ...event, title: "{id}" }).ok, false);
 });

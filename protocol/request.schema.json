@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:collie:request:v1",
+  "title": "Request",
+  "description": "独立、不可变的人类输入请求。Question 可独立存在；Approval 通过 action_ref 绑定 Decision 中的精确动作。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "request_id",
+    "space",
+    "case_ref",
+    "prompt",
+    "context_ref",
+    "task_ref",
+    "receipt_ref",
+    "action_ref",
+    "supersedes_ref",
+    "created_at",
+    "created_by"
+  ],
+  "properties": {
+    "kind": {
+      "enum": ["question", "approval"],
+      "description": "业务问题或高风险动作授权。"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
+      "description": "稳定 Request 标识，供 Reply 匹配和 supersession 引用。"
+    },
+    "space": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+      "description": "Request 所属 space。"
+    },
+    "case_ref": {
+      "type": ["string", "null"],
+      "maxLength": 240,
+      "description": "触发请求的 Case；系统直接创建的请求可为 null。"
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "需要人回答或授权的问题。"
+    },
+    "context_ref": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 240,
+      "description": "供 UI 动态推导 Suggestions 的不可变上下文引用。"
+    },
+    "task_ref": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 240,
+      "description": "可选 canonical Task ref；独立 Question 为 null。"
+    },
+    "receipt_ref": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 240,
+      "description": "可选 Receipt 引用。"
+    },
+    "action_ref": {
+      "type": ["string", "null"],
+      "pattern": "^dc_[0-9a-z]{8,32}:(0|[1-9][0-9]*)$",
+      "description": "Approval 绑定的 Decision.id:action_index；Question 必须为 null。"
+    },
+    "supersedes_ref": {
+      "type": ["string", "null"],
+      "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
+      "description": "可选的被当前 Request 替代的先前 request_id。"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Request 不可变事实的创建时刻。"
+    },
+    "created_by": {
+      "enum": ["coordinator", "system"],
+      "description": "Coordinator 创建 Question，或 system guard 创建 Approval。"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "approval" } } },
+      "then": { "required": ["action_ref"], "properties": { "action_ref": { "type": "string" } } }
+    },
+    {
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "question" } } },
+      "then": { "required": ["action_ref"], "properties": { "action_ref": { "type": "null" } } }
+    }
+  ]
+}

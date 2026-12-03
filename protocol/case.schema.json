@@ -130,9 +130,9 @@
           "enum": [
             "single",
             "remembered",
-            "card"
+            "request"
           ],
-          "description": "候选怎么收敛成 primary：single=只有一个候选；remembered=人上次的选择；card=这次出卡问了人。"
+          "description": "候选怎么收敛成 primary：single=只有一个候选；remembered=人上次的选择；request=这次通过独立 Question Request 问人。"
         }
       },
       "allOf": [
@@ -155,7 +155,7 @@
               "resolution": {
                 "enum": [
                   "remembered",
-                  "card"
+                  "request"
                 ]
               }
             }
@@ -216,28 +216,33 @@
         "queue": {
           "type": "array",
           "maxItems": 10,
-          "description": "未结的等待决定（每条一行 key + 40 字理由），最多 10 条。",
+          "description": "active Task 与 pending Request 的只读队列投影，不是 Decision 生命周期队列。",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "key",
-              "why"
-            ],
+            "required": ["task_ref", "request_id", "goal"],
             "properties": {
-              "key": {
-                "type": "string",
-                "minLength": 1,
+              "task_ref": {
+                "type": ["string", "null"],
                 "maxLength": 240,
-                "description": "决定的 key，用于跟进。"
+                "description": "active Task 的 canonical ref；独立 pending Request 为 null。"
               },
-              "why": {
+              "request_id": {
+                "type": ["string", "null"],
+                "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
+                "description": "pending Request 标识；仅有 active Task 时为 null。"
+              },
+              "goal": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 40,
-                "description": "40 字以内的理由，防止快照被长文本吃掉。"
+                "maxLength": 200,
+                "description": "Task 目标或 Request prompt 的简短摘要。"
               }
-            }
+            },
+            "anyOf": [
+              { "required": ["task_ref"], "properties": { "task_ref": { "type": "string" } } },
+              { "required": ["request_id"], "properties": { "request_id": { "type": "string" } } }
+            ]
           }
         },
         "running": {
@@ -312,11 +317,11 @@
         "active": {
           "type": "array",
           "maxItems": 10,
-          "description": "未终结的 Decision 与 orphan Task 的只读判断视图。身份来自 Ledger / Task store；目标与详情用于语义续接，不新增实体。",
+          "description": "active Task、orphan Task 与 pending Request 的只读判断视图；提供续接和提问所需的身份、目标与上下文引用。",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["decision_id", "task_ref", "kind", "goal", "detail_ref", "decision_state", "task_state"],
+            "required": ["decision_id", "task_ref", "request_id", "context_ref", "kind", "goal", "detail_ref", "task_state"],
             "properties": {
               "decision_id": {
                 "type": ["string", "null"],
@@ -326,7 +331,18 @@
               "task_ref": {
                 "type": ["string", "null"],
                 "maxLength": 240,
-                "description": "canonical Task ref；尚未派发时为 null。"
+                "description": "canonical Task ref；独立 pending Request 为 null。"
+              },
+              "request_id": {
+                "type": ["string", "null"],
+                "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
+                "description": "pending Request 标识；仅 active Task 时为 null。"
+              },
+              "context_ref": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "maxLength": 240,
+                "description": "pending Request 的只读上下文引用；没有关联上下文时为 null。"
               },
               "kind": {
                 "enum": ["build", "review", "verify", null],
@@ -343,15 +359,15 @@
                 "pattern": "^/[^\\s]+$",
                 "description": "完整 Task brief 的本地引用；需要细节时读取，不把长正文塞进快照。"
               },
-              "decision_state": {
-                "enum": ["open", "waiting", null],
-                "description": "活跃 Decision 状态；orphan Task 为 null。"
-              },
               "task_state": {
                 "enum": ["todo", "running", "ready", "done", null],
-                "description": "当前 Task 执行事实；尚未关联 Task 时为 null。"
+                "description": "当前 Task 执行事实；独立 pending Request 为 null。"
               }
-            }
+            },
+            "anyOf": [
+              { "required": ["task_ref"], "properties": { "task_ref": { "type": "string" } } },
+              { "required": ["request_id"], "properties": { "request_id": { "type": "string" } } }
+            ]
           }
         },
         "rules_version": {
@@ -448,8 +464,8 @@
           "description": "coordinator 角色提示词路径（安装后落在 ~/.config/herdr-core/templates/）。"
         },
         "output_contract": {
-          "const": "urn:collie:decision:v1",
-          "description": "coordinator 必须回一个 Decision（或一组 Decision action）。冻结为 Decision schema 的 $id：产出形状不可协商，换 schema 就是换协议版本。"
+          "const": "urn:collie:coordinator-result:v1",
+          "description": "Coordinator 必须返回完整 CoordinatorResult 信封；其中 Decision 使用 urn:collie:decision:v2，独立 Request 与自然语言回复不伪装成 Decision。"
         }
       }
     },

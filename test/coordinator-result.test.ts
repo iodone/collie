@@ -1,0 +1,298 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { coordinate } from "../kernel/coordinator.ts";
+import { Ledger } from "../kernel/ledger.ts";
+import { humanMessage } from "../kernel/message.ts";
+
+const fixture = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
+const paths: string[] = [];
+const scratch = () => {
+  const path = mkdtempSync(join(tmpdir(), "collie-result-"));
+  paths.push(path);
+  return Ledger.open(join(path, "ledger.json"));
+};
+const at = () => new Date("2026-12-03T10:00:00Z");
+const noop = () => ({
+  why: "记录判断，无需行动",
+  actions: [{ kind: "noop", risk_tags: [] }],
+  run: { kind: "build", task_ref: null },
+});
+const envelope = (decision: Record<string, unknown> = noop()) => ({ decision, request: null, message: null });
+const dispatchFor = (n: number, origin: "event" | "human" = "event") => {
+  const id = `msg_result${String(n).padStart(8, "0")}`;
+  const message = origin === "human" ? humanMessage({
+    id, space: "alpha", key: `human:${n}`, type: "human.turn", title: "Chat",
+    dataRef: "/tmp/chat.md", dataDigest: `sha256:${"0".repeat(64)}`, at: at().toISOString(),
+  }) : {
+    ...structuredClone(fixture), id, key: `result:${n}`, space_candidates: ["alpha"], hops: 0,
+  };
+  return { kind: "coordinator" as const, laneKey: `lane:${n}`, space: "alpha", message };
+};
+const spawn = (access = "edit") => ({
+  kind: "spawn_task", risk_tags: [],
+  spawn: { title: "Build", brief_ref: "/tmp/brief.md", base: "main", access },
+});
+const question = (contextRef: string | null = null) => ({
+  kind: "question", prompt: "需要选择哪个目标？", context_ref: contextRef,
+  task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
+});
+
+afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
+
+describe("public kernel CoordinatorResult", () => {
+  test("persists and returns a complete immutable Decision result", async () => {
+    const ledger = scratch();
+    const result = await coordinate(dispatchFor(1), {
+      ledger, ruleset, now: at, decide: () => envelope({
+        ...noop(), id: "dc_attacker01", key: "attacker", space: "other", event_ref: "ev_attacker",
+        case_ref: "ca_attacker", decided_at: "2020-01-01T00:00:00Z", decided_by: "human",
+      }),
+    });
+    expect(result.request).toBeNull();
+    expect(result.message).toBeNull();
+    expect(result.decision).toMatchObject({
+      space: "alpha", origin: "event", decided_by: "coordinator",
+      why: "记录判断，无需行动", run: { kind: "build", task_ref: null },
+      risk: { tags: [], requires_approval: false },
+    });
+    expect(result.decision.id).toStartWith("dc_");
+    expect(result.decision.case_ref).toBe(ledger.cases[0].id);
+    expect(result.decision).not.toHaveProperty("state");
+    expect(ledger.decisions).toEqual([result.decision]);
+    expect(() => ledger.append("decision", result.decision)).toThrow("duplicate decision id");
+    expect(ledger.history("decision")).toHaveLength(1);
+    expect(Ledger.open(ledger.path).decisions).toEqual([result.decision]);
+  });
+
+  test("rejects an all-null result without appending an output fact", async () => {
+    const ledger = scratch();
+    await expect(coordinate(dispatchFor(2), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: null, message: null }),
+    })).rejects.toThrow("at least one");
+    expect(ledger.cases).toHaveLength(1);
+    expect(ledger.decisions).toHaveLength(0);
+    expect(ledger.requests).toHaveLength(0);
+  });
+
+  test("persists an independent Question Request without a Decision", async () => {
+    const ledger = scratch();
+    const result = await coordinate(dispatchFor(3), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: question(), message: null }),
+    });
+    expect(result.decision).toBeNull();
+    expect(result.message).toBeNull();
+    expect(result.request).toMatchObject({
+      kind: "question", prompt: "需要选择哪个目标？", space: "alpha",
+      case_ref: ledger.cases[0].id, created_by: "coordinator", created_at: at().toISOString(),
+    });
+    expect(result.request.request_id).toStartWith("req_");
+    expect(ledger.decisions).toHaveLength(0);
+    expect(ledger.requests).toEqual([result.request]);
+    expect(ledger.pendingRequests(at().toISOString())).toEqual([result.request]);
+    ledger.append("message", {
+      id: "msg_reply0001", type: "human.reply",
+      reply: {
+        request_id: result.request.request_id, task_ref: null, receipt_ref: null,
+        option: "accept", snooze_until: null, message: "", turn_id: "turn-1",
+      },
+    });
+    expect(ledger.messages[0].reply.request_id).toBe(result.request.request_id);
+    expect(ledger.pendingRequests(at().toISOString())).toEqual([]);
+  });
+
+  test("allows natural language only for human-origin results", async () => {
+    const ledger = scratch();
+    const chat = await coordinate(dispatchFor(4, "human"), {
+      ledger, ruleset, now: at, origin: "human",
+      decide: () => ({ decision: null, request: null, message: "已记录。" }),
+    });
+    expect(chat).toEqual({ decision: null, request: null, message: "已记录。" });
+    await expect(coordinate(dispatchFor(5), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: null, message: "机器消息" }),
+    })).rejects.toThrow("human");
+  });
+
+  test("continuation appends a new Decision and cannot spawn again", async () => {
+    const ledger = scratch();
+    const first = await coordinate(dispatchFor(6), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({
+        why: "创建任务", actions: [spawn()], run: { kind: "build", task_ref: null },
+      }),
+    });
+    const continued = await coordinate(dispatchFor(7), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({
+        why: "继续同一任务", actions: [{ kind: "noop", risk_tags: [] }],
+        run: { kind: "review", task_ref: "TASK-7" }, supersedes_ref: first.decision.id,
+      }),
+    });
+    expect(continued.decision.id).not.toBe(first.decision.id);
+    expect(continued.decision.supersedes_ref).toBe(first.decision.id);
+    expect(continued.decision.run).toEqual({ kind: "review", task_ref: "TASK-7" });
+    expect(ledger.decisions).toHaveLength(2);
+    await expect(coordinate(dispatchFor(8), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({
+        why: "错误重复创建", actions: [spawn()], run: { kind: "build", task_ref: "TASK-7" },
+      }),
+    })).rejects.toThrow("continuation cannot spawn_task");
+  });
+
+  test("rejects duplicate spawn actions before appending a Decision", async () => {
+    const ledger = scratch();
+    await expect(coordinate(dispatchFor(9), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({
+        why: "重复创建", actions: [spawn(), spawn()], run: { kind: "build", task_ref: null },
+      }),
+    })).rejects.toThrow("one spawn_task");
+    expect(ledger.decisions).toHaveLength(0);
+    expect(ledger.requests).toHaveLength(0);
+  });
+
+  test("risk guard appends an Approval Request bound to the exact action", async () => {
+    const ledger = scratch();
+    const result = await coordinate(dispatchFor(10), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({
+        why: "请求提升权限", actions: [spawn("full")], run: { kind: "build", task_ref: null },
+      }),
+    });
+    expect(result.decision.risk).toEqual({ tags: ["change_permission"], requires_approval: true });
+    expect(result.request).toMatchObject({
+      kind: "approval", action_ref: `${result.decision.id}:0`, created_by: "system",
+      case_ref: result.decision.case_ref, space: "alpha",
+    });
+    expect(ledger.requests).toEqual([result.request]);
+  });
+
+  test("priority guard appends an Approval Request for the priority action", async () => {
+    const ledger = scratch();
+    const decide = () => envelope({
+      why: "调整优先级", run: { kind: "build", task_ref: null },
+      actions: [{ kind: "priority", risk_tags: [], priority: { target_task: "TASK-7", value: 1 } }],
+    });
+    await coordinate(dispatchFor(11), { ledger, ruleset, now: at, decide });
+    await coordinate(dispatchFor(12), { ledger, ruleset, now: at, decide });
+    const third = await coordinate(dispatchFor(13), { ledger, ruleset, now: at, decide });
+    expect(third.request).toMatchObject({ kind: "approval", action_ref: `${third.decision.id}:0` });
+    expect(third.request.prompt).toContain("priority");
+  });
+
+  test("hops overflow returns a Question Request and no dispatchable Decision", async () => {
+    const ledger = scratch();
+    const dispatch = dispatchFor(14);
+    dispatch.message.hops = ruleset.max_hops;
+    const result = await coordinate(dispatch, {
+      ledger, ruleset, now: at,
+      decide: () => envelope({ why: "尝试继续委派", actions: [spawn()], run: { kind: "build", task_ref: null } }),
+    });
+    expect(result.decision).toBeNull();
+    expect(result.request).toMatchObject({ kind: "question", created_by: "system" });
+    expect(result.request.prompt).toContain("9");
+    expect(ledger.decisions).toHaveLength(0);
+  });
+
+  test("active snapshot contains active Tasks and pending Requests, not historical Decisions", async () => {
+    const ledger = scratch();
+    const questioned = await coordinate(dispatchFor(16), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: question("ca_context01"), message: null }),
+    });
+    let active: unknown;
+    await coordinate(dispatchFor(17), {
+      ledger, ruleset, now: at,
+      activeTasks: [
+        { ref: "TASK-8", title: "Build active work", state: "running", space: "alpha" },
+        { ref: "TASK-9", title: "Finished work", state: "done", space: "alpha" },
+      ],
+      decide: (job) => { active = job.snapshot.active; return envelope(); },
+    });
+    expect(active).toEqual([
+      {
+        decision_id: null, task_ref: "TASK-8", request_id: null, context_ref: null, kind: null,
+        goal: "Build active work", detail_ref: null, task_state: "running",
+      },
+      {
+        decision_id: null, task_ref: null, request_id: questioned.request.request_id, context_ref: "ca_context01", kind: null,
+        goal: "需要选择哪个目标？", detail_ref: null, task_state: null,
+      },
+    ]);
+  });
+
+  test("priority approval rejects multiple priority actions", async () => {
+    const ledger = scratch();
+    const decide = () => envelope({
+      why: "同时调整两个优先级", run: { kind: "build", task_ref: null },
+      actions: [
+        { kind: "priority", risk_tags: [], priority: { target_task: "TASK-7", value: 1 } },
+        { kind: "priority", risk_tags: [], priority: { target_task: "TASK-8", value: 2 } },
+      ],
+    });
+    await coordinate(dispatchFor(30), { ledger, ruleset, now: at, decide });
+    await coordinate(dispatchFor(31), { ledger, ruleset, now: at, decide });
+    await expect(coordinate(dispatchFor(32), { ledger, ruleset, now: at, decide }))
+      .rejects.toThrow("multiple priority actions");
+  });
+
+  test("Request supersession requires an existing same-space target", async () => {
+    const ledger = scratch();
+    const first = await coordinate(dispatchFor(40), {
+      ledger, ruleset, now: at, decide: () => ({ decision: null, request: question(), message: null }),
+    });
+    const second = await coordinate(dispatchFor(41), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request.request_id }, message: null }),
+    });
+    expect(ledger.pendingRequests(at().toISOString())).toEqual([second.request]);
+
+    const other = dispatchFor(42);
+    other.space = "beta";
+    other.message.space_candidates = ["beta"];
+    await expect(coordinate(other, {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request.request_id }, message: null }),
+    })).rejects.toThrow("current space");
+    await expect(coordinate(dispatchFor(43), {
+      ledger, ruleset, now: at,
+      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: "req_missing01" }, message: null }),
+    })).rejects.toThrow("unknown request supersedes_ref");
+    expect(ledger.requests).toHaveLength(2);
+  });
+
+  test("Ledger batch append rolls back every fact when one identity duplicates", () => {
+    const ledger = scratch();
+    ledger.append("request", { request_id: "req_existing01", space: "alpha" });
+    expect(() => ledger.appendMany([
+      { kind: "decision", payload: { id: "dc_batch0001" } },
+      { kind: "request", payload: { request_id: "req_existing01", space: "alpha" } },
+    ])).toThrow("duplicate request id");
+    expect(ledger.decisions).toHaveLength(0);
+    expect(ledger.history("decision")).toHaveLength(0);
+    expect(Ledger.open(ledger.path).decisions).toHaveLength(0);
+  });
+
+  test("budget exhaustion returns a system noop without waking the Coordinator", async () => {
+    const ledger = scratch();
+    ledger.append("case", {
+      id: "ca_budget01", origin: "event", created_at: "2026-12-03T09:30:00Z",
+    });
+    const result = await coordinate(dispatchFor(15), {
+      ledger, ruleset: { ...ruleset, budget: { ...ruleset.budget, per_hour: 1 } }, now: at,
+      decide: () => { throw new Error("must not wake"); },
+    });
+    expect(result).toMatchObject({
+      request: null, message: null,
+      decision: { decided_by: "system", case_ref: null, actions: [{ kind: "noop" }] },
+    });
+    expect(result.decision).not.toHaveProperty("state");
+    expect(ledger.cases).toHaveLength(1);
+  });
+});

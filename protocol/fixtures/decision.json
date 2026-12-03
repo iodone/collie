@@ -2,13 +2,16 @@
   "id": "dc_01h9z3k7m2n4p6q9",
   "key": "gitlab:mr!93@head_sha",
   "space": "collie",
-  "space_candidates": [
-    "collie"
-  ],
+  "origin": "event",
+  "playbook": {
+    "name": "protocol",
+    "version": 1
+  },
+  "project": "collie",
+  "space_candidates": ["collie"],
   "event_ref": "ev_01h9z3k7m2n4p6q8",
   "case_ref": "ca_01h9z3k7m2n4p6q8",
-  "state": "open",
-  "why": "改动集中在 protocol/，派一个 worker 补不变量单测，reviewer 只读复核",
+  "why": "改动集中在 protocol，派一个 worker 补协议与不变量测试",
   "decided_by": "coordinator",
   "decided_at": "2026-11-13T10:00:05Z",
   "occurrence": {
@@ -21,9 +24,9 @@
     {
       "kind": "spawn_task",
       "risk_tags": [],
-      "why": "单测是纯增量，可逆",
+      "why": "纯协议修改且可逆",
       "spawn": {
-        "title": "protocol: 补不变量单测",
+        "title": "protocol: 收口 Request 与 Reply",
         "brief_ref": "/home/user/.local/state/collie/briefs/dc_01h9z3k7m2n4p6q9.md",
         "base": "main",
         "access": "edit"
@@ -32,24 +35,12 @@
   ],
   "risk": {
     "tags": [],
-    "forced_waiting": false
+    "requires_approval": false
   },
-  "priority": {
-    "value": 2,
-    "set_at": "2026-11-13T10:00:05Z"
-  },
-  "hold": null,
-  "card": null,
-  "receipt_ref": null,
-  "proposal": null,
-  "ack": null,
-  "settled": null,
   "run": {
-    "task_ref": null,
-    "coordinator_ref": null
+    "kind": "build",
+    "task_ref": null
   },
-  "human_boundary": {
-    "form": "none",
-    "chat_injection": false
-  }
+  "supersedes_ref": null,
+  "proposal": null
 }
