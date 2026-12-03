@@ -1,11 +1,10 @@
 import { describe, expect, mock, test } from "bun:test";
 
 const noop = () => {};
-const stores = {};
 mock.module("herdr", () => ({
   focused: () => null, props: () => ({}), run: noop, theme: () => ({}), home: () => "/home",
-  hc: async () => ({ stdout: "{}" }), exec: async () => ({}), shared: (key) => stores[key],
-  setShared: (key, value) => { stores[key] = value; }, watchFolder: async () => {},
+  hc: async () => ({ stdout: "{}" }), exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+  shared: () => null, setShared: noop, watchFolder: async () => {},
   window: () => null, settings: () => ({}), playSound: noop, notify: noop,
   appHome: () => "/app", readTextFile: async () => null, writeTextFile: async () => {},
   nextCommand: async () => null, openOverlay: noop, knownAgents: () => [], machines: () => [],
@@ -19,6 +18,7 @@ mock.module("gpui-base", () => ({
 
 const { default: Chat } = await import("../main.js");
 const { Conversation } = await import("../core/chat-log.js");
+const { FrameNotify } = await import("../core/frame-notify.js");
 
 function rowChat() {
   const chat = Object.create(Chat.prototype);
@@ -87,5 +87,78 @@ describe("conversation row derivation stays correct when cached", () => {
     before = chat.rows();
     chat.end++;
     expect(chat.rows()).not.toBe(before);
+  });
+});
+
+describe("conversation measurement is bounded and incremental", () => {
+  function measuredChat() {
+    const chat = rowChat();
+    return Object.assign(chat, { heights: new Map(), measuredAt: new Map(), measureContent: new Map(),
+      measureQueue: new Set(), currentRows: [], currentKeys: [], sizes: [], rowOffsets: [], totalHeight: 0 });
+  }
+
+  test("streaming text keeps one key while changed content requests measurement", () => {
+    const chat = measuredChat();
+    chat.status = () => "working";
+    chat.conv.items = [{ kind: "agent", id: "a1", text: "one" }];
+    const before = chat.key(chat.conv.items[0]);
+    chat.conv.items[0].text += " two";
+    expect(chat.key(chat.conv.items[0])).toBe(before);
+    expect(chat.rowContent(chat.conv.items[0])).not.toBe(chat.rowContent({ ...chat.conv.items[0], text: "one" }));
+  });
+
+  test("a measured row updates its size and total by the difference", () => {
+    const chat = measuredChat();
+    chat.currentRows = [{ kind: "agent", id: "a1", text: "one" }];
+    chat.currentKeys = ["a1"];
+    chat.sizes = [40];
+    chat.rowOffsets = [0, 40];
+    chat.offsetPrefix = 1;
+    chat.totalHeight = 40;
+    chat.setHeight("a1", 72, "one");
+    expect(chat.sizes).toEqual([72]);
+    expect(chat.offsetAt(1)).toBe(72);
+    expect(chat.totalHeight).toBe(72);
+    chat.setHeight("a1", 52, "one changed");
+    expect(chat.totalHeight).toBe(52);
+  });
+
+  test("LRU never evicts a visible row and is capped at twice the row count", () => {
+    const chat = measuredChat();
+    chat.currentRows = Array.from({ length: 3 }, (_, index) => ({ id: `r${index}` }));
+    chat.currentKeys = chat.currentRows.map((row) => row.id);
+    for (let index = 0; index < 10; index++) chat.setHeight(`r${index}`, 20, "same", new Set(["r8"]));
+    expect(chat.heights.size).toBeLessThanOrEqual(6);
+    expect(chat.heights.has("r8")).toBe(true);
+    expect(chat.measuredAt.size).toBe(chat.heights.size);
+    expect(chat.measureContent.size).toBe(chat.heights.size);
+  });
+
+  test("only an eight-pixel bucket change resets heights and scales estimates", () => {
+    const chat = measuredChat();
+    chat.heightsFor = 75;
+    chat.heights.set("a1", 100);
+    chat.currentRows = [];
+    chat.currentKeys = [];
+    chat.resetHeights(76 / 75);
+    expect(chat.heights.get("a1")).toBeCloseTo(101.333, 2);
+    chat.resetHeights();
+    expect(chat.heights.size).toBe(0);
+  });
+});
+
+describe("log notifications coalesce without delaying input handlers", () => {
+  test("one view gets at most one notification next frame", () => {
+    const queue = [];
+    const notifications = [];
+    const context = { timer: { after: (_ms, fn) => queue.push(fn) } };
+    const view = {};
+    const notifier = new FrameNotify();
+    notifier.schedule(context, view);
+    notifier.schedule(context, view);
+    notifier.schedule(context, view);
+    expect(queue).toHaveLength(1);
+    queue.shift()({ notify: () => notifications.push("frame") });
+    expect(notifications).toEqual(["frame"]);
   });
 });
