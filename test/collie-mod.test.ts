@@ -4,29 +4,25 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  settledDecisions,
   STAGE_WORD,
   ticketGroup,
   ticketNeed,
   ticketRef,
   ticketStage,
   todoReason,
-  workingDecisions,
   taskTarget,
-  orphanTickets,
+  projectWork,
   taskAgents,
   liveRoles,
   attentionReason,
   workLabel,
   availableActions,
+  workSuggestions,
   replySuggestion,
   replyAction,
-  waitingQueue,
-  workingCount,
   taskLifecycle,
   taskTitle,
   originLabel,
-  coordinatorProgress,
   filterBySpace,
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
@@ -34,83 +30,114 @@ import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from ".
 import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
-import { decisionChoices, decisionReply } from "../mods/collie-chat/core/decision-card.js";
+import { suggestionReply } from "../mods/collie-chat/core/decision-card.js";
 import { readyTaskRows, readyTasks } from "../core/attention.js";
 
-const waiting = (id: string, extra: Record<string, any> = {}) => ({
-  id,
-  state: "waiting",
-  why: `why ${id}`,
-  decided_at: "2026-11-13T10:00:00Z",
-  priority: null,
-  hold: null,
-  card: { created_at: "2026-11-13T10:00:00Z" },
-  actions: [],
-  ...extra,
+const makeTask = (ref: string, state: string, extra: Record<string, any> = {}) => ({
+  ref, title: `Task ${ref}`, space: "sp", state,
+  created_at: "2026-11-13T09:00:00Z", started_at: "2026-11-13T10:00:00Z",
+  ready_at: "2026-11-13T11:00:00Z", done_at: "2026-11-13T12:00:00Z", ...extra,
+});
+const makeRequest = (id: string, extra: Record<string, any> = {}) => ({
+  request_id: id, kind: "question", space: "sp", prompt: `Question ${id}`,
+  task_ref: null, receipt_ref: null, action_ref: null, created_at: "2026-11-13T10:01:00Z", ...extra,
 });
 
-describe("mods/collie-inbox pure queue projection", () => {
-  test("只投影 waiting：priority 升序、同优先级先进先出、hold 沉底，且不改输入", () => {
-    const decisions = [
-      waiting("dc_held", { priority: { value: 0 }, hold: { until: null } }),
-      waiting("dc_second", { priority: { value: 2 }, decided_at: "2026-11-13T10:02:00Z" }),
-      { ...waiting("dc_open"), state: "open", receipt_ref: "rc_ready" },
-      waiting("dc_default", { decided_at: "2026-11-13T09:00:00Z" }),
-      waiting("dc_first", { priority: { value: 0 }, decided_at: "2026-11-13T10:01:00Z" }),
-      waiting("dc_earlier", { priority: { value: 2 }, decided_at: "2026-11-13T10:01:00Z" }),
-      waiting("dc_card", { card: { kind: "alert" } }),
-      { ...waiting("dc_open"), state: "open" },
-      { ...waiting("dc_done"), state: "settled", settled: { at: "2026-11-13T11:00:00Z", outcome: "merged" } },
-    ];
-    const before = structuredClone(decisions);
-
-    expect(waitingQueue(decisions).map((d) => d.id)).toEqual([
-      "dc_first", "dc_earlier", "dc_second", "dc_default", "dc_card", "dc_held",
-    ]);
-    expect(decisions).toEqual(before);
-    expect(workingCount(decisions)).toBe(2);
-  });
-
-  test("Settled 只认 Decision.settled；failed 有卡，不算 settled", () => {
-    const rows = [
-      waiting("dc_wait"),
-      { ...waiting("dc_work"), state: "open", run: { task_ref: "HAT-42" } },
-      { ...waiting("dc_done"), state: "settled", settled: { at: "2026-11-13T11:00:00Z", outcome: "merged" } },
-      { ...waiting("dc_closed"), state: "settled", settled: { at: "2026-11-13T12:00:00Z", outcome: "dropped" } },
-      { ...waiting("dc_card"), state: "waiting", card: { kind: "alert" }, settled: null },
-    ];
-    expect(workingDecisions(rows).map((d) => d.id)).toEqual(["dc_work"]);
-    expect(settledDecisions(rows).map((d) => d.id)).toEqual(["dc_closed", "dc_done"]);
-    expect(waitingQueue(rows).map((d) => d.id)).toEqual(["dc_card", "dc_wait"]);
-  });
-
-  test("Task 名称不随 Card 或 Receipt 改变", () => {
-    const decision = waiting("dc_title", {
-      title: "Review MR !111",
-      card: { kind: "accept", question: "要接受这次交付吗？" },
+describe("mods/collie-inbox pure Work projection", () => {
+  test("Active Work comes only from Tasks and pending Requests, including orphans and standalone Questions", () => {
+    const works = projectWork({
+      tasks: [makeTask("COLL-1", "todo"), makeTask("COLL-2", "running")],
+      requests: [makeRequest("req_standalone")],
+      decisions: [{ id: "dc_history", run: { task_ref: null }, why: "history only" }],
     });
-    expect(taskTitle(decision, { title: "Review MR !111" })).toBe("Review MR !111");
-    expect(taskTitle(decision, null)).toBe("Review MR !111");
-    expect(taskTitle({ ...decision, title: undefined }, null)).toBe("why dc_title");
+    expect(works.map((work) => work.id)).toEqual(["COLL-1", "COLL-2", "req_standalone"]);
+    expect(works.map((work) => ticketStage(work))).toEqual(["todo", "working", "needs"]);
+    expect(works[2]).toMatchObject({ task: null, request_id: "req_standalone", title: "Question req_standalone" });
+    expect(works.some((work) => work.id === "dc_history")).toBe(false);
   });
 
-  test("四个 Work 状态：Needs you / Todo / Working / Settled", () => {
-    const base = waiting("dc_stage");
-    expect(ticketStage(base, null)).toBe("needs");
-    expect(ticketStage({ ...base, state: "open" }, null)).toBe("todo");
-    expect(ticketStage({ ...base, state: "open" }, { state: "todo" })).toBe("todo");
-    expect(ticketStage({ ...base, state: "open" }, { state: "running" })).toBe("working");
-    expect(ticketStage({ ...base, state: "open" }, { state: "running", status: "needs", needs: "stopped" })).toBe("needs");
-    expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true })).toBe("working");
-    expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true, reviewer: true })).toBe("working");
-    expect(ticketStage({ ...base, state: "open" }, { state: "running" }, { driver: true, blocked: true })).toBe("needs");
-    expect(ticketStage({ ...base, state: "open", run: { task_ref: "HAT-42" } }, null)).toBe("working");
-    expect(ticketStage({ ...base, state: "open" }, { state: "ready" })).toBe("needs");
-    expect(ticketStage({ ...base, state: "open" }, { state: "done" })).toBe("settled");
-    expect(ticketStage({ ...base, state: "settled", settled: { at: "2026-11-13T11:00:00Z" } }, null)).toBe("settled");
+  test("Requests compose by canonical Task ref and never duplicate Work", () => {
+    const works = projectWork({
+      tasks: [makeTask("COLL-1", "ready")],
+      requests: [makeRequest("req_old", { task_ref: "COLL-1" }), makeRequest("req_new", {
+        task_ref: "COLL-1", created_at: "2026-11-13T10:02:00Z",
+      })],
+    });
+    expect(works).toHaveLength(1);
+    expect(works[0].id).toBe("COLL-1");
+    expect(works[0].request_id).toBe("req_old");
+    expect(works[0].requests.map((request) => request.request_id)).toEqual(["req_old", "req_new"]);
+  });
+
+  test("a pending Request wins over a done Task and remains Needs you", () => {
+    const [work] = projectWork({
+      tasks: [makeTask("COLL-1", "done")], requests: [makeRequest("req_done", { task_ref: "COLL-1" })],
+      replies: [{ received_at: "2026-11-13T12:01:00Z", reply: { task_ref: "COLL-1", option: "accept" } }],
+    });
+    expect(ticketStage(work)).toBe("needs");
+    expect(attentionReason(work)).toBe("decision");
+    expect(workLabel(work)).toBe("Needs you · Decision");
+    expect(availableActions(work)).toEqual(["reply", "archive"]);
+  });
+
+  test("ordinary ready Task plus latest canonical Receipt supports Accept without a Request", () => {
+    const [work] = projectWork({
+      tasks: [makeTask("COLL-1", "ready")],
+      receipts: [
+        { id: "rc_other", task: { id: "hat#1" }, received_at: "2026-11-13T11:02:00Z" },
+        { id: "rc_old", task: { id: "COLL-1" }, received_at: "2026-11-13T11:00:00Z" },
+        { id: "rc_new", task: { id: "COLL-1" }, received_at: "2026-11-13T11:01:00Z" },
+      ],
+    });
+    expect(work.receipt.id).toBe("rc_new");
+    expect(ticketNeed(work)).toBe("ready");
+    expect(ticketStage(work)).toBe("needs");
+    expect(workLabel(work)).toBe("Needs you · Ready");
+    expect(availableActions(work)).toEqual(["accept", "reply", "archive"]);
+    expect(workSuggestions(work).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "archive"]);
+    expect(replySuggestion(work)).toBe("继续修改：");
+    expect(replyAction(work)).toBe("继续修改或再次执行（ready → running）");
+  });
+
+  test("ready without a Receipt does not offer Accept", () => {
+    const [work] = projectWork({ tasks: [makeTask("COLL-1", "ready")], receipts: [{ id: "rc_wrong", task: { id: "COLL-2" } }] });
+    expect(work.receipt).toBeNull();
+    expect(availableActions(work)).toEqual(["reply", "archive"]);
+  });
+
+  test("pending Request 使用自己的 receipt_ref，而不是更新的 Task Receipt", () => {
+    const older = { id: "rc_old", task: { id: "COLL-1" }, received_at: "2026-11-13T11:00:00Z" };
+    const newer = { id: "rc_new", task: { id: "COLL-1" }, received_at: "2026-11-13T11:01:00Z" };
+    const [work] = projectWork({
+      tasks: [makeTask("COLL-1", "ready")],
+      requests: [makeRequest("req_review", { task_ref: "COLL-1", receipt_ref: "rc_old" })],
+      receipts: [older, newer],
+    });
+    expect(work.receipt).toEqual(older);
+  });
+
+  test("standalone approval and question Requests produce structured render-time Suggestions", () => {
+    const [approval, question] = projectWork({ requests: [
+      makeRequest("req_approval", { kind: "approval", action_ref: "dc_1:0" }),
+      makeRequest("req_question"),
+    ] });
+    expect(workSuggestions(approval).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "drop", "archive"]);
+    expect(replySuggestion(approval)).toBe("补充授权约束：");
+    expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["reply", "drop", "archive"]);
+    expect(workSuggestions(question).some((suggestion) => suggestion.option === "later")).toBe(false);
+    expect(replySuggestion(question)).toBe("回答这个选择：");
+  });
+
+  test("Task lifecycle and live agents implement the fixed four-stage priority", () => {
+    expect(ticketStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
+    expect(ticketStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");
+    expect(ticketStage({ id: "review", task: makeTask("COLL-1", "ready"), requests: [] }, { reviewer: true })).toBe("working");
+    const reviewing = { id: "review", task: makeTask("COLL-1", "ready"), requests: [] };
+    expect(availableActions(reviewing, { reviewer: true })).toEqual(["reply", "archive"]);
+    expect(workSuggestions(reviewing, { reviewer: true }).map((suggestion) => suggestion.option)).not.toContain("accept");
+    expect(ticketStage({ id: "stopped", task: makeTask("COLL-1", "running", { status: "needs", needs: "stopped" }), requests: [] })).toBe("needs");
+    expect(ticketStage({ id: "running", task: makeTask("COLL-1", "running"), requests: [] })).toBe("working");
     expect(Object.keys(STAGE_WORD)).toEqual(["needs", "todo", "working", "settled"]);
-    expect(ticketNeed({ ...base, receipt_ref: "rc_stage" })).toBe("ready");
-    expect(ticketNeed({ ...base, state: "open" }, { state: "ready" })).toBe("ready");
     expect(["todo", "running", "ready", "done"].map((state) => taskLifecycle({ state }))).toEqual(["todo", "running", "ready", "done"]);
   });
 
@@ -119,105 +146,75 @@ describe("mods/collie-inbox pure queue projection", () => {
     const idle = [{ address: "t140", state: "live", status: "idle", labels: { "herdr.task": "hat#42" } }];
     const live = liveRoles(target, idle);
     expect(live).toEqual({ driver: false, reviewer: false, verifier: false, other: false, blocked: false });
-    expect(ticketStage({ ...waiting("dc_idle"), state: "open" }, target, live)).toBe("needs");
     const reviewing = liveRoles(target, [...idle, { address: "t141", state: "live", status: "working", labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" } }]);
     expect(reviewing.reviewer).toBe(true);
     expect(reviewing.driver).toBe(false);
   });
 
-  test("unified Work reasons drive Accept/Reply/Archive and Reply suggestions", () => {
-    const open = { ...waiting("dc_actions"), state: "open" };
-    const ready = { ...open, receipt_ref: "rc_ready" };
-    expect(workLabel(ready, { state: "ready" })).toBe("Needs you · Ready");
-    expect(attentionReason(ready, { state: "ready" })).toBe("ready");
-    expect(availableActions(ready, { state: "ready" })).toEqual(["accept", "reply", "archive"]);
-    expect(replySuggestion(ready, { state: "ready" })).toBe("继续修改：");
-    expect(replyAction(ready, { state: "ready" })).toBe("继续修改或再次执行（ready → running）");
-
-    expect(workLabel(open, { state: "running" }, { blocked: true })).toBe("Needs you · Blocked");
-    expect(availableActions(open, { state: "running" }, { blocked: true })).toEqual(["reply", "archive"]);
-    expect(replySuggestion(open, { state: "running" }, { blocked: true })).toBe("回答问题：");
-
-    const card = { ...waiting("dc_card"), card: { kind: "question" } };
-    expect(attentionReason(card, null)).toBe("decision");
-    expect(availableActions(card, null)).toEqual(["reply", "archive"]);
-    expect(replySuggestion(card, null)).toBe("回答这个选择：");
-
-    expect(attentionReason(open, { state: "running", status: "needs", needs: "stopped" })).toBe("interrupted");
-    expect(replySuggestion(open, { state: "running", status: "needs", needs: "stopped" })).toBe("从当前进度继续");
-    expect(workLabel(open, { state: "running" }, { other: true })).toBe("Working");
-    expect(availableActions(open, { state: "todo" })).toEqual(["reply", "archive"]);
-    expect(replySuggestion(open, { state: "todo" })).toBe("立即执行这个任务");
-    expect(availableActions({ ...open, state: "settled" }, { state: "done" })).toEqual(["reply"]);
-    expect(workLabel({ ...open, state: "settled", settled: { outcome: "accepted" } }, { state: "done" })).toBe("Settled · Accepted");
-    expect(workLabel({ ...open, state: "settled", settled: { outcome: "archived" } }, { state: "done" })).toBe("Settled · Archived");
-    expect(workLabel({ ...open, state: "settled", settled: { outcome: "commented" } }, { state: "done" })).toBe("Settled");
-    expect(replySuggestion({ ...open, state: "settled" }, { state: "done" })).toBe("基于这个结果继续：");
+  test("Settled secondary labels come from final human Replies, never Delivery outcomes", () => {
+    for (const [option, label] of [["accept", "Accepted"], ["archive", "Archived"], ["drop", "Dropped"]]) {
+      const [work] = projectWork({
+        tasks: [makeTask("COLL-1", "done")],
+        replies: [{ received_at: "2026-11-13T12:01:00Z", reply: { task_ref: "COLL-1", option } }],
+        deliveries: [{ outcome: "merged" }],
+      });
+      expect(workLabel(work)).toBe(`Settled · ${label}`);
+      expect(availableActions(work)).toEqual(["reply"]);
+      expect(replySuggestion(work)).toBe("基于这个结果继续：");
+    }
+    const [noReply] = projectWork({ tasks: [makeTask("COLL-1", "done")], deliveries: [{ outcome: "accepted" }] });
+    expect(workLabel(noReply)).toBe("Settled");
   });
 
-  test("Todo 显示依赖、队列并发和机器资源等待原因", () => {
-    expect(todoReason({ state: "todo", depends_on: ["PS-3", "vm:WEB-2"] }, { why: "x" })).toBe("after PS-3, vm:WEB-2");
-    expect(todoReason({ state: "todo", depends_on: [] }, { why: "x" })).toBe("not started");
-    expect(todoReason({ state: "todo", reason: "10 tasks are running here" }, { why: "x" })).toBe("10 tasks are running here");
-    expect(todoReason({ state: "todo", reason: "memory is 92% full" }, { why: "x" })).toBe("memory is 92% full");
-    expect(todoReason(null, { why: "why x" })).toBe("why x");
+  test("blocked, interrupted, Todo and Working keep contextual Reply copy", () => {
+    const running = { id: "COLL-1", task: makeTask("COLL-1", "running"), requests: [] };
+    expect(workLabel(running, { blocked: true })).toBe("Needs you · Blocked");
+    expect(replySuggestion(running, { blocked: true })).toBe("回答问题：");
+    expect(workLabel(running, { other: true })).toBe("Working");
+    const stopped = { ...running, task: { ...running.task, status: "needs", needs: "stopped" } };
+    expect(attentionReason(stopped)).toBe("interrupted");
+    expect(replySuggestion(stopped)).toBe("从当前进度继续");
+    const todo = { ...running, task: { ...running.task, state: "todo" } };
+    expect(replySuggestion(todo)).toBe("立即执行这个任务");
   });
 
-  test("Event 和 Chat 共用 Origin；thinking Decision 显示 Coordinator 进度而非新状态", () => {
-    const first = { id: "dc_first", pending: true, state: "open", decided_by: "coordinator", space: "sp", actions: [], decided_at: "2026-11-13T10:00:00Z", origin_info: { kind: "event", source: "gitlab", occurrences: 2 } };
-    const second = { ...first, id: "dc_second", decided_at: "2026-11-13T10:00:05Z", origin_info: { kind: "human", source: "chat" } };
-    const now = Date.parse("2026-11-13T10:00:12Z");
-    expect(originLabel(first)).toBe("GitLab");
-    expect(originLabel(second)).toBe("Chat");
-    expect(coordinatorProgress(first, [first, second], now)).toBe("Coordinating 12s");
-    expect(coordinatorProgress(second, [first, second], now)).toBe("Coordinator queue #2");
-    expect(coordinatorProgress({ ...first, pending: false, actions: [{ kind: "noop" }] }, [first], now)).toBeNull();
-    expect(coordinatorProgress({ ...first, pending: false, run: { coordinator_ref: "session-1" } }, [first], now)).toBeNull();
-    expect(coordinatorProgress({ ...first, pending: false, decided_by: "system", why: "全局预算 100/100" }, [first], now)).toBeNull();
+  test("Todo displays dependency and resource reasons", () => {
+    expect(todoReason({ task: makeTask("COLL-1", "todo", { depends_on: ["PS-3", "vm:WEB-2"] }) })).toBe("after PS-3, vm:WEB-2");
+    expect(todoReason({ task: makeTask("COLL-1", "todo") })).toBe("not started");
+    expect(todoReason({ task: makeTask("COLL-1", "todo", { reason: "memory is 92% full" }) })).toBe("memory is 92% full");
+    expect(todoReason({ why: "why x" })).toBe("why x");
   });
 
-  test("All 固定分为 Needs you / Todo / Working / Settled", () => {
-    const item = (id: string, stage: string, at: string) => ({
-      decision: { id, stage, space: "beta", decided_at: at }, stage,
-    });
-    const groups = ticketGroup([
-      item("w_old", "working", "2026-11-13T10:00:00Z"),
-      item("w_new", "working", "2026-11-13T12:00:00Z"),
-      item("t", "todo", "2026-11-13T09:00:00Z"),
-      item("n", "needs", "2026-11-13T11:00:00Z"),
-      item("s", "settled", "2026-11-13T13:00:00Z"),
-    ]);
-    expect(groups.needs.map((x) => x.decision.id)).toEqual(["n"]);
-    expect(groups.todo.map((x) => x.decision.id)).toEqual(["t"]);
-    expect(groups.working.map((x) => x.decision.id)).toEqual(["w_new", "w_old"]);
-    expect(groups.settled.map((x) => x.decision.id)).toEqual(["s"]);
+  test("Origin metadata and Space filtering stay on Work rows", () => {
+    const [event, chat] = projectWork({ requests: [
+      makeRequest("req_event", { origin_info: { kind: "event", source: "gitlab" } }),
+      makeRequest("req_chat", { space: "vm/sp", origin_info: { kind: "human", source: "chat" } }),
+    ] });
+    expect(originLabel(event)).toBe("GitLab");
+    expect(originLabel(chat)).toBe("Chat");
+    expect(filterBySpace([event, chat], "current", "sp")).toEqual([event]);
+    expect(filterBySpace([event, chat], "vm/sp", "sp")).toEqual([chat]);
+    expect(filterBySpace([event, chat], "all", "sp")).toHaveLength(2);
   });
 
-  test("Space 菜单投影使用完整 ID，支持 current / all 与 orphan Ticket", () => {
-    const rows = [
-      { id: "dc_local", space: "sp" },
-      { id: "dc_remote", space: "vm/sp" },
-      { id: "task:COLL-1", space: "other" },
-    ];
-    expect(filterBySpace(rows, "current", "sp").map((row) => row.id)).toEqual(["dc_local"]);
-    expect(filterBySpace(rows, "vm/sp", "sp").map((row) => row.id)).toEqual(["dc_remote"]);
-    expect(filterBySpace(rows, "all", "sp")).toHaveLength(3);
-  });
-
-  test("同优先级同时间用 id 稳定排序", () => {
-    const rows = waitingQueue([waiting("dc_b"), waiting("dc_a")]);
-    expect(rows.map((d) => d.id)).toEqual(["dc_a", "dc_b"]);
-  });
-
-  test("队列不凭 task/receipt 自推导：非 waiting 有 ready receipt 也不入队，waiting 无 task 仍保留", () => {
-    const readyElsewhere = {
-      ...waiting("dc_ready_elsewhere"),
-      state: "open",
-      receipt_ref: "rc_ready",
-      actions: [{ kind: "spawn_task" }],
-    };
-    const needsHuman = waiting("dc_needs_human", { actions: [] });
-    expect(waitingQueue([readyElsewhere, needsHuman])).toEqual([needsHuman]);
+  test("groups use Request and Task timestamps with stable Work id ties", () => {
+    const works = projectWork({
+      tasks: [
+        makeTask("COLL-W-OLD", "running", { started_at: "2026-11-13T10:00:00Z" }),
+        makeTask("COLL-W-NEW", "running", { started_at: "2026-11-13T12:00:00Z" }),
+        makeTask("COLL-T", "todo"),
+        makeTask("COLL-R", "ready"),
+        makeTask("COLL-S", "done"),
+      ],
+      requests: [makeRequest("req_first", { task_ref: "COLL-R" }), makeRequest("req_second", { created_at: "2026-11-13T10:02:00Z" })],
+    }).map((work) => ({ ...work, stage: ticketStage(work) }));
+    const groups = ticketGroup(works);
+    expect(groups.needs.map((work) => work.id)).toEqual(["COLL-R", "req_second"]);
+    expect(groups.todo.map((work) => work.id)).toEqual(["COLL-T"]);
+    expect(groups.working.map((work) => work.id)).toEqual(["COLL-W-NEW", "COLL-W-OLD"]);
+    expect(groups.settled.map((work) => work.id)).toEqual(["COLL-S"]);
+    const tied = ["req_b", "req_a"].map((id) => ({ ...projectWork({ requests: [makeRequest(id)] })[0], stage: "needs" }));
+    expect(ticketGroup(tied).needs.map((work) => work.id)).toEqual(["req_a", "req_b"]);
   });
 });
 
@@ -251,20 +248,6 @@ test("Receipt view helpers preserve labels, markdown, and proof refs", () => {
   expect(receiptProofRefs(row)).toEqual(["artifact:proof-rc_new"]);
 });
 
-test("Orphan Tasks project todo/running/ready/done and deduplicate only canonical refs", () => {
-  const states = ["todo", "running", "ready", "done"];
-  const tasks = states.map((state, i) => ({
-    id: i + 1, key: `collie#${i + 1}`, ref: `COLL-${i + 1}`, title: state, state, space: "sp",
-    created_at: 1, started_at: 2, ready_at: 3, done_at: 4,
-  }));
-  const groups = [{ folder: "/repo/collie", slug: "collie", tasks }];
-  const orphans = orphanTickets([], groups);
-  expect(orphans.map((d) => d.id)).toEqual(["task:COLL-1", "task:COLL-2", "task:COLL-3", "task:COLL-4"]);
-  expect(orphans.map((d) => ticketStage(d, taskTarget(d, null, groups)))).toEqual(["todo", "working", "needs", "settled"]);
-  expect(orphanTickets([{ id: "dc_linked", run: { task_ref: "COLL-2" } }], groups).map((d) => d.id))
-    .toEqual(["task:COLL-1", "task:COLL-3", "task:COLL-4"]);
-  expect(orphanTickets([{ id: "dc_legacy", run: { task_ref: "collie#2" } }], groups)).toHaveLength(4);
-});
 test("Tab counts include only ready Tasks and exclude blocked live agents", () => {
   const groups = [{ folder: "/repo", tasks: [
     { ref: "COLL-1", state: "todo" }, { ref: "COLL-2", state: "running" },
@@ -341,11 +324,10 @@ test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
 });
 
 describe("mods/collie-inbox navigation targets", () => {
-  const decision = waiting("dc_12345678");
-  const receipt = {
-    decision_ref: decision.id,
-    task: { id: "HAT-42", space: "collie" },
-  };
+  const receipt = { id: "rc_hat42", task: { id: "HAT-42", space: "collie" } };
+  const work = projectWork({
+    tasks: [{ ...makeTask("HAT-42", "running"), title: "Implement inbox" }], receipts: [receipt],
+  })[0];
   const groups = [{
     folder: "/repo/collie",
     tasks: [{
@@ -369,7 +351,7 @@ describe("mods/collie-inbox navigation targets", () => {
   };
 
   test("task 目标绑定 receipt 对应的真实 task，并选择 worktree 与 live terminal", () => {
-    const target = taskTarget(decision, receipt, groups, detail);
+    const target = taskTarget(work,groups, detail);
     expect(target).toMatchObject({
       ref: "HAT-42",
       title: "Implement inbox",
@@ -394,7 +376,7 @@ describe("mods/collie-inbox navigation targets", () => {
         { address: "t88", role: "worker", status: "working" },
       ] }],
     }];
-    expect(taskTarget(decision, receipt, withHelpers)?.terminal).toBe("t88");
+    expect(taskTarget(work,withHelpers)?.terminal).toBe("t88");
   });
 
   test("非 driver role 不抢占 Terminal，保留 reviewer tab 与 ended-driver 历史", () => {
@@ -403,7 +385,7 @@ describe("mods/collie-inbox navigation targets", () => {
       ...groups[0],
       tasks: [{ ...task, agents: [], live: [{ address: "t90", role: "reviewer", status: "working" }] }],
     }];
-    const target = taskTarget(decision, receipt, helperOnly);
+    const target = taskTarget(work,helperOnly);
     expect(target?.terminal).toBeNull();
     expect(taskAgents(target, [])).toEqual([{ address: "t90", role: "reviewer", status: "working" }]);
 
@@ -411,10 +393,10 @@ describe("mods/collie-inbox navigation targets", () => {
       ...groups[0],
       tasks: [{ ...task, live: [{ address: "t90", role: "reviewer", status: "working" }] }],
     }];
-    expect(taskTarget(decision, receipt, endedDriver)?.terminal).toBe("t88");
+    expect(taskTarget(work,endedDriver)?.terminal).toBe("t88");
   });
   test("已完成 reviewer 不保留动态 tab，打开的 terminal 才显示", () => {
-    const target = taskTarget(decision, receipt, groups);
+    const target = taskTarget(work,groups);
     const terms = [{
       address: "t113", state: "finished", status: null,
       labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" },
@@ -425,19 +407,18 @@ describe("mods/collie-inbox navigation targets", () => {
     expect(taskAgents(target, terms)).toEqual([{ address: "t114", status: "done", role: "reviewer" }]);
   });
 
-  test("没有 Task ref 时显示 Decision id，不伪造 COLLIE 前缀", () => {
-    expect(ticketRef({ id: "dc_981784fe037a4e91", run: {} }, null)).toBe("dc_981784fe037a4e91");
-    expect(ticketRef({ id: "dc_other", run: { task_ref: "mier-12" } }, null)).toBe("MIER-12");
-    expect(ticketRef({ id: "dc_other", run: {} }, { ref: "mate-2" })).toBe("MATE-2");
+  test("standalone Request keeps its id; canonical Task refs are never fabricated", () => {
+    expect(ticketRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
+    expect(ticketRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");
+    expect(ticketRef({ id: "mate-2", task_ref: null }, { ref: "mate-2" })).toBe("MATE-2");
   });
 
-  test("open decision 只用 canonical run.task_ref 找到同一个 task", () => {
-    const open = { ...decision, state: "open", run: { task_ref: "HAT-42" } };
-    expect(taskTarget(open, null, groups)).toMatchObject({
+  test("Work only uses a canonical task_ref to find its Task", () => {
+    expect(taskTarget(work, groups)).toMatchObject({
       ref: "HAT-42", folder: "/repo/collie", state: "running", terminal: "t88",
     });
-    expect(taskTarget({ ...open, run: { task_ref: "hat#42" } }, null, groups)).toBeNull();
-    expect(taskTarget({ ...open, run: { task_ref: "42" } }, null, groups)).toBeNull();
+    expect(taskTarget({ ...work, task_ref: "hat#42", receipt: null }, groups)).toBeNull();
+    expect(taskTarget({ ...work, task_ref: "42", receipt: null }, groups)).toBeNull();
   });
 
   test("已结束 task 用最后 agent 的 log；远端地址补 machine", () => {
@@ -453,7 +434,7 @@ describe("mods/collie-inbox navigation targets", () => {
         agents: [{ address: "t40", log: "/logs/t40.jsonl", agent: "codex" }],
       }],
     }];
-    const target = taskTarget(decision, receipt, remote);
+    const target = taskTarget(work,remote);
     expect(target).toMatchObject({
       terminal: "vm/t40",
       log: { path: "/logs/t40.jsonl", kind: "codex" },
@@ -461,9 +442,9 @@ describe("mods/collie-inbox navigation targets", () => {
     });
   });
 
-  test("不错误跳转：receipt 不属于 decision 或 task 不唯一时无目标", () => {
-    expect(taskTarget(decision, { ...receipt, decision_ref: "dc_other" }, groups)).toBeNull();
-    expect(taskTarget(decision, receipt, [...groups, ...groups])).toBeNull();
+  test("mismatched canonical Receipt or ambiguous Task has no navigation target", () => {
+    expect(taskTarget({ ...work, receipt: { task: { id: "HAT-999" } } }, groups)).toBeNull();
+    expect(taskTarget(work, [...groups, ...groups])).toBeNull();
   });
 });
 
@@ -567,26 +548,19 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   expect(coordinatorChatTarget(space, [], panes, { slot: { space: "sp1", pane: "chat-pane", tab: "coord" } })).toEqual({ pane: "chat-pane", tab: "coord" });
 });
 
-test("Decision Chat Cards expose contextual suggestions and produce drafts, not commands", () => {
-  const decision = {
-    id: "dc_1", receipt_ref: "rc_1", run: { task_ref: "COLL-955" },
-    card: {
-      options: ["accept", "rework", "later"],
-      choices: [
-        { option: "accept", label: "接受当前交付", description: "结果符合预期", recommended: true },
-        { option: "delete", label: "不是合法选项" },
-        { option: "later", label: "先保留结果" },
-      ],
-    },
+test("render-time Suggestions produce Request/Reply drafts, not commands", () => {
+  const work = {
+    id: "COLL-955", task_ref: "COLL-955", request_id: "req_1",
+    request: { request_id: "req_1" }, receipt: { id: "rc_1" },
   };
-  expect(decisionChoices(decision.card).map((choice) => choice.label)).toEqual(["接受当前交付", "先保留结果"]);
-  const draft = decisionReply(decision, decisionChoices(decision.card)[0]);
+  const suggestion = { option: "reply", label: "继续修改", message: "继续修改：补充边界测试", description: "保留当前交付" };
+  const draft = suggestionReply(work, suggestion);
   expect(draft).toContain("Task：@COLL-955");
-  expect(draft).toContain("Decision：dc_1");
+  expect(draft).toContain("Request：req_1");
   expect(draft).toContain("Receipt：rc_1");
-  expect(draft).toContain("我选择建议「接受当前交付」");
-  expect(draft).not.toContain("decision answer");
+  expect(draft).toContain("继续修改：补充边界测试");
+  expect(draft).toContain("保留当前交付");
   expect(draft).not.toContain("--option");
-  expect(decisionReply(decision)).toBe("Task：@COLL-955\nDecision：dc_1\nReceipt：rc_1\n\n");
+  expect(suggestionReply(work)).toBe("Task：@COLL-955\nRequest：req_1\nReceipt：rc_1\n\n");
 });
 

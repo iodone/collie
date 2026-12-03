@@ -1,19 +1,11 @@
-import { decisionReference } from "./decision-reply.js";
+import { replyReference } from "./decision-reply.js";
 
-// Decision Cards live in the Coordinator's chat. Their choices are suggestions for a reply,
-// never direct Task or Decision commands.
-
-export function decisionChoices(card) {
-  if (!Array.isArray(card?.choices)) return [];
-  const options = new Set(card.options ?? []);
-  return card.choices.filter((choice) => options.has(choice.option) && typeof choice.label === "string" && choice.label.trim());
-}
-export function decisionReply(decision, choice = null) {
-  const task = decision?.run?.task_ref;
-  const lines = decisionReference(decision, task).split("\n");
-  if (!choice) return `${lines.join("\n")}\n\n`;
-  lines.push("", `我选择建议「${choice.label}」。`);
-  if (choice.description) lines.push(choice.description);
-  lines.push("", "请基于当前上下文继续处理；需要我选择时，请更新建议卡片。");
+// Suggestions are ephemeral descriptors. A draft is a human Reply, never a command.
+export function suggestionReply(work, suggestion = null) {
+  const lines = replyReference(work).split("\n");
+  if (!suggestion) return `${lines.join("\n")}\n\n`;
+  lines.push("", suggestion.message ?? `我选择建议「${suggestion.label}」。`);
+  if (suggestion.description) lines.push(suggestion.description);
+  lines.push("", "请基于当前上下文继续处理。");
   return lines.join("\n");
 }
