@@ -1,4 +1,5 @@
 import importlib
+import importlib.machinery
 import io
 import json
 import os
@@ -13,6 +14,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin/collie-task"
+PUBLIC_CLI = REPO / "bin/collie"
 VENDOR = REPO / "vendor/herdr-task"
 
 
@@ -199,6 +201,28 @@ else:
         )
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(current.read_text(), custom)
+
+    def test_public_edit_round_trips_through_the_service(self):
+        self.configure_coll_42()
+        added = self.add()
+        loader = importlib.machinery.SourceFileLoader("collie_public_test", str(PUBLIC_CLI))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        public = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(public)
+
+        def forward(root, route, payload, state_dir):
+            self.assertEqual(route, "/task")
+            result = self.run_cli(*payload["argv"], "--json")
+            return json.loads(result.stdout)
+
+        with mock.patch.object(public, "_service_post", side_effect=forward):
+            result = public.task_command(SimpleNamespace(
+                root=self.base, state_dir=None,
+                rest=["edit", added["ref"], "--prompt", "Updated brief", "--folder", str(self.folder)],
+            ))
+        self.assertEqual(result, 0)
+        shown = self.json_cli("show", added["ref"], "--folder", self.folder)
+        self.assertEqual(shown["prompt"], "Updated brief")
 
 
 class VendorInternalsTest(unittest.TestCase):

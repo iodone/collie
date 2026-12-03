@@ -37,6 +37,11 @@ class InstallError(Exception):
     pass
 
 
+def public_task_commands() -> list[str]:
+    with (SOURCE / "protocol/task-commands.json").open(encoding="utf-8") as stream:
+        return json.load(stream)
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -853,9 +858,13 @@ def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
 
 def task_command(args) -> int:
     """Forward the atomic Task surface to CollieService without a direct-adapter fallback."""
-    public = {"add", "list", "show", "start", "status", "ready", "accept", "done"}
+    public = public_task_commands()
+    if any(word in ("-h", "--help") for word in args.rest):
+        argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
+        subprocess.run([sys.executable, str(SOURCE / "bin/collie-task"), *argv, "--help"], check=True)
+        return 0
     if not args.rest or args.rest[0] not in public:
-        raise InstallError("collie task supports only add/list/show/start/status/ready/accept/done")
+        raise InstallError("collie task supports only " + "/".join(public))
     argv = list(args.rest)
     if "--folder" not in argv and "--all" not in argv and "--on" not in argv:
         argv += ["--folder", str(Path.cwd())]
@@ -1144,7 +1153,7 @@ def parser() -> argparse.ArgumentParser:
     switch.add_argument("--root", type=Path, default=Path.home())
     switch.add_argument("rest", nargs=argparse.REMAINDER)
     switch.set_defaults(function=service_switch)
-    task = sub.add_parser("task", help="atomic task commands (add, list, show, start, status, ready, accept, done)")
+    task = sub.add_parser("task", help="atomic task commands (add, list, show, edit, start, status, ready, accept, done)")
     task.add_argument("--root", type=Path, default=Path.home())
     task.add_argument("--state-dir", type=Path)
     task.add_argument("rest", nargs=argparse.REMAINDER)
