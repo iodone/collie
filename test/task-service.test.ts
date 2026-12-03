@@ -82,7 +82,7 @@ describe("service-owned Task commands", () => {
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
     expect(service.ledger.decisions[0].run.task_ref).toBe("MIER-14");
     expect(service.ledger.receipts[0].task.state_changed_at).toBe(new Date(store.nextReadyAt).toISOString());
-    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(service.ledger.decisions[0].id);
+    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(first.decision.id);
     expect(service.receiptList("MIER-14")).toHaveLength(1);
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptShow(first.receipt.id).number).toBe(1);
@@ -110,22 +110,22 @@ describe("service-owned Task commands", () => {
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(0);
   });
 
-  test("commented ready outcome finalizes the Task without a restart loop", async () => {
+  test("ready noop keeps the Task ready without a restart loop", async () => {
     const store = new TaskStore({
       ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
     });
     const service = new CollieService({
       stateDir: scratch(), ruleset, agent: { run: store.run },
       workspaces: { collie: { folder: "/repo" } },
-      decide: () => ({
-        state: "settled", why: "评审评论已发布", actions: [],
-        settled: { at: "2026-11-30T03:00:00Z", by: "coordinator", outcome: "commented" },
-      }),
+      decide: () => ({ decision: { why: "等待人验收", actions: [{ kind: "noop", risk_tags: [] }],
+        run: { kind: "build", task_ref: "MIER-14" } }, request: null, message: null }),
     });
     const result = await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
-    expect(result.decision.state).toBe("settled");
-    expect(result.decision.settled.outcome).toBe("commented");
-    expect(store.task.state).toBe("done");
+    expect(result.decision.actions[0].kind).toBe("noop");
+    expect(store.task.state).toBe("ready");
+    expect(service.ledger.requests).toEqual([]);
+    await service.reconcileReadyReceipts();
+    expect(service.ledger.receipts).toHaveLength(1);
   });
 
   test("two ready rounds keep independent Receipts for the same Task", async () => {
@@ -143,7 +143,7 @@ describe("service-owned Task commands", () => {
     expect(new Set(service.ledger.receipts.map((receipt) => receipt.task.state_changed_at)).size).toBe(2);
   });
 
-  test("add and start adopt before execution; accept settles the same Decision", async () => {
+  test("add and start adopt before execution; accept writes a Reply and Task done", async () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
@@ -155,10 +155,13 @@ describe("service-owned Task commands", () => {
     expect(store.task.state).toBe("running");
     expect(store.calls.at(-1)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
 
+    await service.taskCommand(["ready", "TASK-1", "--folder", "/repo/project", "--json"]);
+    const before = service.ledger.history("decision").length;
     const accepted = await service.taskCommand(["accept", "TASK-1", "--folder", "/repo/project", "--json"]);
-    expect(accepted.state).toBe("settled");
-    expect(accepted.settled.outcome).toBe("accepted");
-    expect(service.ledger.decisions).toHaveLength(1);
+    expect(accepted.reply.reply.option).toBe("accept");
+    expect(store.task.state).toBe("done");
+    expect(service.ledger.history("decision")).toHaveLength(before);
+    expect(accepted.decision_id).toMatch(/^dc_/);
   });
 
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {

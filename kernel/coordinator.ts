@@ -194,6 +194,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     message: {
       ref: message.id, key: message.key, source: message.source, type: message.type, object: message.object,
       title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
+      ...(message.reply ? { reply: message.reply } : {}),
       hops: message.hops ?? 0, received_at: message.received_at,
       lane_key: message.merge?.lane_key ?? `message:${message.id}`,
       object_key: occurrenceKey,

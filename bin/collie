@@ -940,28 +940,28 @@ def ticket_create(args) -> int:
     return 0
 
 
-def decision_commit(args) -> int:
+def coordinator_commit(args) -> int:
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
     try:
-        decision = json.loads(raw)
+        result = json.loads(raw)
     except ValueError as exc:
-        raise InstallError(f"invalid decision JSON: {exc}") from exc
-    result = _service_post(args.root, "/decision", {
-        "space": args.space, "project": args.project, "decision": decision, "turn_id": args.turn_id,
+        raise InstallError(f"invalid CoordinatorResult JSON: {exc}") from exc
+    response = _service_post(args.root, "/coordinator/result", {
+        "space": args.space, "project": args.project, "result": result, "turn_id": args.turn_id,
     }, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(response, ensure_ascii=False))
     return 0
 
 
-def decision_answer(args) -> int:
-    answer = {"option": args.option, "at": dt.datetime.now(dt.timezone.utc).isoformat(), "by": "human"}
-    if args.option == "rework":
-        if not args.note:
-            raise InstallError("rework requires --note")
-        answer["annotations"] = [{"file": args.file or "review", "note": args.note, **({"line": args.line} if args.line is not None else {})}]
-    if args.option == "later":
-        answer["snooze_until"] = args.snooze
-    result = _service_post(args.root, "/answer", {"decisionId": args.decision, "answer": answer}, args.state_dir)
+def reply(args) -> int:
+    payload = {"message": args.message if args.message is not None else "", "turn_id": args.turn_id}
+    for key, value in (
+        ("space", args.space), ("request_id", args.request_id), ("task_ref", args.task),
+        ("receipt_ref", args.receipt), ("option", args.option), ("snooze_until", args.snooze),
+    ):
+        if value is not None:
+            payload[key] = value
+    result = _service_post(args.root, "/reply", payload, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -972,22 +972,16 @@ def decision_deliver(args) -> int:
     return 0
 
 
+def coordinator_retry(args) -> int:
+    result = _service_post(args.root, "/coordinator/retry", {"message": args.message}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def ticket_adopt(args) -> int:
     result = _service_post(args.root, "/ticket/adopt", {
         "space": args.space, "task_ref": args.task, "folder": args.folder, "kind": args.kind,
     }, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def decision_run(args) -> int:
-    result = _service_post(args.root, "/decision/run", {"decisionId": args.decision}, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def decision_archive(args) -> int:
-    result = _service_post(args.root, "/decision/archive", {"decisionId": args.decision}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1247,44 +1241,42 @@ def parser() -> argparse.ArgumentParser:
     intake_event_command.add_argument("--token-env", help="environment variable holding the ingress token")
     intake_event_command.set_defaults(function=intake_event)
 
+    reply_command = sub.add_parser("reply")
+    reply_command.add_argument("--root", type=Path, default=Path.home())
+    reply_command.add_argument("--state-dir", type=Path)
+    reply_command.add_argument("--space")
+    reply_command.add_argument("--request-id")
+    reply_command.add_argument("--task")
+    reply_command.add_argument("--receipt")
+    reply_command.add_argument("--option")
+    reply_command.add_argument("--message")
+    reply_command.add_argument("--turn-id", required=True)
+    reply_command.add_argument("--snooze")
+    reply_command.set_defaults(function=reply)
+
     decision = sub.add_parser("decision")
     decision_sub = decision.add_subparsers(dest="decision_command", required=True)
-    commit = decision_sub.add_parser("commit")
+    deliver = decision_sub.add_parser("deliver")
+    deliver.add_argument("--root", type=Path, default=Path.home())
+    deliver.add_argument("--state-dir", type=Path)
+    deliver.add_argument("--decision", required=True)
+    deliver.set_defaults(function=decision_deliver)
+
+    coordinator = sub.add_parser("coordinator")
+    coordinator_sub = coordinator.add_subparsers(dest="coordinator_command", required=True)
+    commit = coordinator_sub.add_parser("commit")
     commit.add_argument("--root", type=Path, default=Path.home())
     commit.add_argument("--state-dir", type=Path)
     commit.add_argument("--space", required=True)
     commit.add_argument("--project")
     commit.add_argument("--file", default="-")
     commit.add_argument("--turn-id")
-    commit.set_defaults(function=decision_commit)
-    answer = decision_sub.add_parser("answer")
-    answer.add_argument("--root", type=Path, default=Path.home())
-    answer.add_argument("--state-dir", type=Path)
-    answer.add_argument("--decision", required=True)
-    answer.add_argument("--option", required=True, choices=["accept", "rework", "archive", "drop", "later"])
-    answer.add_argument("--note")
-    answer.add_argument("--file")
-    answer.add_argument("--line", type=int)
-    answer.add_argument("--snooze")
-    answer.set_defaults(function=decision_answer)
-    deliver = decision_sub.add_parser("deliver")
-    deliver.add_argument("--root", type=Path, default=Path.home())
-    deliver.add_argument("--state-dir", type=Path)
-    deliver.add_argument("--decision", required=True)
-    deliver.set_defaults(function=decision_deliver)
-    run = decision_sub.add_parser("run")
-    run.add_argument("--root", type=Path, default=Path.home())
-    run.add_argument("--state-dir", type=Path)
-    run.add_argument("--decision", required=True)
-    run.set_defaults(function=decision_run)
-    archive = decision_sub.add_parser("archive")
-    archive.add_argument("--root", type=Path, default=Path.home())
-    archive.add_argument("--state-dir", type=Path)
-    archive.add_argument("--decision", required=True)
-    archive.set_defaults(function=decision_archive)
-
-    coordinator = sub.add_parser("coordinator")
-    coordinator_sub = coordinator.add_subparsers(dest="coordinator_command", required=True)
+    commit.set_defaults(function=coordinator_commit)
+    retry = coordinator_sub.add_parser("retry")
+    retry.add_argument("--root", type=Path, default=Path.home())
+    retry.add_argument("--state-dir", type=Path)
+    retry.add_argument("--message", required=True)
+    retry.set_defaults(function=coordinator_retry)
     restart = coordinator_sub.add_parser("restart")
     restart.add_argument("terminal")
     restart.add_argument("--root", type=Path, default=Path.home())

@@ -1,257 +1,465 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { coordinate } from "../kernel/coordinator.ts";
-import { Ingress } from "../kernel/ingress.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
-const baseRules = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const decisionFixture = await Bun.file(new URL("../protocol/fixtures/decision.json", import.meta.url)).json();
-const caseFixture = await Bun.file(new URL("../protocol/fixtures/case.json", import.meta.url)).json();
+const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
+const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 const paths: string[] = [];
+type Json = Record<string, any>;
 const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-service-")); paths.push(path); return path; };
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
-function fakeAgent() {
-  const calls: string[][] = [];
-  return { calls, run: async (args: string[]) => {
-    if (args[0] !== "list") calls.push(args);
-    if (args[0] === "add") return { id: 42, ref: "HAT-42" };
-    if (args[0] === "start") return { id: 42, state: "running" };
-    if (args[0] === "list") return [{ tasks: [{ ref: "HAT-42", key: "HAT-42", state: "done" }] }];
-    return {
-      id: 42, key: "HAT-42", state: "ready", started_at: 1_763_664_030_000, ready_at: 1_763_666_480_000,
-      evidence: { summary: "后台任务完成", details: "- 已复核", commits: { list: [["abc1234", "M6"]] }, proof: { id: "proof-1", title: "tests passed" } },
-    };
-  } };
-}
-
-function waitingReceipt() {
-  const at = "2026-11-13T10:41:30Z";
-  const question = "任务已 ready，要接受这次交付吗？";
-  return {
-    state: "waiting", why: "等待人验收 ready 交付",
-    actions: [{ kind: "ask", risk_tags: [], ask: { kind: "accept", question, options: ["accept", "rework", "drop"] } }],
-    card: { kind: "accept", question, options: ["accept", "rework", "drop"], state: "open", created_at: at,
-      acked_at: null, answer: null, snooze_until: null, closed_at: null },
-  };
-}
-
-function spawnThen(receiptDecision: () => Record<string, any>) {
-  return (job: Record<string, any>) => job.message.type === "task.ready" ? receiptDecision() : {
-    state: "open", why: "MR 更新需要 worker", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
-      title: event.title, brief_ref: "/tmp/brief.md", base: "current", access: "edit",
+const noop = (taskRef: string | null = null) => ({
+  decision: { why: "No execution needed", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: taskRef } },
+  request: null,
+  message: null,
+});
+const spawn = () => ({
+  decision: {
+    why: "MR update needs a worker",
+    actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+      title: event.title, brief_ref: "/tmp/original-brief.md", base: "current", access: "edit",
     } }],
+    run: { kind: "build", task_ref: null },
+  },
+  request: null,
+  message: null,
+});
+const question = (prompt: string, extra: Record<string, unknown> = {}) => ({
+  decision: null,
+  request: {
+    kind: "question", prompt, context_ref: null, task_ref: null, receipt_ref: null,
+    action_ref: null, supersedes_ref: null, ...extra,
+  },
+  message: null,
+});
+
+function worker() {
+  const calls: string[][] = [];
+  let task: Record<string, any> | null = null;
+  let round = 0;
+  const run = async (args: string[]) => {
+    if (args[0] !== "list") calls.push([...args]);
+    if (args[0] === "add") {
+      task = { ref: "HAT-42", title: args[1], space: "collie", folder: "/repo/collie", state: "todo", started_at: 1 };
+      return task;
+    }
+    if (args[0] === "start") {
+      task = { ...task!, state: "running" };
+      return task;
+    }
+    if (args[0] === "show") {
+      round += 1;
+      return {
+        ...task!, state: "ready", ready_at: round + 1,
+        evidence: {
+          summary: `round ${round} ready`, details: "proof details", commits: { list: [["abc1234", "work"]] },
+          proof: { id: `proof-${round}`, title: "tests passed" },
+        },
+      };
+    }
+    if (args[0] === "accept" || args[0] === "done") {
+      task = { ...task!, state: "done" };
+      return task;
+    }
+    if (args[0] === "list") return task ? [{ folder: task.folder, tasks: [task] }] : [];
+    return { ok: true };
+  };
+  return { calls, run };
+}
+
+function receiptFor(decision: Record<string, any>, id = "rc_ready0000001", advanced = true) {
+  return {
+    ...structuredClone(receiptFixture), id, decision_ref: decision.id,
+    task: { ...receiptFixture.task, id: decision.run.task_ref, space: decision.space },
+    progress: { ...receiptFixture.progress, advanced, verdict: advanced ? "advanced" : "unchanged" },
   };
 }
 
-describe("M6 后台双循环", () => {
-  test("ready 回执形成 Message/Case 再经 Coordinator，人 accept 同时终结 Task 与 Decision", async () => {
-    const dir = scratch();
-    const agent = fakeAgent();
-    const service = new CollieService({
-      stateDir: dir, ruleset: baseRules, agent: { run: agent.run },
-      workspaces: { "collie": { folder: "/repo/collie", cli: "codex" } },
-      decide: spawnThen(waitingReceipt),
-    });
-    const decisions = await service.process(event);
+function notifications(dir: string): string[] {
+  const path = join(dir, "notifications");
+  return existsSync(path) ? readdirSync(path).sort() : [];
+}
 
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
-    expect(agent.calls.at(-1)).toEqual(["release", "HAT-42", "--folder", "/repo/collie", "--json"]);
-    expect(service.ledger.receipts).toHaveLength(1);
-    expect(service.ledger.receipts[0].summary).toBe("后台任务完成");
+function expectImmutableDecisions(service: CollieService): void {
+  for (const decision of service.ledger.history("decision")) {
+    for (const field of ["state", "settled", "card", "human_boundary", "decision_ref", "receipt_ref", "coordinator_ref"]) {
+      expect(decision).not.toHaveProperty(field);
+    }
+  }
+}
+
+describe("CoordinatorResult service cutover", () => {
+  test("an independent Question persists without a Decision and is the only active queue item", async () => {
+    const dir = scratch();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: () => question("Which branch should receive this change?"),
+    });
+    const [result] = await service.process(event);
+    expect(result.decision).toBeNull();
+    expect(result.request).toMatchObject({ kind: "question", prompt: "Which branch should receive this change?" });
+    expect(service.ledger.decisions).toEqual([]);
+    expect(service.ledger.requests).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toMatchObject({
+      tasks: [], decisions: [], requests: [{ request_id: result.request!.request_id }],
+    });
+    expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
+  });
+
+  test("Chat-only CoordinatorResult stays Chat-only and commit is idempotent by turn_id", async () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+    const input = {
+      space: "collie", turn_id: "turn-chat-only",
+      result: { decision: null, request: null, message: "Explanation only" },
+    };
+    const first = await service.commitCoordinatorResult(input);
+    const second = await service.commitCoordinatorResult(input);
+    const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+    const third = await restarted.commitCoordinatorResult(input);
+    expect(first).toEqual(input.result);
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    expect(service.ledger.decisions).toEqual([]);
+    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.messages).toHaveLength(1);
+    expect(notifications(dir)).toEqual([]);
+  });
+
+  test("pending invocation and noop never create active Work or notifications", async () => {
+    const dir = scratch();
+    const gate = Promise.withResolvers<any>();
+    const started = Promise.withResolvers<void>();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: () => { started.resolve(); return gate.promise; },
+    });
+    const processing = service.process(event);
+    await started.promise;
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
+    expect(notifications(dir)).toEqual([]);
+    gate.resolve(noop());
+    const [result] = await processing;
+    expect(result.decision?.actions[0].kind).toBe("noop");
+    expect(service.ledger.decisions).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
+    expect(notifications(dir)).toEqual([]);
+    expectImmutableDecisions(service);
+  });
+
+  test("invocation failure writes no waiting Decision or notification and retries the source Event", async () => {
+    const dir = scratch();
+    let fail = true;
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: () => { if (fail) throw new Error("coordinator unavailable"); return noop(); },
+    });
+    await expect(service.process(event)).rejects.toThrow("coordinator unavailable");
+    expect(service.ledger.decisions).toEqual([]);
+    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.cases).toHaveLength(1);
+    expect(notifications(dir)).toEqual([]);
+    fail = false;
+    const retried = await service.retryMessage(event.id);
+    expect(retried.decision?.actions[0].kind).toBe("noop");
     expect(service.ledger.cases).toHaveLength(2);
-    expect(service.ledger.cases[1].message.type).toBe("task.ready");
-    expect(service.ledger.messages[0].source).toBe("herdr-task");
-    expect(decisions[0].state).toBe("waiting");
-    expect(decisions[0].origin).toBe("event");
-    expect(decisions[0].run.task_ref).toBe("HAT-42");
-    expect(decisions[0].card.kind).toBe("accept");
-    const queue = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
-    expect(queue.decisions).toHaveLength(1);
-    expect(queue.decisions[0].receipt_ref).toBe(service.ledger.receipts[0].id);
-    expect(JSON.parse(readFileSync(join(dir, "receipts", `${service.ledger.receipts[0].id}.json`), "utf8")).task.id).toBe("HAT-42");
-
-    const answered = await service.answerCard(decisions[0].id, {
-      option: "accept", at: "2026-11-13T11:00:00Z", by: "human",
-    });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
-    expect(agent.calls.at(-1)).toContain("HAT-42");
-    expect(agent.calls.at(-1)).toContain("--done-by");
-    expect(agent.calls.at(-1)).toContain("human");
-    expect(answered.decision.state).toBe("settled");
-    expect(answered.decision.settled.outcome).toBe("accepted");
-    expect(answered.decision.occurrence.hops).toBe(1);
-    expect(service.ledger.waiting()).toEqual([]);
-
-    const next = await service.process({ ...event, id: "ev_nextcommit01", key: "mr!93@next" });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept", "add", "start", "show", "release"]);
-    expect(next[0].event_ref).toBe("ev_nextcommit01");
-    expect(service.ledger.waiting()).toHaveLength(1);
+    expect(service.ledger.decisions).toHaveLength(1);
+    expect(notifications(dir)).toEqual([]);
   });
 
-  test("Case.snapshot.running 来自真实 Task store，只含 running Task", async () => {
+  test("spawn persists an immutable original plus a new atomic Task-binding continuation", async () => {
     const dir = scratch();
-    const now = new Date("2026-11-13T10:41:30Z");
+    const agent = worker();
     const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), now: () => now,
-      agent: { run: async () => [{ tasks: [
-        { ref: "COLL-42", space: "collie", state: "running", started_at: now.getTime() - 5_000 },
-        { ref: "COLL-41", space: "collie", state: "ready", started_at: now.getTime() - 50_000 },
-        { ref: "COLL-40", space: "collie", state: "done", started_at: now.getTime() - 500_000 },
-      ] }] },
-      decide: () => ({ state: "open", why: "read running snapshot", actions: [{ kind: "noop", risk_tags: [] }] }),
+      stateDir: dir, ruleset, agent: { run: agent.run },
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
     });
-    await service.process(event);
-    expect(service.ledger.cases[0].snapshot.running).toEqual([{
-      task_id: "COLL-42", state: "running", state_changed_at: "2026-11-13T10:41:25.000Z", elapsed_seconds: 5,
-    }]);
+    const [result] = await service.process(event);
+    const original = service.ledger.decisions.find((decision) => decision.actions.some((action) => action.kind === "spawn_task"))!;
+    const binding = service.ledger.decisions.find((decision) => decision.supersedes_ref === original.id)!;
+    expect(original.run.task_ref).toBeNull();
+    expect(original.actions[0].spawn.brief_ref).toBe("/tmp/original-brief.md");
+    expect(binding).toMatchObject({ run: { task_ref: "HAT-42" }, supersedes_ref: original.id });
+    expect(binding.id).not.toBe(original.id);
+    expect(service.ledger.receipts[0].decision_ref).toBe(binding.id);
+    expect(result.decision?.run.task_ref).toBe("HAT-42");
+    expect(new Set(service.ledger.decisions.map((decision) => decision.id)).size).toBe(service.ledger.decisions.length);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(notifications(dir)).toEqual([`${binding.id}.json`]);
+    expectImmutableDecisions(service);
   });
 
-  test("Coordinator accept 先执行 task accept，再落 settled Decision", async () => {
+  test("headless runner unwraps its CoordinatorResult envelope", async () => {
     const dir = scratch();
-    const agent = fakeAgent();
     const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: agent.run },
-      workspaces: { "collie": { folder: "/repo/collie", cli: "codex" } },
-      decide: spawnThen(() => ({
-        state: "settled", why: "proof 充分，接受交付", actions: [{ kind: "noop", risk_tags: [] }],
-        settled: { at: "2026-11-13T10:42:00Z", by: "coordinator", outcome: "accepted" },
-      })),
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      coordinator: {
+        settings: { everywhere: { coordinator: { cli: "codex" } } },
+        run: async () => JSON.stringify(question("Runner question")),
+      },
     });
-    const decisions = await service.process(event);
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "accept"]);
-    expect(agent.calls.at(-1)).toContain("coordinator");
-    expect(decisions[0].state).toBe("settled");
-    expect(decisions[0].settled.outcome).toBe("accepted");
-    expect(decisions[0].card).toBeNull();
-    expect(service.ledger.receipts).toHaveLength(1);
+    const [result] = await service.process(event);
+    expect(result.decision).toBeNull();
+    expect(result.request?.prompt).toBe("Runner question");
+    expect(service.ledger.requests).toHaveLength(1);
   });
 
-  test("task accept 失败时 Decision 保持未 settled 并出人处理卡", async () => {
+  test("guarded spawn waits for current Approval then executes only that original action", async () => {
     const dir = scratch();
-    const agent = fakeAgent();
+    const agent = worker();
+    const briefs: string[] = [];
     const run = async (args: string[]) => {
-      if (args[0] === "accept") throw new Error("accept refused");
+      if (args[0] === "add") briefs.push(readFileSync(args[args.indexOf("--prompt-file") + 1], "utf8"));
       return agent.run(args);
     };
+    const guardedSpawn = () => {
+      const result = spawn();
+      result.decision.actions[0].spawn.access = "full";
+      return result;
+    };
     const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run },
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: spawnThen(() => ({
-        state: "settled", why: "尝试接受", actions: [{ kind: "noop", risk_tags: [] }],
-        settled: { at: "2026-11-13T10:42:00Z", by: "coordinator", outcome: "accepted" },
-      })),
+      stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : guardedSpawn(),
     });
-    const decisions = await service.process(event);
-    expect(decisions[0]).toMatchObject({ state: "waiting", settled: null });
-    expect(decisions[0].card.question).toContain("accept refused");
-    expect(decisions[0].receipt_ref).toBe(service.ledger.receipts[0].id);
+    const [pending] = await service.process(event);
+    expect(pending.request?.kind).toBe("approval");
+    expect(pending.decision?.risk.requires_approval).toBe(true);
+    expect(agent.calls).toEqual([]);
+    expect(service.ledger.decisions).toHaveLength(1);
+    expect(notifications(dir)).toEqual([`${pending.request!.request_id}.json`]);
+
+    const approved = await service.reply({
+      request_id: pending.request!.request_id, option: "accept", message: "", turn_id: "turn-spawn-approval",
+    });
+    expect(approved.result?.decision?.run.task_ref).toBe("HAT-42");
+    expect(briefs).toHaveLength(1);
+    expect(briefs[0]).toContain(event.data_ref);
+    expect(briefs[0]).toContain(event.type);
+    expect(briefs[0]).not.toContain("turn-spawn-approval");
+    expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
+    expect(agent.calls.filter((call) => call[0] === "start")).toHaveLength(1);
+    expect(service.ledger.decisions[0].run.task_ref).toBeNull();
+    expect(service.ledger.receipts[0].decision_ref).not.toBe(pending.decision!.id);
   });
 
-  test("Coordinator drop 调 task done，rework 只重启同一 task ref", async () => {
-    const dropDir = scratch();
-    const dropAgent = fakeAgent();
-    const dropService = new CollieService({
-      stateDir: dropDir, ruleset: structuredClone(baseRules), agent: { run: dropAgent.run },
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: spawnThen(() => ({
-        state: "settled", why: "不再继续", actions: [{ kind: "noop", risk_tags: [] }],
-        settled: { at: "2026-11-13T10:42:00Z", by: "coordinator", outcome: "dropped" },
-      })),
+  test("noop supersession remains history and never restarts its Task", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => { if (args[0] !== "list") calls.push([...args]); return args[0] === "list" ? [] : { ref: "TASK-7" }; } },
     });
-    const dropped = await dropService.process(event);
-    expect(dropAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
-    expect(dropAgent.calls.at(-1)).toContain("--done-by");
-    expect(dropAgent.calls.at(-1)).toContain("coordinator");
-    expect(dropped[0].settled.outcome).toBe("dropped");
-
-    const reworkDir = scratch();
-    const reworkAgent = fakeAgent();
-    let receiptRound = 0;
-    const reworkService = new CollieService({
-      stateDir: reworkDir, ruleset: structuredClone(baseRules), agent: { run: reworkAgent.run },
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: spawnThen(() => {
-        receiptRound += 1;
-        return receiptRound === 1
-          ? { state: "open", why: "交付需要返工", actions: [{ kind: "noop", risk_tags: [] }] }
-          : {
-            state: "settled", why: "返工后接受", actions: [{ kind: "noop", risk_tags: [] }],
-            settled: { at: "2026-11-13T10:43:00Z", by: "coordinator", outcome: "accepted" },
-          };
-      }),
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
+    const result = await service.commitCoordinatorResult({
+      space: "collie", turn_id: "turn-noop-continuation",
+      result: { decision: { why: "No further execution", actions: [{ kind: "noop", risk_tags: [] }],
+        run: { kind: "build", task_ref: "TASK-7" }, supersedes_ref: adopted.decision_id }, request: null, message: null },
     });
-    const reworked = await reworkService.process(event);
-    expect(reworkAgent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "release", "accept"]);
-    expect(reworkAgent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
-    expect(reworkAgent.calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("HAT-42");
-    expect(reworked[0]).toMatchObject({ state: "settled", settled: { outcome: "accepted" }, run: { task_ref: "HAT-42" } });
-    expect(reworkService.ledger.receipts).toHaveLength(2);
+    expect(result.decision?.supersedes_ref).toBe(adopted.decision_id);
+    expect(calls).toEqual([]);
   });
 
-  test("真人 accept 后 delivery 发出命令并 settled，未授权不会调用", async () => {
+  test("approved priority remains metadata and does not restart or duplicate a Task", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => { if (args[0] !== "list") calls.push([...args]); return args[0] === "list" ? [] : { ref: "TASK-7" }; } },
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
+    const pending = await service.commitCoordinatorResult({
+      space: "collie", turn_id: "turn-priority",
+      result: { decision: { why: "Prioritize after approval", actions: [{ kind: "priority", risk_tags: ["product_direction"],
+        priority: { target_task: "TASK-7", value: 1 } }], run: { kind: "build", task_ref: "TASK-7" },
+        supersedes_ref: adopted.decision_id }, request: null, message: null },
+    });
+    expect(pending.request?.kind).toBe("approval");
+    expect(calls).toEqual([]);
+    const approved = await service.reply({ request_id: pending.request!.request_id, option: "accept", message: "", turn_id: "turn-priority-accept" });
+    expect(approved.result?.decision?.id).toBe(pending.decision!.id);
+    expect(calls).toEqual([]);
+    expect(service.ledger.decisions.filter((decision) => decision.run?.task_ref === "TASK-7" && decision.actions.some((action) => action.kind === "spawn_task"))).toEqual([]);
+  });
+
+  test("ordinary ready needs no Request; Accept writes a Reply and Task done without a Decision", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => {
+        if (args[0] !== "list") calls.push([...args]);
+        if (args[0] === "list") return [];
+        return { ref: "ADOPT-1", state: args[0] === "accept" ? "done" : "ready" };
+      } },
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    const receipt = receiptFor(linked);
+    const ready = await service.acceptReceipt(linked.id, receipt, "/repo/collie");
+    expect(ready.request).toBeNull();
+    expect(service.ledger.requests).toEqual([]);
+    const before = service.ledger.history("decision").length;
+    const accepted = await service.reply({
+      task_ref: "ADOPT-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-accept-ready",
+    });
+    expect(accepted.reply).toMatchObject({ type: "human.reply", reply: { option: "accept", task_ref: "ADOPT-1", receipt_ref: receipt.id } });
+    expect(calls).toContainEqual(["release", "ADOPT-1", "--folder", "/repo/collie", "--json"]);
+    expect(calls.at(-1)).toEqual(["accept", "ADOPT-1", "--folder", "/repo/collie", "--json", "--done-by", "human"]);
+    expect(service.ledger.history("decision")).toHaveLength(before);
+    expect(service.ledger.requests).toEqual([]);
+    expect(service.ticketShow({ ticket: "ADOPT-1" })).toMatchObject({ task_ref: "ADOPT-1", task_state: "done" });
+    expectImmutableDecisions(service);
+  });
+
+  test("duplicate and non-advancing ready Receipts do not close acceptance or rerun Coordinator", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    let coordinated = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => { if (args[0] !== "list") calls.push([...args]); return args[0] === "list" ? [] : { ok: true }; } },
+      decide: () => { coordinated += 1; return noop("ADOPT-1"); },
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    const first = receiptFor(linked);
+    await service.acceptReceipt(linked.id, first, "/repo/collie");
+    const cases = service.ledger.cases.length;
+    const decisions = service.ledger.decisions.length;
+    await service.acceptReceipt(linked.id, first, "/repo/collie");
+    const duplicate = receiptFor(linked, "rc_ready0000002", false);
+    await service.acceptReceipt(linked.id, duplicate, "/repo/collie");
+    expect(service.ledger.receipts).toHaveLength(2);
+    expect(service.ledger.cases).toHaveLength(cases);
+    expect(service.ledger.decisions).toHaveLength(decisions);
+    expect(coordinated).toBe(1);
+    expect(calls.some((call) => call[0] === "accept" || call[0] === "done")).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).tasks[0].state).toBe("ready");
+  });
+
+  test("a continuation reuses the Task and writes a new Decision without spawning", async () => {
+    const dir = scratch();
+    const agent = worker();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run },
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await service.process(event);
+    const binding = service.ledger.decisions.find((decision) => decision.run?.task_ref === "HAT-42" && decision.supersedes_ref)!;
+    const continuationService = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "human.reply" ? {
+        decision: { why: "Continue the same delivery", actions: [],
+          run: { kind: "build", task_ref: "HAT-42" }, supersedes_ref: binding.id },
+        request: null, message: null,
+      } : noop("HAT-42"),
+    });
+    const beforeAdds = agent.calls.filter((call) => call[0] === "add").length;
+    const replied = await continuationService.reply({ task_ref: "HAT-42", message: "Please revise it", turn_id: "turn-rework" });
+    const continuation = continuationService.ledger.decisions.findLast((decision) => decision.supersedes_ref === binding.id)!;
+    expect(continuation.id).not.toBe(binding.id);
+    expect(continuation.run.task_ref).toBe("HAT-42");
+    expect(replied.result).not.toBeNull();
+    expect(continuationService.ledger.cases.find((item) => item.message.ref === replied.reply.id)?.message.reply)
+      .toMatchObject({ turn_id: "turn-rework", task_ref: "HAT-42" });
+    expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(beforeAdds);
+    expect(agent.calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("HAT-42");
+    expect(continuationService.ledger.receipts.at(-1)?.decision_ref).toBe(continuation.id);
+  });
+
+  test("Task archive does not implicitly resolve an independent pending Question", async () => {
+    const dir = scratch();
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => args[0] === "list" ? [] : { ref: "ADOPT-1", state: "done" } },
+      decide: (job) => job.message.type === "task.ready"
+        ? question("Should this become the permanent behavior?", { task_ref: "ADOPT-1", receipt_ref: "rc_ready0000001" })
+        : noop("ADOPT-1"),
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    await service.acceptReceipt(linked.id, receiptFor(linked), "/repo/collie");
+    const request = service.ledger.requests[0];
+    await service.reply({ task_ref: "ADOPT-1", option: "archive", message: "", turn_id: "turn-archive" });
+    expect(service.ticketShow({ ticket: "ADOPT-1" }).task_state).toBe("done");
+    expect(service.ledger.pendingRequests("2026-12-03T00:00:00Z").map((item) => item.request_id)).toEqual([request.request_id]);
+    await service.reply({ request_id: request.request_id, message: "Yes", turn_id: "turn-answer" });
+    expect(service.ledger.pendingRequests("2026-12-03T00:00:00Z")).toEqual([]);
+  });
+
+  test("current Approval plus exact final accept writes one immutable Delivery and no Decision revision", async () => {
     const dir = scratch();
     const payload = join(dir, "payload.json");
     writeFileSync(payload, JSON.stringify({ repo: "example/collie", id: 93, body: "LGTM" }));
     const external: string[][] = [];
     const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules),
-      agent: { run: async () => ({ tasks: [] }) },
-      delivery: { gitlab: async (args) => { external.push(args); return {}; } },
-      decide: () => ({ state: "open", why: "评审通过后评论 MR", actions: [{ kind: "emit_command", risk_tags: ["outbound_message"], egress: {
-        target: "gitlab", op: "comment", payload_ref: payload,
-      } }] }),
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      delivery: { gitlab: async (args) => { external.push([...args]); return { external_id: "note-1" }; } },
+      decide: () => ({
+        decision: { why: "Comment after human approval", actions: [{ kind: "emit_command", risk_tags: ["outbound_message"], egress: {
+          target: "gitlab", op: "comment", payload_ref: payload,
+        } }], run: { kind: "review", task_ref: null } },
+        request: null, message: null,
+      }),
     });
-    const waiting = await service.process(event);
-    await expect(service.deliver(waiting[0].id)).rejects.toThrow("human accept");
+    const [ready] = await service.process(event);
+    const decision = ready.decision!;
+    const approval = ready.request!;
+    expect(approval).toMatchObject({ kind: "approval", action_ref: `${decision.id}:0` });
+    await expect(service.deliver(decision.id)).rejects.toThrow("current Approval");
     expect(external).toEqual([]);
-    const answered = await service.answerCard(waiting[0].id, {
-      option: "accept", at: "2026-11-13T11:00:00Z", by: "human",
-    }, "machine/t88", async () => ({}));
+    const answered = await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
-    expect(external[0]).toContain("note");
-    expect(answered.delivered).toBe(true);
-    expect(answered.decision.state).toBe("settled");
-    expect(answered.decision.settled.outcome).toBe("commented");
-    expect(answered.decision.occurrence.hops).toBe(0);
+    expect(answered.delivery).toMatchObject({ decision_ref: decision.id, action_ref: `${decision.id}:0`, op: "comment", outcome: "commented" });
+    expect(service.ledger.history("decision")).toHaveLength(1);
+    expect(service.ledger.decisions[0]).toEqual(decision);
+    expect(await service.deliver(decision.id)).toEqual(answered.delivery);
+    await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
+    expect(external).toHaveLength(1);
+    const next = await service.process({ ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next" });
+    expect(next).toHaveLength(1);
+    expect(next[0].decision?.event_ref).toBe("ev_deliverylane1");
+    expect(service.ledger.history("decision")).toHaveLength(2);
+    expect(external).toHaveLength(1);
+    expectImmutableDecisions(service);
   });
 
-  test("服务重启恢复活跃 lane，同 MR 不重复唤醒 coordinator", async () => {
-    const dir = scratch();
-    const emptyTaskStore = async () => ({ tasks: [] });
-    const first = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: emptyTaskStore } });
-    await first.process(event);
-    expect(first.ledger.cases).toHaveLength(1);
-
-    const restarted = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: emptyTaskStore } });
-    const decisions = await restarted.process({ ...event, id: "ev_restartmerge1", key: "mr!93@restart" });
-    expect(decisions).toEqual([]);
-    expect(restarted.ledger.cases).toHaveLength(1);
-    expect(restarted.ledger.decisions).toHaveLength(1);
+  test("snoozed and superseded Approval Replies remain history and never execute", async () => {
+    for (const mode of ["snoozed", "superseded"] as const) {
+      const dir = scratch();
+      const payload = join(dir, "payload.json");
+      writeFileSync(payload, JSON.stringify({ repo: "example/collie", id: 93, body: "LGTM" }));
+      let external = 0;
+      const service = new CollieService({
+        stateDir: dir, ruleset, agent: { run: async () => [] },
+        delivery: { gitlab: async () => { external += 1; return {}; } },
+        decide: () => ({ decision: { why: "Needs approval", actions: [{ kind: "emit_command", risk_tags: ["outbound_message"], egress: {
+          target: "gitlab", op: "comment", payload_ref: payload,
+        } }], run: { kind: "review", task_ref: null } }, request: null, message: null }),
+      });
+      const [result] = await service.process(event);
+      const approval = result.request!;
+      if (mode === "snoozed") {
+        await service.reply({ request_id: approval.request_id, option: "later", message: "", turn_id: "turn-later", snooze_until: "2999-01-01T00:00:00Z" });
+      } else {
+        await service.commitCoordinatorResult({ space: "collie", turn_id: "turn-supersede", result: question("New instruction", { supersedes_ref: approval.request_id }) });
+      }
+      await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-late-accept" });
+      expect(external).toBe(0);
+      expect(service.ledger.deliveries).toEqual([]);
+      await expect(service.deliver(result.decision!.id)).rejects.toThrow("current Approval");
+    }
   });
 
-  test("boot 从 Ledger 精确重建损坏 queue，不增加 Ledger entry", async () => {
+  test("drain retains filename ordering without turning noop Decisions into queue items", async () => {
     const dir = scratch();
-    const emptyTaskStore = async () => ({ tasks: [] });
-    const first = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: emptyTaskStore } });
-    await first.process(event);
-    const before = JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries.length;
-    writeFileSync(join(dir, "queue.json"), "corrupt");
-    const restarted = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: emptyTaskStore } });
-    const projected = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
-    expect(projected.decisions.map(({ origin_info, ...decision }) => decision)).toEqual(restarted.ledger.decisions);
-    expect(JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries).toHaveLength(before);
-  });
-
-  test("drain 按文件名顺序处理并标记 done，重复 drain 不增加 Ledger entry", async () => {
-    const dir = scratch();
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => ({ tasks: [] }) },
-      decide: () => ({ state: "open", why: "drain in order", actions: [{ kind: "noop", risk_tags: [] }] }),
-    });
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, decide: () => noop() });
     const incoming = join(dir, "incoming");
     mkdirSync(incoming, { recursive: true });
     const source = (n: number) => ({
@@ -262,306 +470,286 @@ describe("M6 后台双循环", () => {
     writeFileSync(join(incoming, "02-second.json"), JSON.stringify(source(2)));
     writeFileSync(join(incoming, "01-first.json"), JSON.stringify(source(1)));
     const drained = await service.drain(incoming);
-    expect(drained.map((decision) => decision.event_ref)).toEqual(["ev_drain0001", "ev_drain0002"]);
+    expect(drained.map((result) => result.decision?.event_ref)).toEqual(["ev_drain0001", "ev_drain0002"]);
     expect(existsSync(join(incoming, "01-first.json.done"))).toBe(true);
     expect(existsSync(join(incoming, "02-second.json.done"))).toBe(true);
-    const before = JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries.length;
     expect(await service.drain(incoming)).toEqual([]);
-    expect(JSON.parse(readFileSync(join(dir, "ledger.json"), "utf8")).entries).toHaveLength(before);
+    expect(notifications(dir)).toEqual([]);
   });
+});
 
-  test("hops 熔断只出 alert 卡，不触碰 herdr-task", async () => {
+describe("service review regressions", () => {
+  test("an incomplete Accept resumes after restart without duplicating or mismanaging its Reply", async () => {
     const dir = scratch();
-    const agent = fakeAgent();
-    const service = new CollieService({ stateDir: dir, ruleset: baseRules, agent: { run: agent.run } });
-    const decisions = await service.process({ ...event, hops: 9 });
-    expect(decisions[0].card.kind).toBe("alert");
-    expect(decisions[0].occurrence.hops).toBe(9);
-    expect(agent.calls).toEqual([]);
-    expect(existsSync(join(dir, "notifications", `${decisions[0].id}.json`))).toBe(true);
-  });
-
-  test("task 未 ready 就结束时不伪造 receipt/done，waiting Card 可 rework 同一 task", async () => {
-    const dir = scratch();
+    let attempts = 0;
+    let state = "ready";
     const run = async (args: string[]) => {
-      if (args[0] === "add") return { id: 9, ref: "FAIL-9" };
-      if (args[0] === "start") return { id: 9, state: "running" };
-      return { id: 9, key: "FAIL-9", state: "done", started_at: 1, ready_at: 2 };
+      if (args[0] === "list") return [];
+      if (args[0] === "show") return { ref: "RETRY-1", folder: "/repo", state };
+      if (args[0] === "accept") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("accept temporarily failed");
+        state = "done";
+        return { ref: "RETRY-1", state };
+      }
+      return { ok: true };
     };
-    const calls: string[][] = [];
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async (args) => { if (args[0] !== "list") calls.push(args); return run(args); } },
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: () => ({ state: "open", why: "需要 worker", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
-        title: "will fail", brief_ref: "/tmp/brief.md", base: "current", access: "edit",
-      } }] }),
-    });
-    const decisions = await service.process(event);
-    expect(decisions[0].state).toBe("waiting");
-    expect(decisions[0].card.kind).toBe("alert");
-    expect(decisions[0].card.question).toContain("Task 未交付");
-    expect(service.ledger.receipts).toEqual([]);
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    const first = new CollieService({ stateDir: dir, ruleset, agent: { run } });
+    const adopted = await first.adoptTicket({ space: "collie", task_ref: "RETRY-1", title: "Retry acceptance" });
+    const decision = first.ledger.decisions.find((item) => item.id === adopted.decision_id)!;
+    const receipt = receiptFor(decision, "rc_retryaccept1");
+    await first.acceptReceipt(decision.id, receipt, "/repo");
+    const input = { task_ref: "RETRY-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-retry-accept" };
+    await expect(first.reply(input)).rejects.toThrow("accept temporarily failed");
+    expect(first.ledger.messages.filter((message) => message.type === "human.reply")).toHaveLength(1);
 
-    const reworked = await service.answerCard(decisions[0].id, {
-      option: "rework", at: "2026-11-13T11:00:00Z", by: "human",
-      annotations: [{ file: "review", note: "retry" }],
-    }, "machine/t88", async () => ({}));
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "start", "show"]);
-    expect(calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("FAIL-9");
-    expect(calls.filter((call) => call[0] === "add")).toHaveLength(1);
-    expect(reworked.decision.state).toBe("waiting");
-    expect(reworked.decision.card.kind).toBe("alert");
-    expect(service.ledger.receipts).toEqual([]);
+    const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run } });
+    const completed = await restarted.reply(input);
+    expect(attempts).toBe(2);
+    expect(completed.reply.reply.turn_id).toBe(input.turn_id);
+    expect(restarted.ledger.messages.filter((message) => message.type === "human.reply")).toHaveLength(1);
+    expect(await restarted.reply(input)).toEqual(completed);
+    expect(attempts).toBe(2);
+    await expect(restarted.reply({ ...input, message: "different" })).rejects.toThrow("different Reply");
+    expect(attempts).toBe(2);
   });
 
-  test("ready→rework→running→ready→accept 复用同一 Decision 和 Task", async () => {
+  test("an incomplete committed spawn resumes from its binding and persists the completed outcome", async () => {
     const dir = scratch();
-    const calls: string[][] = [];
+    let adds = 0;
     let starts = 0;
-    let reworkShows = 0;
-    const ready = (round: number) => ({
-      id: 42, key: "HAT-42", ref: "HAT-42", state: "ready", started_at: 1, ready_at: round + 1,
-      evidence: {
-        summary: `round ${round} ready`, details: `round ${round} details`, commits: { list: [["abc1234", "work"]] },
-        proof: { id: `proof-${round}`, title: `round ${round} proof` },
-      },
-    });
+    let shows = 0;
     const run = async (args: string[]) => {
-      if (args[0] !== "list") calls.push(args);
-      if (args[0] === "add") return { id: 42, key: "HAT-42", ref: "HAT-42" };
-      if (args[0] === "start") { starts += 1; return { id: 42, ref: "HAT-42", state: "running" }; }
-      if (args[0] === "accept") return { id: 42, ref: "HAT-42", state: "done", done_by: "human" };
       if (args[0] === "list") return [];
-      if (starts === 1) return ready(1);
-      reworkShows += 1;
-      return reworkShows === 1
-        ? { id: 42, ref: "HAT-42", state: "running", started_at: 1 }
-        : ready(2);
+      if (args[0] === "add") { adds += 1; return { ref: "RETRY-2" }; }
+      if (args[0] === "start") {
+        starts += 1;
+        if (starts > 1) throw new Error("Task is already running");
+        return { ref: "RETRY-2", state: "running" };
+      }
+      if (args[0] === "release") return { ok: true };
+      if (args[0] === "show") {
+        shows += 1;
+        if (shows === 1) throw new Error("proof temporarily unavailable");
+        return { ref: "RETRY-2", state: "ready", started_at: 1, ready_at: 2,
+          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof" } } };
+      }
+      return { ok: true };
     };
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules),
-      agent: { run, sleep: async () => {} },
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: spawnThen(waitingReceipt),
-    });
-    const initial = await service.process(event);
-    const decisionId = initial[0].id;
-    const reworked = await service.answerCard(decisionId, {
-      option: "rework", at: "2026-11-13T11:00:00Z", by: "human",
-      annotations: [{ file: "review", note: "second round" }],
-    }, "machine/t88", async () => ({}));
-
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release"]);
-    expect(reworked.decision).toMatchObject({ id: decisionId, state: "waiting", run: { task_ref: "HAT-42" } });
-    expect(service.ledger.receipts).toHaveLength(2);
-    expect(service.ledger.receipts[1].summary).toBe("round 2 ready");
-    expect(service.ledger.decisions).toHaveLength(1);
-
-    const accepted = await service.answerCard(decisionId, {
-      option: "accept", at: "2026-11-13T11:01:00Z", by: "human",
-    });
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "start", "show", "show", "release", "accept"]);
-    expect(calls.filter((call) => call[0] === "add")).toHaveLength(1);
-    expect(calls.filter((call) => call[0] === "start")).toHaveLength(2);
-    expect(accepted.decision).toMatchObject({ id: decisionId, state: "settled", settled: { outcome: "accepted" } });
-    expect(service.ledger.decisions).toHaveLength(1);
-  });
-
-  test("真人 accept/archive 命令失败不落 answered/settled，重试只有一个终态 revision", async () => {
-    for (const option of ["accept", "archive"] as const) {
-      const dir = scratch();
-      const agent = fakeAgent();
-      let terminalAttempts = 0;
-      let service: CollieService;
-      let decisionId = "";
-      const run = async (args: string[]) => {
-        if (args[0] === (option === "accept" ? "accept" : "done")) {
-          terminalAttempts += 1;
-          expect(service.ledger.decisions.find((item) => item.id === decisionId)?.state).not.toBe("settled");
-          if (terminalAttempts === 1) throw new Error("human terminal failed");
-          return { ref: "HAT-42", state: "done", done_by: "human" };
-        }
-        return agent.run(args);
-      };
-      service = new CollieService({
-        stateDir: dir, ruleset: structuredClone(baseRules), agent: { run },
-        workspaces: { collie: { folder: "/repo/collie" } },
-      });
-      const created = await service.createTicket({ space: "collie", title: `human ${option}`, brief: "finish", kind: "build" });
-      decisionId = created.decision_id;
-      const before = service.ledger.history("decision").length;
-      const answer = { option, at: "2026-11-13T11:00:00Z", by: "human" };
-      await expect(service.answerCard(created.decision_id, answer)).rejects.toThrow("human terminal failed");
-      expect(service.ledger.history("decision")).toHaveLength(before);
-      expect(service.ledger.decisions.find((item) => item.id === created.decision_id)).toMatchObject({
-        state: "waiting", settled: null, card: { answer: null },
-      });
-
-      const retried = await service.answerCard(created.decision_id, answer);
-      expect(terminalAttempts).toBe(2);
-      expect(retried.decision).toMatchObject({
-        state: "settled", settled: { outcome: option === "accept" ? "accepted" : "archived", by: "human" },
-      });
-      expect(service.ledger.history("decision").filter((item) => item.id === created.decision_id && item.state === "settled")).toHaveLength(1);
-    }
-  });
-
-  test("review task: running → ready → waiting receipt，Inbox 不提前结案", async () => {
-    const dir = scratch();
-    let shown = 0;
-    const run = async (args: string[]) => {
-      if (args[0] === "add") return { id: 11, key: "REV-11", ref: "REV-11" };
-      if (args[0] === "start") return { id: 11, state: "running" };
-      if (args[0] === "list") return [];
-      shown += 1;
-      if (shown === 1) return { id: 11, key: "REV-11", state: "running", started_at: 1 };
-      return {
-        id: 11, key: "REV-11", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "review posted", details: "- reviewed", commits: { list: [["abc1234", "review"]] }, proof: { id: "proof-11", title: "review" } },
-      };
+    const input = {
+      space: "collie", turn_id: "turn-retry-spawn",
+      result: { decision: { why: "Spawn once", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+        title: "Retry spawn", brief_ref: "/tmp/retry.md", base: "current", access: "edit",
+      } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run, pollIntervalMs: 1, maxPolls: 5 },
-      workspaces: { collie: { folder: "/repo/collie" } },
-    });
-    const created = await service.createTicket({ space: "collie", title: "review flow", brief: "review it", kind: "review" });
-    expect(created.ticket_ref).toBe("REV-11");
-    const decision = service.ledger.decisions.find((item) => item.id === created.decision_id)!;
-    expect(decision.state).toBe("waiting");
-    expect(decision.receipt_ref).toStartWith("rc_");
-    expect(decision.card.kind).toBe("accept");
-    expect(service.ledger.receipts[0].task.state).toBe("ready");
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions[0].card.kind).toBe("accept");
+    const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    await expect(first.commitCoordinatorResult(input)).rejects.toThrow("proof temporarily unavailable");
+    expect(adds).toBe(1);
+    expect(starts).toBe(1);
+    const original = first.ledger.decisions.find((decision) => decision.actions.some((action) => action.kind === "spawn_task"))!;
+    expect(first.ledger.decisions.some((decision) => decision.supersedes_ref === original.id)).toBe(true);
+
+    const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    const completed = await restarted.commitCoordinatorResult(input);
+    expect(adds).toBe(1);
+    expect(completed.decision?.run.task_ref).toBe("RETRY-2");
+    expect(starts).toBe(1);
+    expect(shows).toBe(3);
+    expect(restarted.ledger.receipts).toHaveLength(1);
+    const afterRestart = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    expect(await afterRestart.commitCoordinatorResult(input)).toEqual(completed);
+    expect(adds).toBe(1);
+    expect(starts).toBe(1);
+    expect(shows).toBe(3);
+    await expect(afterRestart.commitCoordinatorResult({ ...input, space: "other" })).rejects.toThrow("different space");
+    await expect(afterRestart.commitCoordinatorResult({
+      ...input, result: { ...input.result, decision: { ...input.result.decision, why: "Different payload" } },
+    })).rejects.toThrow("different CoordinatorResult");
   });
 
-  test("人 archive ready Card 调 task done，并与 Decision 同时终结", async () => {
+  test("human.reply schema validation rejects malformed snooze and oversized input before persistence", async () => {
     const dir = scratch();
-    const agent = fakeAgent();
-    const service = new CollieService({
-      stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: agent.run },
-      workspaces: { collie: { folder: "/repo/collie" } },
-    });
-    const created = await service.createTicket({ space: "collie", title: "archive ready", brief: "stop", kind: "build" });
-    const answered = await service.answerCard(created.decision_id, {
-      option: "archive", at: "2026-11-13T11:00:00Z", by: "human",
-    });
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release", "done"]);
-    expect(agent.calls.at(-1)).toContain("human");
-    expect(answered.decision).toMatchObject({ state: "settled", settled: { outcome: "archived", by: "human" } });
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+    const committed = await service.commitCoordinatorResult({ space: "collie", turn_id: "turn-validation-request", result: question("Choose one") });
+    const requestId = committed.request!.request_id;
+    const invalid = [
+      { option: "later", message: "", turn_id: "turn-missing-snooze" },
+      { request_id: requestId, option: "later", message: "", turn_id: "turn-invalid-date", snooze_until: "not-a-date" },
+      { request_id: requestId, message: "x".repeat(20_001), turn_id: "turn-too-long" },
+    ];
+    for (const input of invalid) await expect(service.reply(input)).rejects.toThrow();
+    expect(service.ledger.messages.filter((message) => message.type === "human.reply")).toEqual([]);
+    const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+    expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z").map((request) => request.request_id)).toEqual([requestId]);
+    await restarted.reply({ request_id: requestId, message: "Valid answer", turn_id: "turn-valid-answer" });
+    expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z")).toEqual([]);
   });
 
-  test("预算耗尽进入 Todo，保留当前 Task 并可立即执行", async () => {
+  test("a late accept during snooze remains unauthorized after the snooze expires", async () => {
     const dir = scratch();
-    const ruleset = structuredClone(baseRules);
-    ruleset.budget.per_hour = 2;
-    let calls = 0;
-    const taskCalls: string[][] = [];
+    const payload = join(dir, "payload.json");
+    writeFileSync(payload, JSON.stringify({ repo: "example/collie", id: 93, body: "LGTM" }));
+    let now = "2026-12-03T00:00:00Z";
+    let external = 0;
     const service = new CollieService({
-      stateDir: dir, ruleset,
-      decide: () => { calls += 1; return { state: "open", why: `noop ${calls}`, actions: [{ kind: "noop", risk_tags: [] }] }; },
-      agent: { run: async (args: string[]) => {
-        taskCalls.push(args);
-        return args[0] === "show" ? { ref: "COLL-42", folder: "/repo" } : { ref: "COLL-42", state: "running" };
-      } },
+      stateDir: dir, ruleset, now: () => new Date(now), agent: { run: async () => [] },
+      delivery: { gitlab: async () => { external += 1; return {}; } },
+      decide: () => ({ decision: { why: "Needs approval", actions: [{ kind: "emit_command", risk_tags: ["outbound_message"], egress: {
+        target: "gitlab", op: "comment", payload_ref: payload,
+      } }], run: { kind: "review", task_ref: null } }, request: null, message: null }),
     });
-    for (let n = 1; n <= 3; n += 1) {
-      const dispatch = new Ingress().ingest({
-        ...event,
-        id: `ev_budget${String(n).padStart(10, "0")}`,
-        key: `mr!${n}@head`,
-        object: { ...event.object, id: `mr!${n}` },
-        merge: { ...event.merge, lane_key: `mr-review:mr:mr!${n}`, object_key: `mr:mr!${n}` },
-      }).dispatches[0];
-      service.ledger.append("message", dispatch.event);
-      await coordinate(dispatch, {
-        ledger: service.ledger, ruleset,
-        decide: () => { calls += 1; return { state: "open", why: `noop ${n}`, actions: [{ kind: "noop", risk_tags: [] }] }; },
-        now: () => new Date("2026-11-13T10:00:00Z"),
-      });
-    }
-    const deferred = service.ledger.decisions.at(-1);
-    expect(calls).toBe(2);
-    expect(deferred.state).toBe("open");
-    expect(deferred.card).toBeNull();
-    const archived = await service.archiveDecision(deferred.id);
-    expect(archived.state).toBe("settled");
-    expect(archived.settled.outcome).toBe("archived");
-
-    const current = service.ledger.append("decision", {
-      ...deferred, id: "dc_budgetcurrent", why: "继续当前任务", run: { task_ref: "COLL-42", coordinator_ref: null },
-    });
-    const message = service.ledger.messages.at(-1);
-    const dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space: current.space, message };
-    const held = await coordinate(dispatch, {
-      ledger: service.ledger, ruleset, decisionId: current.id,
-      decide: () => { calls += 1; return { state: "open", why: "should not run", actions: [{ kind: "noop", risk_tags: [] }] }; },
-      now: () => new Date("2026-11-13T10:00:00Z"),
-    });
-    expect(held.state).toBe("open");
-    expect(held.card).toBeNull();
-    expect(held.run.task_ref).toBe("COLL-42");
-
-    const result = await service.runDecision(current.id);
-    expect(calls).toBe(2);
-    expect(taskCalls).toEqual([
-      ["show", "COLL-42", "--json"],
-      ["start", "COLL-42", "--folder", "/repo", "--space", "collie", "--json"],
-    ]);
-    expect(result.state).toBe("open");
-    expect(result.run.task_ref).toBe("COLL-42");
+    const [pending] = await service.process(event);
+    const requestId = pending.request!.request_id;
+    await service.reply({ request_id: requestId, option: "later", message: "", turn_id: "turn-expiry-later", snooze_until: "2026-12-03T01:00:00Z" });
+    now = "2026-12-03T00:30:00Z";
+    const late = { request_id: requestId, option: "accept", message: "", turn_id: "turn-expiry-accept" };
+    await service.reply(late);
+    now = "2026-12-03T02:00:00Z";
+    await service.reply(late);
+    await expect(service.deliver(pending.decision!.id)).rejects.toThrow("current Approval");
+    expect(external).toBe(0);
+    expect(service.ledger.deliveries).toEqual([]);
   });
 
-  test("settled/noop 关闭 lane，下一次同对象事件重新判断", async () => {
+  test("terminal Task Reply closes the originating lane so a subsequent Event dispatches", async () => {
     const dir = scratch();
-    const noop = () => ({
-      state: "settled", why: "无需处理", actions: [{ kind: "noop", risk_tags: [] }],
-      settled: { at: "2026-11-13T10:00:00Z", by: "coordinator", outcome: "dropped" },
+    const agent = worker();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
     });
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), decide: noop, agent: { run: async () => ({ tasks: [] }) } });
-    await service.process({ ...event, id: "ev_nooplane01", key: "mr!nooplane@1" });
-    const snapshot = service.ingress.snapshot();
-    expect(snapshot.lanes).toHaveLength(1);
-    expect(snapshot.lanes[0][1].open).toBe(false);
-    const next = await service.process({ ...event, id: "ev_nooplane02", key: "mr!nooplane@2" });
+    await service.process(event);
+    const receipt = service.ledger.receipts[0];
+    await service.reply({ task_ref: "HAT-42", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-close-task-lane" });
+    const next = await service.process({ ...event, id: "ev_nextlane00001", key: "mr!93@next-lane" });
     expect(next).toHaveLength(1);
-    expect(next[0].state).toBe("settled");
-    expect(service.ingress.snapshot().lanes[0][1].open).toBe(false);
+    expect(service.ledger.decisions.some((decision) => decision.event_ref === "ev_nextlane00001"
+      && decision.actions.some((action) => action.kind === "spawn_task"))).toBe(true);
+    expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(2);
   });
 
-  test("多 space 事件不静默选边：生成 waiting Card", async () => {
+  test("actions-empty continuation starts an existing Task without supersedes_ref; adopt stays inert", async () => {
     const dir = scratch();
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => ({ tasks: [] }) } });
-    const decided = await service.process({ ...event, id: "ev_multispace01", key: "mr!93@multi", space_candidates: ["collie", "miergo"] });
-    expect(decided).toHaveLength(1);
-    expect(decided[0].state).toBe("waiting");
-    expect(decided[0].card.kind).toBe("question");
-    expect(decided[0].card.question).toContain("多个 space");
+    const calls: string[][] = [];
+    let state = "todo";
+    const run = async (args: string[]) => {
+      if (args[0] !== "list") calls.push([...args]);
+      if (args[0] === "list") return [];
+      if (args[0] === "show" && !args.includes("--evidence")) return { ref: "EXISTING-1", title: "Existing", folder: "/repo", state };
+      if (args[0] === "start") { state = "running"; return { ref: "EXISTING-1", state }; }
+      if (args[0] === "release") return { ok: true };
+      return { ref: "EXISTING-1", state: "ready", started_at: 1, ready_at: 2,
+        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof" } } };
+    };
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
+    expect(service.ledger.decisions[0].decided_by).toBe("human");
+    expect(calls.some((call) => call[0] === "start")).toBe(false);
+    const continued = await service.commitCoordinatorResult({
+      space: "collie", turn_id: "turn-plain-continuation",
+      result: { decision: { why: "Resume existing work", actions: [], run: { kind: "build", task_ref: "EXISTING-1" } }, request: null, message: null },
+    });
+    expect(continued.decision?.run.task_ref).toBe("EXISTING-1");
+    expect(calls.filter((call) => call[0] === "add")).toEqual([]);
+    expect(calls.filter((call) => call[0] === "start")).toHaveLength(1);
+    expect(service.ledger.receipts).toHaveLength(1);
   });
 
-  test("Archive closes a waiting Decision without inventing a Card option", async () => {
+  test("successful add with failed start persists binding and retries start without another add", async () => {
     const dir = scratch();
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async () => [] } });
-    const decided = await service.process({ ...event, id: "ev_archivewait", key: "mr!93@archivewait", space_candidates: ["collie", "miergo"] });
-    const archived = await service.archiveDecision(decided[0].id);
-    expect(archived).toMatchObject({ state: "settled", settled: { outcome: "archived" }, card: { state: "closed" } });
+    let adds = 0;
+    let starts = 0;
+    let state = "todo";
+    const run = async (args: string[]) => {
+      if (args[0] === "list") return [];
+      if (args[0] === "add") { adds += 1; return { ref: "START-RETRY-1" }; }
+      if (args[0] === "start") {
+        starts += 1;
+        if (starts === 1) throw new Error("start failed after add");
+        state = "running";
+        return { ref: "START-RETRY-1", state };
+      }
+      if (args[0] === "release") return { ok: true };
+      if (args[0] === "show" && !args.includes("--evidence")) return { ref: "START-RETRY-1", folder: "/repo", state };
+      return { ref: "START-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
+        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof" } } };
+    };
+    const input = {
+      space: "collie", turn_id: "turn-start-retry",
+      result: { decision: { why: "Bind before start", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+        title: "Start retry", brief_ref: "/tmp/start-retry.md", base: "current", access: "edit",
+      } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
+    };
+    const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    await expect(first.commitCoordinatorResult(input)).rejects.toThrow("start failed after add");
+    const original = first.ledger.decisions.find((decision) => decision.actions.some((action) => action.kind === "spawn_task"))!;
+    expect(first.ledger.decisions.find((decision) => decision.supersedes_ref === original.id)?.run.task_ref).toBe("START-RETRY-1");
+    expect([adds, starts]).toEqual([1, 1]);
+
+    const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
+    const completed = await restarted.commitCoordinatorResult(input);
+    expect(completed.decision?.run.task_ref).toBe("START-RETRY-1");
+    expect([adds, starts]).toEqual([1, 2]);
+    expect(restarted.ledger.receipts).toHaveLength(1);
   });
 
-  test("Inbox snapshot aggregates Decisions, orphan Tasks, Receipts, and revision history", async () => {
+  test("continuation recovery resumes a persisted Receipt before any second start", async () => {
     const dir = scratch();
-    const groups = [{ folder: "/repo/collie", tasks: [{
-      ref: "COLL-77", space: "collie", title: "Orphan delivery", state: "done",
-      done_at: "2026-11-13T10:00:00Z",
-    }] }];
-    const service = new CollieService({ stateDir: dir, ruleset: structuredClone(baseRules), agent: { run: async (args) => {
-      if (args[0] === "list") return groups;
-      throw new Error(`unexpected task command: ${args.join(" ")}`);
-    } } });
-    const snapshot = await service.inboxSnapshot();
-    expect(snapshot.task_groups).toEqual(groups);
-    expect(snapshot.decisions).toHaveLength(1);
-    expect(snapshot.decisions[0]).toMatchObject({ id: "task:COLL-77", synthetic: true, state: "settled", run: { task_ref: "COLL-77" } });
-    expect(snapshot.receipts).toEqual([]);
-    expect(snapshot.decision_history).toEqual([]);
+    let starts = 0;
+    let failReady = true;
+    const run = async (args: string[]) => {
+      if (args[0] === "list") return [];
+      if (args[0] === "start") { starts += 1; return { ref: "RECEIPT-RETRY-1", state: "running" }; }
+      if (args[0] === "release") return { ok: true };
+      return { ref: "RECEIPT-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
+        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
+    };
+    const options = {
+      stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
+      decide: (job: Json) => {
+        if (job.message.type === "task.ready" && failReady) throw new Error("Coordinator failed after Receipt");
+        return noop("RECEIPT-RETRY-1");
+      },
+    };
+    const first = new CollieService(options);
+    await first.adoptTicket({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Existing" });
+    const input = {
+      space: "collie", turn_id: "turn-receipt-retry",
+      result: { decision: { why: "Continue existing", actions: [], run: { kind: "build", task_ref: "RECEIPT-RETRY-1" } }, request: null, message: null },
+    };
+    await expect(first.commitCoordinatorResult(input)).rejects.toThrow("Coordinator failed after Receipt");
+    expect(starts).toBe(1);
+    expect(first.ledger.receipts).toHaveLength(1);
+    failReady = false;
+
+    const restarted = new CollieService(options);
+    const completed = await restarted.commitCoordinatorResult(input);
+    expect(completed.decision?.run.task_ref).toBe("RECEIPT-RETRY-1");
+    expect(starts).toBe(1);
+    expect(restarted.ledger.receipts).toHaveLength(1);
+    expect(restarted.ledger.decisions.filter((decision) => decision.run?.task_ref === "RECEIPT-RETRY-1" && decision.actions.some((action) => action.kind === "spawn_task"))).toEqual([]);
+  });
+
+  test("Question Replies use and close the source lane for noop and Chat-only outcomes", async () => {
+    for (const mode of ["noop", "message"] as const) {
+      const dir = scratch();
+      const service = new CollieService({
+        stateDir: dir, ruleset, agent: { run: async () => [] },
+        decide: (job) => {
+          if (job.message.type !== "human.reply") return question("Resolve this Event");
+          return mode === "message" ? { decision: null, request: null, message: "Resolved in Chat" } : noop();
+        },
+      });
+      const [pending] = await service.process(event);
+      const replied = await service.reply({ request_id: pending.request!.request_id, message: "Done", turn_id: `turn-${mode}-lane` });
+      expect(replied.result).not.toBeNull();
+      const sourceLane = service.ledger.cases[0].message.lane_key;
+      const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
+      expect(lane[1].open).toBe(false);
+      if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);
+      const next = await service.process({ ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next` });
+      expect(next).toHaveLength(1);
+      expect(next[0].request?.prompt).toBe("Resolve this Event");
+    }
   });
 });

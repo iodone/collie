@@ -1,0 +1,12 @@
+{
+  "id": "dl_01h9z3k7m2n4p6q9",
+  "decision_ref": "dc_01h9z3k7m2n4p6q9",
+  "action_ref": "dc_01h9z3k7m2n4p6q9:0",
+  "op": "comment",
+  "outcome": "commented",
+  "delivered_at": "2026-11-13T11:00:00Z",
+  "result": {
+    "external_id": "note-123",
+    "url": "https://gitlab.example.com/example/collie/-/merge_requests/93#note_123"
+  }
+}
