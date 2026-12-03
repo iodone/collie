@@ -73,7 +73,7 @@ for (let round = 0; round < rounds; round++) {
   chat.rows();
   if (chat.prepareSizes) {
     const current = chat.rows();
-  if (chat.currentRows !== current || round === 0) chat.prepareSizes(current, chat.rowsCache.keys);
+    if (chat.currentRows !== current || round === 0) chat.prepareSizes(current, chat.rowsCache.keys);
     chat.measurer(current, chat.rowsCache.keys, {});
   } else {
     const nextKeys = chat.rows().map((row) => chat.key(row));
