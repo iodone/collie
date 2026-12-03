@@ -18,8 +18,9 @@
     "space_note": "collie · base main · 只读协议与文档，测试用 node --test",
     "queue": [
       {
-        "key": "gitlab:issue#41@opened",
-        "why": "issue 要求规划 M1 的插件边界，需要人定 review 口径"
+        "task_ref": null,
+        "request_id": "req_issue41",
+        "goal": "issue #41 需要人确定 review 口径"
       }
     ],
     "running": [
@@ -54,7 +55,7 @@
   },
   "instruction": {
     "role_prompt_ref": "/home/user/.config/herdr-core/templates/coordinator.md",
-    "output_contract": "urn:collie:decision:v1"
+    "output_contract": "urn:collie:coordinator-result:v1"
   },
   "origin": "event",
   "message": {

@@ -1,0 +1,27 @@
+{
+  "ref": "msg_01h9z3k7m2n4p6r1",
+  "key": "turn-reply-0001",
+  "source": "human",
+  "type": "human.reply",
+  "hops": 0,
+  "lane_key": "human:mr:mr!93",
+  "object_key": "mr:mr!93",
+  "occurrences": 1,
+  "object": {
+    "kind": "mr",
+    "id": "mr!93"
+  },
+  "title": "Reply to req_scope01",
+  "data_ref": "/home/user/.local/state/collie/replies/turn-reply-0001.md",
+  "data_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "received_at": "2026-11-13T10:03:00Z",
+  "reply": {
+    "request_id": "req_scope01",
+    "task_ref": null,
+    "receipt_ref": null,
+    "option": null,
+    "message": "保持现有接口兼容。",
+    "turn_id": "turn-reply-0001",
+    "snooze_until": null
+  }
+}

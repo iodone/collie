@@ -65,11 +65,11 @@
     },
     "max_hops": {
       "const": 8,
-      "description": "委派跳数上限，冻结为 8（DESIGN §7.3 / §9）。卡片回答不清零，见 invariants.answerCard。"
+      "description": "委派跳数上限，冻结为 8。Reply 不清零 hops；超过上限只记录并写独立 Request。"
     },
     "priority_changes_per_24h": {
       "const": 2,
-      "description": "同一 object 24h 内 priority 变更上限，冻结为 2；第 3 次必须出卡（DESIGN §9）。"
+      "description": "同一 object 24h 内 priority 变更上限，冻结为 2；第 3 次需要独立 Approval Request。"
     }
   }
 }
