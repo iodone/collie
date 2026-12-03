@@ -2407,6 +2407,23 @@ export default class Chat extends View {
   // ---- the conversation's rows ----------------------------------------------------------------
 
   rows() {
+    const version = this.conv?.version ?? 0;
+    const opened = [...(this.opened ?? [])].sort().join("\u001f");
+    const findQuery = this.findQuery();
+    const cardsSig = this.timelineCards().map((card) => `${card.id}:${card.strips.map(strips.sig).join(",")}`).join("\u001f");
+    const unfolded = [...(this.unfolded ?? [])].sort().join("\u001f");
+    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end]);
+    if (this.rowsCache?.signature === signature) {
+      this.rowCacheHits = (this.rowCacheHits ?? 0) + 1;
+      return this.rowsCache.rows;
+    }
+    const rows = this.buildRows();
+    this.rowCacheMisses = (this.rowCacheMisses ?? 0) + 1;
+    this.rowsCache = { signature, rows };
+    return rows;
+  }
+
+  buildRows() {
     const out = [];
     // The rows from `from` on are one message's block (spaced()).
     const block = (from, blk) => { for (let k = from; k < out.length; k++) out[k] = { ...out[k], blk }; };
