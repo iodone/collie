@@ -465,13 +465,14 @@ class VendorInternalsTest(unittest.TestCase):
         folder = self.make_store("tracker-fallback")
         with self.store.Store(self.store.locate(str(folder))) as s:
             task = s.new("Track a resume")
+            task["id"] = 420
             task.update(state="running", space="alpha", agents=[{
                 "address": "resume", "agent": "codex", "argv": ["codex"], "session": "lost",
                 "log": "/sessions/old.jsonl", "at": self.base_module.now(), "resume": True,
             }])
             s.dirty = True
         terminal = {"state": "live", "status": {"state": "idle"}, "foreground": {"name": "fish"}, "labels": {}}
-        args = SimpleNamespace(folder=str(folder), id=42, address="resume")
+        args = SimpleNamespace(folder=str(folder), id=420, address="resume")
         clock = iter(range(100, 120))
         with mock.patch.object(self.automations, "hc_json", return_value=terminal), \
                 mock.patch.object(self.automations.time, "time", side_effect=lambda: next(clock)), \
