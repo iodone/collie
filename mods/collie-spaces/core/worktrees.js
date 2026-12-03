@@ -15,22 +15,24 @@ export function parseWorktreeList(text) {
   }).filter((record) => record.path);
 }
 
-export function mountedWorktrees(records, taskGroups) {
-  const tasks = new Map();
+// The Space sidebar is a projection of explicit manual registrations and Task facts.
+// It never discovers work by scanning a working directory or guessing nested repositories.
+export function projectSpaceWorktrees(spaceId, taskGroups, manual = [], machine = null) {
+  const rows = new Map();
+  const localSpace = String(spaceId ?? "").split("/").pop();
+  for (const worktree of Array.isArray(manual) ? manual : []) {
+    if (!worktree?.path) continue;
+    rows.set(clean(worktree.path), { ...worktree, path: clean(worktree.path), task: null });
+  }
   for (const group of Array.isArray(taskGroups) ? taskGroups : []) {
+    if ((group.machine ?? null) !== machine) continue;
     for (const task of group?.tasks ?? []) {
-      if (!task?.worktree) continue;
-      const key = clean(task.worktree);
-      const previous = tasks.get(key);
-      if (!previous || previous.state === "done") tasks.set(key, task);
+      if (!task?.worktree || ![spaceId, localSpace].includes(task.space) || task.state === "done") continue;
+      const path = clean(task.worktree);
+      rows.set(path, { path, branch: task.branch ?? rows.get(path)?.branch ?? null, task, repo: group.folder });
     }
   }
-  return (Array.isArray(records) ? records : []).slice(1).flatMap((record) => {
-    if (record.prunable) return [];
-    const task = tasks.get(clean(record.path)) ?? null;
-    if (task?.state === "done") return [];
-    return [{ ...record, task }];
-  }).sort((a, b) => String(a.task?.ref ?? a.branch ?? a.path).localeCompare(String(b.task?.ref ?? b.branch ?? b.path)));
+  return [...rows.values()].sort((a, b) => String(a.task?.ref ?? a.branch ?? a.path).localeCompare(String(b.task?.ref ?? b.branch ?? b.path)));
 }
 
 // Closing a Space removes its checkouts only after every one is known clean.

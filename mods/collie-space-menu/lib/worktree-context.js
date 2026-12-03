@@ -3,9 +3,32 @@ import { spacePlace as resolveSpacePlace, resolveWorktreeLocation } from "../cor
 export { resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const KEY = "collie.space.worktree";
+const REGISTRY = "collie.space.worktrees";
 
 export function selectedWorktree(spaceId) {
   return spaceId ? shared(KEY)?.[spaceId] ?? null : null;
+}
+
+export function manualWorktrees(spaceId) {
+  return spaceId ? Object.values(shared(REGISTRY)?.[spaceId] ?? {}) : [];
+}
+
+// Explicit UI actions own this list. Task worktrees stay in the Task store and never enter it.
+export function registerWorktree(space, worktree) {
+  if (!space?.id || !worktree?.path) return;
+  const all = shared(REGISTRY) ?? {};
+  const current = all[space.id] ?? {};
+  setShared(REGISTRY, { ...all, [space.id]: { ...current, [worktree.path]: {
+    path: worktree.path, repo: worktree.repo ?? space.name, branch: worktree.branch ?? null, origin: "manual",
+  } } });
+}
+
+export function forgetWorktree(spaceId, path) {
+  const all = shared(REGISTRY) ?? {}, current = all[spaceId] ?? {};
+  if (!current[path]) return;
+  const next = { ...current };
+  delete next[path];
+  setShared(REGISTRY, { ...all, [spaceId]: next });
 }
 
 export function spacePlace(space, all = panes()) {

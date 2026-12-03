@@ -6,8 +6,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome } from "herdr";
-import { selectedWorktree, selectWorktree, spacePlace } from "./lib/worktree-context.js";
-import { parseWorktreeList, mountedWorktrees } from "./core/worktrees.js";
+import { selectedWorktree, selectWorktree, manualWorktrees } from "./lib/worktree-context.js";
+import { projectSpaceWorktrees } from "./core/worktrees.js";
 import { isWorktreePath } from "./core/paths.js";
 
 function find(node, id) {
@@ -27,15 +27,8 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, spacePlace(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
-// A repo's name from its git folder: the folder holding .git, a bare repo's own
-// name, or the folder holding a hidden bare repo (<project>/.bare).
-const repoName = (common) => {
-  if (common.endsWith("/.git")) return base(common.slice(0, -5));
-  const own = base(common);
-  return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
-};
+const where = (s) => JSON.stringify([s.machine ?? null, s.folder ?? null]);
+const base = (path) => String(path ?? "").replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
@@ -93,10 +86,9 @@ export default class Spaces extends View {
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     this.taskGroups = [];
-    this.worktrees = new Map();
+    this.taskGroupsByMachine = new Map();
     this.refreshTasks(cx);
-    this.refreshWorktrees(cx);
-    cx.timer.every(3000, (cx) => { this.refreshTasks(cx); this.refreshWorktrees(cx); });
+    cx.timer.every(3000, (cx) => this.refreshTasks(cx));
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
@@ -114,45 +106,37 @@ export default class Spaces extends View {
     if (this.tasksBusy) return;
     this.tasksBusy = true;
     cx.spawn(async (cx) => {
+      const targets = [...new Set(spaces().map((space) => space.machine ?? null))];
       try {
-        const result = await exec(`${appHome()}/bin/collie`, ["task", "list", "--all", "--json", "--slim"]);
-        if (result.code === 0) this.taskGroups = JSON.parse(result.stdout || "[]");
+        await Promise.all(targets.map(async (on) => {
+          try {
+            const result = await exec(`${appHome()}/bin/collie`, ["task", ...(on ? ["--on", on] : []), "list", "--all", "--json", "--slim"]);
+            if (result.code === 0) {
+              const groups = JSON.parse(result.stdout || "[]");
+              this.taskGroupsByMachine.set(on, groups.map((group) => ({ ...group, machine: on })));
+            }
+          } catch { /* Keep this machine's last visible Task projection. */ }
+        }));
+        this.taskGroups = targets.flatMap((on) => this.taskGroupsByMachine.get(on) ?? []);
+        this.reconcileWorktrees();
       } catch { /* Keep the last visible Task projection. */ }
       finally { this.tasksBusy = false; }
       cx.notify();
     });
   }
 
-  refreshWorktrees(cx) {
-    if (this.worktreesBusy) return;
-    this.worktreesBusy = true;
-    cx.spawn(async (cx) => {
-      const current = spaces().filter((space) => !isWorktreePath(space.folder));
-      const next = new Map();
-      try {
-        await Promise.all(current.map(async (space) => {
-          try {
-            const result = await exec("git", ["-C", space.folder, "worktree", "list", "--porcelain"], space.machine ? { on: space.machine } : {});
-            if (result.code === 0) next.set(space.id, mountedWorktrees(parseWorktreeList(result.stdout), this.taskGroups));
-            else if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id));
-          } catch { if (this.worktrees.has(space.id)) next.set(space.id, this.worktrees.get(space.id)); }
-        }));
-        for (const space of current) {
-          const selected = selectedWorktree(space.id);
-          const rows = next.get(space.id) ?? [];
-          if (selected && selected.path !== space.folder && !rows.some((row) => row.path === selected.path)) {
-            const git = this.git[where(space, panes())];
-            selectWorktree(space, { path: space.folder, repo: git?.name ?? space.name, branch: git?.branch });
-          }
-        }
-        this.worktrees = next;
-      } finally { this.worktreesBusy = false; }
-      cx.notify();
-    });
+  reconcileWorktrees() {
+    for (const space of spaces().filter((space) => !isWorktreePath(space.folder))) {
+      const selected = selectedWorktree(space.id);
+      if (selected && selected.path !== space.folder && !this.worktreesFor(space).some((row) => row.path === selected.path)) {
+        const git = this.git[where(space)];
+        selectWorktree(space, { path: space.folder, repo: git?.name ?? space.name, branch: git?.branch });
+      }
+    }
   }
 
   worktreesFor(space) {
-    return this.worktrees.get(space.id) ?? [];
+    return projectSpaceWorktrees(space.id, this.taskGroups, manualWorktrees(space.id), space.machine ?? null);
   }
 
   checkNew(cx) {
@@ -170,7 +154,7 @@ export default class Spaces extends View {
   due(now, sp, ps) {
     // Moved there: what it knew of that place may be old.
     const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
+    for (const s of sp) at[s.id] = where(s);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];
@@ -310,7 +294,7 @@ export default class Spaces extends View {
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
       const branch = await exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on });
-      const name = repoName(repo);
+      const name = base(cwd);
       const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
@@ -356,10 +340,10 @@ export default class Spaces extends View {
 
   // Real Spaces only. Task worktrees are attached below their owner, never reordered as Spaces.
   ordered() {
-    const sp = spaces().filter((space) => !isWorktreePath(space.folder)), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const sp = spaces().filter((space) => !isWorktreePath(space.folder));
+    const ready = (w) => this.shown.has(w.id) || where(w) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    return sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null })).filter((r) => this.shown.has(r.w.id));
+    return sp.map((w, i) => ({ w, i, g: { ...(this.git[where(w)] ?? {}), name: base(w.folder) } })).filter((r) => this.shown.has(r.w.id));
   }
 
   toggleWorktrees(spaceId, cx) {
@@ -374,7 +358,7 @@ export default class Spaces extends View {
     const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
     const meta = task?.state ?? worktree.branch ?? "detached";
     const selected = Boolean(space.active) && selectedWorktree(space.id)?.path === worktree.path;
-    const repo = this.git[where(space, panes())]?.name ?? space.name;
+    const repo = this.git[where(space)]?.name ?? space.name;
     return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(24).flex_none().mx(4).pl(16).pr(4).gap(6).items_center().rounded(6).cursor_pointer()
       .text_size(12).text_color(selected ? t.foreground : t.muted).bg(selected ? t.selected : t.chrome).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => {
@@ -479,9 +463,7 @@ export default class Spaces extends View {
   }
 
   gitTail(g, t) {
-    const raw = g.branch ?? "detached";
-    const branch = raw === "master" || raw === "main" ? "" : raw;
-    const where = [g.name, branch].filter(Boolean).join(" · ");
+    const where = [g?.name, g?.branch].filter(Boolean).join(" · ");
     return h_flex().flex_auto().min_w(where ? SIDE_MIN : 0).gap(5).justify_end().items_center().text_size(11.5).text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)));
   }
@@ -541,7 +523,7 @@ export default class Spaces extends View {
           .items_center()
           .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name)))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, t) : div().flex_1())
+          .child(this.gitTail(g, t))
           .when(worktreeCount > 0, (el) => el.child(h_flex().id(`worktrees-toggle-${w.id}`).h(20).px(4).gap(3).flex_none().items_center().rounded(4).cursor_pointer().tooltip("Worktrees")
             .text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_mouse_down("left", (e, cx) => cx.stop_propagation())

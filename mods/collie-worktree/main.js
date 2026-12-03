@@ -1,5 +1,5 @@
 import { dialogFooter } from "./lib/ui.js";
-import { selectWorktree, spacePlace } from "./lib/worktree-context.js";
+import { selectWorktree, spacePlace, registerWorktree, forgetWorktree, selectedWorktree } from "./lib/worktree-context.js";
 
 // Worktree dialog: { space, action: "new" | "open" | "remove" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv }.
@@ -207,6 +207,7 @@ export default class Worktree extends View {
     if (!r.ok) return r.err || "git worktree add failed.";
     const p = props();
     const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
+    registerWorktree(space, { path, repo: this.repo.name, branch });
     selectWorktree(space, { path, repo: this.repo.name, branch });
     run("tab.new", { space: space?.id, folder: path, name: branch, argv: p.argv });
     return "";
@@ -222,6 +223,7 @@ export default class Worktree extends View {
     const p = props();
     this.close();
     const space = spaces().find((item) => item.id === p.space) ?? spaces().find((item) => item.active);
+    registerWorktree(space, { path: c.path, repo: this.repo?.name ?? space?.name, branch: c.branch });
     selectWorktree(space, { path: c.path, repo: this.repo?.name ?? space?.name, branch: c.branch });
     run("tab.new", { space: space?.id, folder: c.path, name: c.branch ?? c.path });
   }
@@ -247,6 +249,11 @@ export default class Worktree extends View {
     const force = this.dirty || mods.length > 0;
     const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
     if (!r.ok) return r.err || "git worktree remove failed.";
+    const space = this.space();
+    forgetWorktree(space?.id, this.repo.top);
+    if (selectedWorktree(space?.id)?.path === this.repo.top) {
+      selectWorktree(space, { path: this.repo.main, repo: this.repo.name, branch: null });
+    }
     return "";
   }
 
