@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseWorktreeList, mountedWorktrees, removeWorktrees } from "../core/worktrees.js";
+import { parseWorktreeList, projectSpaceWorktrees, removeWorktrees } from "../core/worktrees.js";
 import { spacePlace, resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const porcelain = `worktree /repo
@@ -25,22 +25,36 @@ describe("mounted git worktrees", () => {
     expect(parseWorktreeList(porcelain)[1]).toMatchObject({ path: "/wt/task", branch: "task-1" });
   });
 
-  test("mounts Task and manual worktrees together and hides done Task leftovers", () => {
-    const records = parseWorktreeList(porcelain);
-    const groups = [{ tasks: [
-      { ref: "COLL-1", title: "Task worktree", state: "running", worktree: "/wt/task" },
-      { ref: "COLL-2", title: "Done worktree", state: "done", worktree: "/wt/done" },
+  test("projects manual and Task worktrees by owner Space without a Git scan", () => {
+    const manual = [{ path: "/wt/manual", branch: "manual" }, { path: "/wt/task", branch: "old-name" }];
+    const groups = [{ folder: "/repo/nested/project", tasks: [
+      { ref: "COLL-1", title: "Task worktree", state: "running", space: "s1", worktree: "/wt/task", branch: "task-1" },
+      { ref: "COLL-2", title: "Done worktree", state: "done", space: "s1", worktree: "/wt/done" },
+      { ref: "COLL-3", title: "Other Space", state: "running", space: "s2", worktree: "/wt/other" },
     ] }];
-    const rows = mountedWorktrees(records, groups);
+    const rows = projectSpaceWorktrees("s1", groups, manual);
     expect(rows.map((row) => row.path)).toEqual(["/wt/task", "/wt/manual"]);
-    expect(rows[0].task.ref).toBe("COLL-1");
+    expect(rows[0]).toMatchObject({ task: { ref: "COLL-1" }, branch: "task-1", repo: "/repo/nested/project" });
     expect(rows[1].task).toBeNull();
   });
 
-  test("hides git prunable records whose directories are gone", () => {
+  test("keeps identical Space labels and paths isolated by source machine", () => {
+    const groups = [
+      { folder: "/local/project", machine: null, tasks: [
+        { ref: "COLL-1", state: "running", space: "s9", worktree: "/wt/shared" },
+      ] },
+      { folder: "/remote/project", machine: "vm", tasks: [
+        { ref: "COLL-9", state: "running", space: "s9", worktree: "/wt/shared" },
+      ] },
+    ];
+    expect(projectSpaceWorktrees("s9", groups, [], null).map((row) => row.task.ref)).toEqual(["COLL-1"]);
+    expect(projectSpaceWorktrees("vm/s9", groups, [], "vm").map((row) => row.task.ref)).toEqual(["COLL-9"]);
+  });
+
+  test("still parses prunable records for explicit repo cleanup", () => {
     const stale = porcelain + "\nworktree /wt/stale\nHEAD eeee\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location\n";
-    const rows = mountedWorktrees(parseWorktreeList(stale), []);
-    expect(rows.some((row) => row.path === "/wt/stale")).toBe(false);
+    const records = parseWorktreeList(stale);
+    expect(records.at(-1)).toMatchObject({ path: "/wt/stale", prunable: true });
   });
 
   test("checks every worktree before removing any and reports all removal failures", async () => {
