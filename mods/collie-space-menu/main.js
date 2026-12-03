@@ -6,7 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, setShared } from "herdr";
-import { spacePlace } from "./lib/worktree-context.js";
+import { spacePlace, selectWorktree } from "./lib/worktree-context.js";
 
 // A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
 async function checkout(folder, on) {
@@ -117,7 +117,12 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "collie-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    else if (it[1] === "worktree-open-current") run("tab.new", { space: it[2].space, folder: it[2].folder, name: it[2].name });
+    else if (it[1] === "worktree-open-current") {
+      const { space, folder, name } = it[2];
+      const target = props().target.worktree;
+      selectWorktree({ id: space, name: props().target.space.name, folder: props().target.space.folder }, { path: folder, repo: target.repo, branch: target.branch });
+      run("tab.new", { space, folder, name });
+    }
     else if (it[1] === "worktree-delete") openOverlay({ mod: "collie-worktree", kind: "dialog", width: 520, height: 420, props: it[2] });
     else if (it[1] === "space.close") setShared("collie.space.closereq", { id: it[2].id, at: Date.now() });
     else run(it[1], it[2]);

@@ -111,8 +111,8 @@ function body(t, s, pre) {
 // The controls a press at x (in the pane) lands on, or null. inner: the card's inside edges in
 // the pane ({ left, right }); widths: measured control widths by id.
 export function hit(s, x, inner, widths) {
-  if (x == null) return null;
   if (s.kind === "option" || s.kind === "review") return s.disabled || !s.fn ? null : s;
+  if (x == null) return null;
   if (s.kind === "input") return s;
   const w = (c) => widths.get(c.id) ?? String(c.label).length * 7 + 18;
   const run = (ctls, gap, end, from) => {

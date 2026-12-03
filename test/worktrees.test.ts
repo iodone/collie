@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseWorktreeList, mountedWorktrees } from "../core/worktrees.js";
+import { parseWorktreeList, mountedWorktrees, removeWorktrees } from "../core/worktrees.js";
 import { spacePlace, resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const porcelain = `worktree /repo
@@ -41,6 +41,36 @@ describe("mounted git worktrees", () => {
     const stale = porcelain + "\nworktree /wt/stale\nHEAD eeee\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location\n";
     const rows = mountedWorktrees(parseWorktreeList(stale), []);
     expect(rows.some((row) => row.path === "/wt/stale")).toBe(false);
+  });
+
+  test("checks every worktree before removing any and reports all removal failures", async () => {
+    const records = parseWorktreeList(porcelain);
+    const calls: string[] = [];
+    await expect(removeWorktrees(records, async (record: any) => {
+      calls.push(`${record.remove ? "remove" : "check"}:${record.path}`);
+      return record.path === "/wt/manual" && !record.remove ? { error: new Error("dirty") } : {};
+    })).rejects.toThrow("dirty");
+    expect(calls).toEqual(["check:/wt/task", "check:/wt/manual", "check:/wt/done"]);
+
+    await expect(removeWorktrees(records.slice(0, 3), async (record: any) => record.remove
+      ? { error: new Error("busy") } : {})).rejects.toThrow("/wt/task: busy\n/wt/manual: busy");
+  });
+
+  test("a failed worktree listing cannot silently skip cleanup", async () => {
+    const source = `
+      mock.module("herdr", () => ({
+        props: () => ({ space: { name: "Repo", folder: "/repo", machine: null } }), exec: async () => ({ code: 1, stderr: "cannot inspect", stdout: "" }),
+        run: () => { throw new Error("must not close"); }, closeOverlay: () => {}, theme: () => ({}), settings: () => ({}), appHome: () => "/app", notify: () => {}, spaces: () => [],
+      }));
+      mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}), svg: () => ({}) }));
+      mock.module("gpui-base", () => ({ v_flex: () => ({}), h_flex: () => ({}) }));
+      const { default: CloseSpace } = await import(${JSON.stringify(`${import.meta.dir}/../mods/collie-close-space/main.js`)});
+      try { await new CloseSpace().cleanup(); } catch (error) { console.log(error.message); }
+    `;
+    const result = Bun.spawnSync(["bun", "--eval", `import { mock } from "bun:test";\n${source}`], { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim()).toBe("cannot inspect");
   });
 });
 

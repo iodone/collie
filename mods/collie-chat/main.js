@@ -39,6 +39,7 @@ import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, me
 import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl, decisionStrips } from "./cards.js";
 import { decisionReply } from "./core/decision-card.js";
+import { compatibleChatRequest } from "./core/chat-request.js";
 import * as strips from "./strips.js";
 import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
@@ -387,11 +388,7 @@ export default class Chat extends View {
     this.viewAsked = new Set();
     this.restartReqAt = shared("collie-chat.restartreq")?.at ?? null;
     this.reactReqAt = shared("collie-chat.reactreq")?.at ?? null;
-    this.sendReqAt = shared("collie-chat.sendreq")?.at ?? null;
-    this.prefillReqAt = shared("collie-chat.prefillreq")?.at ?? null;
-    this.decisionReqAt = shared("collie-chat.decisionreq")?.at ?? null;
-    this.decisionId = null;
-    this.decisionShownAt = null;
+    this.lastRequestAt = shared("collie-chat.request")?.at ?? null;
     this.startReqAt = shared("collie-chat.startreq")?.at ?? null;
     // The working line's clock, once a second while the agent works; the rows over the box (its
     // subagents, its background shells) count seconds for their first minute, then minutes.
@@ -791,10 +788,9 @@ export default class Chat extends View {
       // This is a Coordinator message, not an answer to whatever CLI ask happens to be open.
       // Keep the marker on queued messages too, so draining them cannot change that routing.
       const msg = { id: `m${Date.now()}`, text, files: [], quote: null,
-        coordinator: true, decision: decision.id, decisionAt: this.decisionShownAt };
+        coordinator: true, decision: decision.id };
       const accepted = this.deliver(msg, cx);
       if (accepted) {
-        this.closeDecision(msg);
         this.pinned = true;
         this.stick = true;
       }
@@ -809,15 +805,9 @@ export default class Chat extends View {
   }
 
   closeDecision(msg) {
-    if (!msg?.coordinator || this.decisionId !== msg.decision) return;
-    this.decisionId = null;
-    this.decisionShownAt = null;
-  }
-
-  restoreDecision(msg) {
-    if (!msg?.coordinator || this.decisionId) return;
-    this.decisionId = msg.decision ?? null;
-    this.decisionShownAt = msg.decisionAt ?? null;
+    if (!msg?.coordinator) return;
+    const open = shared("collie-chat.openDecision");
+    if (open?.pane === this.myPane() && open.decision === msg.decision) setShared("collie-chat.openDecision", null);
   }
 
   // The cards waiting in this chat, each with its moment: this agent's own (an ask, a secret,
@@ -826,12 +816,15 @@ export default class Chat extends View {
   timelineCards() {
     const out = [];
     const space = this.assistant();
-    const decision = space && this.decisionId
-      ? (this.spaceDecisions ?? []).find((d) => d.id === this.decisionId && d.state === "waiting" && d.card?.state === "open"
+    const mine = this.myPane();
+    const opened = shared("collie-chat.openDecision");
+    const decisionId = space && mine && opened?.pane === mine ? opened.decision : null;
+    const decision = decisionId
+      ? (this.spaceDecisions ?? []).find((d) => d.id === decisionId && d.state === "waiting" && d.card?.state === "open"
         && (d.space === space || (d.space_candidates ?? []).includes(space)))
       : null;
     if (decision) out.push({
-      id: `decision:${decision.id}`, at: this.decisionShownAt ?? Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
+      id: `decision:${decision.id}`, at: opened.at ?? Date.parse(decision.card.created_at ?? decision.decided_at ?? ""),
       strips: decisionStrips(decision, (choice, cx) => this.replyToDecision(decision, choice, cx)),
     });
     for (const a of this.asks) out.push({ id: `card:${a.id}`, at: askAt(a.id), strips: this.cards.strips(a, { who: this.cli() }), owner: this.cards, ask: a, question: a.words.kind === "questions" });
@@ -1253,10 +1246,11 @@ export default class Chat extends View {
         // The first message hc couldn't hand over (startAgent): once the agent is idle with no screen to answer.
         if (this.firstSend && k?.turn > 0) this.firstSend = null;
         if (this.firstSend && k?.status?.state === "idle" && !openCard(this.addr)) {
-          const text = this.firstSend;
+          const { text, msg } = this.firstSend;
           this.firstSend = null;
           const sent = await personHc(["send", this.addr, text]).catch(() => null);
-          if (sent?.code !== 0) this.firstSend = text;
+          if (sent?.code !== 0) this.firstSend = { text, msg };
+          else this.closeDecision(msg);
         }
         this.alerts(cx);
         this.drainQueue(cx);
@@ -1302,8 +1296,6 @@ export default class Chat extends View {
     // for every later agent: it opens the model picker instead, that model chosen.
     const mm = !msg.files.length && /^\/model(?:\s+(\S+))?\s*$/i.exec(text);
     if (mm) { this.quote = msg.quote; this.modelCommand(mm[1] ?? null, cx); this.saveSoon(cx); cx.notify(); return; }
-    this.decisionId = null;
-    this.decisionShownAt = null;
     if (hold && this.status() === "working") this.queue.push(msg);
     else this.deliver(msg, cx);
     this.saveSoon(cx);
@@ -1379,7 +1371,6 @@ export default class Chat extends View {
       // Kept as a bubble that sends again when pressed (clickRow), so nothing is lost.
       if (r.code !== 0) {
         p.failed = refusal(r).message;
-        this.restoreDecision(msg);
         cx.notify();
         return;
       }
@@ -1669,12 +1660,11 @@ export default class Chat extends View {
       // idle past that screen (follow()), so the Assistant never starts without its instructions.
       const late = (r.code !== 0 || !out.address) && this.slotAgent();
       if (late) out = { address: late, first_message: { sent: false } };
-      if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = [words, task].filter(Boolean).join("\n\n");
+      if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = { text: [words, task].filter(Boolean).join("\n\n"), msg };
       if (r.code !== 0 && !late || !out.address) {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
         if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
         this.phase = "fresh";
-        this.restoreDecision(msg);
         cx.notify();
         return;
       }
@@ -1688,7 +1678,7 @@ export default class Chat extends View {
       await this.flag();
       this.phase = "finding";
       this.wasFocused = false;
-      this.closeDecision(msg);
+      if (!this.firstSend) this.closeDecision(msg);
       if (machine && msg?.files.length) {
         // On another machine: the files once the agent runs there.
         cx.spawn(async () => { const paths = await attach.deliver(msg.files, this.addr, this.machine).catch(() => []); if (paths.length) await personHc(["send", this.addr, paths.join("\n")]); });
@@ -2932,8 +2922,7 @@ export default class Chat extends View {
     else if (row.kind === "tasknews") this.openTask(row.taskId, row.task);
     else if (row.kind === "cardstrip") {
       // Which of the strip's controls the press was on (rows take no handlers: strips.js hit()).
-      // A whole option row needs no coordinate hit-test; keyboard/native clicks may have no x.
-      const c = row.s.kind === "option" ? row.s : strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
+      const c = strips.hit(row.s, this.press?.x, strips.innerOf(this.edges()), this.cardW);
       if (row.ask) row.owner?.pressed(row.ask);
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
@@ -3610,32 +3599,23 @@ export default class Chat extends View {
       this.startReqAt = stq.at;
       cx.timer.after(0, (cx) => { this.startAgent(null, cx, true); });
     }
-    // Another mod sending a message as if typed here: shared "collie-chat.sendreq" = { pane, at, text }.
-    const sq = shared("collie-chat.sendreq");
-    if (sq && sq.pane === mine && sq.at !== this.sendReqAt && Date.now() - sq.at < 5000 && String(sq.text ?? "").trim()) {
-      this.sendReqAt = sq.at;
-      cx.timer.after(0, (cx) => { this.deliver({ id: `m${Date.now()}`, text: String(sq.text).trim(), files: [], quote: null }, cx); this.pinned = true; this.stick = true; cx.notify(); });
-    }
-    // Inbox Reply reveals one Decision Card here; it does not fill or send the composer.
-    const dq = shared("collie-chat.decisionreq");
-    if (dq && dq.pane === mine && dq.at !== this.decisionReqAt && Date.now() - dq.at < 10000) {
-      this.decisionReqAt = dq.at;
-      this.decisionId = dq.decision ?? null;
-      this.decisionShownAt = dq.at;
-      this.pinned = true;
-      this.stick = true;
-      cx.timer.after(0, (cx) => cx.notify());
-    }
-    // Words put in the box for the person to send (the Inbox's "Merge HAT-1"): shared
-    // "collie-chat.prefillreq" = { pane, at, text }. What they had typed stays, below.
-    const pq = shared("collie-chat.prefillreq");
-    if (pq && pq.pane === mine && pq.at !== this.prefillReqAt && Date.now() - pq.at < 10000 && String(pq.text ?? "").trim()) {
-      this.prefillReqAt = pq.at;
-      cx.timer.after(0, () => {
-        const had = this.box.value().trim();
-        this.box.set_value(had && !had.startsWith(pq.text) ? `${pq.text}\n\n${had}` : had || String(pq.text));
-        this.box.focus();
-      });
+    // Inbox Reply either reveals one Decision Card or fills the composer, never both.
+    const request = compatibleChatRequest(shared("collie-chat.request"), shared("collie-chat.decisionreq"), shared("collie-chat.prefillreq"), mine, this.lastRequestAt);
+    if (request) {
+      this.lastRequestAt = request.at;
+      if (request.action?.kind === "decision") {
+        setShared("collie-chat.openDecision", { pane: mine, decision: request.action.decision, at: request.at });
+        this.pinned = true;
+        this.stick = true;
+        cx.timer.after(0, (cx) => cx.notify());
+      } else if (request.action?.kind === "prefill") {
+        const text = request.action.text;
+        cx.timer.after(0, () => {
+          const had = this.box.value().trim();
+          this.box.set_value(had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
+          this.box.focus();
+        });
+      }
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
     // A thread asked for: shared "collie-chat.threadreq" = { terminal,

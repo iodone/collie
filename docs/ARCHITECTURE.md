@@ -512,20 +512,17 @@ todo / running / ready → done
 
 `ready` 不是 done。它只表示 driver 已交付，后续由 Decision / Card 决定 accept、rework、archive 或通用 Card drop。调度、排队和外部 delivery 由 metadata 与 Decision/Card 表达，不进入 Task lifecycle。
 
-### 6.4 Accept 同时写两套状态，但不要求 Agent 同步停止
+### 6.4 Accept 先完成资源清理，再写两套状态
 
 一次 Accept 的顺序是：
 
-1. service 执行 `collie-task accept`：Task `ready → done`。
+1. service 执行 `collie-task accept`：停止 driver / role agent，检查并删除 linked worktree，然后 Task `ready → done`。
 2. service 写入 `Decision.settled{outcome:"accepted"}`。
-3. Inbox 因 Decision settled 立即显示 `Settled`，即使 driver 当时仍是 live。
-4. Herdr 的后台 tick 再清理 driver / role agent。
+3. Inbox 因 Decision settled 显示 `Settled`。
 
-清理不是 Accept 的第四个状态，也不存在 `resumed` 字段或 Coordinator 续接：
+清理不是 Accept 的第四个状态，也不存在 `resumed` 字段或 Coordinator 续接。清理失败时不写 done / settled，保留错误供人处理；`DONE_GRACE_MS` 不再用于这条同步资源清理路径：
 
-- `DONE_GRACE_MS = 60000`：done 后至少保留 60 秒，让最后的输出先落盘。
-- Agent 空闲后由 tick 执行 `kill`，随后 `rm`。
-- Agent 仍在工作时，默认最多延长到 `DONE_WORKING_MS = 15 * 60000`。
+- `collie-task` 在停止 agent 前检查 dirty worktree，停止后再检查一次，避免预检后的写入被删除。
 - `Agent.finished` 不改变已经写入的 Decision / Task，也不会把 Settled 拉回 Working。
 
 ### 6.5 MATE-2：一次实际生命周期
@@ -534,10 +531,10 @@ todo / running / ready → done
 |---|---|---|---|---|
 | 开始评审 | `open` | `running` | driver / reviewer live | `Working` |
 | Driver 交付 | `waiting` | `ready` | 仍可能活着 | `Needs you` |
-| 人执行 Accept | `settled/accepted` | `done` | 当时仍可能活着 | `Settled` |
-| 后台清理 | 不变 | 不变 | 约 60 秒后结束 | 仍为 `Settled` |
+| 人执行 Accept | `settled/accepted` | `done` | 清理完成后结束 | `Settled` |
+| 清理失败 | 不变 | 不变 | 已停止（需要恢复策略） | 保持原状态并显示错误 |
 
-本次实测：Decision 在 `01:36:28.485` settled，Task 在 `01:36:28.659` done，driver 在 `01:37:33.587` 被结束并移除，间隔 **64.928 秒**。Coordinator 的 done 来自 settled Decision 投影，不是 driver 停止；约 3 秒的界面刷新节奏也不是 agent 清理阈值。
+旧实现曾由后台 tick 延迟清理；当前 service 在 accept 内同步释放资源。第二次 dirty 检查失败后的 driver 恢复策略仍需产品决定，不能假装清理或验收成功。
 
 ### 6.6 标准 Task schema
 
