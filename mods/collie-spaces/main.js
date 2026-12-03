@@ -349,8 +349,9 @@ export default class Spaces extends View {
   }
 
   openWorktreeMenu(worktree, space) {
+    const repo = this.git[where(space, panes())]?.name ?? space.name;
     openOverlay({ mod: "collie-space-menu", kind: "popup", width: 200, height: 140, at: "pointer",
-      props: { tab: "worktree", target: { space: { id: space.id, name: space.name, folder: space.folder }, worktree } } });
+      props: { tab: "worktree", target: { space: { id: space.id, name: space.name, folder: space.folder }, worktree: { ...worktree, repo } } } });
   }
 
   // Real Spaces only. Task worktrees are attached below their owner, never reordered as Spaces.

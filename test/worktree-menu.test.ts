@@ -5,7 +5,7 @@ test("opening a worktree from its menu selects the same checkout as Files", asyn
     const state = { shared: {}, commands: [] };
     mock.module("herdr", () => ({
       run: (command, args) => state.commands.push([command, args]),
-      props: () => ({ tab: "worktree", target: { space: { id: "space-1" }, worktree: { path: "/repo/worktree", branch: "branch" } } }),
+      props: () => ({ tab: "worktree", target: { space: { id: "space-1", name: "Space", folder: "/repo" }, worktree: { path: "/repo/worktree", branch: "branch", repo: "actual-repo" } } }),
       closeOverlay: () => {}, openOverlay: () => {}, theme: () => ({}), keys: () => [], terminals: () => [], spaces: () => [], panes: () => [],
       exec: async () => ({ code: 0, stdout: "" }), setShared: (key, value) => { state.shared[key] = value; }, shared: (key) => state.shared[key], focused: () => null,
     }));
@@ -20,6 +20,7 @@ test("opening a worktree from its menu selects the same checkout as Files", asyn
   expect(result.exitCode).toBe(0);
   const state = JSON.parse(result.stdout.toString());
   expect(state.shared["collie.space.worktree"]["space-1"].path).toBe("/repo/worktree");
+  expect(state.shared["collie.space.worktree"]["space-1"].repo).toBe("actual-repo");
   expect(state.commands).toContainEqual(["layout.select", { stack: "panel-body", child: "files" }]);
   expect(state.commands).toContainEqual(["tab.new", { space: "space-1", folder: "/repo/worktree", name: "branch" }]);
 });

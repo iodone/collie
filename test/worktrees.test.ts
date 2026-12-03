@@ -57,9 +57,20 @@ describe("mounted git worktrees", () => {
   });
 
   test("a failed worktree listing cannot silently skip cleanup", async () => {
-    const source = await Bun.file(new URL("../mods/collie-close-space/main.js", import.meta.url)).text();
-    expect(source).toContain('if (listed.code !== 0) throw new Error(');
-    expect(source).not.toContain("if (listed.code !== 0) return;");
+    const source = `
+      mock.module("herdr", () => ({
+        props: () => ({ space: { name: "Repo", folder: "/repo", machine: null } }), exec: async () => ({ code: 1, stderr: "cannot inspect", stdout: "" }),
+        run: () => { throw new Error("must not close"); }, closeOverlay: () => {}, theme: () => ({}), settings: () => ({}), appHome: () => "/app", notify: () => {}, spaces: () => [],
+      }));
+      mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}), svg: () => ({}) }));
+      mock.module("gpui-base", () => ({ v_flex: () => ({}), h_flex: () => ({}) }));
+      const { default: CloseSpace } = await import(${JSON.stringify(`${import.meta.dir}/../mods/collie-close-space/main.js`)});
+      try { await new CloseSpace().cleanup(); } catch (error) { console.log(error.message); }
+    `;
+    const result = Bun.spawnSync(["bun", "--eval", `import { mock } from "bun:test";\n${source}`], { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim()).toBe("cannot inspect");
   });
 });
 

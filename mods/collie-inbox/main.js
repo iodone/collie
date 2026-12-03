@@ -290,6 +290,11 @@ function replyToCoordinator(decision, target, receipt) {
     request = { pane: chat.pane, at: Date.now(), kind: "prefill", text: replyContext(decision, target, receipt, message, turnId) };
   }
   setShared("collie-chat.request", request);
+  // Temporary installed-version bridge: old Chat reads only these legacy keys.
+  // Chat consumes either form through the same parser, so this adds no channel.
+  setShared(`collie-chat.${request.kind}req`, request.kind === "decision"
+    ? { pane: request.pane, at: request.at, decision: request.decision }
+    : { pane: request.pane, at: request.at, text: request.text });
   closeActionOverlay();
   return true;
 }

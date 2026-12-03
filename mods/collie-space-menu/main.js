@@ -119,7 +119,8 @@ export default class Menu extends View {
     if (it[1] === "worktree") openOverlay({ mod: "collie-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else if (it[1] === "worktree-open-current") {
       const { space, folder, name } = it[2];
-      selectWorktree({ id: space }, { path: folder, branch: name });
+      const target = props().target.worktree;
+      selectWorktree({ id: space, name: props().target.space.name, folder: props().target.space.folder }, { path: folder, repo: target.repo, branch: target.branch });
       run("tab.new", { space, folder, name });
     }
     else if (it[1] === "worktree-delete") openOverlay({ mod: "collie-worktree", kind: "dialog", width: 520, height: 420, props: it[2] });

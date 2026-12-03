@@ -16,3 +16,11 @@ export function chatRequest(request, pane, lastRequestAt, now = Date.now()) {
   }
   return { at, action: null };
 }
+
+// During installation one side can still be the previous mod. Prefer the new
+// request; consume the newer legacy shape only when that request is absent.
+export function compatibleChatRequest(current, decision, prefill, pane, lastRequestAt, now = Date.now()) {
+  const legacy = decision && (!prefill || decision.at >= prefill.at)
+    ? { ...decision, kind: "decision" } : prefill ? { ...prefill, kind: "prefill" } : null;
+  return chatRequest(current ?? legacy, pane, lastRequestAt, now);
+}

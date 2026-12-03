@@ -39,7 +39,7 @@ import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, me
 import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl, decisionStrips } from "./cards.js";
 import { decisionReply } from "./core/decision-card.js";
-import { chatRequest } from "./core/chat-request.js";
+import { compatibleChatRequest } from "./core/chat-request.js";
 import * as strips from "./strips.js";
 import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
@@ -3600,7 +3600,7 @@ export default class Chat extends View {
       cx.timer.after(0, (cx) => { this.startAgent(null, cx, true); });
     }
     // Inbox Reply either reveals one Decision Card or fills the composer, never both.
-    const request = chatRequest(shared("collie-chat.request"), mine, this.lastRequestAt);
+    const request = compatibleChatRequest(shared("collie-chat.request"), shared("collie-chat.decisionreq"), shared("collie-chat.prefillreq"), mine, this.lastRequestAt);
     if (request) {
       this.lastRequestAt = request.at;
       if (request.action?.kind === "decision") {

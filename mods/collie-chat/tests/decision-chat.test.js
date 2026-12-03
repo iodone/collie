@@ -49,7 +49,7 @@ const { default: Chat } = await import("../main.js");
 const { decisionChoices, decisionReply } = await import("../core/decision-card.js");
 const { decisionStrips } = await import("../cards.js");
 const { hit } = await import("../strips.js");
-const { chatRequest } = await import("../core/chat-request.js");
+const { chatRequest, compatibleChatRequest } = await import("../core/chat-request.js");
 const { decisionReference } = await import("../core/decision-reply.js");
 
 const decision = {
@@ -289,6 +289,15 @@ describe("Inbox chat requests", () => {
     expect(chatRequest(request, "p1", null, 10100)).toBeNull();
     expect(chatRequest(request, "p1", 100, 1000)).toBeNull();
     expect(chatRequest(request, "p2", null, 1000)).toBeNull();
+  });
+
+  test("installed-version compatibility uses the same parser and acknowledgment", () => {
+    const decision = { pane: "p1", at: 200, decision: "dc_1" };
+    const prefill = { pane: "p1", at: 100, text: "Continue" };
+    expect(compatibleChatRequest(null, decision, prefill, "p1", null, 1000)).toEqual({ at: 200, action: { kind: "decision", decision: "dc_1" } });
+    expect(compatibleChatRequest({ pane: "p1", at: 300, kind: "prefill", text: "New" }, decision, prefill, "p1", null, 1000)).toEqual({ at: 300, action: { kind: "prefill", text: "New" } });
+    expect(compatibleChatRequest(null, decision, prefill, "p1", 200, 1000)).toBeNull();
+    expect(compatibleChatRequest(null, null, prefill, "p1", null, 10100)).toBeNull();
   });
 });
 
