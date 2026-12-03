@@ -8,6 +8,7 @@ describe("public role names", () => {
     expect(roleName("reviewer", "COLL-4")).toBe("Reviewer@COLL-4");
     expect(roleName("verifier", "COLL-4")).toBe("Verifier@COLL-4");
     expect(roleName("helper", "COLL-4")).toBe("Worker@COLL-4");
+    expect(roleName("worker", "COLL-4")).toBe("Worker@COLL-4");
     expect(terminalRoleName({ name: "reviewer-coll-4", labels: { "herdr.role": "reviewer" } })).toBe("Reviewer@COLL-4");
   });
 

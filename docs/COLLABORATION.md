@@ -368,7 +368,7 @@ Coordinator chooses playbook
 
 完整命令、参数和状态迁移以 [`CLI.md`](CLI.md) 为准；注入 Coordinator / Driver 的 `skills/cli/SKILL.md` 保持自包含，不依赖本文表格。
 
-人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie decision commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有 `add / list / show / start / status / ready / accept / done`；`drop` 是 Card 选项，不是 task 子命令。
+人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie decision commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done`；`drop` 是 Card 选项，不是 task 子命令。
 
 内部 Task CLI 仅供 service 使用，tick / revive / scheduler 等内部能力不进入公开命令面。Chat 只使用 `collie` CLI；`/ticket`、`/decision` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 

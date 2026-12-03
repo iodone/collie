@@ -39,7 +39,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 | `collie decision run` | 立即执行一个 open Todo；已有 Task 时启动同一 Task |
 | `collie decision archive` | 归档任何尚未 settled 的 Decision，并终结其已有 Task |
 | `collie decision deliver` | 重试一个已授权 Decision 的 `emit_command` |
-| `collie task add/list/show/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
+| `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service status` | 只查 service 健康 |

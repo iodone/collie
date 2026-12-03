@@ -248,7 +248,12 @@ def begin(s, t, argv, space, parent=None):
         t["mode"] = "here"
     folder_for(s, t)
     parent = parent_for(parent, space)
-    return launch(s, t, argv, space, brief(s, t, parent, space, argv), parent=parent)
+    try:
+        return launch(s, t, argv, space, brief(s, t, parent, space, argv), parent=parent)
+    except Exception as exc:
+        t["attention"] = fit(f"Agent launch failed: {exc}")
+        s.dirty = True
+        raise
 
 
 def cmd_start(args):

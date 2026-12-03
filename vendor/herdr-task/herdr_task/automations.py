@@ -750,12 +750,6 @@ def cmd_track(args):
                 a["ended"] = at
                 s.dirty = True
 
-    def launch_running(k):
-        foreground = (k.get("foreground") or {}).get("name") or ""
-        if foreground and os.path.basename(foreground) in {"bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh"}:
-            return False
-        return agent_running(k)
-
     def fallback():
         from .commands import start_again
         run(["hc", "label", args.address, "herdr.recovery=pending"])
@@ -783,7 +777,7 @@ def cmd_track(args):
         k = hc_json("get", args.address)
         if not k or k.get("state") != "live":
             return ended(now())
-        if not launch_running(k):
+        if not agent_running(k):
             shell_since = shell_since or time.time()
             with Store(locate(args.folder)) as s:
                 task = s.find(args.id)

@@ -186,7 +186,7 @@ if args[0] == "run":
         f.write(str(number))
     print(json.dumps({"address": f"t-{number}"}))
 elif args[0] == "get" and args[1] == "t-1":
-    print(json.dumps({"state": "live", "foreground": {"name": "fish"}, "status": {"state": "working"}, "labels": {}}))
+    print(json.dumps({"state": "live", "foreground": {"name": "fish", "pid": 4242}, "status": {"state": "working"}, "labels": {}}))
 elif args[0] == "get":
     print(json.dumps({"state": "gone"}))
 else:
@@ -207,10 +207,7 @@ else:
         agents = data["tasks"][0]["agents"]
         self.assertEqual(len(agents), 3)
         self.assertTrue(agents[1]["resume_failed"])
-        if agents[2].get("ended"):
-            self.assertTrue(agents[2].get("fallback_failed"))
-        else:
-            self.assertNotIn("resume", agents[2])
+        self.assertNotIn("resume", agents[2])
 
     def test_legacy_environment_aliases_do_not_select_state_or_templates(self):
         home = self.base / "isolated-home"
@@ -355,6 +352,10 @@ class VendorInternalsTest(unittest.TestCase):
     def test_agent_running_survives_shell_wrappers_and_detail_merges_list_metadata(self):
         working = {"address": "t1", "agent": "codex", "status": {"state": "working"}, "foreground": {"name": "fish"}}
         self.assertTrue(self.agents.agent_running(working))
+        with mock.patch.object(self.agents, "run", return_value=SimpleNamespace(returncode=1, stdout="")):
+            self.assertFalse(self.agents.agent_running({**working, "foreground": {"name": "fish", "pid": 42}}))
+        with mock.patch.object(self.agents, "run", return_value=SimpleNamespace(returncode=0, stdout="43\n")):
+            self.assertTrue(self.agents.agent_running({**working, "foreground": {"name": "fish", "pid": 42}}))
         self.assertFalse(self.agents.agent_running({**working, "status": {"state": "done"}}))
         self.assertTrue(self.agents.agent_running({**working, "status": {"state": "done"}, "foreground": {"name": "codex"}}))
         with mock.patch.object(self.agents, "hc_json", return_value={"foreground": {"name": "fish"}, "labels": {"herdr.task": "coll#42"}}):
@@ -442,6 +443,20 @@ class VendorInternalsTest(unittest.TestCase):
                     mock.patch.object(self.commands, "launch", side_effect=self.base_module.Fail("hc run failed")):
                 with self.assertRaises(self.base_module.Fail):
                     self.commands.start_again(s, task, "alpha")
+        status, needs, why = self.agents.task_status(task, [])
+        self.assertEqual((status, needs), ("needs", "attention"))
+        self.assertIn("Agent launch failed", why)
+
+    def test_first_launch_failure_is_attention_not_working(self):
+        folder = self.make_store("first-launch-needs")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Failed first launch")
+            s.dirty = True
+            with mock.patch.object(self.commands, "parent_for", return_value=None), \
+                    mock.patch.object(self.commands, "brief", return_value=""), \
+                    mock.patch.object(self.commands, "launch", side_effect=self.base_module.Fail("hc run failed")):
+                with self.assertRaises(self.base_module.Fail):
+                    self.commands.begin(s, task, ["codex"], "alpha")
         status, needs, why = self.agents.task_status(task, [])
         self.assertEqual((status, needs), ("needs", "attention"))
         self.assertIn("Agent launch failed", why)
