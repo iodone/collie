@@ -806,7 +806,7 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 提交 Decision | `collie decision commit` | `POST /decision` | Coordinator 已在 chat 中判断完 |
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | accept 后 delivery 失败时使用 |
 | 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Decision + Task + Receipt 一致视图 |
-| 执行 Task 命令 | `collie task ...` | `POST /task` | 八个子命令统一接管；service 私有调用 `collie-task`，公开调用方不得直连 |
+| 执行 Task 命令 | `collie task ...` | `POST /task` | 九个子命令统一接管；service 私有调用内部 Task CLI，公开调用方不得直连 |
 | 读 Receipt | `collie-receipts list/show` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
 | 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
 | 聚合状态 | `collie status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |

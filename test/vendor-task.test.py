@@ -161,6 +161,57 @@ else:
         self.run_cli("plan", "COLL-42", "--folder", self.folder, "--plan", "{}", expected=2)
         self.run_cli("add", "No hidden plan", "--folder", self.folder, "--plan", "{}", expected=2)
 
+    def test_failed_resume_falls_back_to_a_fresh_terminal(self):
+        self.configure_coll_42()
+        added = self.add()
+        started = self.json_cli("start", added["ref"], "--folder", self.folder, "--space", "alpha", "--now")
+        store_path = next(self.store.glob("*.json"))
+        data = json.loads(store_path.read_text())
+        data["tasks"][0]["agents"] = [{
+            **data["tasks"][0]["agents"][0], "agent": "codex", "argv": ["codex"],
+            "session": "missing-session", "log": "/sessions/old.jsonl", "ended": 1,
+        }]
+        store_path.write_text(json.dumps(data))
+        self.fake_hc.write_text("""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if args[0] == "run":
+    counter = os.environ["FAKE_HC_COUNTER"]
+    try:
+        with open(counter) as f:
+            number = int(f.read()) + 1
+    except OSError:
+        number = 1
+    with open(counter, "w") as f:
+        f.write(str(number))
+    print(json.dumps({"address": f"t-{number}"}))
+elif args[0] == "get" and args[1] == "t-1":
+    print(json.dumps({"state": "live", "foreground": {"name": "fish"}, "status": {"state": "working"}, "labels": {}}))
+elif args[0] == "get":
+    print(json.dumps({"state": "gone"}))
+else:
+    print(json.dumps({"terminals": []}))
+""")
+        self.fake_hc.chmod(0o755)
+        self.environment["FAKE_HC_COUNTER"] = str(self.base / "hc-counter")
+        store_data = json.loads(store_path.read_text())
+        store_data["tasks"][0]["agents"][0]["at"] = int(time.time() * 1000)
+        store_path.write_text(json.dumps(store_data))
+        recovered = self.json_cli("start", added["ref"], "--folder", self.folder, "--space", "alpha", "--now")
+        self.assertTrue(recovered["resumed"])
+        for _ in range(160):
+            data = json.loads(store_path.read_text())
+            if any(a.get("resume_failed") for a in data["tasks"][0]["agents"]):
+                break
+            time.sleep(0.05)
+        agents = data["tasks"][0]["agents"]
+        self.assertEqual(len(agents), 3)
+        self.assertTrue(agents[1]["resume_failed"])
+        if agents[2].get("ended"):
+            self.assertTrue(agents[2].get("fallback_failed"))
+        else:
+            self.assertNotIn("resume", agents[2])
+
     def test_legacy_environment_aliases_do_not_select_state_or_templates(self):
         home = self.base / "isolated-home"
         legacy_store = self.base / "only-legacy-store"
@@ -250,6 +301,7 @@ class VendorInternalsTest(unittest.TestCase):
         cls.cli = importlib.import_module("herdr_task.cli")
         cls.machines = importlib.import_module("herdr_task.machines")
         cls.commands = importlib.import_module("herdr_task.commands")
+        cls.automations = importlib.import_module("herdr_task.automations")
 
     @classmethod
     def tearDownClass(cls):
@@ -337,6 +389,14 @@ class VendorInternalsTest(unittest.TestCase):
             self.commands.cmd_start(args)
         run.assert_called_once_with(["hc", "kill", "old"])
 
+    def test_agent_and_tab_names_use_public_driver_role(self):
+        store = SimpleNamespace(ref=lambda task: task["ref"])
+        task = {"ref": "COLL-42", "title": "A title that is not part of the terminal name"}
+        with mock.patch.object(self.launch, "hc_json", return_value={"state": "gone"}):
+            self.assertEqual(self.launch.agent_name(store, task), "driver-coll-42")
+            self.assertEqual(self.launch.agent_name(store, task, "review"), "driver-coll-42-review")
+        self.assertEqual(self.launch.tab_title(store, task), "Driver@COLL-42 A title that is not part of the terminal name")
+
     def test_release_closes_roles_and_driver_without_changing_task_state(self):
         task = {"state": "ready", "agents": [{"address": "driver"}]}
         with mock.patch.object(self.commands, "live_helpers", return_value=[{"address": "role"}]), \
@@ -346,6 +406,88 @@ class VendorInternalsTest(unittest.TestCase):
         self.assertEqual(released, ["role", "driver"])
         self.assertEqual(task["state"], "ready")
         self.assertEqual(run.call_args_list, [mock.call(["hc", "kill", "role"]), mock.call(["hc", "kill", "driver"])])
+
+    def test_failed_resume_launches_fresh_agent_with_old_log(self):
+        folder = self.make_store("resume-fallback")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Recover a failed resume")
+            task.update(state="running", space="alpha", agents=[{
+                "address": "old", "agent": "codex", "argv": ["codex"], "session": "lost",
+                "log": "/sessions/old.jsonl", "at": 1, "resume_failed": True,
+            }])
+            s.dirty = True
+            calls = []
+
+            def fake_launch(store, current, argv, space, message=None, parent=None, resume=None):
+                calls.append({"message": message, "resume": resume})
+                agent = {"address": "fresh", "agent": "codex", "argv": argv, "at": self.base_module.now()}
+                current["agents"].append(agent)
+                return agent
+
+            with mock.patch.object(self.commands, "parent_for", return_value=None), \
+                    mock.patch.object(self.commands, "launch", side_effect=fake_launch):
+                agent, resumed = self.commands.start_again(s, task, "alpha")
+        self.assertFalse(resumed)
+        self.assertEqual(agent["address"], "fresh")
+        self.assertIsNone(calls[0]["resume"])
+        self.assertIn("/sessions/old.jsonl", calls[0]["message"])
+
+    def test_launch_failure_is_attention_not_working(self):
+        folder = self.make_store("launch-needs")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Failed launch")
+            task.update(state="running", space="alpha", agents=[])
+            s.dirty = True
+            with mock.patch.object(self.commands, "parent_for", return_value=None), \
+                    mock.patch.object(self.commands, "launch", side_effect=self.base_module.Fail("hc run failed")):
+                with self.assertRaises(self.base_module.Fail):
+                    self.commands.start_again(s, task, "alpha")
+        status, needs, why = self.agents.task_status(task, [])
+        self.assertEqual((status, needs), ("needs", "attention"))
+        self.assertIn("Agent launch failed", why)
+
+    def test_tracker_retries_a_dead_resume_and_keeps_the_old_log(self):
+        folder = self.make_store("tracker-fallback")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("Track a resume")
+            task.update(state="running", space="alpha", agents=[{
+                "address": "resume", "agent": "codex", "argv": ["codex"], "session": "lost",
+                "log": "/sessions/old.jsonl", "at": self.base_module.now(), "resume": True,
+            }])
+            s.dirty = True
+        terminal = {"state": "live", "status": {"state": "idle"}, "foreground": {"name": "fish"}, "labels": {}}
+        args = SimpleNamespace(folder=str(folder), id=42, address="resume")
+        clock = iter(range(100, 120))
+        with mock.patch.object(self.automations, "hc_json", return_value=terminal), \
+                mock.patch.object(self.automations.time, "time", side_effect=lambda: next(clock)), \
+                mock.patch.object(self.automations.subprocess, "run") as run, \
+                mock.patch.object(self.commands, "start_again", return_value=({"address": "fresh"}, False)) as start, \
+                mock.patch.object(self.commands, "parent_for", return_value=None):
+            self.automations.cmd_track(args)
+        self.assertEqual(start.call_args.args[2], "alpha")
+        self.assertIn(mock.call(["hc", "label", "resume", "herdr.recovery=pending"],
+                                cwd=None, stdout=-1, stderr=-1, universal_newlines=True), run.call_args_list)
+        self.assertIn(mock.call(["hc", "kill", "resume"], capture_output=True), run.call_args_list)
+
+    def test_tracker_does_not_retry_a_successfully_resumed_session(self):
+        folder = self.make_store("tracker-resumed")
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            task = s.new("A resumed session")
+            task.update(state="running", space="alpha", agents=[{
+                "address": "resume", "agent": "codex", "argv": ["codex"], "session": "current",
+                "at": self.base_module.now(), "resume": True,
+            }])
+            s.dirty = True
+        terminal = {"state": "live", "status": {"state": "working"}, "foreground": {"name": "codex", "pid": 42},
+                    "labels": {"herdr.recovery": "pending"}}
+        args = SimpleNamespace(folder=str(folder), id=42, address="resume")
+        with mock.patch.object(self.automations, "hc_json", side_effect=[terminal, None]), \
+                mock.patch.object(self.automations, "session_of", return_value=("current", "/sessions/current.jsonl")), \
+                mock.patch.object(self.commands, "launch") as launch, \
+                mock.patch.object(self.automations.time, "sleep") as sleep:
+            self.automations.cmd_track(args)
+        launch.assert_not_called()
+        sleep.assert_called_once_with(5)
 
     def test_tick_starts_only_due_runnable_tasks_and_never_reworks_ready(self):
         folder = self.make_store("tick", max_running=2)
@@ -484,6 +626,11 @@ class VendorInternalsTest(unittest.TestCase):
             self.assertNotIn("Bash(collie task accept:*)", allow)
             self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task accept COLL-42 --json"))
             self.assertFalse(self.launch.own_command("/adapter/collie-task", "collie task status COLL-42 --json; collie task ready COLL-42 --json"))
+            self.assertIn("Bash(collie secret ask:*)", allow)
+            for verb in ("show", "list"):
+                command = f"collie task {verb} --json --folder /repo"
+                self.assertTrue(self.launch.own_command("/adapter/collie-task", command))
+            self.assertTrue(self.launch.own_command("/adapter/collie-task", "collie secret run TOKEN -- git push"))
             self.assertIn("Bash(collie task status:*)", self.launch.own_rules("/adapter path/collie-task"))
 
     def test_driver_brief_uses_public_status_and_ready(self):

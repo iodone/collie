@@ -11,10 +11,10 @@ import sys
 import threading
 import time
 
-from .base import ENTRY, Fail, guard, hc_json, now, STORE
+from .base import ENTRY, Fail, guard, hc_json, now, run, STORE
 from .when import parse_at
 from .settings import bare, settings_for, worker_argv, worktrees_on
-from .agents import agent_running, live_agents, starting, status_of, task_status
+from .agents import agent_running, fit, live_agents, starting, status_of, task_status
 from .sessions import session_of
 from .launch import default_space
 from .store import locate, open_store, read_list, Store, store_files
@@ -741,6 +741,7 @@ def cmd_track(args):
     """Background: records an agent's session while it runs."""
     seen = None
     shell_since = None
+    launch_started_at = time.monotonic()
 
     def ended(at):
         with Store(locate(args.folder)) as s:
@@ -749,16 +750,68 @@ def cmd_track(args):
                 a["ended"] = at
                 s.dirty = True
 
+    def launch_running(k):
+        foreground = (k.get("foreground") or {}).get("name") or ""
+        if foreground and os.path.basename(foreground) in {"bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh"}:
+            return False
+        return agent_running(k)
+
+    def fallback():
+        from .commands import start_again
+        run(["hc", "label", args.address, "herdr.recovery=pending"])
+        with Store(locate(args.folder)) as s:
+            t = s.find(args.id)
+            current = next((item for item in t["agents"] if item["address"] == args.address), None)
+            if not current or current.get("resume_failed"):
+                return False
+            current["ended"] = current.get("ended") or now()
+            current["resume_failed"] = True
+            current["resume_failure"] = "Agent exited before the session resumed"
+            space = t.get("space") or default_space()
+            try:
+                start_again(s, t, space, parent=current.get("parent"))
+            except Exception:
+                t["attention"] = fit("Resume failed; fresh agent couldn't start")
+                current["fallback_failed"] = True
+                s.dirty = True
+                return False
+            s.dirty = True
+        subprocess.run(["hc", "kill", args.address], capture_output=True)
+        return True
+
     while True:
         k = hc_json("get", args.address)
         if not k or k.get("state") != "live":
             return ended(now())
-        if not agent_running(k):
+        if not launch_running(k):
             shell_since = shell_since or time.time()
-            if time.time() - shell_since > 60:
+            with Store(locate(args.folder)) as s:
+                task = s.find(args.id)
+                current = next((a for a in task["agents"] if a["address"] == args.address), None)
+                resume = bool(current and current.get("resume"))
+            if resume and time.time() - shell_since > 1:
+                if fallback():
+                    return
+                return ended(now())
+            recovering = bool(current and (current.get("resume") or current.get("resume_failed") or current.get("fallback_failed")))
+            if not recovering and not seen and now() - (current or {}).get("at", 0) > 15000:
+                with Store(locate(args.folder)) as s:
+                    task = s.find(args.id)
+                    current = next((a for a in task["agents"] if a["address"] == args.address), None)
+                    if current and not current.get("session"):
+                        task["attention"] = "Agent failed to start; only its shell remains"
+                        s.dirty = True
+            if time.monotonic() - launch_started_at > 60:
                 return ended(int(shell_since * 1000))
         else:
             shell_since = None
+            recovering = False
+            with Store(locate(args.folder)) as s:
+                current = next((a for a in s.find(args.id)["agents"] if a["address"] == args.address), None)
+                recovering = bool(current and current.get("resume"))
+            if recovering and not current.get("session") and (k.get("labels") or {}).get("herdr.recovery") == "pending":
+                fallback()
+                return
             pid = (k.get("foreground") or {}).get("pid")
             sid, log = session_of(pid) if pid else (None, None)
             if sid and (sid, log) != seen:
@@ -769,4 +822,4 @@ def cmd_track(args):
                         a["session"], a["log"] = sid, log
                         s.dirty = True
                 seen = (sid, log)
-        time.sleep(5)
+        time.sleep(1 if not seen else 5)

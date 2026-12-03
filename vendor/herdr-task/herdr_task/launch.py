@@ -122,7 +122,7 @@ def own_command(path, text):
             return False
         words.append(UNQUOTE.sub(lambda g: g.group(1) if g.group(1) is not None else re.sub(r"\\(.)", r"\1", g.group(2)), m.group(0)))
         at = m.end()
-    if len(words) >= 3 and words[:2] == ["collie", "task"] and words[2] in PUBLIC_OWN:
+    if len(words) >= 3 and words[:2] == ["collie", "task"] and words[2] in (*PUBLIC_OWN, "show", "list"):
         return True
     if len(words) >= 2 and words[0] == "collie" and words[1] in ("alert", "feedback"):
         return True
