@@ -14,6 +14,7 @@ import {
 } from "./lib/inbox-queue.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
+import { roleName, taskRefFromName } from "./core/role-names.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
 import { decisionReference } from "./core/decision-reply.js";
 import { openViewer } from "./lib/artview.js";
@@ -91,9 +92,8 @@ function copyTaskTitle(title, cx) {
   toast({ title: "Task name copied", body: String(title), level: "success" });
 }
 
-const roleName = (role) => role ? role.charAt(0).toUpperCase() + role.slice(1) : "Agent";
 const roleTabName = (agent, agents) => {
-  const base = roleName(agent.role);
+  const base = roleName(agent.role ?? "driver", agent.task ?? taskRefFromName(agent.name));
   const same = agents.filter((item) => item.role === agent.role);
   return same.length <= 1 ? base : `${base} ${same.findIndex((item) => item.address === agent.address) + 1}`;
 };
@@ -1032,7 +1032,7 @@ export default class Inbox extends View {
     const segs = [
       ["detail", "Detail", {}],
       ["receipts", this.receiptsLabel(), {}],
-      ["terminal", "Terminal", { disabled: !live }],
+      ["terminal", roleName("driver", target?.ref), { disabled: !live }],
       ...helpers.map((agent) => [`agent:${agent.address}`, roleTabName(agent, helpers), {}]),
     ];
     return root.child(v().id("collie-thread-head-rows").size_full().pt(8).pb(12).gap(12).border_b(1).border_color(t.border)

@@ -54,11 +54,9 @@ def own_path():
 
 def own_rules(path):
     """Claude's allow rules for this exact private path and the public service commands."""
-    rules = [f"Bash({path} {verb}:*)" for verb in OWN] if re.fullmatch(r"[\w@%+=:,./-]+", path) else []
-    rules += [f"Bash(collie task {verb}:*)" for verb in PUBLIC_OWN]
-    sp = secret_path()
-    for p in [sp] if sp and re.fullmatch(r"[\w@%+=:,./-]+", sp) else []:
-        rules += [f"Bash({p} {verb}:*)" for verb in SECRET]
+    rules = [f"Bash(collie {verb}:*)" for verb in ("alert", "feedback")]
+    rules += [f"Bash(collie task {verb}:*)" for verb in (*PUBLIC_OWN, "show", "list")]
+    rules += [f"Bash(collie secret {verb}:*)" for verb in SECRET]
     # The task's browser (HERD-57): every herdr-browser command, as the brief writes it.
     bp = browser_path()
     for p in [bp, "herdr-browser"] if bp and re.fullmatch(r"[\w@%+=:,./-]+", bp) else []:
@@ -125,13 +123,12 @@ def own_command(path, text):
         at = m.end()
     if len(words) >= 3 and words[:2] == ["collie", "task"] and words[2] in PUBLIC_OWN:
         return True
-    if len(words) >= 2 and words[0] == path and words[1] in OWN:
+    if len(words) >= 2 and words[0] == "collie" and words[1] in ("alert", "feedback"):
         return True
     bp = browser_path()
     if bp and len(words) >= 2 and words[0] in (bp, "herdr-browser"):
         return True
-    sp = secret_path()
-    return bool(sp) and len(words) >= 2 and words[0] == sp and words[1] in SECRET
+    return len(words) >= 3 and words[:2] == ["collie", "secret"] and words[2] in SECRET
 
 
 def ask_hook():
@@ -311,7 +308,7 @@ def default_space():
 
 
 def tab_title(s, task):
-    return f"{s.ref(task)} {task['title']}"
+    return f"Driver@{s.ref(task)} {task['title']}"
 
 
 def name_tab(tab, title):
@@ -355,14 +352,13 @@ def retag_tabs(s):
                 pairs.append((tab, tab_title(s, t)))
                 continue
             rest = re.sub(r"^(#\d+|[A-Z]+\d*-\d+)\s*", "", old)
-            pairs.append((tab, f"{s.ref(t)} {rest}".strip()))
+            pairs.append((tab, f"Driver@{s.ref(t)} {rest}".strip()))
     return name_tabs(pairs)
 
 
 def closing_line(s, task, parent=None, argv=None):
     """How the worker reports and finishes: status/ready use CollieService; adapter-only commands use own_path."""
     done = "finished and committed" if task.get("mode") == "worktree" else "finished"
-    ht = own_path()
     text = (f"When the work is {done}, run `collie task ready {s.ref(task)} --json --folder {shlex.quote(s.loc['folder'])} "
             f"--summary \"<what the person now sees or can do, plain words, at most {SUMMARY_MAX} characters>\" "
             f"--details \"<a few short bullets: what changed and how it was checked>\" --proof <proof artifact id>; "
@@ -371,19 +367,17 @@ def closing_line(s, task, parent=None, argv=None):
     text += (f" At the start and at each natural step, say how it's going: `collie task status {s.ref(task)} --json --folder {shlex.quote(s.loc['folder'])} "
              f"\"<what you're doing now, at most {LINE_MAX} characters>\" --done <% of the whole task> --left <your best guess of how long is left, like 20m>`: "
              f"always give `--left`, from your very first status on, and update it at every step; a rough guess beats none.")
-    text += (f" Only for what truly can't wait, `{ht} alert \"<what, a few words>\" --body \"<why>\"` reaches the person at once "
+    text += (" Only for what truly can't wait, `collie alert \"<what, a few words>\" --body \"<why>\"` reaches the person at once "
              f"(a toast and a sound); a question waits in your chat instead.")
     from .feedback import feedback_on
     if feedback_on(task.get("space")):
-        text += (f" A problem in Shepherdr itself, not this task's code: `{ht} feedback \"<one line>\" --details \"<goal, what was "
-                 f"tried, what went wrong, expected, suggested fix>\"` returns at once and your Assistant offers the person to file "
+        text += (" A problem in Shepherdr itself, not this task's code: `collie feedback \"<one line>\" --details \"<goal, what was "
+                 f"tried, what went wrong, expected, suggested fix>\"` returns at once and your Coordinator offers the person to file "
                  f"it; carry on.")
-    text += (f" Your herdr-task command is {ht}: write that full path each time (never the bare name), as one plain command; "
-             f"then its {', '.join(OWN)} commands run without asking.")
+    text += " Use the public `collie` CLI for task, alert, feedback and secret operations."
     text += browser_line()
-    if secret_path():
-        text += (" Secrets (keys, tokens, passwords) are used by name, never seen: `collie-secret ask NAME --why \"…\"` "
-                 "(then end your turn), `collie-secret run NAME -- <command>`, `collie-secret list`; these run without asking too.")
+    text += (" Secrets (keys, tokens, passwords) are used by name, never seen: `collie secret ask NAME --why \"…\"` "
+             "(then end your turn), `collie secret run NAME -- <command>`, `collie secret list`; these run without asking too.")
     if argv and agent_key(argv) == "codex":
         text += " Codex's sandbox can't reach Herdr, so give those commands sandbox_permissions \"require_escalated\" from the first try."
     # No "report to your coordinator": Herdr tells the Assistant itself (news_pass).
@@ -657,19 +651,17 @@ def parent_for(parent, space):
 
 
 def agent_name(s, task, suffix=None):
-    """The agent's hc name: its id and title as hc allows names (hat-4-fix-login, at most 32),
-    with -2, -3 while another live terminal has it (an agent taking over beside the old one)."""
-    base = re.sub(r"[^a-z0-9]+", "-", f"{s.ref(task)} {task['title']}".lower()).strip("-")[:32 - (len(suffix) + 1 if suffix else 0)].rstrip("-")
+    """The agent's hc name: driver-coll-4 (hc allows no @), with a suffix while taking over."""
+    base = re.sub(r"[^a-z0-9_-]+", "-", f"driver-{s.ref(task)}".lower())
     if suffix:
         base += f"-{suffix}"
+    base = base[:32].rstrip("-")
     for n in range(1, 20):
         name = base if n == 1 else f"{base[:32 - len(str(n)) - 1].rstrip('-')}-{n}"
         k = hc_json("get", name)
         if not k or k.get("state") != "live":
             return name
     return f"{base[:24].rstrip('-')}-{secrets.token_hex(3)}"
-
-
 def track(s, task, address):
     """Watches the agent in the background and records its session as it changes, so a stopped
     task can be resumed later."""
