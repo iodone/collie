@@ -2718,7 +2718,7 @@ export default class Chat extends View {
     this.heights.set(key, height);
     this.measuredAt.set(key, Date.now());
     this.measureContent.set(key, content);
-    const index = this.currentKeys?.indexOf(key) ?? -1;
+    const index = this.currentIndexes?.get(key) ?? -1;
     if (index >= 0) this.updateSize(index, height);
     this.estimates?.delete(key);
     const limit = Math.max(2, (this.currentRows?.length ?? 0) * 2);
@@ -2726,9 +2726,9 @@ export default class Chat extends View {
       if (this.heights.size <= limit) break;
       if (protectedKeys.has(old) || old === key) continue;
       // An off-screen row may be protected by a stale range from the previous frame.
-      const visible = this.range && (this.currentKeys?.indexOf(old) ?? -1) >= this.range.start && this.currentKeys.indexOf(old) < this.range.end;
+      const evicted = this.currentIndexes?.get(old) ?? -1;
+      const visible = this.range && evicted >= this.range.start && evicted < this.range.end;
       if (visible) continue;
-      const evicted = this.currentKeys?.indexOf(old) ?? -1;
       if (evicted >= 0) this.updateSize(evicted, this.guess(this.currentRows[evicted]));
       this.heights.delete(old);
       this.measuredAt.delete(old);
@@ -2763,6 +2763,7 @@ export default class Chat extends View {
   prepareSizes(rows, keys) {
     this.currentRows = rows;
     this.currentKeys = keys;
+    this.currentIndexes = new Map(keys.map((key, index) => [key, index]));
     this.sizes = new Array(rows.length);
     this.rowOffsets = new Array(rows.length + 1);
     for (let i = 0; i < rows.length; i++) {

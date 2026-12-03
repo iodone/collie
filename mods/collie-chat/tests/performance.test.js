@@ -172,6 +172,7 @@ describe("conversation measurement is bounded and incremental", () => {
     const chat = measuredChat();
     chat.currentRows = [{ kind: "agent", id: "a1", text: "one" }];
     chat.currentKeys = ["a1"];
+    chat.currentIndexes = new Map([["a1", 0]]);
     chat.sizes = [40];
     chat.rowOffsets = [0, 40];
     chat.offsetPrefix = 1;
