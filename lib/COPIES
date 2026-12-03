@@ -18,6 +18,7 @@ core/paths.js: collie-tabs collie-spaces collie-inbox
 core/chat-request.js: collie-chat
 core/decision-reply.js: collie-chat collie-inbox
 core/spaces.js: collie-inbox collie-tabs
+core/role-names.js: collie-chat collie-tabs collie-inbox collie-agents
 terminal-tab.js: collie-chat collie-pane-chat collie-inbox
 worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs collie-changes collie-space-menu
 core/worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs collie-changes collie-space-menu

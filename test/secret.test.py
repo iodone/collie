@@ -104,7 +104,7 @@ class SecretTest(unittest.TestCase):
 
     def test_list_without_vault_hints_how_to_ask(self):
         result = self.run_cli("list")
-        self.assertIn("collie-secret ask NAME", result.stdout)
+        self.assertIn("collie secret ask NAME", result.stdout)
         self.assertFalse(self.vault.exists())
 
     def test_run_injects_values_and_masks_output(self):
@@ -130,7 +130,7 @@ class SecretTest(unittest.TestCase):
 
     def test_run_missing_name_asks_for_it(self):
         result = self.run_cli("run", "MISSING_TOKEN", "--", "true", expected=1)
-        self.assertIn("collie-secret ask MISSING_TOKEN", result.stderr)
+        self.assertIn("collie secret ask MISSING_TOKEN", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_run_without_command_is_refused(self):

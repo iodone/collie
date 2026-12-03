@@ -38,6 +38,7 @@ command: claude
 
 ```text
 hc run --bg
+  --name <reviewer|verifier|worker>-<task ref lower case>
   --label herdr.task=<work>
   --label herdr.role=<role>
   --label herdr.agent=<cli>

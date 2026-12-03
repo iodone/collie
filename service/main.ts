@@ -20,6 +20,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { settle } from "../protocol/invariants.mjs";
 import { orphanTickets } from "../core/inbox-projection.js";
+import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 
 const execFileAsync = promisify(execFile);
 type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
@@ -683,8 +684,8 @@ export class CollieService {
 
   async taskCommand(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
-    if (!["add", "list", "show", "start", "status", "ready", "accept", "done"].includes(command)) {
-      throw new Error("collie task supports only add/list/show/start/status/ready/accept/done");
+    if (!publicTaskCommands.includes(command)) {
+      throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
     const machine = argValue(args, "--on");
     if (machine) {
@@ -693,7 +694,7 @@ export class CollieService {
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    if (["list", "show", "status"].includes(command)) return run(args);
+    if (["list", "show", "status", "edit"].includes(command)) return run(args);
 
     if (command === "add") {
       const task = await run(args);

@@ -34,6 +34,11 @@ class TaskStore {
       this.task.state = "running";
       return this.task;
     }
+    if (command === "edit") {
+      const prompt = args.indexOf("--prompt");
+      if (prompt >= 0) this.task.prompt = args[prompt + 1];
+      return this.task;
+    }
     if (command === "ready") {
       this.task.state = "ready";
       this.task.ready_at = this.nextReadyAt;
@@ -154,6 +159,18 @@ describe("service-owned Task commands", () => {
     expect(accepted.state).toBe("settled");
     expect(accepted.settled.outcome).toBe("accepted");
     expect(service.ledger.decisions).toHaveLength(1);
+  });
+
+  test("edit passes through without creating a Decision or changing lifecycle state", async () => {
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    await service.taskCommand(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
+    expect(store.calls).toEqual([["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]]);
+    expect((await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"])).prompt).toBe("Ship it");
+    expect(service.ledger.decisions).toHaveLength(0);
+    expect(store.task.state).toBe("todo");
   });
 
   test("status is aggregated by service and restart uses the private runtime adapter", async () => {

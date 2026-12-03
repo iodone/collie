@@ -387,8 +387,22 @@ describe("public task command surface", () => {
       ], { stdout: "pipe", stderr: "pipe" });
       const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(code).toBe(2);
-      expect(stderr).toContain("add/list/show/start/status/ready/accept/done");
+      expect(stderr).toContain("add/list/show/edit/start/status/ready/accept/done");
     }
+  });
+
+  test("task help is local and shares one public command manifest with the service", async () => {
+    const dir = scratch();
+    const source = await Bun.file(join(root, "protocol/task-commands.json")).text();
+    expect(JSON.parse(source)).toContain("edit");
+    expect(await Bun.file(join(root, "service/main.ts")).text()).toContain('import publicTaskCommands from "../protocol/task-commands.json"');
+    for (const args of [["--help"], ["start", "--help"], ["edit", "-h"], ["start", "COLL-1", "--help"]]) {
+      const child = Bun.spawn([python, join(root, "bin", "collie"), "task", "--root", join(dir, "missing"), ...args], { stdout: "pipe", stderr: "pipe" });
+      const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      expect(code).toBe(0);
+      expect(stdout).toContain("usage:");
+    }
+    expect(await Bun.file(join(root, "protocol/task-commands.json")).json()).toContain("edit");
   });
 });
 

@@ -2,7 +2,7 @@
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
-`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter; never call `collie-task` directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
+`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter, which callers never invoke directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
 service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）是实现细节，不给 Coordinator 或外部客户端直接使用。
 
 ## 1. 安装位置
@@ -25,7 +25,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 
 ## 2. 命令总览
 
-除安装、升级、doctor 和 service 进程控制外，所有运行期命令都经过 service。`collie-task` 不再是公开调用入口，而是 service 的私有 adapter；service 不可用时状态变更命令失败，不回退直连。
+除安装、升级、doctor、service 进程控制，以及 alert / feedback / secret 的本地安全操作外，所有运行期命令都经过 service。内部 Task adapter 不是公开调用入口；service 不可用时状态变更命令失败，不回退直连。
 
 | 命令 | 用途 |
 |---|---|
@@ -39,7 +39,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 | `collie decision run` | 立即执行一个 open Todo；已有 Task 时启动同一 Task |
 | `collie decision archive` | 归档任何尚未 settled 的 Decision，并终结其已有 Task |
 | `collie decision deliver` | 重试一个已授权 Decision 的 `emit_command` |
-| `collie task add/list/show/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
+| `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service status` | 只查 service 健康 |
@@ -91,7 +91,7 @@ collie ticket create \
 humanMessage()
   → coordinate()
   → 一个 spawn_task Decision
-  → collie-task add/start
+  → 内部 Task adapter add/start
 ```
 
 stdout 是 JSON：
@@ -205,20 +205,21 @@ collie ticket adopt \
 
 ## 4. Task 命令
 
-`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 `collie-task` adapter 执行。公开子命令只有：
+`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 Task adapter 执行。公开子命令只有：
 
 | 命令 | 状态变化 / 用途 |
 |---|---|
 | `collie task add <title> [--prompt <brief>]` | 创建 `todo` Task |
 | `collie task list [--json]` | 列出 Task |
 | `collie task show <task> [--json]` | 读取一个 Task 的执行事实 |
+| `collie task edit <task> [--title ...] [--prompt ...] [--prompt-file ...] [--depends-on ...] [--start-notes ...] [--finish-notes ...]` | 修改 Task；agent / model / effort / base / branch 等执行选项由 Coordinator 使用 |
 | `collie task start <task>` | `todo → running`；rework 时也用于 `ready → running`，并重启 terminal 已移除的 stopped-running Task；始终复用同一 Task |
 | `collie task status <task> "<progress>" [--done 40] [--left 5m]` | 更新 `running` Task 的进度，不改变状态 |
 | `collie task ready <task> --summary "..." --details "..." --proof "..."` | `running → ready`，提交通用 receipt |
 | `collie task accept <task>` | 仅 `ready → done`；接受交付，不执行 merge、PR 或其他 delivery |
 | `collie task done <task>` | drop / finalization → `done`；由 service 调用 |
 
-所有 `<task>` 都使用 canonical Task ref（例如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路不使用 key 或 id 兼容回退。`collie task` 将八个子命令统一交给 service，service 再调用私有 `collie-task` adapter。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
+所有 `<task>` 都使用 canonical Task ref（例如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路不使用 key 或 id 兼容回退。`collie task` 将九个子命令统一交给 service，service 再调用私有 adapter。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
 
 `ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，adapter 已成功但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。
 
@@ -244,7 +245,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 `collie artifact` 的 publish / update / list / show / export / rm 统一交给 service 的 `/artifact` 接口，由私有 runtime adapter 执行；`--on <machine>` 通过该机器的 service 执行。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
-Secret vault 保持独立安全边界：`collie-secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。
+Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert`，产品问题反馈使用 `collie feedback`。
 
 ## 6. Event Ingress
 

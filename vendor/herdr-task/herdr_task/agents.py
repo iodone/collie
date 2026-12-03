@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from .base import hc_json, HOME, now, RANK, SHELLS
+from .base import hc_json, HOME, now, RANK, run, SHELLS
 
 
 # ---- live agents ----------------------------------------------------------------------------
@@ -55,12 +55,22 @@ def detail(k):
 
 
 def agent_running(k):
-    # Agent hooks still report working/blocked while the public foreground is a wrapping shell.
+    fg = (k.get("foreground") or {}).get("name") or ""
+    if fg and os.path.basename(fg) not in SHELLS:
+        return True
+    if fg:
+        # A wrapping shell can hide the real agent, but a bare interactive shell can retain a
+        # stale working status after the agent exits. A child process distinguishes the two.
+        pid = (k.get("foreground") or {}).get("pid")
+        if pid:
+            children = run(["pgrep", "-P", str(pid)])
+            if children.returncode == 0 and children.stdout.strip():
+                return True
+        if status_word(k) in ("working", "blocked") and not pid:
+            return True
+        return os.path.basename(fg) not in SHELLS
     if status_word(k) in ("working", "blocked"):
         return True
-    fg = (k.get("foreground") or {}).get("name") or ""
-    if fg:
-        return os.path.basename(fg) not in SHELLS
     return bool(k.get("agent")) and k.get("agent") not in SHELLS
 
 

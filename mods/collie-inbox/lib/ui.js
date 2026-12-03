@@ -177,26 +177,27 @@ export function countBadge(need, ready, line) {
 
 // Toasts -------------------------------------------------------------------------------------
 // Everything that reaches the person as a toast goes through toast(), which is Herdr's own
-// notify(): one title format for what an agent says ("HERD-4 · what", "~ Assistant · what").
+// notify(): one title format for what an agent says ("Driver@HERD-4 · what", "~ Coordinator · what").
 // n: { title, body, level: "info" | "success" | "warning" | "error" | "alert", action: { name,
 // args }, timeout (ms) }. "alert" is an agent saying it can't wait, or needing the person: red.
 export function toast(n) {
   return notify({ ...n, level: n.level === "alert" ? "error" : n.level ?? "info" });
 }
 
-// Who a toast is from, its title's first half ("HERD-4 · what", "~ Assistant · what"): a task's
-// agent by its task (collie-task names it "herd-4-fix-login"; on another machine "HERD-4 on vm", as
-// core/toasts.js taskWho), an Assistant by its space, anything else by its program. k: a terminal
+// Who a toast is from: a task's role, a Coordinator by its space, anything else by its program.
 // (terminals()); task: a task ref when known.
 export function toastWho(k, task = null) {
   const l = k?.labels ?? {};
   const m = String(k?.address ?? "").includes("/") ? k.address.split("/")[0] : null;
-  const ref = task ?? (l["herdr.task"] ? (/^([a-z][a-z0-9]*-\d+)/.exec(k?.name ?? "")?.[1] ?? "").toUpperCase() : "");
-  if (ref) return m ? `${ref} on ${m}` : ref;
+  const ref = task ?? (l["herdr.task"] ? (/^(?:[a-z]+-)?([a-z][a-z0-9]*)-(\d+)/.exec(k?.name ?? "")?.slice(1, 3).join("-") ?? "").toUpperCase() : "");
+  if (ref) {
+    const role = l["herdr.role"] === "reviewer" || l["herdr.role"] === "verifier" ? `${l["herdr.role"][0].toUpperCase()}${l["herdr.role"].slice(1)}` : l["herdr.role"] === "helper" ? "Worker" : "Driver";
+    return `${role}@${ref}${m ? ` on ${m}` : ""}`;
+  }
   if (l["herdr.role"] === "coordinator") {
     const id = l["herdr.coordinator.space"] ?? l["herdr.space"];
     const name = id && spaces().find((s) => s.id === (m ? `${m}/${id}` : id))?.name;
-    return name ? `${name} Assistant` : "Assistant";
+    return name ? `${name} Coordinator` : "Coordinator";
   }
   return k?.program?.name ?? "Agent";
 }

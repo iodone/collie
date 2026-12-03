@@ -156,7 +156,7 @@ export async function openCoordinator(space, show = true, settings = null) {
   }
   if (space.machine && !machineReady(space.machine)) {
     setShared("coordinator.pending", { ...(shared("coordinator.pending") ?? {}), [space.id]: { settings, at: Date.now() } });
-    toast({ title: `${space.machine} is offline`, body: "Its Assistant starts when it's back." });
+    toast({ title: `${space.machine} is offline`, body: "Its Coordinator starts when it's back." });
     return;
   }
   const folder = folderOf(space);

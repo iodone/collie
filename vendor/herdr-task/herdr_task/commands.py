@@ -248,7 +248,12 @@ def begin(s, t, argv, space, parent=None):
         t["mode"] = "here"
     folder_for(s, t)
     parent = parent_for(parent, space)
-    return launch(s, t, argv, space, brief(s, t, parent, space, argv), parent=parent)
+    try:
+        return launch(s, t, argv, space, brief(s, t, parent, space, argv), parent=parent)
+    except Exception as exc:
+        t["attention"] = fit(f"Agent launch failed: {exc}")
+        s.dirty = True
+        raise
 
 
 def cmd_start(args):
@@ -403,7 +408,7 @@ def cmd_status(args):
     what the agent said and counts the minutes down while it works."""
     text = " ".join(str(args.text or "").split())
     if not text:
-        raise Fail("Say what you're doing: herdr-task status <id> \"Fixing the two failing tests\" --done 40 --left 5m")
+        raise Fail("Say what you're doing: collie task status <id> \"Fixing the two failing tests\" --done 40 --left 5m")
     if args.done is not None and not 0 <= args.done <= 100:
         raise Fail("--done is a percentage, 0 to 100.")
     left = parse_left(args.left) if args.left else None
@@ -436,7 +441,7 @@ def cmd_alert(args):
     client sees at once, here or on another machine; Herdr shows each new one once (inbox.js)."""
     title, body = " ".join(str(args.title or "").split()), " ".join(str(args.body or "").split())
     if not title:
-        raise Fail("Say what can't wait: herdr-task alert \"Deploy is down\" --body \"Checks fail on main since 12:40\"")
+        raise Fail("Say what can't wait: collie alert \"Deploy is down\" --body \"Checks fail on main since 12:40\"")
     if len(title) > 240 or len(body) > 4000:
         raise Fail("Keep an alert short: a title and a line or two of why.")
     me = os.environ.get("HC_TERMINAL_ID")
@@ -592,11 +597,21 @@ def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None
     argv = agent_argv(None, argv_json) if argv_json else worker_argv(s, t, space, key) if key else \
         (prev["argv"] if keep else worker_argv(s, t, space))
     same = prev and agent_key(argv) == prev.get("agent")
+    if prev and prev.get("resume_failed"):
+        same = False
     res = resume_argv(argv, prev["session"]) if same and prev.get("session") else None
+    def checked(**kwargs):
+        try:
+            return launch(s, t, argv, space, **kwargs)
+        except Exception as exc:
+            t["attention"] = fit(f"Agent launch failed: {exc}")
+            s.dirty = True
+            raise
+
     if res:
-        return launch(s, t, argv, space, message, parent=parent, resume=res), True
+        return checked(message=message, parent=parent, resume=res), True
     text = handoff(s, t, prev, parent, argv) + (("\n\n" + message) if message else "")
-    return launch(s, t, argv, space, text, parent=parent), False
+    return checked(message=text, parent=parent), False
 
 
 def cmd_switch(args):
