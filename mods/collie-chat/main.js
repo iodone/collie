@@ -1259,7 +1259,7 @@ export default class Chat extends View {
         await this.flag();
         // Its own start screen, while it has no session (or a card is still open).
         const k = this.ownTerminal();
-        if (k && (starting(k) || openCard(this.addr))) { await this.screens.tick(this.addr, k); cx.notify(); }
+        if (k && (starting(k) || openCard(this.addr))) { await this.screens.tick(this.addr, k); this.frameNotify.schedule(cx, this); }
         // The first message hc couldn't hand over (startAgent): once the agent is idle with no screen to answer.
         if (this.firstSend && k?.turn > 0) this.firstSend = null;
         if (this.firstSend && k?.status?.state === "idle" && !openCard(this.addr)) {
@@ -1272,10 +1272,10 @@ export default class Chat extends View {
         this.drainQueue(cx);
         // Dragged to the top with the scrollbar: no wheel said so.
         if (this.start && (this.range?.start ?? 9) <= 1) this.loadEarlier(cx);
-        if (this.error) { this.error = null; cx.notify(); }
+        if (this.error) { this.error = null; this.frameNotify.schedule(cx, this); }
       } catch (e) {
         this.error = String(e?.message ?? e);
-        cx.notify();
+        this.frameNotify.schedule(cx, this);
       }
       const working = this.status() === "working" || this.pending.length > 0 || starting(this.ownTerminal());
       if (!this.machine && this.path) {
@@ -2422,12 +2422,14 @@ export default class Chat extends View {
     const findQuery = this.findQuery();
     const cardsSig = this.timelineCards().map((card) => `${card.id}:${card.strips.map(strips.sig).join(",")}`).join("\u001f");
     const unfolded = [...(this.unfolded ?? [])].sort().join("\u001f");
-    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end]);
+    const transient = [...(this.pending ?? []), ...(this.replied ?? []), ...(this.askEnds ?? [])].map((x) => this.rowContent(x));
+    transient.push(this.note?.id ?? "", this.note?.text ?? "", JSON.stringify([...(this.myReacts ?? new Map())]));
+    const signature = JSON.stringify([version, Math.floor(this.width / 8), opened, findQuery, cardsSig, unfolded, this.start, this.end, transient]);
     if (this.rowsCache?.signature === signature) {
       this.rowCacheHits = (this.rowCacheHits ?? 0) + 1;
       return this.rowsCache.rows;
     }
-    const rows = this.buildRows();
+    const rows = this.spaced(this.buildRows());
     this.rowCacheMisses = (this.rowCacheMisses ?? 0) + 1;
     const keys = rows.map((row) => this.key(row));
     const contents = rows.map((row) => this.rowContent(row));
@@ -2578,7 +2580,7 @@ export default class Chat extends View {
     }
     if (this.note) out.push({ kind: "note", id: this.note.id, text: this.note.text });
     if (out.length) out.push({ kind: "end", id: "end" });
-    return this.spaced(out);
+    return out;
   }
 
   // How a long reply folds, or null when it's short (or holds what Find looks for): { open,
@@ -2717,6 +2719,9 @@ export default class Chat extends View {
     for (const old of this.heights.keys()) {
       if (this.heights.size <= limit) break;
       if (protectedKeys.has(old) || old === key) continue;
+      // An off-screen row may be protected by a stale range from the previous frame.
+      const visible = this.range && (this.currentKeys?.indexOf(old) ?? -1) >= this.range.start && this.currentKeys.indexOf(old) < this.range.end;
+      if (visible) continue;
       const evicted = this.currentKeys?.indexOf(old) ?? -1;
       if (evicted >= 0) this.updateSize(evicted, this.guess(this.currentRows[evicted]));
       this.heights.delete(old);
@@ -2726,8 +2731,11 @@ export default class Chat extends View {
   }
 
   resetHeights(ratio = 1) {
-    if (ratio !== 1) for (const [key, height] of this.heights) this.heights.set(key, height * ratio);
-    else { this.heights.clear(); this.measuredAt.clear(); this.measureContent.clear(); }
+    if (ratio !== 1) for (const [key, height] of this.heights) {
+      this.estimates ??= new Map();
+      this.estimates.set(key, height * ratio);
+    }
+    this.heights.clear(); this.measuredAt.clear(); this.measureContent.clear();
     this.measureQueue.clear();
     this.measureGen++;
     if (this.currentRows) this.prepareSizes(this.currentRows, this.currentKeys);
@@ -2746,7 +2754,7 @@ export default class Chat extends View {
     this.sizes = new Array(rows.length);
     this.rowOffsets = new Array(rows.length + 1);
     for (let i = 0; i < rows.length; i++) {
-      const measured = this.heights.get(keys[i]);
+      const measured = this.height(keys[i], this.estimates?.get(keys[i]));
       const guess = this.guess(rows[i]);
       this.sizes[i] = Number.isFinite(measured ?? guess) && (measured ?? guess) > 0 ? Math.min(measured ?? guess, 40000) : 60;
     }

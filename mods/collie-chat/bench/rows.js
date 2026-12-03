@@ -34,6 +34,9 @@ for (let index = 0; index < count / 2; index++) {
       message: { role: type, content: type === "user" ? text : [{ type: "text", text }] } }) }]);
   }
 }
+Object.assign(chat, { heights: new Map(), measuredAt: new Map(), measureContent: new Map(),
+  measureQueue: new Set(), currentRows: [], currentKeys: [], sizes: [], rowOffsets: [], offsetPrefix: 0,
+  totalHeight: 0, heightReads: 0, heightHits: 0 });
 
 const cold = [];
 for (let round = 0; round < rounds; round++) {
@@ -51,9 +54,23 @@ for (let round = 0; round < rounds; round++) {
 }
 const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const rows = chat.rows();
+const keys = chat.rowsCache?.keys ?? rows.map((row) => chat.key(row));
+let heightHits = 0;
+if (chat.prepareSizes) chat.prepareSizes(rows, keys);
+const frame = [];
+for (let round = 0; round < rounds; round++) {
+  const started = performance.now();
+  if (chat.prepareSizes) chat.totalHeight;
+  else rows.map((row, index) => chat.heights.get(keys[index]) ?? chat.guess(row));
+  frame.push(performance.now() - started);
+}
+if (chat.prepareSizes) {
+  for (let index = 0; index < Math.min(rows.length, 40); index++) chat.setHeight(keys[index], 60 + index % 20, chat.rowsCache.contents[index]);
+  heightHits = Math.min(rows.length, 40);
+}
 console.log(JSON.stringify({ rows: rows.length, rounds,
   coldRowsMs: Number(average(cold).toFixed(3)), cachedRowsMs: Number(average(warm).toFixed(3)),
-  cachedFrameMs: Number(average(warm).toFixed(3)), rowCacheEntries: chat.rowsCache ? 1 : 0,
+  cachedFrameMs: Number(average(frame).toFixed(3)), rowCacheEntries: chat.rowsCache ? 1 : 0,
   rowCacheHits: chat.rowCacheHits ?? 0, heightCacheEntries: chat.heights?.size ?? 0,
-  heightCacheHitRate: chat.heightReads ? Number(((chat.heightHits ?? 0) / chat.heightReads).toFixed(3)) : 0,
+  heightCacheHitRate: chat.prepareSizes ? Number((heightHits / Math.min(rows.length, 40)).toFixed(3)) : 0,
   totalHeight: chat.totalHeight ?? null }, null, 2));

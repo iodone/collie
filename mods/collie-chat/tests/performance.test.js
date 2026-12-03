@@ -19,6 +19,7 @@ mock.module("gpui-base", () => ({
 const { default: Chat } = await import("../main.js");
 const { Conversation } = await import("../core/chat-log.js");
 const { FrameNotify } = await import("../core/frame-notify.js");
+mock.restore();
 
 function rowChat() {
   const chat = Object.create(Chat.prototype);
@@ -54,7 +55,7 @@ describe("conversation row derivation stays correct when cached", () => {
     addMessage(chat);
     const cached = chat.rows();
     expect(chat.rows()).toBe(cached);
-    expect(cached).toEqual(chat.buildRows());
+    expect(cached).toEqual(chat.spaced(chat.buildRows()));
     expect(chat.rowCacheHits).toBe(1);
   });
 
@@ -86,6 +87,12 @@ describe("conversation row derivation stays correct when cached", () => {
     expect(chat.rows()).not.toBe(before);
     before = chat.rows();
     chat.end++;
+    expect(chat.rows()).not.toBe(before);
+    before = chat.rows();
+    chat.pending.push({ id: "pending:1", text: "waiting", files: [] });
+    expect(chat.rows()).not.toBe(before);
+    before = chat.rows();
+    chat.replied.push({ id: "reply:1", text: "answer" });
     expect(chat.rows()).not.toBe(before);
   });
 });
@@ -127,6 +134,7 @@ describe("conversation measurement is bounded and incremental", () => {
     const chat = measuredChat();
     chat.currentRows = Array.from({ length: 3 }, (_, index) => ({ id: `r${index}` }));
     chat.currentKeys = chat.currentRows.map((row) => row.id);
+    chat.range = { start: 0, end: 1 };
     for (let index = 0; index < 10; index++) chat.setHeight(`r${index}`, 20, "same", new Set(["r8"]));
     expect(chat.heights.size).toBeLessThanOrEqual(6);
     expect(chat.heights.has("r8")).toBe(true);
@@ -141,7 +149,8 @@ describe("conversation measurement is bounded and incremental", () => {
     chat.currentRows = [];
     chat.currentKeys = [];
     chat.resetHeights(76 / 75);
-    expect(chat.heights.get("a1")).toBeCloseTo(101.333, 2);
+    expect(chat.heights.size).toBe(0);
+    expect(chat.estimates.get("a1")).toBeCloseTo(101.333, 2);
     chat.resetHeights();
     expect(chat.heights.size).toBe(0);
   });
