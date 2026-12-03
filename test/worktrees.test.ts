@@ -55,6 +55,12 @@ describe("mounted git worktrees", () => {
     await expect(removeWorktrees(records.slice(0, 3), async (record: any) => record.remove
       ? { error: new Error("busy") } : {})).rejects.toThrow("/wt/task: busy\n/wt/manual: busy");
   });
+
+  test("a failed worktree listing cannot silently skip cleanup", async () => {
+    const source = await Bun.file(new URL("../mods/collie-close-space/main.js", import.meta.url)).text();
+    expect(source).toContain('if (listed.code !== 0) throw new Error(');
+    expect(source).not.toContain("if (listed.code !== 0) return;");
+  });
 });
 
 describe("shared worktree context", () => {

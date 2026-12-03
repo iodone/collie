@@ -11,7 +11,7 @@ export default class CloseSpace extends View {
     const space = props().space;
     const on = space.machine ? { on: space.machine } : {};
     const listed = await exec("git", ["-C", space.folder, "worktree", "list", "--porcelain"], on);
-    if (listed.code !== 0) return;
+    if (listed.code !== 0) throw new Error(listed.stderr.trim() || `Can't list worktrees for ${space.name}.`);
     await removeWorktrees(parseWorktreeList(listed.stdout), async (worktree) => {
       if (worktree.remove) {
         const removed = await exec("git", ["-C", space.folder, "worktree", "remove", worktree.path], on);
