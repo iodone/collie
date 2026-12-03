@@ -22,5 +22,9 @@ export function chatRequest(request, pane, lastRequestAt, now = Date.now()) {
 export function compatibleChatRequest(current, decision, prefill, pane, lastRequestAt, now = Date.now()) {
   const legacy = decision && (!prefill || decision.at >= prefill.at)
     ? { ...decision, kind: "decision" } : prefill ? { ...prefill, kind: "prefill" } : null;
-  return chatRequest(current ?? legacy, pane, lastRequestAt, now);
+  const currentResult = chatRequest(current, pane, lastRequestAt, now);
+  const legacyResult = chatRequest(legacy, pane, lastRequestAt, now);
+  if (!currentResult) return legacyResult;
+  if (!legacyResult) return currentResult;
+  return currentResult.at >= legacyResult.at ? currentResult : legacyResult;
 }

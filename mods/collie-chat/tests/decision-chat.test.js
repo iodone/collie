@@ -296,6 +296,8 @@ describe("Inbox chat requests", () => {
     const prefill = { pane: "p1", at: 100, text: "Continue" };
     expect(compatibleChatRequest(null, decision, prefill, "p1", null, 1000)).toEqual({ at: 200, action: { kind: "decision", decision: "dc_1" } });
     expect(compatibleChatRequest({ pane: "p1", at: 300, kind: "prefill", text: "New" }, decision, prefill, "p1", null, 1000)).toEqual({ at: 300, action: { kind: "prefill", text: "New" } });
+    expect(compatibleChatRequest({ pane: "other", at: 999999, kind: "prefill", text: "Other" }, decision, prefill, "p1", null, 1000)).toEqual({ at: 200, action: { kind: "decision", decision: "dc_1" } });
+    expect(compatibleChatRequest({ pane: "p1", at: 100, kind: "prefill", text: "Stale" }, decision, null, "p1", null, 1000)).toEqual({ at: 200, action: { kind: "decision", decision: "dc_1" } });
     expect(compatibleChatRequest(null, decision, prefill, "p1", 200, 1000)).toBeNull();
     expect(compatibleChatRequest(null, null, prefill, "p1", null, 10100)).toBeNull();
   });
