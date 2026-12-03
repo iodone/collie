@@ -32,3 +32,19 @@ export function mountedWorktrees(records, taskGroups) {
     return [{ ...record, task }];
   }).sort((a, b) => String(a.task?.ref ?? a.branch ?? a.path).localeCompare(String(b.task?.ref ?? b.branch ?? b.path)));
 }
+
+// Closing a Space removes its checkouts only after every one is known clean.
+export async function removeWorktrees(records, inspect) {
+  const checkouts = (Array.isArray(records) ? records : []).slice(1);
+  const errors = [];
+  for (const record of checkouts) {
+    const status = await inspect(record);
+    if (status.error) errors.push(`${record.path}: ${status.error.message}`);
+  }
+  if (errors.length) throw new Error(errors.join("\n"));
+  for (const { path } of checkouts) {
+    const result = await inspect({ path, remove: true });
+    if (result.error) errors.push(`${path}: ${result.error.message}`);
+  }
+  if (errors.length) throw new Error(errors.join("\n"));
+}

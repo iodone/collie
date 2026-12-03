@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseWorktreeList, mountedWorktrees } from "../core/worktrees.js";
+import { parseWorktreeList, mountedWorktrees, removeWorktrees } from "../core/worktrees.js";
 import { spacePlace, resolveWorktreeLocation, worktreeKey } from "../core/worktree-context.js";
 
 const porcelain = `worktree /repo
@@ -41,6 +41,19 @@ describe("mounted git worktrees", () => {
     const stale = porcelain + "\nworktree /wt/stale\nHEAD eeee\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location\n";
     const rows = mountedWorktrees(parseWorktreeList(stale), []);
     expect(rows.some((row) => row.path === "/wt/stale")).toBe(false);
+  });
+
+  test("checks every worktree before removing any and reports all removal failures", async () => {
+    const records = parseWorktreeList(porcelain);
+    const calls: string[] = [];
+    await expect(removeWorktrees(records, async (record: any) => {
+      calls.push(`${record.remove ? "remove" : "check"}:${record.path}`);
+      return record.path === "/wt/manual" && !record.remove ? { error: new Error("dirty") } : {};
+    })).rejects.toThrow("dirty");
+    expect(calls).toEqual(["check:/wt/task", "check:/wt/manual", "check:/wt/done"]);
+
+    await expect(removeWorktrees(records.slice(0, 3), async (record: any) => record.remove
+      ? { error: new Error("busy") } : {})).rejects.toThrow("/wt/task: busy\n/wt/manual: busy");
   });
 });
 

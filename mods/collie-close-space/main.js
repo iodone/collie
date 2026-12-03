@@ -2,7 +2,7 @@ import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { props, closeOverlay, exec, run, theme } from "herdr";
 import { dialogFooter } from "./lib/ui.js";
-import { parseWorktreeList } from "./core/worktrees.js";
+import { parseWorktreeList, removeWorktrees } from "./core/worktrees.js";
 
 export default class CloseSpace extends View {
   init() { this.busy = false; this.error = ""; }
@@ -12,13 +12,16 @@ export default class CloseSpace extends View {
     const on = space.machine ? { on: space.machine } : {};
     const listed = await exec("git", ["-C", space.folder, "worktree", "list", "--porcelain"], on);
     if (listed.code !== 0) return;
-    for (const worktree of parseWorktreeList(listed.stdout).slice(1)) {
+    await removeWorktrees(parseWorktreeList(listed.stdout), async (worktree) => {
+      if (worktree.remove) {
+        const removed = await exec("git", ["-C", space.folder, "worktree", "remove", worktree.path], on);
+        return removed.code === 0 ? {} : { error: new Error(removed.stderr.trim() || `Can't remove ${worktree.path}.`) };
+      }
       const status = await exec("git", ["-C", worktree.path, "status", "--porcelain"], on);
-      if (status.code !== 0) throw new Error(`Can't inspect ${worktree.path}.`);
-      if (status.stdout.trim()) throw new Error(`${worktree.path} has uncommitted or untracked files.`);
-      const removed = await exec("git", ["-C", space.folder, "worktree", "remove", worktree.path], on);
-      if (removed.code !== 0) throw new Error(removed.stderr.trim() || `Can't remove ${worktree.path}.`);
-    }
+      if (status.code !== 0) return { error: new Error(`Can't inspect ${worktree.path}.`) };
+      if (status.stdout.trim()) return { error: new Error(`${worktree.path} has uncommitted or untracked files.`) };
+      return {};
+    });
   }
 
   confirm(cx) {
