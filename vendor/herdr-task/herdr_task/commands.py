@@ -650,10 +650,10 @@ def cmd_release(args):
 
 
 def cleanup_worktree(s, t):
-    check_worktree(s, t)
     path = t.get("worktree")
     if not path or not os.path.isdir(path):
         return
+    check_worktree(s, t)
     ok, out, err = git(s.loc["folder"], "worktree", "remove", path)
     if not ok:
         raise Fail(f"Can't remove completed Task worktree {path}: {err}")

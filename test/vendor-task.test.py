@@ -276,6 +276,17 @@ class VendorInternalsTest(unittest.TestCase):
         self.assertEqual(task["state"], "ready")
         self.assertTrue(worktree.exists())
 
+    def test_done_checks_worktree_before_releasing_agents(self):
+        repo, worktree = self.worktree_repo("complete-preflight", "preflight")
+        (worktree / "untracked.txt").write_text("keep\n")
+        store = SimpleNamespace(loc={"folder": str(repo)}, dirty=False)
+        task = {"state": "ready", "worktree": str(worktree), "progress": {}}
+        with mock.patch.object(self.commands, "release_agents") as release:
+            with self.assertRaises(self.base_module.Fail):
+                self.commands.complete(store, task, "human")
+        release.assert_not_called()
+        self.assertEqual(task["state"], "ready")
+
     def test_agent_running_survives_shell_wrappers_and_detail_merges_list_metadata(self):
         working = {"address": "t1", "agent": "codex", "status": {"state": "working"}, "foreground": {"name": "fish"}}
         self.assertTrue(self.agents.agent_running(working))
