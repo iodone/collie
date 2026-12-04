@@ -604,6 +604,8 @@ describe("mods/collie-agents Task terminals that outlived their launcher", () =>
     expect(withTaskParents([driver({ parent: "t183" }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t183");
     expect(withTaskParents([driver({ labels: {} }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
     expect(withTaskParents([driver()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
+    // A Coordinator that already reports to the Driver would close a loop: no re-parenting.
+    expect(withTaskParents([driver(), coordinator({ parent: "t182" })]).find((t) => t.address === "t182")!.parent).toBe("t11x");
     // No Coordinator left to hang it under: it still gets a row of its own.
     const rows = taskAgentRows(withTaskParents([driver()]), new Set(), new Set(), new Map([["sp1", "collie"]]));
     expect(rows).toHaveLength(1);

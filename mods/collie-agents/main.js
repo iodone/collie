@@ -44,8 +44,7 @@ function leadPanes(all) {
 
 // A live agent parked behind a Chat has no terminal pane, so native agents() omits it.
 // Reconstruct the same AgentInfo shape from its herdr.chat label and Chat pane.
-function chatAgents() {
-  const ps = panes(), ts = terminals(), ss = spaces();
+function chatAgents(ps, ts, ss) {
   const chats = new Map(ps.filter((p) => p.mod === "collie-chat").map((p) => [p.pane, p]));
   const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
   const where = new Map(ss.flatMap((s) => s.tabs.map((tab) => [tab.id, { s, tab }])));
@@ -57,7 +56,7 @@ function chatAgents() {
     const pane = label ? (machine ? `${machine}/${label}` : label) : null;
     const p = pane && chats.get(pane);
     if (!p || k.state !== "live" || own.has(k.address)) continue;
-    let status = ["working", "blocked", "done", "idle"].includes(k.status) ? k.status : "idle";
+    let status = statusWord(k);
     if (status === "done" && current === pane) status = "idle";
     const w = where.get(p.tab);
     out.push({ address: k.address, pane, space: w?.s.id ?? null, space_name: w?.s.name ?? "", tab: p.tab,
@@ -251,15 +250,19 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    // Every host read copies the whole list into JS: take each snapshot once.
     const all = withTaskParents(terminals());
+    const ps = panes();
+    const ss = spaces();
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
-    const parked = new Map(chatAgents().map((a) => [a.address, a]));
-    // A Task terminal outliving the terminal that started it has no pane and no tree
-    // parent left: give it a row beside its Space too.
+    const parked = new Map(chatAgents(ps, all, ss).map((a) => [a.address, a]));
+    // A Task terminal whose launcher is gone has no pane and no tree parent left:
+    // withTaskParents hangs it under its Coordinator, and only one with no Coordinator
+    // left to hang under gets a row of its own.
     const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
-    const own = new Set(panes().map((p) => p.terminal).filter(Boolean));
-    const spaceNames = new Map(spaces().map((s) => [s.id, s.name]));
+    const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
+    const spaceNames = new Map(ss.map((s) => [s.id, s.name]));
     for (const a of taskAgentRows(all, known, own, spaceNames)) parked.set(a.address, a);
     for (const a of parked.values()) {
       const at = list.findLastIndex((item) => item.space === a.space);
@@ -323,9 +326,8 @@ export default class Agents extends View {
     // A row reads "space \u00b7 detail": the detail is a tab someone named or the
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
-    // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const leads = leadPanes(ps);
+    const tabs = new Map(ss.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const terminalsByAddress = new Map(all.map((terminal) => [terminal.address, terminal]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);

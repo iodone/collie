@@ -14,6 +14,7 @@ export const statusWord = (k) => {
 // Re-parents a live Task terminal whose parent is gone onto its Coordinator, leaving every
 // other terminal — and every Task terminal that still has a live parent — untouched.
 export function withTaskParents(all) {
+  const byAddr = new Map(all.map((t) => [t.address, t]));
   const live = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
   const byTab = new Map();
   const bySpace = new Map();
@@ -23,11 +24,22 @@ export function withTaskParents(all) {
     const space = t.labels?.["herdr.coordinator.space"];
     if (space && t.labels?.["herdr.role"] === "coordinator") bySpace.set(space, t.address);
   }
+  // A Coordinator that already reports to this terminal would close a loop the tree walk
+  // could never leave, so it is never made its parent.
+  const reportsTo = (from, target) => {
+    const seen = new Set();
+    for (let at = from; at && !seen.has(at); at = byAddr.get(at)?.parent ?? null) {
+      if (at === target) return true;
+      seen.add(at);
+    }
+    return false;
+  };
   return all.map((t) => {
     if (t.state !== "live" || !t.labels?.["herdr.task"]) return t;
     if (t.parent && live.has(t.parent)) return t;
     const coord = byTab.get(t.labels["herdr.coordinator"]) ?? bySpace.get(t.labels["herdr.task.space"]);
-    return coord && coord !== t.address && coord !== t.parent ? { ...t, parent: coord } : t;
+    if (!coord || coord === t.address || coord === t.parent || reportsTo(coord, t.address)) return t;
+    return { ...t, parent: coord };
   });
 }
 
