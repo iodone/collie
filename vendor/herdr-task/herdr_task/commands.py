@@ -9,7 +9,7 @@ import time
 
 from .base import Fail, git, now, run, STORE, VERSION
 from .settings import (
-    agent_argv, agent_key, bare, set_opts, settings_block, settings_for, space_base,
+    agent_argv, agent_key, bare, set_opts, settings_block, settings_for, space_base, space_branch_pattern,
     task_settings, worker_argv, worktrees_on,
 )
 from .agents import (
@@ -111,6 +111,8 @@ def cmd_add(args):
         t["project"] = project or None
         set_base(s, t, args.base, space, new=True, project=project)
         set_branch(s, t, getattr(args, "branch", None))
+        # The branch pattern is captured now, like the base: a later change only touches new tasks.
+        t["branch_pattern"] = space_branch_pattern(space, project)
         set_notes(t, args)
         if args.depends_on:
             set_depends_on(s, t, parse_depends_on(s, args.depends_on))

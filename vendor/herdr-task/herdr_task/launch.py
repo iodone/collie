@@ -529,11 +529,13 @@ def set_branch(s, t, name):
 
 def branch_for(s, task):
     """A task's branch: its own (--branch), else the pattern resolved for its space/project
-    ({n} its number, {key} its id, {slug} its title's words), else task/{n}-{slug}."""
+    ({n} its number, {key} its id, {slug} its title's words), else task/{n}-{slug}. The pattern is
+    the one captured when the task was added (branch_pattern), so a later change only touches new
+    tasks; a task with no captured pattern falls back to what is resolved now."""
     if task.get("branch"):
         return task["branch"]
     words = re.sub(r"[^a-z0-9]+", "-", task["title"].lower()).strip("-")[:40].strip("-") or "task"
-    pattern = str(task_store(task.get("space"), task.get("project")).get("branch") or "").strip()
+    pattern = str(task.get("branch_pattern") or task_store(task.get("space"), task.get("project")).get("branch") or "").strip()
     if not pattern or branch_pattern_problem(pattern):
         pattern = BRANCH_PATTERN
     name = pattern.replace("{n}", str(task["id"])).replace("{key}", s.ref(task)).replace("{slug}", words)

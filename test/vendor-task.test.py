@@ -682,6 +682,22 @@ class VendorInternalsTest(unittest.TestCase):
             self.assertEqual(self.settings.space_base(s, "alpha"), "")
         self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
 
+    def test_a_branch_pattern_change_only_touches_new_tasks(self):
+        folder = self.make_store("branch-snapshot")
+        self.settings.set_task_store({"branch": "old/{n}"})
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            made = s.new("Keeps its pattern")
+            # add captures the pattern resolved now, the way cmd_add does.
+            made["branch_pattern"] = self.settings.space_branch_pattern("alpha")
+            self.assertEqual(made["branch_pattern"], "old/{n}")
+            # A later change to the setting must not reach the task that already exists.
+            self.settings.set_task_store({"branch": "new/{n}"})
+            self.assertEqual(self.launch.branch_for(s, made), "old/42")
+            # A task added after the change takes the new pattern.
+            later = s.new("Takes the new pattern")
+            later["branch_pattern"] = self.settings.space_branch_pattern("alpha")
+            self.assertEqual(self.launch.branch_for(s, later), "new/43")
+
     def test_the_driver_runner_comes_from_the_layered_schema_only(self):
         folder = self.make_store("driver-runner")
         # A stale root-level profile, and the layered role that replaces it.

@@ -395,6 +395,13 @@ def space_base(s, space=None, project=None):
     return str(task_store(space, project).get("base") or "").strip()
 
 
+def space_branch_pattern(space=None, project=None):
+    """The pattern this space/project's new tasks name their branch from (resolved by
+    CollieService: the Project's own, else its Space's, else Everywhere's); "" when unset.
+    Captured when a task is added, so a later change only touches new tasks."""
+    return str(task_store(space, project).get("branch") or "").strip()
+
+
 # Shepherdr settings > Tasks > Branch names (tasks.branch, #570): a folder's new task branches.
 # {n}: the task's number, {key}: its id (SHEP-4), {slug}: its title's words. Unset: this.
 BRANCH_PATTERN = "task/{n}-{slug}"
