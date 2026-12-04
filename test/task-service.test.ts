@@ -110,6 +110,24 @@ describe("service-owned Task commands", () => {
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(0);
   });
 
+  test("tickTasks recovers a post-startup ready round and deduplicates collection", async () => {
+    const store = new TaskStore({
+      ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
+    }, true);
+    const service = serviceFor(store);
+    await service.reconcileReadyReceipts();
+    expect(service.ledger.receipts).toHaveLength(0);
+
+    store.task.state = "ready";
+    store.task.ready_at = 1_763_666_480_000;
+    await service.tickTasks();
+    expect(service.ledger.receipts).toHaveLength(1);
+
+    const receipt = service.ledger.receipts[0];
+    await service.acceptReceipt(receipt.decision_ref, { ...receipt, id: "rc_0000000000000001" }, store.task.folder);
+    expect(service.ledger.receipts).toHaveLength(1);
+  });
+
   test("ready noop keeps the Task ready without a restart loop", async () => {
     const store = new TaskStore({
       ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,

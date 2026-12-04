@@ -888,6 +888,7 @@ export class CollieService {
       }
     } catch {}
     for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    await this.reconcileReadyReceipts();
     return result;
   }
 
@@ -904,7 +905,7 @@ export class CollieService {
         if (existing) continue;
         const decision = await this.#taskDecision(task);
         const receipt = await waitForHerdrReceipt({
-          ref: task.ref, folder: task.folder, space: decision.space, previousState: "ready",
+          ref: task.ref, folder: task.folder, space: decision.space, previousState: "running",
         }, decision, this.#options.agent);
         recovered.push(await this.acceptReceipt(decision.id, receipt, task.folder));
       }
@@ -1170,7 +1171,9 @@ export class CollieService {
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
     if (receipt.task?.id !== decision.run?.task_ref) throw new Error(`receipt ${receipt.id} belongs to another Task`);
-    const existing = this.ledger.receipts.find((item) => item.id === receipt.id);
+    const existing = this.ledger.receipts.find((item) => item.id === receipt.id
+      || (receipt.progress?.advanced !== false && item.progress?.advanced !== false
+        && item.task?.id === receipt.task.id && item.task?.state_changed_at === receipt.task.state_changed_at));
     let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === receipt.id);
     if (existing && !message) return { decision, request: null, message: null };
 
@@ -1285,7 +1288,6 @@ if (import.meta.main) {
     finally { draining = false; }
   };
   await drain();
-  await service.reconcileReadyReceipts();
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   setInterval(drain, 1000);
