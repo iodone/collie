@@ -316,18 +316,18 @@ export default class InboxSettings extends View {
     const menu = coord.data.menus[agent] ?? { models: [] };
     const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
     const open = this.modelMenu === role;
-    return v_flex().w(220).gap(4)
-      .child(h_flex().id(`model-${role}`).h(26).pl(8).pr(6).gap(6).items_center().rounded(7)
-        .border_1().border_color(t.input).cursor_pointer().hover((s) => s.bg(t.hover))
+    return v_flex().gap(6)
+      .child(h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((e, cx) => {
           cx.stop_propagation();
           this.modelMenu = open ? null : role;
           cx.notify();
         })
-        .child(div().flex_1().min_w(0).truncate().text_color(current ? t.foreground : t.dim)
+        .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
           .child(current?.name ?? coord.sel.model ?? "CLI default"))
-        .child(svg(`mods/collie-chrome/chevron-${open ? "up" : "down"}.svg`).size(12).flex_none().text_color(t.dim)))
-      .when(open, (el) => el.child(v_flex().w_full().max_h(256).overflow_y_scrollbar().p(4).rounded(RADIUS.card)
+        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
         .border_1().border_color(t.border).bg(t.popover)
         .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
         .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {

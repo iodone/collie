@@ -19,6 +19,7 @@ mock.module("gpui-base", () => ({
 const { default: InboxSettings } = await import("../main.js");
 const { choiceFor } = await import("../lib/model-choice.js");
 const { mergeCoordinator } = await import("../lib/inbox-settings.js");
+const { parseDefaults, menuFor } = await import("../core/agents.js");
 mock.restore();
 
 function deferred() {
@@ -71,6 +72,20 @@ describe("model choices", () => {
       .toEqual({ agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" });
     expect(choiceFor({ agent: "codex" }, data))
       .toEqual({ agent: "codex", model: "gpt-5", effort: "low", fast: false, perm: "auto" });
+  });
+
+  test("Claude and Codex menus include actual provider models", () => {
+    const models = JSON.stringify({ models: [{
+      slug: "mify/moonshot/kimi-k3.1-pro", display_name: "moonshot/kimi-k3.1-pro · Mify", visibility: "list",
+      default_reasoning_level: "high", supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }], service_tiers: [],
+    }] });
+    const dflt = parseDefaults("claude", `models\t${models}\n`);
+    expect(menuFor("claude", dflt).models.at(-1)).toMatchObject({
+      id: "mify/moonshot/kimi-k3.1-pro", name: "moonshot/kimi-k3.1-pro · Mify", efforts: ["low", "high"], defaultEffort: "high",
+    });
+    expect(menuFor("codex", dflt).models[0]).toMatchObject({
+      id: "mify/moonshot/kimi-k3.1-pro", name: "moonshot/kimi-k3.1-pro · Mify", efforts: ["low", "high"], defaultEffort: "high",
+    });
   });
 
   test("Coordinator can use model-default effort and persist speed", () => {
