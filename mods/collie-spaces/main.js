@@ -355,8 +355,7 @@ export default class Spaces extends View {
 
   worktreeRow(worktree, space, t) {
     const task = worktree.task;
-    const name = task ? `${task.ref} · ${task.title ?? worktree.branch ?? worktree.path}` : worktree.branch ?? worktree.path;
-    const meta = task?.state ?? worktree.branch ?? "detached";
+    const name = `${worktree.branch ?? worktree.path}${task ? ` · ${task.ref}` : ""}`;
     const selected = Boolean(space.active) && selectedWorktree(space.id)?.path === worktree.path;
     const repo = this.git[where(space)]?.name ?? space.name;
     return h_flex().id(`worktree-${space.id}-${worktree.path}`).h(24).flex_none().mx(4).pl(16).pr(4).gap(6).items_center().rounded(6).cursor_pointer()
@@ -367,8 +366,7 @@ export default class Spaces extends View {
       })
       .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); this.openWorktreeMenu(worktree, space); })
       .child(svg("mods/collie-chrome/branch.svg").size(13).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().child(name))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(meta));
+      .child(div().flex_1().min_w(0).truncate().child(name));
   }
 
   spaceEntry(row, t) {
