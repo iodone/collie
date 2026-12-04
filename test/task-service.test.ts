@@ -88,6 +88,22 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
   });
 
+  test("read commands request JSON exactly once without requiring --json", async () => {
+    const store = new TaskStore({
+      ref: "MIER-34", title: "Report progress", prompt: "Report", space: "collie", state: "running", folder: "/repo/collie", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    for (const args of [
+      ["list", "--folder", "/repo/collie"],
+      ["show", "MIER-34", "--folder", "/repo/collie"],
+      ["edit", "MIER-34", "--folder", "/repo/collie", "--prompt", "Updated"],
+      ["list", "--folder", "/repo/collie", "--json"],
+    ]) {
+      await service.taskCommand(args);
+      expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
+    }
+  });
+
   test("remote status also requests JSON exactly once", async () => {
     const calls: string[][] = [];
     const service = new CollieService({

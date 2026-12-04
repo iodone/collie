@@ -805,7 +805,7 @@ export class CollieService {
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
-    const forwarded = ["status", "ready"].includes(command) && !args.includes("--json") ? [...args, "--json"] : args;
+    const forwarded = ["list", "show", "status", "edit", "ready"].includes(command) && !args.includes("--json") ? [...args, "--json"] : args;
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
