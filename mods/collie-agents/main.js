@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
+import { taskAgentRows } from "./core/task-agents.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -250,15 +251,21 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    const all = terminals();
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
     const parked = new Map(chatAgents().map((a) => [a.address, a]));
+    // A Task terminal outliving the terminal that started it has no pane and no tree
+    // parent left: give it a row beside its Space too.
+    const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
+    const own = new Set(panes().map((p) => p.terminal).filter(Boolean));
+    const spaceNames = new Map(spaces().map((s) => [s.id, s.name]));
+    for (const a of taskAgentRows(all, known, own, spaceNames)) parked.set(a.address, a);
     for (const a of parked.values()) {
       const at = list.findLastIndex((item) => item.space === a.space);
       list.splice(at < 0 ? list.length : at + 1, 0, a);
     }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -353,7 +360,7 @@ export default class Agents extends View {
           .gap(4)
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => run("pane.focus", { pane: a.pane }))
+          .on_click(() => (a.pane ? run("pane.focus", { pane: a.pane }) : this.peek(a.address)))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }

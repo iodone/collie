@@ -29,6 +29,7 @@ import { taskArtifacts } from "../core/task-artifacts.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
 import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
+import { taskAgentRows, statusWord } from "../mods/collie-agents/core/task-agents.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
 import { suggestionReply } from "../mods/collie-chat/core/decision-card.js";
 import { readyTaskRows, readyTasks } from "../core/attention.js";
@@ -577,5 +578,35 @@ test("render-time Suggestions produce Request/Reply drafts, not commands", () =>
   expect(draft).toContain("保留当前交付");
   expect(draft).not.toContain("--option");
   expect(suggestionReply(work)).toBe("Task：@COLL-955\nRequest：req_1\nReceipt：rc_1\n\n");
+});
+
+describe("mods/collie-agents Task terminals with no listed parent", () => {
+  const driver = (over: Record<string, unknown> = {}) => ({
+    address: "t182", state: "live", parent: "t11x", name: "driver-coll2-1",
+    status: { app: "codex", state: "working" }, program: { name: "codex" },
+    labels: { "herdr.task": "work-system-weaver-projects-collie#1", "herdr.task.space": "sp1" },
+    ...over,
+  });
+
+  test("a live Task terminal outliving its parent gets a row beside its Space", () => {
+    const rows = taskAgentRows([driver()], new Set(), new Set(), new Map([["sp1", "collie"]]));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ address: "t182", pane: null, space: "sp1", space_name: "collie", status: "working", pinned: false });
+  });
+
+  test("listed, pane-owned, parented, non-Task and dead terminals are left alone", () => {
+    expect(taskAgentRows([driver()], new Set(["t182"]), new Set(), new Map())).toHaveLength(0);
+    expect(taskAgentRows([driver()], new Set(), new Set(["t182"]), new Map())).toHaveLength(0);
+    expect(taskAgentRows([driver({ parent: "t183" })], new Set(["t183"]), new Set(), new Map())).toHaveLength(0);
+    expect(taskAgentRows([driver({ labels: {} })], new Set(), new Set(), new Map())).toHaveLength(0);
+    expect(taskAgentRows([driver({ state: "finished" })], new Set(), new Set(), new Map())).toHaveLength(0);
+  });
+
+  test("status survives the host's object form, and an error reads as blocked", () => {
+    expect(statusWord({ status: { app: "codex", state: "working" } })).toBe("working");
+    expect(statusWord({ status: "done" })).toBe("done");
+    expect(statusWord({ status: { state: "error" } })).toBe("blocked");
+    expect(statusWord({ status: null })).toBe("idle");
+  });
 });
 
