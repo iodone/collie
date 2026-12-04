@@ -1,4 +1,6 @@
+import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,7 +9,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+from importlib.machinery import SourceFileLoader
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 CLI = REPO / "bin/collie"
@@ -216,6 +221,70 @@ class InstallTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("task command protocol is not installed", result.stderr)
+
+    def test_installed_task_help_uses_the_installed_adapter(self):
+        self.install()
+        environment = os.environ.copy()
+        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        for command in ("list", "ready"):
+            result = subprocess.run(
+                [sys.executable, str(self.root / ".local/bin/collie"), "task", command, "--help"],
+                capture_output=True, text=True, env=environment, timeout=20, check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=f"{command}:\n{result.stdout}\n{result.stderr}")
+            self.assertIn("usage:", result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_installed_task_protocol_reports_invalid_json(self):
+        self.install()
+        protocol = self.root / ".local/share/collie/protocol/task-commands.json"
+        protocol.write_text("{")
+        environment = os.environ.copy()
+        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        result = subprocess.run(
+            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            capture_output=True, text=True, env=environment, timeout=20, check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot read task command protocol", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def load_cli(self):
+        spec = importlib.util.spec_from_loader(
+            "collie_install_cli", SourceFileLoader("collie_install_cli", str(self.source / "bin/collie"))
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_service_start_waits_for_health_and_checks_json(self):
+        cli = self.load_cli()
+        args = argparse.Namespace(root=self.root)
+        healthy = subprocess.CompletedProcess([], 0, stdout="[]\n", stderr="")
+        with (
+            mock.patch.object(cli.Path, "home", return_value=self.root),
+            mock.patch.object(cli, "service_control", return_value=0),
+            mock.patch.object(cli, "service_health", side_effect=[(False, {"error": "starting"}), (True, {})]) as health,
+            mock.patch.object(cli.subprocess, "run", return_value=healthy) as run,
+            mock.patch.object(time, "sleep") as sleep,
+        ):
+            self.assertEqual(cli.service_start(args), 0)
+        self.assertEqual(health.call_count, 2)
+        sleep.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(command[-4:], ["--root", str(self.root), "list", "--json"])
+
+    def test_service_start_keeps_isolated_root_offline(self):
+        cli = self.load_cli()
+        args = argparse.Namespace(root=self.root)
+        with (
+            mock.patch.object(cli, "service_control", return_value=0),
+            mock.patch.object(cli, "service_health") as health,
+            mock.patch.object(cli.subprocess, "run") as run,
+        ):
+            self.assertEqual(cli.service_start(args), 0)
+        health.assert_not_called()
+        run.assert_not_called()
 
     @unittest.skipUnless(BUN, "bun is required for the runtime smoke test")
     def test_installed_background_service_starts(self):
