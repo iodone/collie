@@ -46,7 +46,12 @@ def source_or_installed(relative: str) -> Path:
 
 
 def public_task_commands() -> list[str]:
-    with source_or_installed("protocol/task-commands.json").open(encoding="utf-8") as stream:
+    path = source_or_installed("protocol/task-commands.json")
+    if not path.is_file():
+        raise InstallError(
+            f"task command protocol is not installed; expected {SOURCE / 'protocol/task-commands.json'} or {Path.home() / RUNTIME / 'protocol/task-commands.json'}"
+        )
+    with path.open(encoding="utf-8") as stream:
         return json.load(stream)
 
 
@@ -718,7 +723,24 @@ def service_health(root: Path):
 
 
 def service_start(args) -> int:
-    return service_control(args.root.expanduser().resolve(), "start")
+    root = args.root.expanduser().resolve()
+    result = service_control(root, "start")
+    if result:
+        return result
+    health = service_health(root)
+    if not health[0]:
+        raise InstallError(f"service did not become ready: {health[1].get('error')}")
+    completed = subprocess.run(
+        [sys.executable, str(target_path(root, HELPERS / "collie")), "task", "list", "--json"],
+        capture_output=True, text=True, timeout=20,
+    )
+    if completed.returncode:
+        raise InstallError(f"installed collie task list --json failed: {completed.stderr.strip() or completed.stdout.strip()}")
+    try:
+        json.loads(completed.stdout)
+    except ValueError as exc:
+        raise InstallError("installed collie task list --json returned invalid JSON") from exc
+    return 0
 
 
 def service_tick(args) -> int:
