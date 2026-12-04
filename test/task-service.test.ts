@@ -88,6 +88,26 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
   });
 
+  test("every adapter call requests JSON exactly once", async () => {
+    const store = new TaskStore({
+      ref: "MIER-34", title: "Report progress", prompt: "Report", space: "collie", state: "running", folder: "/repo/collie", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    for (const args of [
+      ["list", "--folder", "/repo/collie"],
+      ["show", "MIER-34", "--folder", "/repo/collie"],
+      ["edit", "MIER-34", "--folder", "/repo/collie", "--prompt", "Updated"],
+      ["add", "A new task", "--folder", "/repo/collie"],
+      ["list", "--folder", "/repo/collie", "--json"],
+    ]) {
+      // add may fail on the fake store's shape; the forwarded args are what this checks.
+      await service.taskCommand(args).catch(() => null);
+      expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
+    }
+    await service.switchTask({ task: "MIER-34" });
+    expect(store.calls.at(-1)).toEqual(["switch", "MIER-34", "--json"]);
+  });
+
   test("remote status also requests JSON exactly once", async () => {
     const calls: string[][] = [];
     const service = new CollieService({

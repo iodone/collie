@@ -805,7 +805,9 @@ export class CollieService {
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
-    const forwarded = ["status", "ready"].includes(command) && !args.includes("--json") ? [...args, "--json"] : args;
+    // Every adapter call is parsed as JSON, and the adapter prints text without --json:
+    // ask for JSON once, whatever the command, instead of keeping a list of the ones that need it.
+    const forwarded = args.includes("--json") ? args : [...args, "--json"];
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
@@ -816,7 +818,7 @@ export class CollieService {
     if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
 
     if (command === "add") {
-      const task = await run(args);
+      const task = await run(forwarded);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
@@ -882,7 +884,8 @@ export class CollieService {
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
+    const args = ["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])];
+    return run(args.includes("--json") ? args : [...args, "--json"]);
   }
 
   async tickTasks(): Promise<Json> {
