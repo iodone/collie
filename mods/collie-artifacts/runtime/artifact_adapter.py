@@ -185,7 +185,7 @@ class Store:
         for a in self.data["artifacts"]:
             if a["id"] == ref:
                 return a
-        raise Fail(f"No artifact {ref!r} in {self.loc['name']}. `collie-artifact list` shows them.")
+        raise Fail(f"No artifact {ref!r} in {self.loc['name']}. `collie artifact list` shows them.")
 
 
 def find_anywhere(ref):
@@ -199,7 +199,7 @@ def find_anywhere(ref):
         if any(a.get("id") == ref for a in d.get("artifacts") or []):
             return {"folder": d.get("folder") or f[:-5], "kind": d.get("kind", "folder"),
                     "name": d.get("name", ""), "slug": d.get("slug") or f[:-5]}
-    raise Fail(f"No artifact {ref!r} on this machine. `collie-artifact list --all` shows them.")
+    raise Fail(f"No artifact {ref!r} on this machine. `collie artifact list --all` shows them.")
 
 
 def version_dir(aid, v):
@@ -250,7 +250,7 @@ def gather(src):
     if os.path.isfile(src) and os.path.basename(src) == "main.js":
         src = os.path.dirname(src)
     if not os.path.isfile(os.path.join(src, "main.js")) and not os.path.isfile(os.path.join(src, "recipe.json")):
-        raise Fail(f"{src} has no recipe.json (or main.js). An artifact is a folder with a recipe.json (`collie-artifact new <dir>` makes one).")
+        raise Fail(f"{src} has no recipe.json (or main.js). An artifact is a folder with a recipe.json (`collie artifact new <dir>` makes one).")
     out, size = [], 0
     for root, dirs, names in os.walk(src):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
@@ -281,7 +281,7 @@ def version_kind(aid, v):
 
 NOT_RECIPE = ("{src} is a custom panel (main.js): only the Herdr window runs it, so the web app on the person's phone shows "
               "just a picture of it. Write it as a recipe instead (recipe.json: text, tables, charts, pictures, forms; "
-              "`collie-artifact guide`). Only when a recipe truly can't do it (a game, a live tool), publish it with --custom.")
+              "`collie artifact guide`). Only when a recipe truly can't do it (a game, a live tool), publish it with --custom.")
 
 
 def recipe_problems(src, files):
@@ -756,7 +756,7 @@ def cmd_publish(o):
             if not o.id:
                 s.data["artifacts"].remove(art)
             raise Fail("A task's proof is always a recipe (recipe.json), so the person can open it on their phone too. "
-                       "`collie-artifact guide` shows how (A task's proof).")
+                       "`collie artifact guide` shows how (A task's proof).")
         v = (art["versions"][-1]["v"] if art["versions"] else 0) + 1
         draft = dict(art, title=title, version=v, folder=loc["folder"])
         err, warnings = check(src, files, draft)
@@ -791,7 +791,7 @@ def cmd_publish(o):
         print(json.dumps(out))
     else:
         print(f"Published {art['id']} v{v}: {title}")
-        print(f"Kept in {FILES}; `collie-artifact export {art['id']} --out DIR` copies its files out.")
+        print(f"Kept in {FILES}; `collie artifact export {art['id']} --out DIR` copies its files out.")
         if custom:
             print("A custom panel: the web app on the person's phone shows only a picture of it, taken when the window "
                   "shows this version. A recipe opens everywhere: make it one when you can.")
@@ -888,7 +888,7 @@ def as_version(a, v):
     if not v or v == a["version"]:
         return dict(a, latest=a["version"])
     if not any(x["v"] == v for x in a.get("versions") or []) or not version_dir(a["id"], v):
-        raise Fail(f"v{v} of {a['id']} isn't kept (only the last {KEEP} versions are). `collie-artifact show {a['id']}` lists them.")
+        raise Fail(f"v{v} of {a['id']} isn't kept (only the last {KEEP} versions are). `collie artifact show {a['id']}` lists them.")
     return dict(a, version=v, latest=a["version"], files=None)
 
 
@@ -1441,7 +1441,7 @@ def cmd_convert(o):
         print(f"Converted {len(done)}, already recipes {len(skipped)}, by hand {len(hand)}, failed {len(failed)}."
               + "".join(f"\n  {i}: {w}" for i, w in hand + failed))
         if hand:
-            print("By hand: write its recipe.json, then `collie-artifact convert --id <id> --recipe <dir>`; "
+            print("By hand: write its recipe.json, then `collie artifact convert --id <id> --recipe <dir>`; "
                   "or --force converts what it draws now.")
     return 0 if not failed else 1
 
@@ -1565,7 +1565,7 @@ export default class Artifact extends View {
 
 # What `new` starts a recipe with: a line, a table and a choice, each to replace.
 STARTER = {"recipe": 1, "blocks": [
-    {"type": "text", "md": "One line on what this shows. Replace these blocks with yours (`collie-artifact guide` lists them)."},
+    {"type": "text", "md": "One line on what this shows. Replace these blocks with yours (`collie artifact guide` lists them)."},
     {"type": "table", "columns": ["What", {"label": "Value", "align": "right"}], "rows": [["Example", "42"]]},
     {"type": "choice", "question": "Does this look right?", "options": [{"label": "Yes"}, {"label": "Not yet"}]}]}
 
@@ -1580,7 +1580,7 @@ def cmd_new(o):
         with open(os.path.join(d, name), "w") as f:
             json.dump(STARTER, f, indent=1)
             f.write("\n")
-        print(f"Wrote {d}/recipe.json. Put your blocks (and pictures beside it) in, then: collie-artifact publish {o.dir} --title \"...\"")
+        print(f"Wrote {d}/recipe.json. Put your blocks (and pictures beside it) in, then: collie artifact publish {o.dir} --title \"...\"")
         return 0
     with open(os.path.join(d, name), "w") as f:
         f.write(EXAMPLE)
@@ -1588,7 +1588,7 @@ def cmd_new(o):
     with open(os.path.join(d, "jsconfig.json"), "w") as f:
         json.dump({"compilerOptions": {"checkJs": True, "paths": {"gpui-kit": [os.path.join(APP, "gpui-kit.d.ts")], "herdr": [os.path.join(APP, "herdr.d.ts")]}}}, f, indent=2)
     print(f"Wrote {d}/main.js, a custom panel only the window runs (the web shows a picture of it). Edit it, then: "
-          f"collie-artifact publish {o.dir} --title \"...\" --custom")
+          f"collie artifact publish {o.dir} --title \"...\" --custom")
     return 0
 
 
@@ -1648,7 +1648,7 @@ def main():
         return 0
 
     p = argparse.ArgumentParser(prog="collie-artifact", description="Herdr's artifacts: recipes an agent writes to show the person something, drawn in the window and on the web.",
-                                epilog="`collie-artifact guide` explains how to write one. Another machine's folder: collie-artifact --on <machine> <command> ...")
+                                epilog="`collie artifact guide` explains how to write one. Another machine's folder: collie artifact --on <machine> <command> ...")
     sub = p.add_subparsers(dest="cmd")
 
     def cmd(name, fn, help):
