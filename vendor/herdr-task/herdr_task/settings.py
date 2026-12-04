@@ -29,24 +29,49 @@ DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "worktrees": True, "start_note
 TASK_STORE_KEYS = ("max_running", "worktrees", "base", "branch", "archive_after", "start_notes", "finish_notes")
 TASK_STORE_DEFAULTS = dict(DEFAULTS["tasks"])
 
-# The task-store values a command was given, by the process that resolved them (CollieService
-# passes them with --task-store <json>); None until told. Kept per process: a command resolves
-# them once, and the same values reach every reader (the store, the queue, the brief, the branch).
+# What this process was told by the one that resolved the layers (CollieService, through
+# --task-store <json>). None until told. Two shapes, both already resolved by exact id:
+#   {"max_running": 3, ...}                          one target: every store this process touches
+#   {"everywhere": {...}, "spaces": {"alpha": {...}, "alpha/web": {...}}}
+#                                                    one entry per space and space/project, for a
+#                                                    process that touches several (tick)
 _task_store = None
 
 
 def set_task_store(values):
-    """Tell this process the task-store settings for the space/project it works on: a dict with
-    any of TASK_STORE_KEYS, or None to go back to the adapter's own defaults."""
+    """Tell this process the task-store settings it must work from; None goes back to the
+    adapter's own defaults."""
     global _task_store
-    _task_store = {k: v for k, v in (values or {}).items() if k in TASK_STORE_KEYS} if values else None
+    if not values:
+        _task_store = None
+        return
+    layered = isinstance(values.get("spaces"), dict) or isinstance(values.get("everywhere"), dict)
+    if layered:
+        _task_store = {"everywhere": _keys(values.get("everywhere")),
+                       "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items()}}
+    else:
+        _task_store = {"flat": _keys(values)}
 
 
-def task_store():
-    """The task-store settings in force: what was passed in, else the adapter's own defaults."""
+def _keys(values):
+    return {k: v for k, v in (values or {}).items() if k in TASK_STORE_KEYS}
+
+
+def task_store(space=None, project=None):
+    """The task-store settings for a space/project pair: the entry named by exact id, else the
+    space's own, else what was given for everything, else this adapter's defaults. Nothing here
+    reads a folder or a settings file."""
     out = dict(TASK_STORE_DEFAULTS)
-    if _task_store:
-        out.update(_task_store)
+    given = _task_store or {}
+    if "flat" in given:
+        out.update(given["flat"])
+        return out
+    out.update(given.get("everywhere") or {})
+    spaces = given.get("spaces") or {}
+    if space:
+        out.update(spaces.get(bare(space)) or {})
+        if project:
+            out.update(spaces.get(f"{bare(space)}/{project}") or {})
     return out
 
 
@@ -166,7 +191,7 @@ def notes(s, task, which, space=None):
     (--start-notes / --finish-notes), else the ones resolved for its space/project. Herdr runs
     nothing itself: the notes go into the agents' starting prompts."""
     own = (task.get(f"{which}_notes") or "").strip()
-    return own or str(task_store().get(f"{which}_notes") or "").strip()
+    return own or str(task_store(space or task.get("space"), task.get("project")).get(f"{which}_notes") or "").strip()
 
 
 def notes_part(head, text):
@@ -178,7 +203,7 @@ def worktrees_on(s, space=None):
     """Tasks here get a git worktree each: in a git repo, unless the resolved task-store settings
     turn worktrees off for this space/project (then it works in the folder itself, as a folder
     without git)."""
-    return s.loc["kind"] == "repo" and task_store().get("worktrees") is not False
+    return s.loc["kind"] == "repo" and task_store(space).get("worktrees") is not False
 
 
 def argv_for(pick):
@@ -357,11 +382,11 @@ def settings_block(s, t, space=None, argv=None):
 
 
 
-def space_base(s, space=None):
+def space_base(s, space=None, project=None):
     """The branch this space/project's new tasks branch from (resolved by CollieService: the
     Project's own, else its Space's, else Everywhere's); "" when unset: the folder's current
     branch. Captured when a task is added, so a later change only touches new tasks."""
-    return str(task_store().get("base") or "").strip()
+    return str(task_store(space, project).get("base") or "").strip()
 
 
 # Shepherdr settings > Tasks > Branch names (tasks.branch, #570): a folder's new task branches.

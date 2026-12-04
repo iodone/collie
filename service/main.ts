@@ -21,6 +21,19 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
+import {
+  TASK_STORE_KEYS,
+  isPushedCopy,
+  machineKey,
+  resolveCoordinator,
+  resolveRoleRunner,
+  resolveTaskStore,
+  setCoordinatorRunner,
+  setRoleRunner,
+  setTaskStoreKey,
+  taskStoreForProcess,
+  taskStoreValues,
+} from "./settings.ts";
 
 const execFileAsync = promisify(execFile);
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -381,8 +394,94 @@ export class CollieService {
     } catch { return {}; }
   }
 
-  #roleProfile(role: string, settings = this.#taskSettings()): Json {
-    return settings?.[role] && typeof settings[role] === "object" ? settings[role] : {};
+  #settingsPath(): string {
+    return this.#options.settingsPath ?? join(this.configDir, "settings.json");
+  }
+
+  #coordinatorPath(): string {
+    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
+  }
+
+  #writeJson(path: string, value: Json): void {
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  /**
+   * What one space/project pair runs on, read through the one resolver. The task-store keys go
+   * to the Task adapter as explicit arguments; the role runners go into the brief's Role catalog.
+   */
+  workspaceSettings(input: { space?: string; project?: string; machine?: string } = {}): Json {
+    const space = input.space ?? null;
+    const project = input.project ?? null;
+    const settings = this.#taskSettings();
+    const target = { space, project, machine: input.machine ?? null };
+    const tasks = resolveTaskStore(settings, target);
+    const roles = Object.fromEntries(this.collaboration.roleCatalog().roles.map((role) =>
+      [role.name, resolveRoleRunner(settings, target, role.name)]));
+    return {
+      space, project,
+      machine: machineKey(settings, input.machine ?? null),
+      pushed_from: settings.pushed_from ?? null,
+      tasks: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, tasks[key]])),
+      roles: Object.fromEntries(Object.entries(roles).map(([name, resolved]) => [name, resolved])),
+      coordinator: resolveCoordinator(this.#coordinatorSettings(), space),
+      policy: this.#policy(space ?? ""),
+    };
+  }
+
+  /** One Space layer's raw object, so the UI can show what an override would sit next to. */
+  workspaceLayer(input: { layer: string; space?: string; project?: string; machine?: string }): Json {
+    const where = {
+      layer: input.layer as "everywhere" | "machine" | "space" | "project",
+      space: input.space ?? null, project: input.project ?? null, machine: input.machine ?? null,
+    };
+    if (!["everywhere", "machine", "space", "project"].includes(where.layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const settings = this.#taskSettings();
+    const own = where.layer === "everywhere" ? (settings.everywhere ?? {})
+      : where.layer === "machine" ? ((settings.machines ?? {})[machineKey(settings, where.machine)] ?? {})
+        : where.layer === "space" ? ((settings.spaces ?? {})[where.space ?? ""] ?? {})
+          : (((settings.spaces ?? {})[where.space ?? ""] ?? {}).projects ?? {})[where.project ?? ""] ?? {};
+    return { ...where, settings: own && typeof own === "object" ? own : {} };
+  }
+
+  /**
+   * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
+   * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
+   * machine: the settings file belongs to the machine whose window set it.
+   */
+  writeWorkspaceSetting(input: {
+    file?: string; layer: string; space?: string; project?: string; machine?: string;
+    kind: string; role?: string; key?: string; value?: unknown;
+  }): Json {
+    const layer = input.layer as "everywhere" | "machine" | "space" | "project";
+    if (!["everywhere", "machine", "space", "project"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const where = { layer, space: input.space ?? null, project: input.project ?? null, machine: input.machine ?? null };
+    if (input.machine && input.machine !== machineKey(this.#taskSettings())) {
+      throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
+    }
+    const settings = this.#taskSettings();
+    if (isPushedCopy(settings)) {
+      throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
+    }
+    if (input.file === "coordinator") {
+      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, { [input.key ?? ""]: input.value ?? null });
+      if (!input.key) throw new Error("a coordinator setting needs a key");
+      this.#writeJson(this.#coordinatorPath(), next);
+      return this.workspaceSettings({ space: where.space ?? undefined, project: where.project ?? undefined });
+    }
+    if (input.kind === "task") {
+      if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
+    } else if (input.kind === "role") {
+      if (!input.role) throw new Error("a role setting needs a role");
+      this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+    } else {
+      throw new Error(`unknown setting kind: ${input.kind}`);
+    }
+    return this.workspaceSettings({ space: where.space ?? undefined, project: where.project ?? undefined });
   }
 
   #coordinatorPrompt(): string {
@@ -440,10 +539,14 @@ export class CollieService {
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
-    const roleSettings = this.#taskSettings();
+    // One resolver for this space/project pair: the task-store keys go to the adapter as explicit
+    // arguments, the role runners go into the brief's Role catalog.
+    const target = { space: decision.space, project: decision.project ?? null };
+    const settings = this.#taskSettings();
+    const taskStore = taskStoreValues(settings, target);
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
-      const runner = this.#roleProfile(role.name, roleSettings);
+      const runner = resolveRoleRunner(settings, target, role.name).value;
       if (Object.keys(runner).length) (role as Json).runner = runner;
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
@@ -456,13 +559,15 @@ export class CollieService {
         ? { ...action, spawn: { ...action.spawn, brief_ref: brief } }
         : action),
     };
-    const driverProfile = this.#roleProfile("driver", roleSettings);
+    const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     const rule = {
       to: {
         kind: "herdr_task", space: decision.space,
         ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
+        // Resolved here, by exact space/project id: the adapter reads none of these itself.
+        task_store: taskStore,
       },
       agent: {
         ...(driverProfile.agent || workspace.cli ? { cli: driverProfile.agent ?? workspace.cli } : {}),
@@ -887,7 +992,14 @@ export class CollieService {
 
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const result = await run(["tick", "--json"]);
+    // A tick touches every store on this machine: it gets each space and space/project's
+    // already-resolved task-store settings, picked by exact id, instead of reading a file.
+    const settings = this.#taskSettings();
+    const targets = Object.entries(this.#options.workspaces ?? {}).map(([id, workspace]) => ({
+      id, projects: Object.keys(workspace.projects ?? {}),
+    }));
+    const store = taskStoreForProcess(settings, targets);
+    const result = await run(["tick", "--json", "--task-store", JSON.stringify(store)]);
     const machines = new Set<string>();
     try {
       for (const name of readdirSync(join(homedir(), ".local", "share", "collie", "tasks", ".remote"))) {
@@ -904,7 +1016,9 @@ export class CollieService {
         }
       }
     } catch {}
-    for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    for (const machine of machines) {
+      await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(store)]);
+    }
     await this.reconcileReadyReceipts();
     return result;
   }

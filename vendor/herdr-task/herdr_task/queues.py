@@ -151,7 +151,7 @@ def queue_reason(s, task):
     if pending:
         return "after " + ", ".join(pending)
     count = running_count(s, task)
-    if count >= s.max_running():
+    if count >= s.max_running(task.get("space"), task.get("project")):
         return f"{count} tasks are running here" if count != 1 else "1 task is running here"
     return machine_hold()
 

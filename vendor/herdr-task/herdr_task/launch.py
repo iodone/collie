@@ -533,7 +533,7 @@ def branch_for(s, task):
     if task.get("branch"):
         return task["branch"]
     words = re.sub(r"[^a-z0-9]+", "-", task["title"].lower()).strip("-")[:40].strip("-") or "task"
-    pattern = str(task_store().get("branch") or "").strip()
+    pattern = str(task_store(task.get("space"), task.get("project")).get("branch") or "").strip()
     if not pattern or branch_pattern_problem(pattern):
         pattern = BRANCH_PATTERN
     name = pattern.replace("{n}", str(task["id"])).replace("{key}", s.ref(task)).replace("{slug}", words)

@@ -72,12 +72,10 @@ def remote_run(machine, argv, timeout=None):
     return r
 
 
-def remote(machine, argv, store=None):
+def remote(machine, argv):
     """Runs collie-task on the machine that holds the folder (installing it there first), then
-    names a new tab from here, where the window is. store: the task-store settings resolved here,
-    passed on so the other machine works from the same values instead of reading its own file."""
-    if store is not None:
-        argv = ["--task-store", json.dumps(store), *argv]
+    names a new tab from here, where the window is. The command line already carries the
+    task-store settings resolved here, so the other machine resolves nothing itself."""
     if argv[:1] == ["tick"]:
         # Its start limits live in Settings here, where the window is (HERD-40).
         from .settings import machine_limits
@@ -111,19 +109,24 @@ def remote(machine, argv, store=None):
 
 
 def _take_task_store(argv):
-    """Pull `--task-store <json>` off the front of a command line and return its values (or None
-    when nobody passed it). Anything else in argv is left as it is."""
-    while argv[:1] == ["--task-store"]:
-        raw = argv[1] if len(argv) > 1 else "{}"
-        del argv[:2]
+    """Pull every `--task-store <json>` out of a command line and return the last one's values (or
+    None when nobody passed it). Everything else in argv is left as it is, in order."""
+    found = None
+    at = 0
+    while at < len(argv):
+        if argv[at] != "--task-store":
+            at += 1
+            continue
+        raw = argv[at + 1] if at + 1 < len(argv) else "{}"
+        del argv[at:at + 2]
         try:
             values = json.loads(raw)
         except ValueError:
             raise Fail("--task-store takes a JSON object.")
         if not isinstance(values, dict):
             raise Fail("--task-store takes a JSON object.")
-        return values
-    return None
+        found = values
+    return found
 
 
 # ---- cli ------------------------------------------------------------------------------------
@@ -137,8 +140,7 @@ def main(argv=None):
         from .settings import set_task_store
         set_task_store(store)
     if argv[:1] == ["--on"] and len(argv) > 1:
-        # The machine that holds the folder resolves nothing: it runs with what it was given.
-        return remote(argv[1], argv[2:], store)
+        return remote(argv[1], argv[2:])
     if argv[:1] == ["--version"]:
         print(VERSION)
         return 0
@@ -200,6 +202,7 @@ def main(argv=None):
     g.add_argument("--worktree", action="store_true", help="work in a git worktree (default in repos)")
     c.add_argument("--depends-on", help="start only once these task refs are done: 3,5; WEB-2; vm-b:HAT-12")
     c.add_argument("--space", help="the space it's for, whose settings it takes (default: yours)")
+    c.add_argument("--project", help="the project inside that space, whose settings it takes (default: none)")
     when_opts(c)
     c = cmd("show", cmd_show, "one task")
     c.add_argument("--evidence", action="store_true", help="with what its Accept card shows: commits, changed files, checks and its proof")

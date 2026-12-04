@@ -669,6 +669,21 @@ class VendorInternalsTest(unittest.TestCase):
             self.assertEqual(self.settings.space_base(s, "alpha"), "")
         self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
 
+    def test_two_projects_in_one_space_keep_their_own_settings(self):
+        folder = self.make_store("projects")
+        # One process (a tick) is told every target it may touch; each is picked by exact id.
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 10},
+            "spaces": {"alpha": {"max_running": 2}, "alpha/web": {"max_running": 6}},
+        })
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running("alpha", "web"), 6)
+            self.assertEqual(s.max_running("alpha", "api"), 2)
+            self.assertEqual(s.max_running("alpha"), 2)
+            self.assertEqual(s.max_running("beta"), 10)
+            # A project id under another space is not this project.
+            self.assertEqual(s.max_running("beta", "web"), 10)
+
     def test_two_spaces_on_one_folder_never_borrow_each_other(self):
         folder = self.make_store("no-fallback")
         Path(self.settings.SETTINGS).write_text(json.dumps({

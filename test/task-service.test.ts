@@ -313,8 +313,11 @@ describe("service-owned Task commands", () => {
       runtime: { run: async () => JSON.stringify({ terminals: [{ address: "vm/t1", state: "live", labels: { "herdr.role": "coordinator" } }] }) },
     });
     await service.tickTasks();
-    expect(store.calls[0]).toEqual(["tick", "--json"]);
-    expect(store.calls.at(-1)).toEqual(["--on", "vm", "tick", "--json"]);
+    // A tick works on every store here, so it is given each target's resolved settings.
+    expect(store.calls[0].slice(0, 2)).toEqual(["tick", "--json"]);
+    expect(JSON.parse(store.calls[0][store.calls[0].indexOf("--task-store") + 1]).everywhere.max_running).toBe(2);
+    const remote = store.calls.at(-1)!;
+    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
   });
 
   test("list and show stay read-only without creating Decisions", async () => {

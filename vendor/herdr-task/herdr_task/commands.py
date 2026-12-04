@@ -100,13 +100,16 @@ def cmd_add(args):
         repo = s.loc["kind"] == "repo"
         if args.worktree and not repo:
             raise Fail("Worktrees need a git repo; this folder isn't one.")
-        # The person's setting wins: worktrees off for this repo means in the folder, --worktree or not.
-        mode = "here" if args.here or not worktrees_on(s) else "worktree"
+        space = bare(args.space) if args.space else caller_space()
+        project = getattr(args, "project", None)
+        # The person's setting wins: worktrees off for this space/project means in the folder,
+        # --worktree or not.
+        mode = "here" if args.here or not worktrees_on(s, space, project) else "worktree"
         t = s.new(args.title.strip(), prompt, mode)
         set_opts(t, args)
-        space = bare(args.space) if args.space else caller_space()
         t["space"] = space or None
-        set_base(s, t, args.base, space, new=True)
+        t["project"] = project or None
+        set_base(s, t, args.base, space, new=True, project=project)
         set_branch(s, t, getattr(args, "branch", None))
         set_notes(t, args)
         if args.depends_on:
@@ -156,19 +159,19 @@ def ensure_scheduler_quietly():
         pass
 
 
-def set_base(s, t, base, space=None, new=False):
+def set_base(s, t, base, space=None, new=False, project=None):
     """--base: the branch a worktree task branches from and compares its delivery against.
-    Without it a new task takes its space's base branch (Shepherdr settings > Tasks > Base branch,
-    as Shepherdr's space.base: captured when added, so a later change only touches new tasks);
-    unset, the folder's current branch, kept unmarked. "" goes back to the folder's."""
+    Without it a new task takes its space/project's base branch (resolved by CollieService:
+    captured when added, so a later change only touches new tasks); unset, the folder's current
+    branch, kept unmarked. "" goes back to the folder's."""
     if base is None:
-        own = space_base(s, space) if new and t.get("mode") == "worktree" else ""
+        own = space_base(s, space, project if project is not None else t.get("project")) if new and t.get("mode") == "worktree" else ""
         main = s.loc["folder"]
         if own and own != current_base(main):
             try:
                 base_ref(main, own)
             except Fail as e:
-                raise Fail(f"This space's base branch is {own} (Shepherdr settings > Tasks > Base branch), but: {e} "
+                raise Fail(f"This space's base branch is {own} (Settings > Workspace > Base branch), but: {e} "
                            "Change the setting, or pass --base.")
             t["base"], t["base_set"], t["base_by"] = own, True, "space"
         return
@@ -244,7 +247,7 @@ def begin(s, t, argv, space, parent=None):
     t["ready_at"], t["done_at"], t["done_by"] = None, None, None
     for key in ("queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"):
         t.pop(key, None)
-    if t.get("mode") == "worktree" and not t.get("worktree") and not worktrees_on(s, space):
+    if t.get("mode") == "worktree" and not t.get("worktree") and not worktrees_on(s, space, t.get("project")):
         t["mode"] = "here"
     folder_for(s, t)
     parent = parent_for(parent, space)
@@ -267,7 +270,7 @@ def cmd_start(args):
             raise Fail(f"{s.ref(t)} is {t['state']}; only todo, running or ready tasks can start.")
         if args.here:
             t["mode"] = "here"
-        elif args.worktree and worktrees_on(s):
+        elif args.worktree and worktrees_on(s, t.get("space"), t.get("project")):
             t["mode"] = "worktree"
         set_branch(s, t, getattr(args, "branch", None))
         q = t.get("queue") or {}

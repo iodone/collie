@@ -801,4 +801,141 @@ describe("service review regressions", () => {
       expect(next[0].request?.prompt).toBe("Resolve this Event");
     }
   });
+
+  test("the Task adapter receives explicit task-store settings for one space/project pair", async () => {
+    const dir = scratch();
+    const web = join(dir, "web");
+    mkdirSync(web, { recursive: true });
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1, worktrees: false } },
+      spaces: {
+        collie: {
+          tasks: { max_running: 2, base: "release" },
+          projects: { web: { tasks: { max_running: 5, branch: "web/{n}-{slug}" } } },
+        },
+      },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: dir, projects: { web } } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await service.commitCoordinatorResult({
+      space: "collie", project: "web", turn_id: "turn-task-store",
+      result: {
+        decision: {
+          why: "Build the web project", project: "web",
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          run: { kind: "build", task_ref: null },
+        },
+        request: null, message: null,
+      },
+    });
+    const add = agent.calls.find((call) => call[0] === "add")!;
+    expect(add).toContain("--task-store");
+    const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
+    // The Project's own values, with the Space's and Everywhere's where it sets none.
+    expect(passed).toEqual({
+      max_running: 5, worktrees: false, base: "release", branch: "web/{n}-{slug}",
+      archive_after: 7, start_notes: "", finish_notes: "",
+    });
+  });
+
+  test("one Project's max_running never reaches a sibling Project's store", async () => {
+    const dir = scratch();
+    const web = join(dir, "web"), api = join(dir, "api");
+    mkdirSync(web, { recursive: true });
+    mkdirSync(api, { recursive: true });
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1 } },
+      spaces: { collie: { projects: { web: { tasks: { max_running: 5 } }, api: { tasks: { max_running: 3 } } } } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: dir, projects: { web, api } } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    for (const project of ["web", "api"] as const) {
+      await service.commitCoordinatorResult({
+        space: "collie", project, turn_id: `turn-${project}`,
+        result: {
+          decision: {
+            why: `Build ${project}`, project,
+            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${project} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+            run: { kind: "build", task_ref: null },
+          },
+          request: null, message: null,
+        },
+      });
+    }
+    const values = agent.calls.filter((call) => call[0] === "add").map((call) => JSON.parse(call[call.indexOf("--task-store") + 1]));
+    expect(values.map((value) => value.max_running)).toEqual([5, 3]);
+
+    // A Space with no override at all still gets Everywhere's value.
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
+    const plain = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await plain.commitCoordinatorResult({
+      space: "collie", turn_id: "turn-everywhere",
+      result: {
+        decision: {
+          why: "Build the space",
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          run: { kind: "build", task_ref: null },
+        },
+        request: null, message: null,
+      },
+    });
+    const last = agent.calls.filter((call) => call[0] === "add").at(-1)!;
+    expect(JSON.parse(last[last.indexOf("--task-store") + 1]).max_running).toBe(1);
+  });
+
+  test("a per-Space driver and Role runner override reach the adapter, not a root profile", async () => {
+    const dir = scratch();
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    // A stale root-level profile: it must no longer be read at all.
+    writeFileSync(settingsPath, JSON.stringify({
+      driver: { agent: "claude", model: "root-model", effort: "low" },
+      reviewer: { agent: "claude" },
+      spaces: {
+        collie: {
+          roles: {
+            driver: { agent: "codex", model: "space-model", effort: "xhigh", fast: true, perm: "full" },
+            reviewer: { agent: "codex", model: "review-model" },
+          },
+        },
+      },
+    }));
+    const briefs: string[] = [];
+    const run = async (args: string[]) => {
+      if (args[0] === "add") briefs.push(readFileSync(args[args.indexOf("--prompt-file") + 1], "utf8"));
+      return agent.run(args);
+    };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run }, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await service.process(event);
+    const add = agent.calls.find((call) => call[0] === "add")!;
+    // The Space's driver layer is what starts the Task: the root profile no longer overrides it.
+    expect(add.slice(add.indexOf("--agent"), add.indexOf("--agent") + 2)).toEqual(["--agent", "codex"]);
+    expect(add).toContain("--model");
+    expect(add[add.indexOf("--model") + 1]).toBe("space-model");
+    expect(add[add.indexOf("--effort") + 1]).toBe("xhigh");
+    expect(add[add.indexOf("--perm") + 1]).toBe("full");
+    expect(add).not.toContain("root-model");
+    // The reviewer runner goes into the brief's Role catalog, from the Space layer.
+    expect(briefs[0]).toContain("review-model");
+    expect(briefs[0]).toContain("review-model");
+    expect(briefs[0]).not.toContain("root-model");
+  });
 });

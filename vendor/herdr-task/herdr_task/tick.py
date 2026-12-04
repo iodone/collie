@@ -54,7 +54,9 @@ def tick_store(s, report):
     count = running_count(s) if runnable else 0
     budget = [3]
     for t in runnable:
-        if pending_dependencies(s, t, budget) or count >= s.max_running():
+        plan = t.get("queue") or {}
+        space = plan.get("space") or t.get("space") or default_space()
+        if pending_dependencies(s, t, budget) or count >= s.max_running(space, t.get("project")):
             if t.pop("held", None):
                 s.dirty = True
             continue
@@ -66,9 +68,7 @@ def tick_store(s, report):
             s.dirty = True
         if held:
             continue
-        plan = t.get("queue") or {}
         try:
-            space = plan.get("space") or t.get("space") or default_space()
             agent = begin(s, t, plan.get("argv") or worker_argv(s, t, space), space, plan.get("parent"))
         except Fail as e:
             t["attention"] = f"Couldn't start: {e}"

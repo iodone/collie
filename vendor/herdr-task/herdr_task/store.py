@@ -171,10 +171,10 @@ class Store:
                 return t
         raise Fail(f"No task {self.prefix}-{n} in {self.loc['folder']}.")
 
-    def max_running(self):
+    def max_running(self, space=None, project=None):
         """How many tasks may run at once here: the value CollieService resolved for this
         space/project and passed in (see settings.task_store), else this adapter's default."""
-        return int(task_store().get("max_running") or MAX_RUNNING)
+        return int(task_store(space, project).get("max_running") or MAX_RUNNING)
 
     def new(self, title, prompt="", mode="here"):
         d = self.data

@@ -110,6 +110,23 @@ export function taskStoreValues(settings: Json, target: Target = {}): Record<Tas
   return Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, resolved[key].value])) as Record<TaskStoreKey, unknown>;
 }
 
+/**
+ * Every task-store target a Task adapter process may touch, for a process that works on several
+ * (a tick over many stores): one already-resolved entry per space and per space/project, picked
+ * by exact id. A single-target command passes the plain values instead.
+ */
+export function taskStoreForProcess(settings: Json, spaces: { id: string; projects?: string[] }[]): Json {
+  const out: Json = {
+    everywhere: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, resolveTaskStore(settings, {})[key].value])),
+    spaces: {},
+  };
+  for (const { id, projects } of spaces) {
+    out.spaces[id] = taskStoreValues(settings, { space: id });
+    for (const project of projects ?? []) out.spaces[`${id}/${project}`] = taskStoreValues(settings, { space: id, project });
+  }
+  return out;
+}
+
 /** Role runners live in the Space: everywhere → machine → space, never a Project. */
 export function resolveRoleRunner(settings: Json, target: Target, role: string): Resolved<Json> {
   const chain = layerChain({ ...settings, spaces: pruneProjects(settings, target.space) }, target);

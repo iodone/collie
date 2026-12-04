@@ -124,6 +124,9 @@ export async function spawnHerdrTask(
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
     "--prompt-file", spawn.brief_ref, "--worktree",
+    // The task-store settings CollieService resolved for this space/project, as explicit
+    // arguments: the adapter reads none of them from settings.json itself.
+    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
