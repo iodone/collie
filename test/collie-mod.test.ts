@@ -407,6 +407,21 @@ describe("mods/collie-inbox navigation targets", () => {
     expect(taskAgents(target, terms)).toEqual([{ address: "t114", status: "done", role: "reviewer" }]);
   });
 
+  test("stale terminals from an older Task incarnation do not become Working or role tabs", () => {
+    const target = { ...taskTarget(work, groups), created_at: 200 };
+    const old = {
+      address: "t-old", state: "live", status: "working", created_ms: 100,
+      labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" },
+    };
+    const current = {
+      address: "t-current", state: "live", status: "working", created_ms: 200,
+      labels: { "herdr.task": "hat#42", "herdr.role": "reviewer" },
+    };
+    expect(liveRoles(target, [old])).toMatchObject({ driver: false, reviewer: false, verifier: false });
+    expect(liveRoles(target, [current]).reviewer).toBe(true);
+    expect(taskAgents(target, [old, current])).toMatchObject([{ address: "t-current", role: "reviewer", status: "working" }]);
+  });
+
   test("standalone Request keeps its id; canonical Task refs are never fabricated", () => {
     expect(ticketRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
     expect(ticketRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");

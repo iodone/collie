@@ -397,7 +397,7 @@ def matches(a, t):
 
 def task_facts(s, t):
     """How a task is now, as events read it. Another machine's come this way too (`auto feed`)."""
-    live = [k for k in live_agents(s.key(t))] if t["state"] in ("running", "ready") else []
+    live = [k for k in live_agents(s.key(t), t.get("created_at"))] if t["state"] in ("running", "ready") else []
     working_ones = [k for k in live if agent_running(k)]
     return {"id": t["id"], "ref": s.ref(t), "title": t["title"], "branch": t.get("branch"), "state": t["state"],
             "status": status_of(t, working_ones) if t["state"] == "running" else t["state"],

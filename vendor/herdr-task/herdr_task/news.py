@@ -117,7 +117,7 @@ def news_pass(report, folder=None):
             mine["_init"] = True
             for t in s.data["tasks"]:
                 key = f"{s.slug}#{t['id']}"
-                live = [k for k in map(detail, live_agents(s.key(t))) if agent_running(k)] if t["state"] in ("running", "ready") else []
+                live = [k for k in map(detail, live_agents(s.key(t), t.get("created_at"))) if agent_running(k)] if t["state"] in ("running", "ready") else []
                 v, event, stall = news_state(s, t, live)
                 # The Tasks panel reads the store, not the log: why its agent waits (its own status
                 # line, its question, its last words), as `list` says it, it shows from here.

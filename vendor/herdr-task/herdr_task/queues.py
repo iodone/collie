@@ -138,7 +138,7 @@ def working(s, task):
     last = task["agents"][-1] if task["agents"] else {}
     if now() - (last.get("at") or 0) < 30000:
         return True
-    return any(agent_running(k) for k in live_agents(s.key(task)))
+    return any(agent_running(k) for k in live_agents(s.key(task), task.get("created_at")))
 
 
 def running_count(s, skip=None):
