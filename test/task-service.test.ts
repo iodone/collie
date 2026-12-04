@@ -68,15 +68,42 @@ function serviceFor(store: TaskStore): CollieService {
 }
 
 describe("service-owned Task commands", () => {
+  test("status records progress and returns JSON without requiring --json", async () => {
+    const store = new TaskStore({
+      ref: "MIER-34", title: "Report progress", prompt: "Report", space: "collie", state: "running", folder: "/repo/collie", started_at: 1_763_664_030_000,
+    });
+    store.task = { ...store.task, report: { done: 40, left: "5m", text: "Fixing JSON routing" } };
+    const service = serviceFor(store);
+    const result = await service.taskCommand(["status", "MIER-34", "Fixing JSON routing", "--done", "40", "--left", "5m"]);
+    const call = store.calls.find((args) => args[0] === "status")!;
+    expect(call.filter((arg) => arg === "--json")).toHaveLength(1);
+    expect(result.report.done).toBe(40);
+
+    await service.taskCommand(["status", "MIER-34", "Already JSON", "--json"]);
+    expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
+  });
+
+  test("remote status also requests JSON exactly once", async () => {
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      runtime: { run: async (file, args) => { calls.push(args); return JSON.stringify({ ref: "MIER-34", state: "running" }); } },
+    });
+    const result = await service.taskCommand(["status", "--on", "vm", "MIER-34", "Remote progress"]);
+    expect(result.ref).toBe("MIER-34");
+    expect(calls[0]).toEqual(["exec", "--on", "vm", "--", "collie", "task", "status", "MIER-34", "Remote progress", "--json"]);
+  });
+
   test("ready adopts an orphan Task and is idempotent by task_ref + ready_at", async () => {
     const store = new TaskStore({
       ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    const args = ["ready", "MIER-14", "--folder", "/repo/miergo", "--json"];
+    const args = ["ready", "MIER-14", "--folder", "/repo/miergo", "--summary", "Ready", "--details", "- Checked", "--proof", "proof-1"];
     const first = await service.taskCommand(args);
     const second = await service.taskCommand(args);
 
+    expect(store.calls.find((call) => call[0] === "ready")!.filter((arg) => arg === "--json")).toHaveLength(1);
     expect(first.receipt.id).toBe(second.receipt.id);
     expect(service.ledger.receipts).toHaveLength(1);
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
