@@ -342,6 +342,29 @@ describe("CoordinatorResult service cutover", () => {
     expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).tasks[0].state).toBe("ready");
   });
 
+  test("a different receipt for the same ready state is ignored after the Decision settles", async () => {
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      agent: { run: async (args: string[]) => args[0] === "list" ? [] : { ok: true } },
+      decide: () => noop("ADOPT-1"),
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    const first = receiptFor(linked);
+    await service.acceptReceipt(linked.id, first, "/repo/collie");
+    const before = {
+      receipts: service.ledger.receipts.length,
+      decisions: service.ledger.decisions.length,
+      messages: service.ledger.messages.length,
+    };
+    const duplicate = receiptFor(linked, "rc_ready0000002");
+    const result = await service.acceptReceipt(linked.id, duplicate, "/repo/collie");
+    expect(result).toEqual({ decision: linked, request: null, message: null });
+    expect(service.ledger.receipts).toHaveLength(before.receipts);
+    expect(service.ledger.decisions).toHaveLength(before.decisions);
+    expect(service.ledger.messages).toHaveLength(before.messages);
+  });
+
   test("a continuation reuses the Task and writes a new Decision without spawning", async () => {
     const dir = scratch();
     const agent = worker();
