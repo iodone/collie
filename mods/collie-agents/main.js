@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
-import { taskAgentRows } from "./core/task-agents.js";
+import { taskAgentRows, statusWord, withTaskParents } from "./core/task-agents.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -82,8 +82,8 @@ const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A kept sub-agent (one with a pane) is in agents() too: it keeps its own status, done included.
 const kidStatus = (k, listed) => {
   if (listed.has(k.address)) return listed.get(k.address);
-  const s = k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
+  const s = statusWord(k);
+  return s === "done" ? "idle" : s;
 };
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
@@ -251,7 +251,7 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
-    const all = terminals();
+    const all = withTaskParents(terminals());
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
     const parked = new Map(chatAgents().map((a) => [a.address, a]));

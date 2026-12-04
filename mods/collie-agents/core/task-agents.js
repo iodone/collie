@@ -1,8 +1,8 @@
-// A live Task terminal that has no pane, no Chat pane and no listed parent is in neither
-// agents() nor the tree: a Driver launched with --outlive-parent keeps working after the
-// terminal that started it is gone, and the Agents view would show nothing for it.
-// Terminals already listed (a pane agent or a Chat-parked one) and those whose parent is
-// listed stay exactly as they were.
+// A Task terminal started with --outlive-parent keeps working after the terminal that
+// launched it is gone, so the Agents view has to place it: its herdr.coordinator label
+// names the Coordinator tab it was started from, and that tab's Coordinator is the agent
+// it reports to. Only when no Coordinator is left to hang it under does it get a row of
+// its own, so a live Driver never disappears from the list.
 const WORD = ["working", "blocked", "done", "idle"];
 
 // The host hands status as a word or as { app, state }; an error needs a human.
@@ -11,6 +11,28 @@ export const statusWord = (k) => {
   return s === "error" ? "blocked" : WORD.includes(s) ? s : "idle";
 };
 
+// Re-parents a live Task terminal whose parent is gone onto its Coordinator, leaving every
+// other terminal — and every Task terminal that still has a live parent — untouched.
+export function withTaskParents(all) {
+  const live = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
+  const byTab = new Map();
+  const bySpace = new Map();
+  for (const t of live.values()) {
+    const tab = t.labels?.["herdr.coordinator.tab"];
+    if (tab) byTab.set(tab, t.address);
+    const space = t.labels?.["herdr.coordinator.space"];
+    if (space && t.labels?.["herdr.role"] === "coordinator") bySpace.set(space, t.address);
+  }
+  return all.map((t) => {
+    if (t.state !== "live" || !t.labels?.["herdr.task"]) return t;
+    if (t.parent && live.has(t.parent)) return t;
+    const coord = byTab.get(t.labels["herdr.coordinator"]) ?? bySpace.get(t.labels["herdr.task.space"]);
+    return coord && coord !== t.address && coord !== t.parent ? { ...t, parent: coord } : t;
+  });
+}
+
+// Rows for the Task terminals that still have no listed parent after withTaskParents():
+// neither a pane agent, nor Chat-parked, nor pane-owned, nor a child of a listed agent.
 export function taskAgentRows(all, known, own, spaceNames = new Map()) {
   const out = [];
   for (const k of all) {
