@@ -743,6 +743,7 @@ describe("service review regressions", () => {
     await expect(first.commitCoordinatorResult(input)).rejects.toThrow("Coordinator failed after Receipt");
     expect(starts).toBe(1);
     expect(first.ledger.receipts).toHaveLength(1);
+    expect(first.ledger.receipts[0].task.state_changed_at).toBe(new Date(2).toISOString());
     failReady = false;
 
     const restarted = new CollieService(options);
@@ -751,6 +752,31 @@ describe("service review regressions", () => {
     expect(starts).toBe(1);
     expect(restarted.ledger.receipts).toHaveLength(1);
     expect(restarted.ledger.decisions.filter((decision) => decision.run?.task_ref === "RECEIPT-RETRY-1" && decision.actions.some((action) => action.kind === "spawn_task"))).toEqual([]);
+  });
+
+  test("a duplicate receipt still resumes coordination when the first attempt failed", async () => {
+    const dir = scratch();
+    let attempts = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: async (args: string[]) => args[0] === "list" ? [] : { ok: true } },
+      decide: () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Coordinator failed after Receipt");
+        return noop("RECEIPT-RETRY-1");
+      },
+    });
+    const adopted = await service.adoptTicket({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Recover" });
+    const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    const receipt = receiptFor(linked);
+    await expect(service.acceptReceipt(linked.id, receipt, "/repo/collie")).rejects.toThrow("Coordinator failed after Receipt");
+    const cases = service.ledger.cases.length;
+    const decisions = service.ledger.decisions.length;
+    const recovered = await service.acceptReceipt(linked.id, { ...receipt, id: "rc_ready0000002" }, "/repo/collie");
+    expect(recovered.decision.actions[0].kind).toBe("noop");
+    expect(service.ledger.receipts).toHaveLength(1);
+    expect(service.ledger.cases.length).toBe(cases + 1);
+    expect(service.ledger.decisions.length).toBe(decisions + 1);
   });
 
   test("Question Replies use and close the source lane for noop and Chat-only outcomes", async () => {
