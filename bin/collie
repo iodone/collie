@@ -37,8 +37,16 @@ class InstallError(Exception):
     pass
 
 
+def source_or_installed(relative: str) -> Path:
+    source = SOURCE / relative
+    if source.is_file():
+        return source
+    base = APP if relative.startswith("bin/") else RUNTIME
+    return Path.home() / base / relative
+
+
 def public_task_commands() -> list[str]:
-    with (SOURCE / "protocol/task-commands.json").open(encoding="utf-8") as stream:
+    with source_or_installed("protocol/task-commands.json").open(encoding="utf-8") as stream:
         return json.load(stream)
 
 
@@ -861,7 +869,7 @@ def task_command(args) -> int:
     public = public_task_commands()
     if any(word in ("-h", "--help") for word in args.rest):
         argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
-        subprocess.run([sys.executable, str(SOURCE / "bin/collie-task"), *argv, "--help"], check=True)
+        subprocess.run([sys.executable, str(source_or_installed("bin/collie-task")), *argv, "--help"], check=True)
         return 0
     if not args.rest or args.rest[0] not in public:
         raise InstallError("collie task supports only " + "/".join(public))
