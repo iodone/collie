@@ -319,11 +319,14 @@ export default class Agents extends View {
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const terminalsByAddress = new Map(all.map((terminal) => [terminal.address, terminal]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
       const lead = many || parked.has(a.address) ? a : leads.get(a.tab);
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, lead) : (a.title || a.program?.name || "")];
+      const terminal = terminalsByAddress.get(a.address);
+      const taskLabel = terminal?.labels?.["herdr.task"] ? terminalRoleName(terminal, null, "driver") : null;
+      return [a.address, taskLabel ?? (tab ? title(many ? { ...tab, named: false } : tab, lead) : (a.title || a.program?.name || ""))];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));

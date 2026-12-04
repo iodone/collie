@@ -6,8 +6,8 @@ export function roleName(role, task = null) {
   return task ? `${publicRole(role)}@${task}` : publicRole(role);
 }
 
-export function terminalRoleName(terminal, task = null) {
-  const role = terminal?.labels?.["herdr.role"] ?? null;
+export function terminalRoleName(terminal, task = null, defaultRole = "worker") {
+  const role = terminal?.labels?.["herdr.role"] ?? defaultRole;
   const ref = task ?? terminal?.ref ?? taskRefFromName(terminal?.name);
   return roleName(role, ref);
 }

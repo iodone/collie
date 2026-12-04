@@ -10,6 +10,7 @@ describe("public role names", () => {
     expect(roleName("helper", "COLL-4")).toBe("Worker@COLL-4");
     expect(roleName("worker", "COLL-4")).toBe("Worker@COLL-4");
     expect(terminalRoleName({ name: "reviewer-coll-4", labels: { "herdr.role": "reviewer" } })).toBe("Reviewer@COLL-4");
+    expect(terminalRoleName({ name: "mier-39-olap-miergo-190", labels: { "herdr.task": "work-system-weaver-projects-miergo#39" } }, null, "driver")).toBe("Driver@MIER-39");
   });
 
   test("uses Coordinator and role names in all message directions", () => {
