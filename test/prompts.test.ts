@@ -4,6 +4,15 @@ import { readFileSync } from "node:fs";
 const prompt = (name: string) => readFileSync(new URL(`../templates/${name}.md`, import.meta.url), "utf8");
 
 describe("role prompts", () => {
+  test("agent-facing artifact guidance uses the public service CLI", () => {
+    for (const path of ["../mods/collie-chat/session-note.sh", "../vendor/herdr-task/herdr_task/proof.py", "../vendor/herdr-task/herdr_task/cli.py"]) {
+      const text = readFileSync(new URL(path, import.meta.url), "utf8");
+      expect(text).not.toMatch(/collie-artifact (?:publish|list|guide|update)/);
+    }
+    expect(readFileSync(new URL("../mods/collie-chat/session-note.sh", import.meta.url), "utf8"))
+      .toContain("collie artifact publish");
+  });
+
   test("Coordinator prompt uses coordinator commit through the injected CLI skill", () => {
     const text = prompt("coordinator");
     expect(text).toContain("Collie CLI skill");
