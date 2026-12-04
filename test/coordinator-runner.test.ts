@@ -41,6 +41,15 @@ describe("one-shot Coordinator", () => {
       .toEqual(["-p", "--output-format", "json", "--effort", "medium"]);
   });
 
+  test("passes configured speed and permissions to one-shot Coordinators", () => {
+    expect(coordinatorCliArgs({ cli: "codex", fast: false, perm: "read-only" })).toEqual([
+      "exec", "--json", "-", "-c", 'service_tier="default"', "-s", "read-only", "-a", "on-request",
+    ]);
+    expect(coordinatorCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
+      "-p", "--output-format", "json", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
+    ]);
+  });
+
   // These integration tests exercise real timers in spawned processes, which fake timers cannot control.
   test("timeout 保留 CLI stderr 诊断", async () => {
     const pending = defaultRunner({
