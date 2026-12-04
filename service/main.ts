@@ -789,14 +789,15 @@ export class CollieService {
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
+    const forwarded = ["status", "ready"].includes(command) && !args.includes("--json") ? [...args, "--json"] : args;
     const machine = argValue(args, "--on");
     if (machine) {
-      const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
+      const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
       const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    if (["list", "show", "status", "edit"].includes(command)) return run(args);
+    if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
 
     if (command === "add") {
       const task = await run(args);
@@ -826,7 +827,7 @@ export class CollieService {
       } else if (task.state !== "running") {
         throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
       } else {
-        await run(args);
+        await run(forwarded);
       }
       const receipt = await waitForHerdrReceipt({
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
