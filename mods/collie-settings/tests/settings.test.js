@@ -1,13 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 
 const reads = new Map();
-let modelReply = null;
 const noop = () => {};
 mock.module("herdr", () => ({
   appHome: () => "/app", closeOverlay: noop, exec: async () => ({ code: 0, stdout: "" }), home: () => "/home",
   props: () => ({}), readTextFile: async (path) => reads.get(path)?.promise ?? null,
   spaces: () => [], theme: () => ({}), writeTextFile: async () => {},
-  knownAgents: async () => [], openOverlay: noop, shared: (key) => key === "newspace.pick" ? modelReply : null,
+  knownAgents: async () => [], openOverlay: noop, shared: () => null,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
   settings: () => ({}), notify: noop,
 }));
@@ -86,19 +85,17 @@ describe("model choices", () => {
     const saves = [];
     Object.assign(settings, {
       modelSigs: new Map(),
-      coordinatorCoord: { pickKey: "collie-settings-model-coordinator", sel: { agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" } },
+      coordinatorCoord: { sel: { agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" } },
       runnerCoords: new Map([["reviewer", { sel: { agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" } }]]),
       saveCoordinator: (patch) => saves.push(["coordinator", patch]),
       saveRole: (role, patch) => saves.push([role, patch]),
     });
-    modelReply = { key: "collie-settings-model-coordinator", field: "model", value: "codex:gpt-5", at: 1 };
     settings.syncModelChoices({});
     expect(saves).toEqual([
       ["coordinator", { model: "gpt-5" }],
       ["reviewer", { model: "sonnet" }],
     ]);
     expect(settings.coordinatorCoord.sel).toMatchObject({ effort: "xhigh", fast: true, perm: "full" });
-    modelReply = null;
   });
 
   test("configuration writes are serialized per file", async () => {
