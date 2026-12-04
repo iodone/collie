@@ -2650,7 +2650,7 @@ export default class Chat extends View {
       x.pills, x.sig, x.clip, x.closed, x.failed, x.late, x.waiting, x.delivered, x.open]);
   }
 
-  height(key, fallback) {
+  measuredHeight(key, fallback) {
     this.heightReads++;
     const value = this.heights.get(key);
     if (value === undefined) return fallback;
@@ -2715,7 +2715,7 @@ export default class Chat extends View {
     this.sizes = new Array(rows.length);
     this.rowOffsets = new Array(rows.length + 1);
     for (let i = 0; i < rows.length; i++) {
-      const measured = this.height(keys[i], this.estimates?.get(keys[i]));
+      const measured = this.measuredHeight(keys[i], this.estimates?.get(keys[i]));
       const guess = this.guess(rows[i]);
       this.sizes[i] = Number.isFinite(measured ?? guess) && (measured ?? guess) > 0 ? Math.min(measured ?? guess, 40000) : 60;
     }
