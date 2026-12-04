@@ -195,6 +195,28 @@ class InstallTest(unittest.TestCase):
         self.assertRegex(result.stderr, "can't reach collie service|collie service is not running")
         self.assertNotIn("Cannot find module", result.stderr)
 
+    def test_installed_task_cli_finds_protocol_and_reports_missing_installation(self):
+        self.install()
+        protocol = self.root / ".local/share/collie/protocol/task-commands.json"
+        self.assertTrue(protocol.is_file())
+        environment = os.environ.copy()
+        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        result = subprocess.run(
+            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            capture_output=True, text=True, env=environment, timeout=20, check=False,
+        )
+        self.assertNotIn("FileNotFoundError", result.stderr)
+        self.assertIn("collie service is not running", result.stderr)
+
+        protocol.unlink()
+        result = subprocess.run(
+            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            capture_output=True, text=True, env=environment, timeout=20, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("task command protocol is not installed", result.stderr)
+
     @unittest.skipUnless(BUN, "bun is required for the runtime smoke test")
     def test_installed_background_service_starts(self):
         self.install()
