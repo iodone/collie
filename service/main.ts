@@ -1172,15 +1172,26 @@ export class CollieService {
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
     if (receipt.task?.id !== decision.run?.task_ref) throw new Error(`receipt ${receipt.id} belongs to another Task`);
-    const existing = this.ledger.receipts.find((item) => item.id === receipt.id
-      || (receipt.progress?.advanced !== false && item.progress?.advanced !== false
-        && item.task?.id === receipt.task.id && item.task?.state_changed_at === receipt.task.state_changed_at));
-    let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === receipt.id);
-    if (this.ledger.receipts.some((item) => item.id === receipt.id) && !message) {
+    const sameState = this.ledger.receipts.find((item) => item.task?.id === receipt.task.id
+      && item.task?.state_changed_at === receipt.task.state_changed_at);
+    const existing = this.ledger.receipts.find((item) => item.id === receipt.id);
+    const original = existing ?? sameState;
+    let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === original?.id);
+    if (sameState && !existing) {
+      if (!message) return { decision, request: null, message: null };
+      receipt = { ...receipt, id: original!.id };
+    }
+    if (sameState && message) {
+      const previousCase = this.ledger.cases.find((item) => item.message?.ref === message.id);
+      const completed = previousCase && (this.ledger.decisions.some((item) => item.case_ref === previousCase.id)
+        || this.ledger.requests.some((item) => item.case_ref === previousCase.id));
+      if (completed) return { decision, request: null, message: null };
+    }
+    if (existing && !message) {
       return { decision, request: null, message: null };
     }
 
-    if (!existing) {
+    if (!sameState) {
       const receiptDir = join(this.stateDir, "receipts");
       mkdirSync(receiptDir, { recursive: true });
       const body = JSON.stringify(receipt);
