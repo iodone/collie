@@ -7,6 +7,10 @@ ticket-dot.js: collie-inbox
 artview.js: collie-inbox collie-artifacts
 inbox-settings.js: collie-settings
 definition-files.js: collie-settings
+agent.js: collie-chat collie-settings
+settings.js: collie-chat collie-settings
+core/agents.js: collie-chat collie-settings collie-chat-models
+core/settings.js: collie-chat collie-settings
 ui.js: collie-inbox collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-chat collie-chat-image
 design/tokens.js: collie-inbox collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-files collie-changes collie-chat collie-chat-image
 core/task-artifacts.js: collie-inbox collie-artifacts

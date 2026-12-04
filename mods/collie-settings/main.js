@@ -4,11 +4,10 @@ import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, 
 import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
+import { loadChoices, modelButton } from "./lib/settings.js";
+import { choiceFor } from "./lib/model-choice.js";
 
 const sectionIcon = "mods/collie-chrome/network.svg";
-
-const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
-const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 
 export default class InboxSettings extends View {
   init(_props, cx) {
@@ -32,15 +31,14 @@ export default class InboxSettings extends View {
     this.fileEditor = TextareaState.new({ placeholder: "frontmatter + prompt", rows: 22 });
     this.fileNameInput = InputState.new({ placeholder: "role.md" });
     this.runnerRole = null;
-    this.runnerModel = InputState.new({ placeholder: "CLI default" });
-    this.model = InputState.new({ placeholder: "CLI default" });
+    this.modelData = null;
+    this.modelError = null;
+    this.coordinatorCoord = null;
+    this.runnerCoords = {};
+    this.modelSigs = {};
     this.sourceInputs = {};
     this.clientInputs = {};
     this.newSource = InputState.new({ placeholder: "source name" });
-    this.model.on("blur", (_e, cx) => this.saveCoordinator({ model: this.model.content().text.trim() }, cx));
-    this.runnerModel.on("blur", (_e, cx) => {
-      if (this.runnerRole) this.saveRole(this.runnerRole, { model: this.runnerModel.content().text.trim() }, cx);
-    });
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -52,7 +50,6 @@ export default class InboxSettings extends View {
   async load() {
     this.raw = await readTextFile(coordinatorPath(home())).catch(() => null);
     try { this.cfg = JSON.parse(this.raw ?? "{}"); } catch { this.cfg = {}; }
-    this.model.set_value(this.cfg.everywhere?.coordinator?.model ?? "");
 
     this.ingressRaw = await readTextFile(`${home()}/.config/collie/sources.json`).catch(() => null);
     try { this.ingressCfg = JSON.parse(this.ingressRaw ?? "{}"); } catch { this.ingressCfg = {}; }
@@ -71,6 +68,14 @@ export default class InboxSettings extends View {
         { name: "driver", description: "按 playbook 编排 task", origin: "system" },
       ];
     }
+    try {
+      this.modelData = await loadChoices();
+      this.modelError = null;
+      this.coordinatorCoord = this.makeCoord("coordinator", this.cfg.everywhere?.coordinator ?? {});
+      this.runnerCoords = {};
+    } catch (error) {
+      this.modelError = String(error?.message ?? error);
+    }
   }
 
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child("Saved") : null; }
@@ -79,7 +84,6 @@ export default class InboxSettings extends View {
     cx.spawn(async (cx) => {
       try {
         const next = mergeCoordinator(this.cfg, {
-          model: this.model.content().text.trim(),
           effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
           ...patch,
         });
@@ -288,36 +292,52 @@ export default class InboxSettings extends View {
         .child(list(text.not)));
   }
 
+  makeCoord(role, profile) {
+    const sel = choiceFor(profile, this.modelData);
+    this.modelSigs[role] = JSON.stringify(sel);
+    return { sel, data: this.modelData, key: `collie-settings-${role}` };
+  }
+
+  roleCoord(role) {
+    if (!this.modelData) return null;
+    this.runnerCoords[role] ??= this.makeCoord(role, this.taskCfg[role] ?? {});
+    return this.runnerCoords[role];
+  }
+
+  modelControl(t, coord) {
+    if (this.modelError) return div().text_size(TEXT.label).text_color(t.ansi1).child(this.modelError);
+    if (!coord) return div().text_size(TEXT.label).text_color(t.dim).child("Loading agents…");
+    return modelButton(t, coord, {}, this._cx);
+  }
+
+  syncModelChoices(cx) {
+    for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...Object.entries(this.runnerCoords)]) {
+      if (!coord) continue;
+      const signature = JSON.stringify(coord.sel);
+      if (this.modelSigs[role] === signature) continue;
+      this.modelSigs[role] = signature;
+      const { agent, model, effort, fast, perm } = coord.sel;
+      if (role === "coordinator") this.saveCoordinator({ cli: agent, model: model ?? "default", effort, fast, perm }, cx);
+      else this.saveRole(role, { agent, model: model ?? "", effort, fast, perm }, cx);
+    }
+  }
+
   coordinator(t) {
-    const current = this.cfg.everywhere?.coordinator ?? {};
     return v_flex()
       .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(this.roleSummary(t, "coordinator"))
-      .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
-        segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => this.saveCoordinator({ cli }, cx))))
-      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        div().w(220).child(Input.new(this.model)), this.saved()))
-      .child(this.row(t, "思考强度", "每次判断时投入多少思考。",
-        segmented("coordinator-effort", EFFORTS, current.effort ?? "high", (effort, _e, cx) => this.saveCoordinator({ effort }, cx), { size: "lg" })))
-      .child(this.row(t, "权限", "Coordinator 默认可以做什么。",
-        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], current.perm ?? "auto",
-          (perm, _e, cx) => this.saveCoordinator({ perm }, cx))));
+      .child(this.row(t, "模型", "每次启动 Coordinator 时使用的工具、模型、思考强度和权限。",
+        this.modelControl(t, this.coordinatorCoord), this.saved()));
   }
 
   syncRunner(roleId) {
     this.runnerRole = roleId;
-    this.runnerModel.set_value(this.taskCfg[roleId]?.model ?? "");
   }
 
   runnerRows(t, role) {
-    const current = this.taskCfg[role] ?? {};
     return v_flex()
-      .child(this.row(t, "工具", "执行这个角色时使用的工具。",
-        segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => this.saveRole(role, { agent }, cx))))
-      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        div().w(220).child(Input.new(this.runnerModel)), this.saved()))
-      .child(this.row(t, "思考强度", "执行这个角色时投入多少思考。",
-        segmented(`${role}-effort`, EFFORTS, current.effort ?? "high", (effort, _e, cx) => this.saveRole(role, { effort }, cx), { size: "lg" })));
+      .child(this.row(t, "模型", "每次启动这个角色时使用的工具、模型、思考强度和权限。",
+        this.modelControl(t, this.roleCoord(role)), this.saved()));
   }
 
   driver(t) {
@@ -408,12 +428,16 @@ export default class InboxSettings extends View {
   fileName(file) { return file?.split("/").at(-1) ?? ""; }
 
   openDefinition(kind, file, cx) {
+    const generation = (this.definitionGeneration ?? 0) + 1;
+    this.definitionGeneration = generation;
     this.picks[kind] = file;
     this.menu = null;
+    this.doc = null;
     this.definitionError = null;
     cx.spawn(async (cx) => {
       try {
         const text = await readTextFile(file);
+        if (generation !== this.definitionGeneration) return;
         if (text === null) throw new Error("file disappeared");
         const role = kind === "roles" ? this.roles.find((item) => item.file === file) : null;
         this.fileEditor.set_value(text);
@@ -422,7 +446,9 @@ export default class InboxSettings extends View {
         this.confirmDelete = false;
         this.doc = { kind, file, original: text, roleId: role?.name ?? null };
         if (role) this.syncRunner(role.name);
-      } catch (error) { this.definitionError = String(error?.message ?? error); }
+      } catch (error) {
+        if (generation === this.definitionGeneration) this.definitionError = String(error?.message ?? error);
+      }
       cx.notify();
     });
   }
@@ -637,6 +663,7 @@ export default class InboxSettings extends View {
 
   render(_cx) {
     this._cx = _cx;
+    this.syncModelChoices(_cx);
     const t = theme();
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)

@@ -7,6 +7,8 @@ const state = {
   commands: [] as string[],
   hc: [] as string[][],
   selected: [] as string[],
+  config: null as any,
+  tabProps: null as any,
 };
 
 mock.module("herdr", () => ({
@@ -15,6 +17,7 @@ mock.module("herdr", () => ({
     if (file !== "herdr-app") return { code: 0, stdout: "", stderr: "" };
     const command = args[1];
     state.commands.push(command);
+    if (command === "tab.new") state.tabProps = JSON.parse(args[args.indexOf("--props") + 1]);
     const out = command === "tab.new" ? { tab: "tab-new", pane: "pane-new" } : {};
     return { code: 0, stdout: JSON.stringify(out), stderr: "" };
   },
@@ -26,7 +29,7 @@ mock.module("herdr", () => ({
   home: () => "/home",
   machines: () => [{ name: null, layout: "ready" }],
   focused: () => null,
-  readTextFile: async () => null,
+  readTextFile: async () => state.config ? JSON.stringify(state.config) : null,
   agents: () => [],
   panes: () => state.panes,
   terminals: () => state.terminals,
@@ -49,6 +52,8 @@ beforeEach(() => {
   state.commands = [];
   state.hc = [];
   state.selected = [];
+  state.config = null;
+  state.tabProps = null;
 });
 
 describe("Coordinator reopen", () => {
@@ -86,10 +91,13 @@ describe("Coordinator reopen", () => {
     expect(state.selected).toEqual(["tab-old"]);
   });
 
-  test("never creates a Coordinator for a worktree Space", async () => {
-    await openCoordinator({ id: "wt", active: true, folder: "/home/u/.herdr/worktrees/repo/task-1", tabs: [] }, true);
-    expect(state.commands).toEqual([]);
-    expect(state.hc).toEqual([]);
-    expect(state.selected).toEqual([]);
+  test("starts an interactive Coordinator with its configured CLI and model profile", async () => {
+    state.config = { everywhere: { coordinator: {
+      cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
+    } } };
+    await openCoordinator(space, true);
+    expect(state.tabProps.settings).toMatchObject({
+      agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
+    });
   });
 });

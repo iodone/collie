@@ -41,9 +41,9 @@ describe("playbook verify", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
-      driver: { agent: "codex", model: "gpt-5", effort: "high" },
-      reviewer: { agent: "claude", model: "sonnet", effort: "low" },
-      verifier: { agent: "codex", model: "o3", effort: "xhigh" },
+      driver: { agent: "codex", model: "gpt-5", effort: "high", fast: true, perm: "full" },
+      reviewer: { agent: "claude", model: "sonnet", effort: "low", fast: false, perm: "manual" },
+      verifier: { agent: "codex", model: "o3", effort: "xhigh", fast: true, perm: "auto" },
     }));
     const agent = fakeAgent();
     const service = new CollieService({
@@ -67,7 +67,7 @@ describe("playbook verify", () => {
     expect(agent.calls[0]).not.toContain("--reviewer-effort");
     expect(agent.calls[0]).not.toContain("claude");
     const brief = await Bun.file(agent.calls[0][agent.calls[0].indexOf("--prompt-file") + 1]).text();
-    expect(brief.includes('; runner: {"agent":"claude","model":"sonnet","effort":"low"}')).toBe(true);
-    expect(brief.includes('; runner: {"agent":"codex","model":"o3","effort":"xhigh"}')).toBe(true);
+    expect(brief.includes('; runner: {"agent":"claude","model":"sonnet","effort":"low","fast":false,"perm":"manual"}')).toBe(true);
+    expect(brief.includes('; runner: {"agent":"codex","model":"o3","effort":"xhigh","fast":true,"perm":"auto"}')).toBe(true);
   });
 });

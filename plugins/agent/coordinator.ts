@@ -39,12 +39,19 @@ export function coordinatorCliArgs(config: CoordinatorConfig): string[] {
       "exec", "--json", "-",
       ...(model ? ["--model", model] : []),
       ...(config.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(config.effort)}`] : []),
+      ...(config.fast !== undefined ? ["-c", `service_tier=${JSON.stringify(config.fast ? "fast" : "default")}`] : []),
+      ...(config.perm === "full" ? ["--dangerously-bypass-approvals-and-sandbox"]
+        : config.perm === "read-only" ? ["-s", "read-only", "-a", "on-request"]
+        : config.perm ? ["-s", "workspace-write", "-a", "on-request"] : []),
     ];
   }
   return [
     "-p", "--output-format", "json",
     ...(model ? ["--model", model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
+    ...(config.fast !== undefined ? ["--settings", JSON.stringify({ fastMode: Boolean(config.fast) })] : []),
+    ...(config.perm === "bypassPermissions" ? ["--dangerously-skip-permissions"]
+      : config.perm ? ["--permission-mode", config.perm === "manual" ? "default" : config.perm] : []),
   ];
 }
 
