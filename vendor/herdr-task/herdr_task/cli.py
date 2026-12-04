@@ -138,8 +138,10 @@ def main():
         c.add_argument("--agent", help="the CLI its agent runs (claude, codex, ...; default: Settings' Workers)")
         c.add_argument("--model", help="its agent's model, an id or alias (default: Settings'; \"default\": the CLI's own)")
         c.add_argument("--effort", help="its agent's effort: low, medium, high, xhigh, max... (default: Settings')")
+        c.add_argument("--fast", choices=["true", "false"], help="its agent's fast tier: true or false (default: Settings')")
+        c.add_argument("--perm", help="its agent's permission profile (default: Settings')")
         c.add_argument("--set", action="append", metavar="KEY=VALUE",
-                       help="one task's setting: agent, model, effort or playbook (\"\": Settings' again)")
+                       help="one task's setting: agent, model, effort, fast, perm or playbook (\"\": Settings' again)")
         c.add_argument("--base", help="the branch its worktree branches from (default: its space's Base branch "
                                       "setting, else the folder's current branch)")
         c.add_argument("--branch", help="its branch's exact name, e.g. a ticket's ABC-2137 (default: the folder's Branch names "

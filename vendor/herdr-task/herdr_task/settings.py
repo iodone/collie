@@ -196,7 +196,7 @@ def argv_for(pick):
 
 def worker_pick(s, task, space=None, agent=None):
     """What a task's agent runs on, {agent, model, effort, fast, perm}: Settings' worker, then the
-    task's own --agent / --model / --effort, then `agent` (start --agent). Another CLI than
+    task's own --agent / --model / --effort / --fast / --perm, then `agent` (start --agent). Another CLI than
     Settings' starts from its own defaults (models and permissions differ per CLI)."""
     cfg = settings_for(s, space)
     pick = dict((cfg.get("driver") or cfg.get("worker") or {}))
@@ -205,8 +205,8 @@ def worker_pick(s, task, space=None, agent=None):
             pick = {"agent": key}
     if not pick.get("agent") and not pick.get("argv"):
         pick["agent"] = "claude"
-    for k in ("model", "effort"):
-        if task.get(k):
+    for k in ("model", "effort", "fast", "perm"):
+        if task.get(k) is not None:
             pick[k] = task[k]
     return pick
 
@@ -246,7 +246,8 @@ SET_BY = {"task": "set by the assistant for this task", "folder": "this folder's
           "all": "your setting everywhere"}
 SET_KEYS = {
     "agent": "agent", "task.agent": "agent", "model": "model", "task.model": "model",
-    "effort": "effort", "task.effort": "effort", "playbook": "playbook",
+    "effort": "effort", "task.effort": "effort", "fast": "fast", "task.fast": "fast",
+    "perm": "perm", "task.perm": "perm", "playbook": "playbook",
 }
 PROOF_WORDS = ("show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, "
                "plus a \"Not proven\" list; then say ready with --proof <its id>")
@@ -257,19 +258,24 @@ def set_task(t, key, value):
     """Set one driver/playbook option on a task."""
     field = SET_KEYS.get(key.strip().lower())
     if not field:
-        raise Fail(f"--set takes agent, model, effort or playbook, not {key!r}.")
+        raise Fail(f"--set takes agent, model, effort, fast, perm or playbook, not {key!r}.")
     v = value.strip().strip("\"'").strip()
     if not v or v.lower() == "default":
         t.pop(field, None)
         return
     if field == "effort" and v.lower() not in EFFORTS:
         raise Fail(f"effort is one of {', '.join(sorted(EFFORTS))} (or default).")
+    if field == "fast":
+        if v.lower() not in ("true", "false"):
+            raise Fail("fast is true or false (or default).")
+        t[field] = v.lower() == "true"
+        return
     t[field] = v
 
 
 def set_opts(t, args):
     """Apply add/edit's driver flags, then any --set pairs."""
-    for flag in ("agent", "model", "effort"):
+    for flag in ("agent", "model", "effort", "fast", "perm"):
         v = getattr(args, flag, None)
         if v is not None:
             set_task(t, flag, v)

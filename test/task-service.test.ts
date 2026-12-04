@@ -247,6 +247,29 @@ describe("service-owned Task commands", () => {
     expect(restart?.args.slice(1)).toEqual(["t-old", "--argv", "[\"claude\"]", "--resume"]);
   });
 
+  test("ordinary Coordinator restart builds argv from saved model settings", async () => {
+    const runtimeCalls: { file: string; args: string[] }[] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      coordinator: { settings: { everywhere: { coordinator: {
+        cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
+      } } } },
+      runtime: { run: async (file, args) => {
+        runtimeCalls.push({ file, args });
+        if (file === "hc") return JSON.stringify({ labels: { "herdr.space": "collie" } });
+        if (file === "python3") return "t-new\n";
+        return "{}";
+      } },
+    });
+    await service.restartCoordinator({ terminal: "t-old" });
+    const restart = runtimeCalls.find((call) => call.file === "python3")!;
+    const argv = JSON.parse(restart.args[restart.args.indexOf("--argv") + 1]);
+    expect(argv).toEqual([
+      "codex", "--no-daemon", "-m", "gpt-5", "-c", 'model_reasoning_effort="xhigh"',
+      "-c", 'service_tier="fast"', "--dangerously-bypass-approvals-and-sandbox",
+    ]);
+  });
+
   test("adopt reads Task facts through service and switch uses the private adapter", async () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,

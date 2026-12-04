@@ -6,6 +6,7 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
+import { argvFor } from "../core/agents.js";
 import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
@@ -327,7 +328,20 @@ export class CollieService {
     }
     const script = resolve(new URL("./coordinator_runtime.py", import.meta.url).pathname);
     const args = [script, input.terminal];
-    if (input.argv) args.push("--argv", JSON.stringify(input.argv));
+    if (!input.argv) {
+      const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
+      const labels = current.labels ?? {};
+      const space = labels["herdr.coordinator.space"] ?? labels["herdr.space"];
+      if (typeof space !== "string" || !space) throw new Error("coordinator terminal has no Space");
+      const config = coordinatorConfig(this.#coordinatorSettings(), space);
+      const built = argvFor({
+        agent: config.cli,
+        model: config.model && config.model !== "default" ? config.model : null,
+        effort: config.effort ?? null,
+        fast: Boolean(config.fast), perm: config.perm ?? "auto",
+      }, { agent: config.cli, argv: [], session: null });
+      args.push("--argv", JSON.stringify(built.argv));
+    } else args.push("--argv", JSON.stringify(input.argv));
     if (input.chat) args.push("--chat", input.chat);
     if (input.resume) args.push("--resume");
     const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
@@ -454,6 +468,8 @@ export class CollieService {
         ...(driverProfile.agent || workspace.cli ? { cli: driverProfile.agent ?? workspace.cli } : {}),
         ...(driverProfile.model && driverProfile.model !== "default" ? { model: driverProfile.model } : {}),
         ...(driverProfile.effort ? { effort: driverProfile.effort } : {}),
+        ...(driverProfile.fast !== undefined ? { fast: Boolean(driverProfile.fast) } : {}),
+        ...(driverProfile.perm ? { perm: driverProfile.perm } : {}),
       },
     };
     let bound: Json | null = null;

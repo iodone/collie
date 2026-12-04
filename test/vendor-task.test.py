@@ -745,5 +745,25 @@ class VendorInternalsTest(unittest.TestCase):
             synced.assert_called_once()
 
 
+class DriverModelSettingsTest(unittest.TestCase):
+    def test_task_fast_and_perm_reach_codex_argv(self):
+        sys.path.insert(0, str(VENDOR))
+        try:
+            from herdr_task import settings as task_settings
+        finally:
+            sys.path.pop(0)
+        task = {"agent": "codex", "fast": True, "perm": "full"}
+        with mock.patch.object(task_settings, "settings_for", return_value={}):
+            argv = task_settings.worker_argv(SimpleNamespace(), task)
+        self.assertIn('service_tier="fast"', argv)
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", argv)
+
+        saved = {}
+        task_settings.set_task(saved, "fast", "false")
+        task_settings.set_task(saved, "perm", "read-only")
+        self.assertIs(saved["fast"], False)
+        self.assertEqual(saved["perm"], "read-only")
+
+
 if __name__ == "__main__":
     unittest.main()
