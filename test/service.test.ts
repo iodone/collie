@@ -334,7 +334,7 @@ describe("CoordinatorResult service cutover", () => {
     await service.acceptReceipt(linked.id, first, "/repo/collie");
     const duplicate = receiptFor(linked, "rc_ready0000002", false);
     await service.acceptReceipt(linked.id, duplicate, "/repo/collie");
-    expect(service.ledger.receipts).toHaveLength(2);
+    expect(service.ledger.receipts).toHaveLength(1);
     expect(service.ledger.cases).toHaveLength(cases);
     expect(service.ledger.decisions).toHaveLength(decisions);
     expect(coordinated).toBe(1);
