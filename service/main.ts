@@ -1176,7 +1176,9 @@ export class CollieService {
       || (receipt.progress?.advanced !== false && item.progress?.advanced !== false
         && item.task?.id === receipt.task.id && item.task?.state_changed_at === receipt.task.state_changed_at));
     let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === receipt.id);
-    if (existing && !message) return { decision, request: null, message: null };
+    if (this.ledger.receipts.some((item) => item.id === receipt.id) && !message) {
+      return { decision, request: null, message: null };
+    }
 
     if (!existing) {
       const receiptDir = join(this.stateDir, "receipts");
