@@ -189,7 +189,7 @@ def main():
     c.add_argument("--summary", help=f"what the person now sees or can do, in plain words, at most {SUMMARY_MAX} characters "
                                      "(no file names, flags or jargon); longer is refused")
     c.add_argument("--details", help="required: a few short bullets in plain words (one \"- \" per line): what changed and how it was checked")
-    c.add_argument("--proof", help="its proof artifact's id (collie-artifact publish prints it); default: its newest artifact titled \"... · Proof\"")
+    c.add_argument("--proof", help="its proof artifact's id (collie artifact publish prints it); default: its newest artifact titled \"... · Proof\"")
     c.add_argument("--agents-md", help="\"For AGENTS.md\": one line about setting up or testing this repo that the next agent "
                                        "would need and AGENTS.md lacks; the Assistant decides whether to add it")
     c = cmd("release", cmd_release, "release live role and driver terminals without changing Task state")

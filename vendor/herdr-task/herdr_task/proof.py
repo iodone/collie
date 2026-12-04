@@ -37,7 +37,7 @@ def find_proof(s, t, given=None):
     if given:
         a = next((a for a in arts if a.get("id") == given.strip()), None)
         if not a:
-            raise Fail(f"No artifact {given} in {s.loc['folder']} (collie-artifact list shows them).")
+            raise Fail(f"No artifact {given} in {s.loc['folder']} (collie artifact list shows them).")
     else:
         ref = s.ref(t).upper()
         mine = [a for a in arts if (a.get("task") or "").upper() == ref and re.search(r"\bproof\b", a.get("title") or "", re.I)]
@@ -47,7 +47,7 @@ def find_proof(s, t, given=None):
     files = a.get("files") or []
     if "main.js" in files or "recipe.json" not in files:
         raise Fail(f"Your proof {a['id']} is a custom panel, which the person can't open on their phone. Make it a recipe "
-                   f"(recipe.json; `collie-artifact guide`, A task's proof), `collie-artifact update {a['id']} <dir>`, then run ready again.")
+                   f"(recipe.json; `collie artifact guide`, A task's proof), `collie artifact update {a['id']} <dir>`, then run ready again.")
     return {"id": a["id"], "title": a.get("title") or a["id"]}
 
 
