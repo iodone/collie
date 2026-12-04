@@ -39,6 +39,12 @@ class TaskStore {
       if (prompt >= 0) this.task.prompt = args[prompt + 1];
       return this.task;
     }
+    if (command === "status") {
+      this.task.progress = {
+        text: args[2], done: Number(args[args.indexOf("--done") + 1]), left: args[args.indexOf("--left") + 1],
+      };
+      return this.task;
+    }
     if (command === "ready") {
       this.task.state = "ready";
       this.task.ready_at = this.nextReadyAt;
@@ -72,12 +78,11 @@ describe("service-owned Task commands", () => {
     const store = new TaskStore({
       ref: "MIER-34", title: "Report progress", prompt: "Report", space: "collie", state: "running", folder: "/repo/collie", started_at: 1_763_664_030_000,
     });
-    store.task = { ...store.task, report: { done: 40, left: "5m", text: "Fixing JSON routing" } };
     const service = serviceFor(store);
     const result = await service.taskCommand(["status", "MIER-34", "Fixing JSON routing", "--done", "40", "--left", "5m"]);
     const call = store.calls.find((args) => args[0] === "status")!;
     expect(call.filter((arg) => arg === "--json")).toHaveLength(1);
-    expect(result.report.done).toBe(40);
+    expect(result.progress).toMatchObject({ text: "Fixing JSON routing", done: 40, left: "5m" });
 
     await service.taskCommand(["status", "MIER-34", "Already JSON", "--json"]);
     expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
