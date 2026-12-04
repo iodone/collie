@@ -588,8 +588,7 @@ export default class Inbox extends View {
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
           .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${work.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
-            .text_color(t.muted).child(selectableText(`inbox-reason-text-${work.id}`, reason))))
-          .child(div().flex_shrink(1000).min_w(0).truncate().text_color(t.dim).child(`· ${work.space}`))))
+            .text_color(t.muted).child(selectableText(`inbox-reason-text-${work.id}`, reason))))))
       .child(this.rowMenu(work, target, receipt, t));
   }
 
@@ -994,7 +993,7 @@ export default class Inbox extends View {
       ["waiting", "Waiting", stage === "todo" ? todoReason(work) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
       ["project", "Project", work.project ?? target?.project],
-      ["space", "Space", work.space],
+      ["space", "SpaceID", work.space],
       ["playbook", "Playbook", target?.playbook ?? work.playbook?.name ?? work.playbook?.id ?? work.playbook],
       ["branch", "Branch", target?.branch],
       ["base", "Base", target?.base],
