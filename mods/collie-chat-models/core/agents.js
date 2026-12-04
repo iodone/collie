@@ -65,7 +65,6 @@ else
     printf '%s\\t%s\\n' "$k" "$(sed -n "s/^$k[[:space:]]*=[[:space:]]*\\"\\{0,1\\}\\([^\\"]*\\)\\"\\{0,1\\}.*/\\1/p" "$f" 2>/dev/null | head -1)"
   done
   c="$HOME/.codex/models_cache.json"
-  [ -f "$c" ] || c="$HOME/.codex/magpie-models.json"
   [ -f "$c" ] && { printf 'models\\t'; tr -d '\\n' < "$c"; echo; }
 fi
 true`;
@@ -151,14 +150,11 @@ export function contextWords(c) {
 // `dflt` is that agent's settings (defaults()); `current` its running model, kept in the list.
 export function menuFor(agent, dflt, current = null) {
   if (agent === "claude") {
-    const models = CLAUDE_MODELS.map((m) => ({ id: m.id, name: m.name, efforts: CLAUDE_EFFORTS,
-      defaultEffort: dflt?.per?.[m.match[1].replace(/\[1m\]$/, "")] ?? dflt?.effort ?? null, fast: m.id.startsWith("opus") }));
-    // Provider models (for example Magpie) follow Claude's built-in /model entries.
-    for (const m of dflt?.models ?? []) {
-      if (models.some((item) => item.id === m.id)) continue;
-      models.push({ id: m.id, name: m.label, efforts: m.efforts?.length ? m.efforts : CLAUDE_EFFORTS,
-        defaultEffort: m.defaultEffort ?? dflt?.effort ?? null, fast: m.fast });
-    }
+    const models = Array.isArray(dflt?.models)
+      ? dflt.models.map((m) => ({ id: m.id, name: m.label, efforts: m.efforts?.length ? m.efforts : CLAUDE_EFFORTS,
+        defaultEffort: m.defaultEffort ?? dflt?.effort ?? null, fast: m.fast }))
+      : CLAUDE_MODELS.map((m) => ({ id: m.id, name: m.name, efforts: CLAUDE_EFFORTS,
+        defaultEffort: dflt?.per?.[m.match[1].replace(/\[1m\]$/, "")] ?? dflt?.effort ?? null, fast: m.id.startsWith("opus") }));
     // a model typed by id (an older one it still takes) stays in the list while it runs
     if (current && !models.some((m) => m.id === current)) models.unshift({ id: current, name: modelName(current), efforts: CLAUDE_EFFORTS, defaultEffort: dflt?.effort ?? null, fast: false });
     return { name: NAMES.claude, perms: PERMS.claude, models };
