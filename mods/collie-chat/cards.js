@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import { allow, deny, answer, answers, chatAbout, dismiss, release } from "./core/asks.js";
-import { workSuggestions } from "../collie-inbox/lib/inbox-queue.js";
+import { workSuggestions } from "./lib/inbox-queue.js";
 
 // Suggestions are generated from current Work facts and rendered as choices. No Card state is read.
 export function decisionStrips(work, reply) {
