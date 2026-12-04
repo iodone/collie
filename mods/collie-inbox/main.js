@@ -1046,7 +1046,7 @@ export default class Inbox extends View {
     const segs = [
       ["detail", "Detail", {}],
       ["receipts", this.receiptsLabel(), {}],
-      ["terminal", roleName("driver", target?.ref), { disabled: !live }],
+      ["terminal", roleName("driver"), { disabled: !live }],
       ...helpers.map((agent) => [`agent:${agent.address}`, roleTabName(agent, helpers), {}]),
     ];
     return root.child(v().id("collie-thread-head-rows").size_full().pt(8).pb(12).gap(12).border_b(1).border_color(t.border)
