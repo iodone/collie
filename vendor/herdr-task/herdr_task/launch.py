@@ -16,7 +16,7 @@ import sys
 import time
 
 from .base import ENTRY, Fail, git, hc_json, now, run, WORKTREES
-from .settings import agent_key, ASSISTANT_TEMPLATES, bare, BRANCH_PATTERN, branch_pattern_problem, notes, notes_part, settings_block, settings_for
+from .settings import agent_key, ASSISTANT_TEMPLATES, bare, BRANCH_PATTERN, branch_pattern_problem, notes, notes_part, settings_block, task_store
 from .templates import instructions
 from .agents import detail, LINE_MAX, live_agents, SUMMARY_MAX
 from .browsers import browser_line, browser_path
@@ -528,12 +528,12 @@ def set_branch(s, t, name):
 
 
 def branch_for(s, task):
-    """A task's branch: its own (--branch), else its folder's pattern (Shepherdr settings > Tasks >
-    Branch names: {n} its number, {key} its id, {slug} its title's words), else task/{n}-{slug}."""
+    """A task's branch: its own (--branch), else the pattern resolved for its space/project
+    ({n} its number, {key} its id, {slug} its title's words), else task/{n}-{slug}."""
     if task.get("branch"):
         return task["branch"]
     words = re.sub(r"[^a-z0-9]+", "-", task["title"].lower()).strip("-")[:40].strip("-") or "task"
-    pattern = str(settings_for(s, task.get("space"))["tasks"].get("branch") or "").strip()
+    pattern = str(task_store().get("branch") or "").strip()
     if not pattern or branch_pattern_problem(pattern):
         pattern = BRANCH_PATTERN
     name = pattern.replace("{n}", str(task["id"])).replace("{key}", s.ref(task)).replace("{slug}", words)

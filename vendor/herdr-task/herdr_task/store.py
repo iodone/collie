@@ -7,7 +7,7 @@ import os
 import re
 
 from .base import Fail, git, HOME, MAX_RUNNING, now, STORE
-from .settings import settings_for
+from .settings import task_store
 from .launch import retag_tabs
 
 
@@ -172,7 +172,9 @@ class Store:
         raise Fail(f"No task {self.prefix}-{n} in {self.loc['folder']}.")
 
     def max_running(self):
-        return int(settings_for(self)["tasks"].get("max_running") or MAX_RUNNING)
+        """How many tasks may run at once here: the value CollieService resolved for this
+        space/project and passed in (see settings.task_store), else this adapter's default."""
+        return int(task_store().get("max_running") or MAX_RUNNING)
 
     def new(self, title, prompt="", mode="here"):
         d = self.data

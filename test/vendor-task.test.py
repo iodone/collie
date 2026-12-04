@@ -250,6 +250,16 @@ else:
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(current.read_text(), custom)
 
+    def test_task_store_flag_gives_the_adapter_its_resolved_settings(self):
+        self.configure_coll_42()
+        self.settings.write_text(json.dumps({"everywhere": {"tasks": {"max_running": 2}}}))
+        given = self.run_cli("--task-store", json.dumps({"max_running": 3, "base": "release"}),
+                             "config", "--folder", self.folder, "--json")
+        self.assertEqual(json.loads(given.stdout)["max_running"], 3)
+        # Without the flag it uses its own default, not what the file says.
+        plain = self.run_cli("config", "--folder", self.folder, "--json")
+        self.assertEqual(json.loads(plain.stdout)["max_running"], 10)
+
     def test_public_edit_round_trips_through_the_service(self):
         self.configure_coll_42()
         added = self.add()
@@ -308,7 +318,10 @@ class VendorInternalsTest(unittest.TestCase):
     def make_store(self, name, max_running=2):
         folder = self.base / name
         folder.mkdir()
+        # Task-store settings are resolved by CollieService and handed to the adapter; the file
+        # still holds a value to prove the adapter no longer reads it for these keys.
         Path(self.settings.SETTINGS).write_text(json.dumps({"everywhere": {"tasks": {"max_running": max_running}}}))
+        self.settings.set_task_store({"max_running": max_running})
         s = self.store.Store(self.store.locate(str(folder)))
         with s:
             s.data["prefix"] = "COLL"
@@ -620,12 +633,63 @@ class VendorInternalsTest(unittest.TestCase):
             cfg = self.settings.settings_for(s)
             task = s.new("Current settings")
             rows = self.settings.task_settings(s, task)
+        # The adapter resolves no task-store key of its own: settings.json's tasks section is
+        # never read here, so review_rounds has no reader even if a stale file still holds one.
+        self.assertEqual(cfg["tasks"], {})
         for field in ("merge", "review_rounds", "must_fix", "proof", "verify"):
             self.assertNotIn(field, cfg["tasks"])
         self.assertNotIn("reviewer", cfg)
         self.assertEqual([row["label"] for row in rows], ["Agent", "Proof"])
         assistant = self.assistant_settings.rows(None, d=raw, auto=(False, "", ""))
         self.assertFalse({"review", "merge", "proof"}.intersection(row["key"] for row in assistant))
+
+    def test_task_store_settings_come_from_the_service_not_the_file(self):
+        folder = self.make_store("task-store")
+        # The file says one thing for a space on this folder; the service says another. The
+        # adapter must work from what it was passed.
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "everywhere": {"tasks": {"max_running": 2, "base": "from-file", "worktrees": False}},
+            "spaces": {"alpha": {"folder": str(folder), "tasks": {"max_running": 9}}},
+        }))
+        self.settings.set_task_store({"max_running": 4, "base": "release", "worktrees": True, "branch": "task/{n}"})
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), 4)
+            self.assertEqual(self.settings.space_base(s, "alpha"), "release")
+            task = s.new("Uses the passed settings")
+            self.assertEqual(self.launch.branch_for(s, task), "task/42")
+        # worktrees_on reads the passed value; a repo is the only other thing it asks.
+        repo = SimpleNamespace(loc={"folder": str(folder), "kind": "repo"})
+        self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
+        self.settings.set_task_store({"worktrees": False})
+        self.assertFalse(self.settings.worktrees_on(repo, "alpha"))
+        # With nothing passed it falls back to its own defaults, never to the file.
+        self.settings.set_task_store(None)
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
+            self.assertEqual(self.settings.space_base(s, "alpha"), "")
+        self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
+
+    def test_two_spaces_on_one_folder_never_borrow_each_other(self):
+        folder = self.make_store("no-fallback")
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "everywhere": {"tasks": {"max_running": 2}},
+            "spaces": {
+                "alpha": {"folder": str(folder), "tasks": {"max_running": 5}},
+                "beta": {"folder": str(folder), "tasks": {"max_running": 7}},
+            },
+        }))
+        self.settings.set_task_store(None)
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            _, _, alpha = self.settings.settings_layers(s, "alpha")
+            _, _, beta = self.settings.settings_layers(s, "beta")
+            _, _, unknown = self.settings.settings_layers(s, "gamma")
+        # Each space is found by its id; an id that is not in the file contributes nothing.
+        self.assertEqual(alpha["tasks"]["max_running"], 5)
+        self.assertEqual(beta["tasks"]["max_running"], 7)
+        self.assertEqual(unknown, {})
+        # ...and no task-store key is taken from any of these layers.
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
 
     def test_brief_does_not_write_reviewer_and_old_role_is_not_migrated(self):
         folder = self.make_store("templates")

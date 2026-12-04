@@ -72,9 +72,12 @@ def remote_run(machine, argv, timeout=None):
     return r
 
 
-def remote(machine, argv):
+def remote(machine, argv, store=None):
     """Runs collie-task on the machine that holds the folder (installing it there first), then
-    names a new tab from here, where the window is."""
+    names a new tab from here, where the window is. store: the task-store settings resolved here,
+    passed on so the other machine works from the same values instead of reading its own file."""
+    if store is not None:
+        argv = ["--task-store", json.dumps(store), *argv]
     if argv[:1] == ["tick"]:
         # Its start limits live in Settings here, where the window is (HERD-40).
         from .settings import machine_limits
@@ -107,12 +110,35 @@ def remote(machine, argv):
     return r.returncode
 
 
+def _take_task_store(argv):
+    """Pull `--task-store <json>` off the front of a command line and return its values (or None
+    when nobody passed it). Anything else in argv is left as it is."""
+    while argv[:1] == ["--task-store"]:
+        raw = argv[1] if len(argv) > 1 else "{}"
+        del argv[:2]
+        try:
+            values = json.loads(raw)
+        except ValueError:
+            raise Fail("--task-store takes a JSON object.")
+        if not isinstance(values, dict):
+            raise Fail("--task-store takes a JSON object.")
+        return values
+    return None
+
+
 # ---- cli ------------------------------------------------------------------------------------
 
-def main():
-    argv = sys.argv[1:]
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # CollieService resolves the task-store settings (layer order, exact space/project ids) and
+    # passes them here, so this adapter never reads them from settings.json itself.
+    store = _take_task_store(argv)
+    if store is not None:
+        from .settings import set_task_store
+        set_task_store(store)
     if argv[:1] == ["--on"] and len(argv) > 1:
-        return remote(argv[1], argv[2:])
+        # The machine that holds the folder resolves nothing: it runs with what it was given.
+        return remote(argv[1], argv[2:], store)
     if argv[:1] == ["--version"]:
         print(VERSION)
         return 0

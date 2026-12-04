@@ -4,7 +4,7 @@ import os
 import re
 
 from .base import hc_json, now
-from .settings import settings_for
+from .settings import task_store
 from .agents import status_word
 from .store import locate, read_list, Store, store_files
 
@@ -40,22 +40,17 @@ def busy_task_keys():
     return keys
 
 
-class _Folder:
-    """Enough of a Store for settings_for(): its folder."""
-    def __init__(self, folder):
-        self.loc = {"folder": folder}
-
-
 def archive_pass(report, folder=None):
-    """Archives Done tasks past their folder's Archive Done after, and brings back archived ones
-    whose agent works again. A list is only opened (locked, written) when one of its tasks changes."""
+    """Archives Done tasks past the Archive Done after resolved for this space/project, and brings
+    back archived ones whose agent works again. A list is only opened (locked, written) when one
+    of its tasks changes."""
     t0, busy = now(), None
     for p in store_files(folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []
         if not d or not os.path.isdir(d.get("folder") or "") or not any(t.get("state") == "done" or t.get("archived") for t in tasks):
             continue
-        ms = archive_after_ms(settings_for(_Folder(d["folder"]))["tasks"].get("archive_after"))
+        ms = archive_after_ms(task_store().get("archive_after"))
         slug = os.path.basename(p)[:-5]
 
         def due(t):
