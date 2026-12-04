@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, closeOverlay, exec, home, openOverlay, props, readTextFile, shared, spaces, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
@@ -25,6 +25,7 @@ export default class InboxSettings extends View {
     this.playbooks = [];
     this.picks = {};
     this.menu = null;
+    this.modelMenu = null;
     this.savedAt = 0;
     this.doc = null;
     this.definitionError = null;
@@ -299,9 +300,7 @@ export default class InboxSettings extends View {
   makeCoord(role, profile) {
     const sel = choiceFor(profile, this.modelData);
     this.modelSigs.set(role, sel.model);
-    const pickKey = `collie-settings-model-${role}`;
-    const retained = shared("newspace.pick");
-    return { sel, data: this.modelData, pickKey, ...(retained?.key === pickKey ? { pickAt: retained.at } : {}) };
+    return { sel, data: this.modelData };
   }
 
   roleCoord(role) {
@@ -316,33 +315,34 @@ export default class InboxSettings extends View {
     const agent = coord.sel.agent;
     const menu = coord.data.menus[agent] ?? { models: [] };
     const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
-    const open = (e, cx) => {
-      cx.stop_propagation();
-      const options = menu.models.map((item) => ({
-        id: `${agent}:${item.id}`, label: item.name,
-        icon: coord.data.icons?.[agent]?.icon, tint: coord.data.icons?.[agent]?.tint,
-      }));
-      const height = Math.min(320, 10 + 31 * options.length);
-      openOverlay({ mod: "collie-chat-models", kind: "popup", width: 260, height,
-        props: { pick: "model", key: coord.pickKey, options, current: `${agent}:${coord.sel.model}`, width: 260, height } });
-      cx.notify();
-    };
-    return h_flex().id(`model-${role}`).h(26).w(220).pl(8).pr(6).gap(6).items_center().rounded(7)
-      .border_1().border_color(t.input).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(open)
-      .child(div().flex_1().min_w(0).truncate().text_color(current ? t.foreground : t.dim)
-        .child(current?.name ?? coord.sel.model ?? "CLI default"))
-      .child(svg("mods/collie-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim));
+    const open = this.modelMenu === role;
+    return v_flex().w(220).gap(4)
+      .child(h_flex().id(`model-${role}`).h(26).pl(8).pr(6).gap(6).items_center().rounded(7)
+        .border_1().border_color(t.input).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          this.modelMenu = open ? null : role;
+          cx.notify();
+        })
+        .child(div().flex_1().min_w(0).truncate().text_color(current ? t.foreground : t.dim)
+          .child(current?.name ?? coord.sel.model ?? "CLI default"))
+        .child(svg(`mods/collie-chrome/chevron-${open ? "up" : "down"}.svg`).size(12).flex_none().text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().max_h(256).overflow_y_scrollbar().p(4).rounded(RADIUS.card)
+        .border_1().border_color(t.border).bg(t.popover)
+        .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
+        .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
+          check: item.id === coord.sel.model,
+          onClick: (_e, cx) => {
+            coord.sel = { ...coord.sel, model: item.id };
+            this.modelMenu = null;
+            cx.notify();
+          },
+        })))));
   }
 
   syncModelChoices(cx) {
-    const reply = shared("newspace.pick");
     for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...this.runnerCoords.entries()]) {
       if (!coord) continue;
-      if (reply?.field === "model" && reply.key === coord.pickKey && reply.at !== coord.pickAt) {
-        coord.pickAt = reply.at;
-        const [agent, ...id] = String(reply.value).split(":");
-        if (agent === coord.sel.agent) coord.sel = { ...coord.sel, model: id.join(":") };
-      }
       const model = coord.sel.model;
       if (this.modelSigs.get(role) === model) continue;
       this.modelSigs.set(role, model);
@@ -360,6 +360,7 @@ export default class InboxSettings extends View {
       .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
         segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent: cli };
+          this.modelMenu = null;
           this.saveCoordinator({ cli }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
@@ -379,6 +380,7 @@ export default class InboxSettings extends View {
 
   syncRunner(roleId) {
     this.runnerRole = roleId;
+    this.modelMenu = null;
   }
 
   runnerRows(t, role) {
@@ -388,6 +390,7 @@ export default class InboxSettings extends View {
       .child(this.row(t, "工具", "执行这个角色时使用的工具。",
         segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent };
+          this.modelMenu = null;
           this.saveRole(role, { agent }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
