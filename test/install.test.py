@@ -259,10 +259,10 @@ class InstallTest(unittest.TestCase):
 
     def test_service_start_waits_for_health_and_checks_json(self):
         cli = self.load_cli()
-        args = argparse.Namespace(root=self.root)
+        args = argparse.Namespace(root=self.root.resolve())
         healthy = subprocess.CompletedProcess([], 0, stdout="[]\n", stderr="")
         with (
-            mock.patch.object(cli.Path, "home", return_value=self.root),
+            mock.patch.object(cli.Path, "home", return_value=self.root.resolve()),
             mock.patch.object(cli, "service_control", return_value=0),
             mock.patch.object(cli, "service_health", side_effect=[(False, {"error": "starting"}), (True, {})]) as health,
             mock.patch.object(cli.subprocess, "run", return_value=healthy) as run,
@@ -272,7 +272,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(health.call_count, 2)
         sleep.assert_called_once()
         command = run.call_args.args[0]
-        self.assertEqual(command[-4:], ["--root", str(self.root), "list", "--json"])
+        self.assertEqual(command[-4:], ["--root", str(self.root.resolve()), "list", "--json"])
 
     def test_service_start_keeps_isolated_root_offline(self):
         cli = self.load_cli()
