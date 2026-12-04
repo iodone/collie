@@ -1,13 +1,15 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, closeOverlay, exec, home, props, readTextFile, shared, spaces, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, home, openOverlay, props, readTextFile, shared, spaces, theme, writeTextFile } from "herdr";
 import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
-import { loadChoices, modelButton } from "./lib/settings.js";
+import { loadChoices } from "./lib/settings.js";
 import { choiceFor } from "./lib/model-choice.js";
 
 const sectionIcon = "mods/collie-chrome/network.svg";
+const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
+const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 
 export default class InboxSettings extends View {
   init(_props, cx) {
@@ -296,10 +298,10 @@ export default class InboxSettings extends View {
 
   makeCoord(role, profile) {
     const sel = choiceFor(profile, this.modelData);
-    this.modelSigs.set(role, JSON.stringify(sel));
-    const key = `collie-settings-${role}`;
+    this.modelSigs.set(role, sel.model);
+    const pickKey = `collie-settings-model-${role}`;
     const retained = shared("newspace.pick");
-    return { sel, data: this.modelData, key, ...(retained?.key === key ? { pickAt: retained.at } : {}) };
+    return { sel, data: this.modelData, pickKey, ...(retained?.key === pickKey ? { pickAt: retained.at } : {}) };
   }
 
   roleCoord(role) {
@@ -308,30 +310,71 @@ export default class InboxSettings extends View {
     return this.runnerCoords.get(role);
   }
 
-  modelControl(t, coord) {
+  modelControl(t, role, coord) {
     if (this.modelError) return div().text_size(TEXT.label).text_color(t.ansi1).child(this.modelError);
     if (!coord) return div().text_size(TEXT.label).text_color(t.dim).child("Loading agents…");
-    return modelButton(t, coord, {}, this._cx);
+    const agent = coord.sel.agent;
+    const menu = coord.data.menus[agent] ?? { models: [] };
+    const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
+    const open = (e, cx) => {
+      cx.stop_propagation();
+      const options = menu.models.map((item) => ({
+        id: `${agent}:${item.id}`, label: item.name,
+        icon: coord.data.icons?.[agent]?.icon, tint: coord.data.icons?.[agent]?.tint,
+      }));
+      const height = Math.min(320, 10 + 31 * options.length);
+      openOverlay({ mod: "collie-chat-models", kind: "popup", width: 260, height,
+        props: { pick: "model", key: coord.pickKey, options, current: `${agent}:${coord.sel.model}`, width: 260, height } });
+      cx.notify();
+    };
+    return h_flex().id(`model-${role}`).h(26).w(220).pl(8).pr(6).gap(6).items_center().rounded(7)
+      .border_1().border_color(t.input).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(open)
+      .child(div().flex_1().min_w(0).truncate().text_color(current ? t.foreground : t.dim)
+        .child(current?.name ?? coord.sel.model ?? "CLI default"))
+      .child(svg("mods/collie-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim));
   }
 
   syncModelChoices(cx) {
+    const reply = shared("newspace.pick");
     for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...this.runnerCoords.entries()]) {
       if (!coord) continue;
-      const signature = JSON.stringify(coord.sel);
-      if (this.modelSigs.get(role) === signature) continue;
-      this.modelSigs.set(role, signature);
-      const { agent, model, effort, fast, perm } = coord.sel;
-      if (role === "coordinator") this.saveCoordinator({ cli: agent, model: model ?? "default", effort, fast, perm }, cx);
-      else this.saveRole(role, { agent, model: model ?? "", effort, fast, perm }, cx);
+      if (reply?.field === "model" && reply.key === coord.pickKey && reply.at !== coord.pickAt) {
+        coord.pickAt = reply.at;
+        const [agent, ...id] = String(reply.value).split(":");
+        if (agent === coord.sel.agent) coord.sel = { ...coord.sel, model: id.join(":") };
+      }
+      const model = coord.sel.model;
+      if (this.modelSigs.get(role) === model) continue;
+      this.modelSigs.set(role, model);
+      if (role === "coordinator") this.saveCoordinator({ model: model ?? "default" }, cx);
+      else this.saveRole(role, { model: model ?? "" }, cx);
     }
   }
 
   coordinator(t) {
+    const current = this.cfg.everywhere?.coordinator ?? {};
+    const coord = this.coordinatorCoord;
     return v_flex()
       .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(this.roleSummary(t, "coordinator"))
-      .child(this.row(t, "模型", "每次启动 Coordinator 时使用的工具、模型、思考强度和权限。",
-        this.modelControl(t, this.coordinatorCoord), this.saved()));
+      .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
+        segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => {
+          if (coord) coord.sel = { ...coord.sel, agent: cli };
+          this.saveCoordinator({ cli }, cx);
+        })))
+      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
+        this.modelControl(t, "coordinator", coord), this.saved()))
+      .child(this.row(t, "思考强度", "每次判断时投入多少思考。",
+        segmented("coordinator-effort", EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
+          if (coord) coord.sel = { ...coord.sel, effort };
+          this.saveCoordinator({ effort }, cx);
+        }, { size: "lg" })))
+      .child(this.row(t, "权限", "Coordinator 默认可以做什么。",
+        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], current.perm ?? "auto",
+          (perm, _e, cx) => {
+            if (coord) coord.sel = { ...coord.sel, perm };
+            this.saveCoordinator({ perm }, cx);
+          })));
   }
 
   syncRunner(roleId) {
@@ -339,9 +382,21 @@ export default class InboxSettings extends View {
   }
 
   runnerRows(t, role) {
+    const current = this.taskCfg[role] ?? {};
+    const coord = this.roleCoord(role);
     return v_flex()
-      .child(this.row(t, "模型", "每次启动这个角色时使用的工具、模型、思考强度和权限。",
-        this.modelControl(t, this.roleCoord(role)), this.saved()));
+      .child(this.row(t, "工具", "执行这个角色时使用的工具。",
+        segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => {
+          if (coord) coord.sel = { ...coord.sel, agent };
+          this.saveRole(role, { agent }, cx);
+        })))
+      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
+        this.modelControl(t, role, coord), this.saved()))
+      .child(this.row(t, "思考强度", "执行这个角色时投入多少思考。",
+        segmented(`${role}-effort`, EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
+          if (coord) coord.sel = { ...coord.sel, effort };
+          this.saveRole(role, { effort }, cx);
+        }, { size: "lg" })));
   }
 
   driver(t) {
