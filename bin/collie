@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode
 
 NAME = "collie"
@@ -37,22 +38,28 @@ class InstallError(Exception):
     pass
 
 
-def source_or_installed(relative: str) -> Path:
-    source = SOURCE / relative
-    if source.is_file():
-        return source
-    base = APP if relative.startswith("bin/") else RUNTIME
-    return Path.home() / base / relative
-
-
 def public_task_commands() -> list[str]:
-    path = source_or_installed("protocol/task-commands.json")
+    source_path = SOURCE / "protocol/task-commands.json"
+    runtime_path = Path.home() / RUNTIME / "protocol/task-commands.json"
+    path = source_path if source_path.is_file() else runtime_path
     if not path.is_file():
         raise InstallError(
-            f"task command protocol is not installed; expected {SOURCE / 'protocol/task-commands.json'} or {Path.home() / RUNTIME / 'protocol/task-commands.json'}"
+            f"task command protocol is not installed; expected {source_path} or {runtime_path}"
         )
-    with path.open(encoding="utf-8") as stream:
-        return json.load(stream)
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return json.load(stream)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InstallError(f"cannot read task command protocol {path}: {exc}") from exc
+
+
+def task_adapter(root: Path) -> Path:
+    source_path = SOURCE / "bin/collie-task"
+    installed_path = target_path(root, APP / "bin/collie-task")
+    path = source_path if source_path.is_file() else installed_path
+    if not path.is_file():
+        raise InstallError(f"collie task adapter is not installed; expected {source_path} or {installed_path}")
+    return path
 
 
 def sha256(path: Path) -> str:
@@ -727,11 +734,17 @@ def service_start(args) -> int:
     result = service_control(root, "start")
     if result:
         return result
+    if root != Path.home():
+        return 0
+    deadline = time.monotonic() + 10
     health = service_health(root)
+    while not health[0] and time.monotonic() < deadline:
+        time.sleep(0.2)
+        health = service_health(root)
     if not health[0]:
         raise InstallError(f"service did not become ready: {health[1].get('error')}")
     completed = subprocess.run(
-        [sys.executable, str(target_path(root, HELPERS / "collie")), "task", "list", "--json"],
+        [sys.executable, str(target_path(root, HELPERS / "collie")), "task", "--root", str(root), "list", "--json"],
         capture_output=True, text=True, timeout=20,
     )
     if completed.returncode:
@@ -891,7 +904,7 @@ def task_command(args) -> int:
     public = public_task_commands()
     if any(word in ("-h", "--help") for word in args.rest):
         argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
-        subprocess.run([sys.executable, str(source_or_installed("bin/collie-task")), *argv, "--help"], check=True)
+        subprocess.run([sys.executable, str(task_adapter(args.root)), *argv, "--help"], check=True)
         return 0
     if not args.rest or args.rest[0] not in public:
         raise InstallError("collie task supports only " + "/".join(public))
@@ -923,7 +936,7 @@ def artifact_command(args) -> int:
 def adapter_command(args, command, verbs) -> int:
     if not args.rest or args.rest[0] not in verbs:
         raise InstallError(f"collie {command} supports only " + "/".join(verbs))
-    result = subprocess.run([sys.executable, str(SOURCE / "bin/collie-task"), *args.rest])
+    result = subprocess.run([sys.executable, str(task_adapter(Path.home())), *args.rest])
     return result.returncode
 
 
