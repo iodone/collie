@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, home, props, readTextFile, shared, spaces, theme, writeTextFile } from "herdr";
 import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
@@ -34,8 +34,9 @@ export default class InboxSettings extends View {
     this.modelData = null;
     this.modelError = null;
     this.coordinatorCoord = null;
-    this.runnerCoords = {};
-    this.modelSigs = {};
+    this.runnerCoords = new Map();
+    this.modelSigs = new Map();
+    this.saveQueues = {};
     this.sourceInputs = {};
     this.clientInputs = {};
     this.newSource = InputState.new({ placeholder: "source name" });
@@ -72,7 +73,7 @@ export default class InboxSettings extends View {
       this.modelData = await loadChoices();
       this.modelError = null;
       this.coordinatorCoord = this.makeCoord("coordinator", this.cfg.everywhere?.coordinator ?? {});
-      this.runnerCoords = {};
+      this.runnerCoords = new Map();
     } catch (error) {
       this.modelError = String(error?.message ?? error);
     }
@@ -80,49 +81,50 @@ export default class InboxSettings extends View {
 
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child("Saved") : null; }
 
-  saveCoordinator(patch, cx) {
-    cx.spawn(async (cx) => {
+  queueSave(key, task, cx) {
+    const previous = this.saveQueues[key] ?? Promise.resolve();
+    const run = previous.catch(() => {}).then(async () => {
       try {
-        const next = mergeCoordinator(this.cfg, {
-          effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
-          ...patch,
-        });
-        await writeTextFile(coordinatorPath(home()), JSON.stringify(next, null, 2) + "\n", this.raw);
-        this.cfg = next;
-        this.raw = JSON.stringify(next, null, 2) + "\n";
+        await task();
         this.savedAt = Date.now();
       } catch (error) { this.error = String(error?.message ?? error); }
+    });
+    this.saveQueues[key] = run;
+    cx.spawn(async (cx) => {
+      await run;
       cx.notify();
       cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
     });
+  }
+
+  saveCoordinator(patch, cx) {
+    this.queueSave("coordinator", async () => {
+      const next = mergeCoordinator(this.cfg, {
+        effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
+        ...patch,
+      });
+      await writeTextFile(coordinatorPath(home()), JSON.stringify(next, null, 2) + "\n", this.raw);
+      this.cfg = next;
+      this.raw = JSON.stringify(next, null, 2) + "\n";
+    }, cx);
   }
 
   saveRole(role, patch, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const next = mergeRole(this.taskCfg, role, patch);
-        await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-        this.taskCfg = next;
-        this.taskRaw = JSON.stringify(next, null, 2) + "\n";
-        this.savedAt = Date.now();
-      } catch (error) { this.error = String(error?.message ?? error); }
-      cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-    });
+    this.queueSave("tasks", async () => {
+      const next = mergeRole(this.taskCfg, role, patch);
+      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
+      this.taskCfg = next;
+      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
+    }, cx);
   }
 
   saveTasks(patch, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const next = mergeTaskSetting(this.taskCfg, patch);
-        await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-        this.taskCfg = next;
-        this.taskRaw = JSON.stringify(next, null, 2) + "\n";
-        this.savedAt = Date.now();
-      } catch (error) { this.error = String(error?.message ?? error); }
-      cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-    });
+    this.queueSave("tasks", async () => {
+      const next = mergeTaskSetting(this.taskCfg, patch);
+      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
+      this.taskCfg = next;
+      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
+    }, cx);
   }
 
   ensureIngressInputs() {
@@ -294,14 +296,16 @@ export default class InboxSettings extends View {
 
   makeCoord(role, profile) {
     const sel = choiceFor(profile, this.modelData);
-    this.modelSigs[role] = JSON.stringify(sel);
-    return { sel, data: this.modelData, key: `collie-settings-${role}` };
+    this.modelSigs.set(role, JSON.stringify(sel));
+    const key = `collie-settings-${role}`;
+    const retained = shared("newspace.pick");
+    return { sel, data: this.modelData, key, ...(retained?.key === key ? { pickAt: retained.at } : {}) };
   }
 
   roleCoord(role) {
     if (!this.modelData) return null;
-    this.runnerCoords[role] ??= this.makeCoord(role, this.taskCfg[role] ?? {});
-    return this.runnerCoords[role];
+    if (!this.runnerCoords.has(role)) this.runnerCoords.set(role, this.makeCoord(role, this.taskCfg[role] ?? {}));
+    return this.runnerCoords.get(role);
   }
 
   modelControl(t, coord) {
@@ -311,11 +315,11 @@ export default class InboxSettings extends View {
   }
 
   syncModelChoices(cx) {
-    for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...Object.entries(this.runnerCoords)]) {
+    for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...this.runnerCoords.entries()]) {
       if (!coord) continue;
       const signature = JSON.stringify(coord.sel);
-      if (this.modelSigs[role] === signature) continue;
-      this.modelSigs[role] = signature;
+      if (this.modelSigs.get(role) === signature) continue;
+      this.modelSigs.set(role, signature);
       const { agent, model, effort, fast, perm } = coord.sel;
       if (role === "coordinator") this.saveCoordinator({ cli: agent, model: model ?? "default", effort, fast, perm }, cx);
       else this.saveRole(role, { agent, model: model ?? "", effort, fast, perm }, cx);

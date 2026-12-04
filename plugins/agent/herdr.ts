@@ -131,6 +131,8 @@ export async function spawnHerdrTask(
   if (rule.agent?.cli) args.push("--agent", rule.agent.cli);
   if (rule.agent?.model) args.push("--model", rule.agent.model);
   if (rule.agent?.effort) args.push("--effort", rule.agent.effort);
+  if (rule.agent?.fast !== undefined) args.push("--fast", String(rule.agent.fast));
+  if (rule.agent?.perm) args.push("--perm", rule.agent.perm);
 
   const added = await run(args);
   const ref = taskRef(added);

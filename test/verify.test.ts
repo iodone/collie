@@ -62,6 +62,10 @@ describe("playbook verify", () => {
     expect(agent.calls[0]).toContain("gpt-5");
     expect(agent.calls[0]).toContain("--effort");
     expect(agent.calls[0]).toContain("high");
+    expect(agent.calls[0]).toContain("--fast");
+    expect(agent.calls[0]).toContain("true");
+    expect(agent.calls[0]).toContain("--perm");
+    expect(agent.calls[0]).toContain("full");
     expect(agent.calls[0]).not.toContain("--reviewer");
     expect(agent.calls[0]).not.toContain("--reviewer-model");
     expect(agent.calls[0]).not.toContain("--reviewer-effort");

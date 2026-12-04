@@ -100,4 +100,10 @@ describe("Coordinator reopen", () => {
       agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
     });
   });
+
+  test("leaves model and effort unset when the CLI should use its defaults", async () => {
+    state.config = { everywhere: { coordinator: { cli: "codex" } } };
+    await openCoordinator(space, true);
+    expect(state.tabProps.settings).toMatchObject({ agent: "codex", model: null, effort: null, fast: false, perm: "auto" });
+  });
 });

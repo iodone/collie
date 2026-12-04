@@ -84,9 +84,9 @@ describe("model choices", () => {
     const settings = Object.create(InboxSettings.prototype);
     const saves = [];
     Object.assign(settings, {
-      modelSigs: {},
+      modelSigs: new Map(),
       coordinatorCoord: { sel: { agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" } },
-      runnerCoords: { reviewer: { sel: { agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" } } },
+      runnerCoords: new Map([["reviewer", { sel: { agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" } }]]),
       saveCoordinator: (patch) => saves.push(["coordinator", patch]),
       saveRole: (role, patch) => saves.push([role, patch]),
     });
@@ -95,5 +95,30 @@ describe("model choices", () => {
       ["coordinator", { cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" }],
       ["reviewer", { agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" }],
     ]);
+  });
+
+  test("configuration writes are serialized per file", async () => {
+    const settings = Object.create(InboxSettings.prototype);
+    const order = [];
+    settings.saveQueues = {};
+    let release;
+    const first = () => new Promise((done) => {
+      order.push("first:start");
+      release = () => { order.push("first:end"); done(); };
+    });
+    const cx = { notify: noop, timer: { after: noop }, spawn: async (fn) => fn(cx) };
+    settings.queueSave("tasks", first, cx);
+    settings.queueSave("tasks", async () => { order.push("second:end"); }, cx);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await settings.saveQueues.tasks;
+    expect(order).toEqual(["first:start", "first:end", "second:end"]);
+  });
+
+  test("roles named like object properties get their own model selection", () => {
+    const settings = Object.create(InboxSettings.prototype);
+    Object.assign(settings, { modelData: data, taskCfg: {}, modelSigs: new Map(), runnerCoords: new Map() });
+    const coord = settings.roleCoord("constructor");
+    expect(coord.sel).toEqual({ agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" });
   });
 });

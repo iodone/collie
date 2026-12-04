@@ -168,7 +168,9 @@ export async function openCoordinator(space, show = true, settings = null) {
     const local = cfg.spaces?.[space.id]?.coordinator ?? {};
     const selected = { ...everywhere, ...local };
     settings = {
-      agent: selected.cli ?? "claude", model: selected.model ?? "default", effort: selected.effort ?? "high",
+      agent: selected.cli ?? "claude",
+      model: selected.model && selected.model !== "default" ? selected.model : null,
+      effort: selected.effort ?? null,
       fast: selected.fast ?? false, perm: selected.perm ?? "auto",
     };
   }
