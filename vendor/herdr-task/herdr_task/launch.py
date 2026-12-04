@@ -331,7 +331,7 @@ def name_tabs(pairs):
 
 def task_tabs(s, task):
     """The tabs its live agents are in (hc ls leaves labels out: hc get has them)."""
-    return sorted({(detail(k).get("labels") or {}).get("herdr.tab") for k in live_agents(s.key(task))} - {None})
+    return sorted({(detail(k).get("labels") or {}).get("herdr.tab") for k in live_agents(s.key(task), task.get("created_at"))} - {None})
 
 
 def retag_tabs(s):

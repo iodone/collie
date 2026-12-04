@@ -45,11 +45,14 @@ export function taskLifecycle(task) {
 }
 
 // Only working/blocked agents are active. An open but idle terminal is history, not Working.
+const currentTerminal = (target, terminal) => typeof target?.created_at !== "number"
+  || typeof terminal.created_ms !== "number" || terminal.created_ms >= target.created_at;
+
 export function liveRoles(target, terminals = []) {
   const key = target?.key;
   const label = key ? `${key.slug}#${key.id}` : null;
   const record = Array.isArray(target?.live) ? target.live : [];
-  const terms = label ? terminals.filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label) : [];
+  const terms = label ? terminals.filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label && currentTerminal(target, k)) : [];
   const active = (status) => status === "working" || status === "blocked";
   const has = (role) => record.some((a) => a.role === role && active(a.status))
     || terms.some((k) => k.labels?.["herdr.role"] === role && active(k.status));
@@ -227,6 +230,7 @@ export function taskTarget(work, groups, detail = null) {
     ref: String(task.ref),
     title: task.title ?? work.title,
     state: task.state ?? null,
+    created_at: task.created_at ?? null,
     status: task.status ?? null,
     needs: task.needs ?? null,
     why: task.why ?? work.why ?? null,
@@ -264,7 +268,7 @@ export function taskAgents(target, terms = []) {
     if (agent?.address) byAddress.set(agent.address, agent);
   }
   if (label) for (const term of terms) {
-    if (term.state !== "live" || term.labels?.["herdr.task"] !== label) continue;
+    if (term.state !== "live" || term.labels?.["herdr.task"] !== label || !currentTerminal(target, term)) continue;
     const old = byAddress.get(term.address) ?? {};
     byAddress.set(term.address, { ...old, address: term.address, role: old.role ?? term.labels?.["herdr.role"] ?? "worker", status: old.status ?? term.status });
   }

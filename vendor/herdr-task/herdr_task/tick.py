@@ -120,7 +120,7 @@ def end_done(s, t, report, pressed=False):
     if not pressed and now() - done_at < DONE_GRACE_MS:
         return []
     me = os.environ.get("HC_TERMINAL_ID")
-    live = [detail(k) for k in live_agents(s.key(t))]
+    live = [detail(k) for k in live_agents(s.key(t), t.get("created_at"))]
     live = [k for k in live if k.get("address") != me and (k.get("labels") or {}).get("herdr.role") != "coordinator"]
     if not live:
         t["ended_at"] = now()
@@ -283,7 +283,7 @@ def retry_pass(report):
                     if t.pop("retry", None):
                         s.dirty = True
                     continue
-                mine = [detail(k) for k in live_agents(s.key(t))]
+                mine = [detail(k) for k in live_agents(s.key(t), t.get("created_at"))]
                 want = None
                 for k in mine:
                     if (k.get("labels") or {}).get("herdr.role") == "reviewer" or not agent_running(k) or held_ask(k["address"]):

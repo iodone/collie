@@ -28,24 +28,25 @@ def is_helper(k, mine=()):
     return bool(k.get("parent")) and ((k.get("labels") or {}).get("herdr.role") in HELPER_ROLES or parent_of(k) in mine)
 
 
-def _live(key):
+def _live(key, since=None):
     d = hc_json("ls", "--label", f"herdr.task={key}") or {}
     live = [dict(k, labels=dict(k.get("labels") or {}, **{"herdr.task": key}))
-            for k in d.get("terminals", []) if k.get("state") == "live"]
+            for k in d.get("terminals", [])
+            if k.get("state") == "live" and (since is None or not isinstance(k.get("created_ms"), (int, float))) or k["created_ms"] >= since]
     mine = {k.get("address") for k in live}
     return [(k, is_helper(k, mine)) for k in live]
 
 
-def live_agents(key):
-    """The task's live terminals, with labels (hc ls leaves labels out unless filtering by them),
+def live_agents(key, since=None):
+    """The current task incarnation's live terminals, with labels (hc ls leaves labels out unless filtering by them),
     its worker's helpers left out (live_helpers()). Agents start inside the person's shell, which
     stays when the agent exits: agent_running()."""
-    return [k for k, helper in _live(key) if not helper]
+    return [k for k, helper in _live(key, since) if not helper]
 
 
-def live_helpers(key):
-    """The helper agents its worker started (a reviewer, a second opinion), still live."""
-    return [k for k, helper in _live(key) if helper]
+def live_helpers(key, since=None):
+    """The current task incarnation's helper agents its worker started, still live."""
+    return [k for k, helper in _live(key, since) if helper]
 
 
 def detail(k):

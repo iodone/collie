@@ -764,6 +764,19 @@ class DriverModelSettingsTest(unittest.TestCase):
         self.assertIs(saved["fast"], False)
         self.assertEqual(saved["perm"], "read-only")
 
+class AgentIdentityTest(unittest.TestCase):
+    def test_agents_from_an_older_task_incarnation_are_ignored(self):
+        sys.path.insert(0, str(VENDOR))
+        try:
+            from herdr_task import agents
+        finally:
+            sys.path.pop(0)
+        with mock.patch.object(agents, "hc_json", return_value={"terminals": [
+            {"address": "old", "state": "live", "created_ms": 100, "labels": {}, "parent": None},
+            {"address": "current", "state": "live", "created_ms": 200, "labels": {}, "parent": None},
+        ]}):
+            live = agents.live_agents("work#1", since=150)
+        self.assertEqual([item["address"] for item in live], ["current"])
 
 if __name__ == "__main__":
     unittest.main()

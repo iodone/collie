@@ -54,7 +54,7 @@ def cmd_list(args):
             for t in s.data["tasks"]:
                 if bool(t.get("archived")) != args.archived:
                     continue
-                mine = live_agents(s.key(t)) if t["state"] in ("running", "ready") else []
+                mine = live_agents(s.key(t), t.get("created_at")) if t["state"] in ("running", "ready") else []
                 if mine:
                     refresh_sessions(s, t, mine)
                 v = view(s, t, [detail(k) for k in mine] if mine else [])
@@ -204,7 +204,7 @@ def set_notes(t, args):
 def cmd_show(args):
     with open_store(args) as s:
         t = s.find(args.id)
-        live = [detail(k) for k in live_agents(s.key(t))]
+        live = [detail(k) for k in live_agents(s.key(t), t.get("created_at"))]
         refresh_sessions(s, t, live)
         v = view(s, t, live)
         if t["state"] == "todo" and t.get("queued_at") and not t.get("scheduled_for"):
@@ -259,7 +259,7 @@ def begin(s, t, argv, space, parent=None):
 def cmd_start(args):
     with open_store(args) as s:
         t = s.find(args.id)
-        existing = list(map(detail, live_agents(s.key(t))))
+        existing = list(map(detail, live_agents(s.key(t), t.get("created_at"))))
         live = [k for k in existing if agent_running(k)]
         if live:
             raise Fail(f"{s.ref(t)} is already running ({live[0]['address']}). Use switch to replace it.")
@@ -344,7 +344,7 @@ def cmd_ready(args):
             raise Fail(f"{s.ref(t)} is {t['state']}; only a running task can become ready.")
         me = os.environ.get("HC_TERMINAL_ID")
         if me and any(a["address"] == me for a in t["agents"]):
-            refresh_sessions(s, t, [k for k in live_agents(s.key(t)) if k["address"] == me])
+            refresh_sessions(s, t, [k for k in live_agents(s.key(t), t.get("created_at")) if k["address"] == me])
         worktree = t.get("worktree") if t.get("mode") == "worktree" else None
         if worktree and os.path.isdir(worktree):
             if git(worktree, "status", "--porcelain", "--untracked-files=no")[1]:
@@ -364,7 +364,7 @@ def cmd_ready(args):
         t["progress"] = None
         t["state"], t["ready_at"] = "ready", now()
         t["done_at"], t["done_by"] = None, None
-        t["ready_turns"] = ready_turns(live_agents(s.key(t)))
+        t["ready_turns"] = ready_turns(live_agents(s.key(t), t.get("created_at")))
         s.dirty = True
         v = view(s, t)
     say(args, v, f"{s.ref(t)} is ready. Proof: {proof['title']}.")
@@ -421,7 +421,7 @@ def cmd_status(args):
         t["progress"] = {"text": shown, "at": now(), "set": now(), **({"done": args.done} if args.done is not None else {}),
                          **({"left": left} if left is not None else {})}
         s.dirty = True
-        v = view(s, t, [detail(k) for k in live_agents(s.key(t))])
+        v = view(s, t, [detail(k) for k in live_agents(s.key(t), t.get("created_at"))])
     note = f" Cut to {LINE_MAX} characters: \"{shown}\". Keep it shorter next time." if shown != text else ""
     # Every status gives the time left, a rough guess beats none (SHEP-13): one without it asks for it.
     if left is None:
@@ -617,7 +617,7 @@ def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None
 def cmd_switch(args):
     with open_store(args) as s:
         t = s.find(args.id)
-        live = [k for k in map(detail, live_agents(s.key(t))) if agent_running(k)]
+        live = [k for k in map(detail, live_agents(s.key(t), t.get("created_at"))) if agent_running(k)]
         refresh_sessions(s, t, live)
         old = live[-1] if live else None
         labels = (old or {}).get("labels") or {}
@@ -651,7 +651,7 @@ def check_worktree(s, t):
 def release_agents(s, t):
     """Close role and driver terminals without changing Task execution facts."""
     released = []
-    for k in [*live_helpers(s.key(t)), *live_agents(s.key(t))]:
+    for k in [*live_helpers(s.key(t), t.get("created_at")), *live_agents(s.key(t), t.get("created_at"))]:
         run(["hc", "kill", k["address"]])
         released.append(k["address"])
     return released
