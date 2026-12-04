@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { roleName, terminalRoleName } from "../core/role-names.js";
+import { roleName, terminalRoleName, taskAgentName } from "../core/role-names.js";
 import { senderName, selfName, fromName, sentTo } from "../mods/collie-chat/core/chat-view.js";
 
 describe("public role names", () => {
@@ -10,7 +10,9 @@ describe("public role names", () => {
     expect(roleName("helper", "COLL-4")).toBe("Worker@COLL-4");
     expect(roleName("worker", "COLL-4")).toBe("Worker@COLL-4");
     expect(terminalRoleName({ name: "reviewer-coll-4", labels: { "herdr.role": "reviewer" } })).toBe("Reviewer@COLL-4");
-    expect(terminalRoleName({ name: "mier-39-olap-miergo-190", labels: { "herdr.task": "work-system-weaver-projects-miergo#39" } }, null, "driver")).toBe("Driver@MIER-39");
+    expect(taskAgentName({ name: "mier-39-olap-miergo-190", labels: {} })).toBe("Driver@MIER-39");
+    expect(taskAgentName({ name: "mier-39-olap-miergo-190", labels: { "herdr.role": "worker" } })).toBe("Driver@MIER-39");
+    expect(taskAgentName({ name: "mier-39-olap-miergo-190", labels: { "herdr.role": "reviewer" } })).toBe("Reviewer@MIER-39");
   });
 
   test("uses Coordinator and role names in all message directions", () => {
