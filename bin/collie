@@ -961,6 +961,25 @@ def roles_list(args) -> int:
     return 0
 
 
+def settings_workspace(args) -> int:
+    """The effective settings for one space/project pair, each with the layer it comes from."""
+    query = []
+    for name in ("space", "project", "machine"):
+        value = getattr(args, name, None)
+        if value:
+            query.append(f"{name}={urlencode({name: value})[len(name) + 1:]}")
+    route = "/settings/workspace" + (f"?{'&'.join(query)}" if query else "")
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def settings_workspace_write(args) -> int:
+    """Set or clear one setting at one layer. A null value deletes the key, so it inherits again."""
+    payload = json.loads(sys.stdin.read() or "{}")
+    print(json.dumps(_service_post(args.root, "/settings/workspace/write", payload, args.state_dir), ensure_ascii=False))
+    return 0
+
+
 def roles_reload(args) -> int:
     print(json.dumps(_service_post(args.root, "/v1/collaboration/reload", {}, args.state_dir), ensure_ascii=False))
     return 0
@@ -1245,6 +1264,22 @@ def parser() -> argparse.ArgumentParser:
     roles_reload_command.add_argument("--root", type=Path, default=Path.home())
     roles_reload_command.add_argument("--state-dir", type=Path)
     roles_reload_command.set_defaults(function=roles_reload)
+
+    settings = sub.add_parser("settings")
+    settings_sub = settings.add_subparsers(dest="settings_command", required=True)
+    workspace = settings_sub.add_parser("workspace", help="the effective settings for one space/project pair")
+    workspace.add_argument("--root", type=Path, default=Path.home())
+    workspace.add_argument("--state-dir", type=Path)
+    workspace.add_argument("--space")
+    workspace.add_argument("--project")
+    workspace.add_argument("--machine")
+    workspace.add_argument("--json", action="store_true")
+    workspace.set_defaults(function=settings_workspace)
+    workspace_write = settings_sub.add_parser("write", help="set or clear one setting at one layer (JSON on stdin)")
+    workspace_write.add_argument("--root", type=Path, default=Path.home())
+    workspace_write.add_argument("--state-dir", type=Path)
+    workspace_write.add_argument("--json", action="store_true")
+    workspace_write.set_defaults(function=settings_workspace_write)
 
     ticket = sub.add_parser("ticket")
     ticket_sub = ticket.add_subparsers(dest="ticket_command", required=True)

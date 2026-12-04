@@ -643,6 +643,19 @@ class VendorInternalsTest(unittest.TestCase):
         assistant = self.assistant_settings.rows(None, d=raw, auto=(False, "", ""))
         self.assertFalse({"review", "merge", "proof"}.intersection(row["key"] for row in assistant))
 
+    def test_assistant_settings_block_does_not_fork_task_store_resolution(self):
+        raw = {
+            "everywhere": {"tasks": {"max_running": 2, "base": "main", "worktrees": False}},
+            "spaces": {"alpha": {"tasks": {"max_running": 9}}},
+        }
+        rows = self.assistant_settings.rows("alpha", d=raw, auto=(False, "", ""))
+        keys = [row["key"] for row in rows]
+        # Task-store keys are resolved once, by the service, and handed to the adapter; this block
+        # must not read or restate them.
+        for key in ("base", "worktrees", "max_running", "notes"):
+            self.assertNotIn(key, keys)
+        self.assertIn("reactions", keys)
+
     def test_task_store_settings_come_from_the_service_not_the_file(self):
         folder = self.make_store("task-store")
         # The file says one thing for a space on this folder; the service says another. The
@@ -668,6 +681,22 @@ class VendorInternalsTest(unittest.TestCase):
             self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
             self.assertEqual(self.settings.space_base(s, "alpha"), "")
         self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
+
+    def test_the_driver_runner_comes_from_the_layered_schema_only(self):
+        folder = self.make_store("driver-runner")
+        # A stale root-level profile, and the layered role that replaces it.
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "driver": {"agent": "claude", "model": "root-model"},
+            "worker": {"agent": "claude", "model": "root-worker"},
+            "spaces": {"alpha": {"roles": {"driver": {"agent": "codex", "model": "space-model"}}}},
+        }))
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            pick = self.settings.worker_pick(s, {}, "alpha")
+        self.assertEqual(pick, {"agent": "codex", "model": "space-model"})
+        # With no layered role at all, the adapter starts from its own default: no root profile.
+        Path(self.settings.SETTINGS).write_text(json.dumps({"driver": {"agent": "claude", "model": "root-model"}}))
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(self.settings.worker_pick(s, {}, "alpha"), {"agent": "claude"})
 
     def test_two_projects_in_one_space_keep_their_own_settings(self):
         folder = self.make_store("projects")

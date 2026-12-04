@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -66,6 +66,13 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (request.method === "GET" && url === "/status") {
         return send(response, 200, await service.status());
       }
+      if (request.method === "GET" && url === "/settings/workspace") {
+        return send(response, 200, service.workspaceSettings({
+          space: query.get("space") ?? undefined,
+          project: query.get("project") ?? undefined,
+          machine: query.get("machine") ?? undefined,
+        }));
+      }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
         const id = decodeURIComponent(url.slice("/v1/events/".length));
         const status = service.eventStatus(id);
@@ -105,6 +112,8 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
 
       const result = url === "/v1/collaboration/reload"
         ? service.reloadCollaboration()
+        : url === "/settings/workspace/write"
+          ? service.writeWorkspaceSetting(input)
         : url === "/task"
           ? await service.taskCommand(input.argv)
         : url === "/task/tick"

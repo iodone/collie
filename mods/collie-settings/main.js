@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
+import { coordinatorPath, mergeCoordinator, mergeRole, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -10,6 +10,14 @@ import { choiceFor } from "./lib/model-choice.js";
 const sectionIcon = "mods/collie-chrome/network.svg";
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
+// Where a value in force comes from, in the person's words.
+const SOURCE_WORD = {
+  default: "Default",
+  everywhere: "Everywhere",
+  machine: "This machine",
+  space: "This Space",
+  project: "This Project",
+};
 
 export default class InboxSettings extends View {
   init(_props, cx) {
@@ -43,6 +51,14 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.clientInputs = {};
     this.newSource = InputState.new({ placeholder: "source name" });
+    this.spacePick = null;
+    this.projectPick = null;
+    this.spaceMenuOpen = false;
+    this.workspace = null;
+    this.workspaceLayer = null;
+    this.workspaceProjects = {};
+    this.workspaceError = null;
+    this.valueInputs = {};
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -121,12 +137,104 @@ export default class InboxSettings extends View {
     }, cx);
   }
 
-  saveTasks(patch, cx) {
-    this.queueSave("tasks", async () => {
-      const next = mergeTaskSetting(this.taskCfg, patch);
-      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-      this.taskCfg = next;
-      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
+  /** The Workspace page reads the effective values and their sources from the service. */
+  async loadWorkspace(cx) {
+    const space = spaces().find((item) => item.id === this.spacePick) ?? spaces()[0];
+    if (!space) { this.workspace = null; this.workspaceLayer = null; return; }
+    this.spacePick = space.id;
+    try {
+      const result = await exec(`${appHome()}/bin/collie`, ["settings", "workspace", "--space", space.id,
+        ...(this.projectPick ? ["--project", this.projectPick] : []), "--json"]);
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
+      this.workspace = JSON.parse(result.stdout || "{}");
+      this.workspaceError = null;
+    } catch (error) {
+      this.workspace = null;
+      this.workspaceError = String(error?.message ?? error);
+    }
+    await this.loadLayer();
+    cx?.notify?.();
+  }
+
+  async loadLayer() {
+    try {
+      const raw = await readTextFile(taskSettingsPath(home()));
+      const settings = JSON.parse(raw ?? "{}");
+      const coordinator = JSON.parse(await readTextFile(coordinatorPath(home())) ?? "{}");
+      const layer = this.projectPick
+        ? (settings.spaces?.[this.spacePick]?.projects?.[this.projectPick] ?? {})
+        : (settings.spaces?.[this.spacePick] ?? {});
+      this.workspaceLayer = layer;
+      this.workspaceSettings = settings;
+      // The Projects a Space names, so the person can pick one; the service resolves by exact id.
+      this.workspaceProjects = { ...this.workspaceProjects,
+        [this.spacePick]: Object.keys(settings.spaces?.[this.spacePick]?.projects ?? {}) };
+      this.coordinatorLayer = coordinator.spaces?.[this.spacePick]?.coordinator ?? {};
+    } catch {
+      this.workspaceLayer = {};
+      this.workspaceSettings = {};
+      this.coordinatorLayer = {};
+    }
+  }
+
+  /** What the layer this page edits holds for a key; undefined when it holds nothing. */
+  layerValue(key) {
+    const layer = this.workspaceLayer ?? {};
+    if (key.startsWith("coordinator.")) return this.coordinatorLayer?.[key.slice("coordinator.".length)];
+    const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
+    if (role) return layer.roles?.[role[1]]?.[role[2]];
+    return layer.tasks?.[key];
+  }
+
+  valueInput(key, kind, own) {
+    if (!this.valueInputs[key]) {
+      const state = InputState.new({ placeholder: kind === "number" ? "0" : "" });
+      state.on("blur", (_e, cx) => {
+        const text = state.content().text.trim();
+        // An emptied field clears the override, so the key is deleted and the field inherits again.
+        if (text === "") { this.writeSetting({ key, value: null }, cx); return; }
+        const value = kind === "number" ? Number(text) : text;
+        if (kind === "number" && !Number.isFinite(value)) return;
+        this.writeSetting({ key, value }, cx);
+      });
+      this.valueInputs[key] = state;
+    }
+    this.valueInputs[key].set_value(own === undefined || own === null ? "" : String(own));
+    return Input.new(this.valueInputs[key]);
+  }
+
+  beginOverride(key, kind, current, cx) {
+    // An override starts from the value in force, so the person edits rather than starts blank.
+    const blank = kind === "boolean" ? true : kind === "number" ? 0 : "";
+    const value = current === undefined || current === null || current === "" ? blank : current;
+    this.writeSetting({ key, value }, cx);
+  }
+
+  /**
+   * Write one setting at the layer this page edits. A task-store key belongs to the Project when
+   * one is picked, else to the Space; a role runner and the Coordinator runner belong to the Space
+   * either way, and never to a Project. A null value deletes the key, so the field inherits again.
+   */
+  writeSetting({ key, value }, cx) {
+    const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
+    const coordinator = key.startsWith("coordinator.");
+    const inProject = Boolean(this.projectPick) && !role && !coordinator;
+    const payload = {
+      layer: inProject ? "project" : "space",
+      space: this.spacePick,
+      ...(inProject ? { project: this.projectPick } : {}),
+      ...(coordinator ? { file: "coordinator", kind: "coordinator", key: key.slice("coordinator.".length) } : {}),
+      ...(role ? { kind: "role", role: role[1], key: role[2] } : {}),
+      ...(!role && !coordinator ? { kind: "task", key } : {}),
+      value,
+    };
+    this.queueSave("workspace", async () => {
+      const file = `${appHome()}/data/collie-settings-write.json`;
+      await writeTextFile(file, JSON.stringify(payload), null);
+      const result = await exec("sh", ["-c", `"${appHome()}/bin/collie" settings workspace write --json < "${file}"`]);
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "couldn't save").trim());
+      await this.load();
+      await this.loadWorkspace(cx);
     }, cx);
   }
 
@@ -305,8 +413,13 @@ export default class InboxSettings extends View {
 
   roleCoord(role) {
     if (!this.modelData) return null;
-    if (!this.runnerCoords.has(role)) this.runnerCoords.set(role, this.makeCoord(role, this.taskCfg[role] ?? {}));
+    if (!this.runnerCoords.has(role)) this.runnerCoords.set(role, this.makeCoord(role, this.everywhereRole(role)));
     return this.runnerCoords.get(role);
+  }
+
+  /** This page's Runner tab writes Everywhere's layer, so it reads that layer and no other. */
+  everywhereRole(role) {
+    return this.taskCfg?.everywhere?.roles?.[role] ?? {};
   }
 
   modelControl(t, role, coord) {
@@ -384,7 +497,7 @@ export default class InboxSettings extends View {
   }
 
   runnerRows(t, role) {
-    const current = this.taskCfg[role] ?? {};
+    const current = this.everywhereRole(role);
     const coord = this.roleCoord(role);
     return v_flex()
       .child(this.row(t, "工具", "执行这个角色时使用的工具。",
@@ -403,24 +516,158 @@ export default class InboxSettings extends View {
   }
 
   driver(t) {
-    const rounds = this.taskCfg.tasks?.review_rounds;
     return v_flex()
       .child(this.heading(t, "Driver", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(this.roleSummary(t, "driver"))
-      .child(this.runnerRows(t, "driver"))
-      .child(this.row(t, "检查轮次", "每个任务默认检查几轮。",
-        segmented("driver-review-rounds", [["0", "Off"], ["1", "1"], ["2", "2"], ["3", "3"]], String(rounds ?? 0),
-          (value, _e, cx) => this.saveTasks({ review_rounds: Number(value) }, cx))));
+      .child(this.runnerRows(t, "driver"));
   }
 
   spacesSection(t) {
-    const list = spaces();
+    const list = spaces().filter((space) => !this.isWorktreePath?.(space.folder));
+    if (!list.length) {
+      return v_flex().child(this.heading(t, "Workspace", "Task and collaboration settings per Space."))
+        .child(div().py(12).text_size(TEXT.label).text_color(t.dim).child("No live spaces."));
+    }
+    const picked = list.find((space) => space.id === this.spacePick) ?? list[0];
+    const projects = Object.keys(this.workspaceProjects?.[picked.id] ?? {});
     return v_flex()
-      .child(this.heading(t, "Spaces", "Workspace and folder mapping. Role overrides stay under Roles."))
-      .when(!list.length, (el) => el.child(div().py(12).text_size(TEXT.label).text_color(t.dim).child("No live spaces.")))
-      .children(list.map((space) => this.row(t, space.name ?? space.id,
-        `${space.folder ?? "no folder"}${space.machine ? ` · ${space.machine}` : ""}`,
-        div().text_size(TEXT.label).text_color(t.dim).child("Read-only"))));
+      .child(this.heading(t, "Workspace", "Task settings live in a Project, collaboration settings in its Space. "
+        + "Every field shows the value in force and the layer it comes from."))
+      .child(h_flex().w_full().gap(8).py(10).border_b(1).border_color(t.border).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Space"))
+        .child(this.spaceMenu(t, list, picked))
+        .when(picked.machine, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
+          .text_size(TEXT.id).text_color(t.dim).child(`${picked.machine} · read-only`))))
+      .when(projects.length > 0, (el) => el.child(h_flex().w_full().gap(8).py(10).border_b(1).border_color(t.border).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Project"))
+        .child(segmented(`workspace-project-${picked.id}`,
+          [[null, "No Project"], ...projects.map((project) => [project, project])],
+          this.projectPick ?? null,
+          (value, _e, cx) => { this.projectPick = value; this.loadWorkspace(cx); cx.notify(); }, { size: "lg" }))))
+      .child(this.workspaceBody(t, picked));
+  }
+
+  spaceMenu(t, list, picked) {
+    const open = this.spaceMenuOpen;
+    return v_flex().relative()
+      .child(h_flex().id("workspace-space-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.spaceMenuOpen = !open; cx.notify(); })
+        .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
+          .child(picked.name ?? picked.id))
+        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .children(list.map((space) => menuRow(`workspace-space-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ? space.machine : null,
+          check: space.id === picked.id,
+          onClick: (_e, cx) => {
+            this.spacePick = space.id;
+            this.projectPick = null;
+            this.spaceMenuOpen = false;
+            this.loadWorkspace(cx);
+            cx.notify();
+          },
+        })))));
+  }
+
+  /** The effective values with their sources, grouped: Project-owned task settings first. */
+  workspaceBody(t, space) {
+    const view = this.workspace;
+    if (this.workspaceError) {
+      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
+    }
+    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    const remote = Boolean(space.machine) || Boolean(view.pushed_from);
+    const tasks = view.tasks ?? {};
+    const rows = (keys) => keys.map(([key, label, about, kind]) => this.settingRow(t, {
+      key, label, about, kind,
+      resolved: tasks[key] ?? { value: "", source: "default" },
+      remote,
+    }));
+    return v_flex()
+      .when(remote, (el) => el.child(div().pt(12).pb(4).text_size(TEXT.label).line_height("17px").text_color(t.dim)
+        .child(`${space.machine ?? view.pushed_from} holds this Space's settings file: this page reads the copy on this `
+          + "machine, so the values in force may be that machine's. Change them where that machine's window is.")))
+      .child(this.group(t, "Task store", "How tasks run in this Project."))
+      .children(rows([
+        ["max_running", "Tasks at once", "More than this wait in the queue and start by themselves.", "number"],
+        ["worktrees", "Worktrees", "A git worktree and branch per task; off works in the folder itself.", "boolean"],
+        ["base", "Base branch", "New tasks branch from it. Only new tasks: a running task keeps the base it was made with.", "text"],
+        ["branch", "Branch names", "A pattern for new tasks' branches: {n} its number, {key} its id, {slug} its title. Only new tasks: a running task keeps its branch.", "text"],
+        ["archive_after", "Archive Done after", "Days; 0 never archives.", "number"],
+        ["start_notes", "When a task starts", "Words every new task's brief starts with.", "text"],
+        ["finish_notes", "When a task finishes", "Words every new task's brief ends with.", "text"],
+      ]))
+      .child(this.group(t, "Collaboration", "Who runs what in this Space."))
+      .child(this.roleRunnerRows(t, view, remote));
+  }
+
+  group(t, title, about) {
+    return v_flex().pt(18).pb(6).gap(3)
+      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(title))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(about));
+  }
+
+  /** One field: the value in force, where it comes from, and inherit / override. */
+  settingRow(t, { key, label, about, kind, resolved, remote, options = null }) {
+    const own = this.layerValue(key);
+    const overridden = own !== undefined;
+    const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
+    const shown = kind === "boolean" ? (resolved?.value === false ? "Off" : "On")
+      : String(resolved?.value ?? "").trim() || (key === "base" ? "the folder's checked-out branch" : "—");
+    const state = remote ? div().text_size(TEXT.label).text_color(t.dim).child("Read-only")
+      : segmented(`ws-${key}-state`, [["inherit", "Inherit"], ["override", "Override"]], overridden ? "override" : "inherit",
+        (value, _e, cx) => {
+          if (value === "inherit") { this.writeSetting({ key, value: null }, cx); return; }
+          this.beginOverride(key, kind, kind === "choice" ? options[0]?.[0] : resolved?.value, cx);
+        });
+    const control = !overridden || remote
+      ? div().text_size(TEXT.body).text_color(t.muted).child(shown)
+      : kind === "boolean"
+        ? segmented(`ws-${key}-value`, [["true", "On"], ["false", "Off"]], String(own !== false),
+          (value, _e, cx) => this.writeSetting({ key, value: value === "true" }, cx), { disabled: remote })
+        : kind === "choice"
+          ? segmented(`ws-${key}-value`, options, String(own),
+            (value, _e, cx) => this.writeSetting({ key, value }, cx), { disabled: remote })
+          : div().w(260).child(this.valueInput(key, kind, own));
+    return this.row(t, label, about, v_flex().gap(6).items_end()
+      .child(h_flex().gap(8).items_center()
+        .child(div().px(6).py(2).rounded(5).bg(t.raised).text_size(TEXT.id).text_color(t.dim).child(source))
+        .child(state))
+      .child(control),
+      div().text_size(TEXT.label).text_color(t.dim).child(`In force: ${shown}`));
+  }
+
+  roleRunnerRows(t, view, remote) {
+    const roles = Object.entries(view.roles ?? {});
+    const coordinator = view.coordinator ?? { value: {}, source: "default" };
+    const out = [this.settingRow(t, {
+      key: "coordinator.model", label: "Coordinator model", about: "The model this Space's Coordinator runs on.",
+      kind: "text", resolved: { value: coordinator.value?.model ?? "", source: coordinator.source },
+      remote,
+    })];
+    for (const [role, resolved] of roles) {
+      out.push(this.settingRow(t, {
+        key: `roles.${role}.agent`, label: `${role} tool`,
+        about: `The CLI ${role} agents run on in this Space.`,
+        kind: "choice", options: [["claude", "Claude"], ["codex", "Codex"]],
+        resolved: { value: resolved.value?.agent ?? "", source: resolved.source }, remote,
+      }));
+      out.push(this.settingRow(t, {
+        key: `roles.${role}.model`, label: `${role} model`,
+        about: `The model ${role} agents run on in this Space.`,
+        kind: "text", resolved: { value: resolved.value?.model ?? "", source: resolved.source }, remote,
+      }));
+      out.push(this.settingRow(t, {
+        key: `roles.${role}.effort`, label: `${role} effort`,
+        about: `How much thinking ${role} agents put into each step in this Space.`,
+        kind: "choice", options: EFFORTS,
+        resolved: { value: resolved.value?.effort ?? "", source: resolved.source }, remote,
+      }));
+    }
+    out.push(this.row(t, "Policy file", "Read-only: what this Space's Coordinator is told to follow.",
+      div().text_size(TEXT.label).text_color(t.dim).child(view.policy ? `${String(view.policy).length} characters` : "none")));
+    return v_flex().children(out);
   }
 
   diagnostics(t) {
@@ -458,6 +705,7 @@ export default class InboxSettings extends View {
       .on_click((_e, cx) => {
         this.tab = id;
         this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "spaces" : "diagnostics";
+        if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
       .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label));

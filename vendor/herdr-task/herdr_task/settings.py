@@ -20,7 +20,7 @@ TEMPLATES = os.environ.get("COLLIE_TASK_TEMPLATES") or os.path.join(HOME, ".conf
 ASSISTANT_TEMPLATES = ("coordinator",)
 DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "worktrees": True, "start_notes": "", "finish_notes": "",
                       "archive_after": 7, "base": "", "branch": ""},
-            "automations": {"enabled": True}, "driver": {}, "worker": {}, "coordinator": {}, "backup": {},
+            "automations": {"enabled": True}, "roles": {}, "coordinator": {}, "backup": {},
             "agents": {"reactions": True, "feedback": True, "feedback_repo": "iodone/collie"}}
 
 # Task-store settings are resolved by CollieService and handed to this adapter as explicit
@@ -246,12 +246,18 @@ def argv_for(pick):
     return [agent] if agent else None
 
 
+def driver_runner(cfg):
+    """The driver role's runner from a resolved settings dict, in the one layered schema:
+    `roles.driver`. Nothing reads a root-level `driver` / `worker` profile."""
+    return dict((cfg.get("roles") or {}).get("driver") or {})
+
+
 def worker_pick(s, task, space=None, agent=None):
-    """What a task's agent runs on, {agent, model, effort, fast, perm}: Settings' worker, then the
+    """What a task's agent runs on, {agent, model, effort, fast, perm}: the Space's driver runner, then the
     task's own --agent / --model / --effort / --fast / --perm, then `agent` (start --agent). Another CLI than
     Settings' starts from its own defaults (models and permissions differ per CLI)."""
     cfg = settings_for(s, space)
-    pick = dict((cfg.get("driver") or cfg.get("worker") or {}))
+    pick = driver_runner(cfg)
     for key in (task.get("agent"), agent):
         if key and key != pick.get("agent"):
             pick = {"agent": key}
@@ -357,7 +363,7 @@ def task_settings(s, t, space=None, argv=None):
     agent = agent_key(argv)
     model, effort = argv_model(argv)
     driver_by = "task" if any(t.get(f) for f in ("agent", "model", "effort")) else by_layer(
-        s, space, "driver" if cfg.get("driver") else "worker", None, bool(cfg.get("driver") or cfg.get("worker")), False
+        s, space, "roles", "driver", bool(driver_runner(cfg)), False
     )
     lines = [{
         "label": "Agent",

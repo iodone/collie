@@ -19,6 +19,7 @@ mock.module("gpui-base", () => ({
 const { default: InboxSettings } = await import("../main.js");
 const { choiceFor } = await import("../lib/model-choice.js");
 const { mergeCoordinator } = await import("../lib/inbox-settings.js");
+const { mergeRole } = await import("../lib/inbox-settings.js");
 const { parseDefaults, menuFor } = await import("../core/agents.js");
 mock.restore();
 
@@ -93,6 +94,24 @@ describe("model choices", () => {
       cli: "codex", effort: null, fast: true, perm: "full",
     });
     expect(next.everywhere.coordinator).toEqual({ cli: "codex", fast: true, perm: "full" });
+  });
+
+  test("role runners and the Coordinator runner are written at their own layer", () => {
+    // No space: Everywhere's role layer, and the other layers are untouched.
+    const everywhere = mergeRole({ spaces: { alpha: { roles: { driver: { agent: "codex" } } } } }, "reviewer", { model: "sonnet" });
+    expect(everywhere.everywhere.roles).toEqual({ reviewer: { model: "sonnet" } });
+    expect(everywhere.spaces.alpha.roles.driver).toEqual({ agent: "codex" });
+    // A space: that Space's own layer.
+    const space = mergeRole({ everywhere: { roles: { reviewer: { model: "sonnet" } } } }, "reviewer", { model: "opus" }, "alpha");
+    expect(space.everywhere.roles.reviewer).toEqual({ model: "sonnet" });
+    expect(space.spaces.alpha.roles.reviewer).toEqual({ model: "opus" });
+    // Clearing the last field removes the role, so it inherits again.
+    const cleared = mergeRole({ spaces: { alpha: { roles: { reviewer: { model: "opus" } } } } }, "reviewer", { model: "" }, "alpha");
+    expect(cleared.spaces).toBeUndefined();
+    // The Coordinator runner goes to coordinator.json's Space layer.
+    const coordinator = mergeCoordinator({ everywhere: { coordinator: { cli: "claude" } } }, { model: "sonnet" }, "alpha");
+    expect(coordinator.everywhere.coordinator).toEqual({ cli: "claude" });
+    expect(coordinator.spaces.alpha.coordinator).toEqual({ model: "sonnet" });
   });
 
   test("Coordinator and Role selections save to their own profiles", () => {

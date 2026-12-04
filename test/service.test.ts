@@ -841,6 +841,9 @@ describe("service review regressions", () => {
       max_running: 5, worktrees: false, base: "release", branch: "web/{n}-{slug}",
       archive_after: 7, start_notes: "", finish_notes: "",
     });
+    // start is a second adapter process: it resolves nothing itself, so it is told the same values.
+    const start = agent.calls.find((call) => call[0] === "start")!;
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(passed);
   });
 
   test("one Project's max_running never reaches a sibling Project's store", async () => {
