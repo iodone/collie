@@ -185,6 +185,16 @@ describe("conversation measurement is bounded and incremental", () => {
     expect(chat.totalHeight).toBe(52);
   });
 
+  test("native numeric view height does not replace cached row-height lookup", () => {
+    const chat = measuredChat();
+    chat.height = 480;
+    chat.heights.set("a1", 72);
+    chat.prepareSizes([{ kind: "agent", id: "a1", text: "one" }], ["a1"]);
+    expect(chat.sizes).toEqual([72]);
+    expect(chat.totalHeight).toBe(72);
+    expect(chat.height).toBe(480);
+  });
+
   test("LRU never evicts a visible row and is capped at twice the row count", () => {
     const chat = measuredChat();
     chat.currentRows = Array.from({ length: 3 }, (_, index) => ({ id: `r${index}` }));
