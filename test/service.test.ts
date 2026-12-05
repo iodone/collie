@@ -997,3 +997,54 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(3);
   });
 });
+
+describe("Notify and Machines settings", () => {
+  test("a Task always alerts, a Request follows the Space's Notify level, and alerts off silences both", async () => {
+    const off = scratch();
+    const offPath = join(off, "settings.json");
+    writeFileSync(offPath, JSON.stringify({ spaces: { collie: { notify: { level: "off" } } } }));
+    const quiet = new CollieService({
+      stateDir: off, ruleset, agent: { run: worker().run }, settingsPath: offPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+    });
+    await quiet.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-off", result: question("Which one?") });
+    expect(notifications(off)).toEqual([]);
+    // A new Task still alerts: tasks always do, whatever the Space's level.
+    await quiet.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-task", result: spawn() });
+    expect(notifications(off)).toHaveLength(1);
+
+    const silent = scratch();
+    const silentPath = join(silent, "settings.json");
+    writeFileSync(silentPath, JSON.stringify({ everywhere: { notify: { alerts: false } } }));
+    const device = new CollieService({
+      stateDir: silent, ruleset, agent: { run: worker().run }, settingsPath: silentPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+    });
+    await device.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-silent", result: question("Which one?") });
+    await device.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-silent-task", result: spawn() });
+    expect(notifications(silent)).toEqual([]);
+  });
+
+  test("the Machines page gets one machine's rows and its health, and a write lands in that layer", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { machine: { start_memory: 70 } } }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath,
+      runtime: { run: async () => JSON.stringify({ health: { at: 1, cores: 8, load: 3.4, cpu: 43, mem_total: 100, mem_used: 60, memory: 60, disk: 80, disks: [] } }) },
+    });
+    const view = await service.machineSettings();
+    expect(view.scope).toBe("everywhere");
+    expect(view.limits.start_memory).toEqual({ value: 70, source: "everywhere", own: true });
+    expect(view.limits.start_load).toEqual({ value: 1, source: "default", own: false });
+    expect(view.health).toMatchObject({ cpu: 43, cores: 8 });
+
+    await service.writeWorkspaceSetting({ layer: "machine", machine: "local", kind: "machine", key: "start_memory", value: 50 });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).machines.local.machine).toEqual({ start_memory: 50 });
+    const own = await service.machineSettings({ machine: "local" });
+    expect(own.limits.start_memory).toEqual({ value: 50, source: "machine", own: true });
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", kind: "machine", key: "start_memory", value: 50,
+    })).toThrow("a machine setting is set Everywhere or per machine");
+  });
+});

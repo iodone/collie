@@ -3,7 +3,7 @@ import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea }
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { coordinatorPath, mergeCoordinator, mergeRole, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link } from "./lib/ui.js";
+import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
@@ -22,6 +22,29 @@ const TASK_ROWS = [
     "Steps the driver does before the work, and again on every continuation.", "multiline"],
   ["finish_notes", "Before you say ready",
     "Steps the driver does before it delivers its Receipt.", "multiline"],
+];
+// The Notify settings group: what a Space's Coordinator pushes, and whether this device shows it.
+// kind is "level" (a segmented control) or "toggle".
+const NOTIFY_ROWS = [
+  ["level", "Notify",
+    "What reaches you from this space's Coordinator. Tasks always alert.", "level"],
+  ["alerts", "Alerts on this device",
+    "Off: this device gets no alerts.", "toggle"],
+];
+// The Machines group: the rows the vendored adapter reads on every machine. A Space is not a
+// layer here. kind "percent" (a share, shown with %), "load" (a share of the cores, shown as a
+// percentage and written back as a share), "toggle" and "gb" (0 is Off).
+const MACHINE_ROWS = [
+  ["start_memory", "Memory busy above",
+    "New tasks there wait while more memory is in use.", "percent", 10, 100, 5],
+  ["start_load", "CPU busy above",
+    "The 1-minute load, as a share of all its cores.", "load", 25, 400, 25],
+  ["start_disk", "Disk busy above",
+    "Its home or /tmp, whichever is fuller.", "percent", 10, 100, 5],
+  ["low_priority", "Workers run at low priority",
+    "Task agents start below the Assistant and your apps, and are ended first when memory runs out.", "toggle"],
+  ["worker_memory", "Memory cap per worker",
+    "A worker over it is slowed down, not ended. Applies to tasks started after a change.", "gb", 0, null, 1],
 ];
 // Where a value in force comes from, in the person's words.
 const SOURCE_WORD = {
@@ -68,6 +91,11 @@ export default class InboxSettings extends View {
     this.scopeMenuOpen = false;
     this.workspace = null;
     this.workspaceError = null;
+    // The Machines page's "Applies to" scope: null is Everywhere, anything else a machine name.
+    this.machines = null;
+    this.machinesError = null;
+    this.machineScope = null;
+    this.machineMenuOpen = false;
     this.taskInputs = {};
     this.taskShown = {};
     this.handle = cx.focus_handle();
@@ -175,6 +203,29 @@ export default class InboxSettings extends View {
     cx?.notify?.();
   }
 
+  /** The Machines page reads one machine's rows, its health and the machines it may pick. */
+  async loadMachines(cx) {
+    try {
+      const result = await exec(`${appHome()}/bin/collie`, ["settings", "machines",
+        ...(this.machineScope ? ["--machine", this.machineScope] : []), "--json"]);
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
+      this.machines = JSON.parse(result.stdout || "{}");
+      this.machinesError = null;
+    } catch (error) {
+      this.machines = null;
+      this.machinesError = String(error?.message ?? error);
+    }
+    cx?.notify?.();
+  }
+
+  /** One write through the service; the page never writes settings.json itself. */
+  async postSetting(payload) {
+    const file = `${appHome()}/data/collie-settings-write.json`;
+    await writeTextFile(file, JSON.stringify(payload), null);
+    const result = await exec("sh", ["-c", `"${appHome()}/bin/collie" settings write --json < "${file}"`]);
+    if (result.code !== 0) throw new Error((result.stderr || result.stdout || "couldn't save").trim());
+  }
+
   /** The text fields show the value in force; the page never reads settings.json itself. */
   syncTaskInputs() {
     const tasks = this.workspace?.tasks ?? {};
@@ -204,11 +255,11 @@ export default class InboxSettings extends View {
   }
 
   /**
-   * Write one Task setting at the picked layer: Everywhere, or the picked Space. Editing a field
-   * that isn't overridden yet is what creates the override. A null value deletes the key, so the
-   * field inherits again.
+   * Write one Task or Notify setting at the picked layer: Everywhere, or the picked Space.
+   * Editing a field that isn't overridden yet is what creates the override. A null value deletes
+   * the key, so the field inherits again.
    */
-  writeSetting({ key, value }, cx) {
+  writeSetting({ key, value, kind = "task" }, cx) {
     const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;
     const payload = {
       layer: space ? "space" : "everywhere",
@@ -216,16 +267,29 @@ export default class InboxSettings extends View {
       // A Space on another machine is read-only here; naming it lets the service refuse the write
       // too, instead of only the disabled control.
       ...(space?.machine ? { machine: space.machine } : {}),
-      kind: "task",
+      kind,
       key,
       value,
     };
     this.queueSave("workspace", async () => {
-      const file = `${appHome()}/data/collie-settings-write.json`;
-      await writeTextFile(file, JSON.stringify(payload), null);
-      const result = await exec("sh", ["-c", `"${appHome()}/bin/collie" settings workspace write --json < "${file}"`]);
-      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "couldn't save").trim());
+      await this.postSetting(payload);
       await this.loadWorkspace(cx);
+    }, cx);
+  }
+
+  /** Write one machine row at the picked layer: Everywhere, or the picked machine's own. */
+  writeMachineSetting({ key, value }, cx) {
+    const machine = this.machineScope;
+    const payload = {
+      layer: machine ? "machine" : "everywhere",
+      ...(machine ? { machine } : {}),
+      kind: "machine",
+      key,
+      value,
+    };
+    this.queueSave("machines", async () => {
+      await this.postSetting(payload);
+      await this.loadMachines(cx);
     }, cx);
   }
 
@@ -513,7 +577,26 @@ export default class InboxSettings extends View {
       .child(this.runnerRows(t, "driver"));
   }
 
-  spacesSection(t) {
+  /** The Task page: the picked scope, then the four Task fields. */
+  taskSection(t) {
+    const { picked, remote } = this.scopeState();
+    return v_flex()
+      .child(this.heading(t, "Task", "How tasks run in the scope you pick."))
+      .child(this.scopeHeader(t))
+      .child(this.taskBody(t, picked, remote));
+  }
+
+  /** The Notify page: the same scope, and what reaches the person from it. */
+  notifySection(t) {
+    const { picked, remote } = this.scopeState();
+    return v_flex()
+      .child(this.heading(t, "Notify", "What reaches you, and where."))
+      .child(this.scopeHeader(t))
+      .child(this.notifyBody(t, picked, remote));
+  }
+
+  /** The picked Space, and whether this window may write here at all. */
+  scopeState() {
     const list = this.liveSpaces();
     const picked = list.find((space) => space.id === this.scope) ?? null;
     // A Space that is gone (closed, or turned into a worktree) falls back to Everywhere.
@@ -521,8 +604,13 @@ export default class InboxSettings extends View {
     const view = this.workspace;
     const remote = Boolean(picked?.machine) || Boolean(view?.pushed_from);
     const machine = picked?.machine ?? view?.pushed_from ?? null;
+    return { list, picked, remote, machine };
+  }
+
+  /** "Applies to" and its hint lines: shared by the Task and Notify pages. */
+  scopeHeader(t) {
+    const { list, picked, remote, machine } = this.scopeState();
     return v_flex()
-      .child(this.heading(t, "Task", "How tasks run in the scope you pick."))
       .child(h_flex().w_full().gap(8).py(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
         .child(this.scopeMenu(t, list, picked))
@@ -533,8 +621,7 @@ export default class InboxSettings extends View {
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
           : "Every space, unless it sets its own."))
         .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
-          .text_color(t.dim).truncate().child(picked.folder))))
-      .child(this.workspaceBody(t, picked, remote));
+          .text_color(t.dim).truncate().child(picked.folder))));
   }
 
   /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
@@ -561,49 +648,203 @@ export default class InboxSettings extends View {
   }
 
   /** The four Task fields, each with the value in force and the layer that holds it. */
-  workspaceBody(t, picked, remote) {
+  taskBody(t, picked, remote) {
+    const view = this.workspaceBody(t);
+    if (!view) return view;
+    const tasks = view.tasks ?? {};
+    const setWord = picked ? "Set for this space" : "Set for Everywhere";
+    return v_flex().children(TASK_ROWS.map(([key, label, about, kind]) => {
+      const resolved = tasks[key] ?? { value: "", source: "default", own: false };
+      const control = kind === "number"
+        ? this.stepper(t, {
+          id: `ws-${key}`, value: resolved?.value, min: 1, step: 1, remote,
+          onChange: (value, cx) => this.writeSetting({ key, value }, cx),
+        })
+        : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
+          .child(String(resolved?.value ?? "") || "—")
+        : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key, true)).w_full().text_size(TEXT.body))
+          : div().w(260).child(Input.new(this.taskInput(key, false)));
+      return this.row(t, label, about, control, this.provenance(t, {
+        id: `ws-${key}`, resolved, setWord, remote,
+        onReset: (cx) => this.writeSetting({ key, value: null }, cx),
+      }));
+    }));
+  }
+
+  /** The two Notify fields, each with the value in force and the layer that holds it. */
+  notifyBody(t, picked, remote) {
+    const view = this.workspaceBody(t);
+    if (!view) return view;
+    const notify = view.notify ?? {};
+    const setWord = picked ? "Set for this space" : "Set for Everywhere";
+    return v_flex().children(NOTIFY_ROWS.map(([key, label, about, kind]) => {
+      const resolved = notify[key] ?? { value: null, source: "default", own: false };
+      const control = kind === "level"
+        ? segmented(`ws-notify-${key}`, [["all", "All"], ["needs_me", "Needs me"], ["off", "Off"]],
+          String(resolved.value ?? "all"), (value, _e, cx) => this.writeSetting({ kind: "notify", key, value }, cx),
+          { disabled: remote })
+        : toggleSwitch(`ws-notify-${key}`, resolved.value !== false,
+          (on, _e, cx) => this.writeSetting({ kind: "notify", key, value: on }, cx), { disabled: remote });
+      return this.row(t, label, about, control, this.provenance(t, {
+        id: `ws-notify-${key}`, resolved, setWord, remote,
+        onReset: (cx) => this.writeSetting({ kind: "notify", key, value: null }, cx),
+      }));
+    }));
+  }
+
+  /** The values in force for the picked scope, or the page's own error and loading lines. */
+  workspaceBody(t) {
     if (this.workspaceError) {
       return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
     }
-    const view = this.workspace;
-    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
-    const tasks = view.tasks ?? {};
-    return v_flex().children(TASK_ROWS.map(([key, label, about, kind]) => this.settingRow(t, {
-      key, label, about, kind,
-      resolved: tasks[key] ?? { value: "", source: "default", own: false },
-      picked, remote,
-    })));
+    if (!this.workspace) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    return this.workspace;
   }
 
-  /** One Task field: its control, and under it either the layer that holds the value or where it is inherited from. */
-  settingRow(t, { key, label, about, kind, resolved, picked, remote }) {
+  /** Under a row: the layer that holds the value, or where it is inherited from. */
+  provenance(t, { id, resolved, setWord, remote, onReset }) {
     const own = Boolean(resolved?.own);
     const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
-    const control = kind === "number" ? this.stepper(t, key, resolved?.value, remote)
-      : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
-        .child(String(resolved?.value ?? "") || "—")
-      : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key, true)).w_full().text_size(TEXT.body))
-        : div().w(260).child(Input.new(this.taskInput(key, false)));
-    const setWord = `${picked ? "Set for this space" : "Set for Everywhere"}`;
-    const under = !own
-      ? div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`)
-      : remote
-        ? div().text_size(TEXT.label).text_color(t.dim).child(setWord)
-        : h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
-          .child(`${setWord} ·`)
-          .child(link(`ws-${key}-reset`, "Reset", (_e, cx) => this.writeSetting({ key, value: null }, cx)));
-    return this.row(t, label, about, control, under);
+    if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`);
+    if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(setWord);
+    return h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
+      .child(`${setWord} ·`)
+      .child(link(`${id}-reset`, "Reset", (_e, cx) => onReset(cx)));
   }
 
-  /** A stepper: −, the value in force, +. One at a time, never below 1. */
-  stepper(t, key, value, remote) {
-    const current = Number.isFinite(Number(value)) ? Number(value) : 1;
+  /** A stepper: −, the value in force, +. One step at a time, never outside its range. */
+  stepper(t, { id, value, min = 1, max = null, step = 1, show = String, remote = false, onChange }) {
+    const current = Number.isFinite(Number(value)) ? Number(value) : min;
+    const clamp = (next) => Math.min(max ?? Infinity, Math.max(min, next));
     return h_flex().h(H.sm).gap(4).items_center()
-      .child(button(`ws-${key}-dec`, "−", { kind: "secondary", disabled: remote || current <= 1,
-        onClick: (_e, cx) => this.writeSetting({ key, value: Math.max(1, current - 1) }, cx) }))
-      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(String(current)))
-      .child(button(`ws-${key}-inc`, "+", { kind: "secondary", disabled: remote,
-        onClick: (_e, cx) => this.writeSetting({ key, value: current + 1 }, cx) }));
+      .child(button(`${id}-dec`, "−", { kind: "secondary", disabled: remote || current <= min,
+        onClick: (_e, cx) => onChange(clamp(current - step), cx) }))
+      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(show(current)))
+      .child(button(`${id}-inc`, "+", { kind: "secondary", disabled: remote || current >= (max ?? Infinity),
+        onClick: (_e, cx) => onChange(clamp(current + step), cx) }));
+  }
+
+  /** The Machines page: no Space is a layer here, so the dropdown offers machines, not spaces. */
+  machinesSection(t) {
+    const view = this.machines;
+    const names = view?.machines ?? [];
+    const here = view?.here ?? null;
+    const picked = this.machineScope && names.includes(this.machineScope) ? this.machineScope : null;
+    // A machine that is gone from the file falls back to Everywhere.
+    if (this.machineScope && !picked) { this.machineScope = null; this.loadMachines(this._cx); }
+    const remote = Boolean(picked && picked !== here) || Boolean(view?.pushed_from);
+    const machine = picked && picked !== here ? picked : view?.pushed_from ?? null;
+    return v_flex()
+      .child(h_flex().w_full().gap(8).py(10).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.machineMenu(t, view, picked))
+        .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
+          .text_size(TEXT.id).text_color(t.dim).child(`${machine} · read-only`))))
+      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space.")))
+      .child(this.machineBody(t, picked, remote));
+  }
+
+  /** The Machines page's dropdown: Everywhere, then every machine the file knows. */
+  machineMenu(t, view, picked) {
+    const open = this.machineMenuOpen;
+    const here = view?.here ?? null;
+    const pick = (name, cx) => { this.machineScope = name; this.machineMenuOpen = false; this.loadMachines(cx); cx.notify(); };
+    return v_flex().relative()
+      .child(h_flex().id("machines-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.machineMenuOpen = !open; cx.notify(); })
+        .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
+          .child(picked ?? "Everywhere"))
+        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .child(menuRow("machines-scope-everywhere", "Everywhere", {
+          check: !picked,
+          onClick: (_e, cx) => pick(null, cx),
+        }))
+        .children((view?.machines ?? []).map((name) => menuRow(`machines-scope-${name}`, name, {
+          hint: name === here ? null : "read-only",
+          check: name === picked,
+          onClick: (_e, cx) => pick(name, cx),
+        })))));
+  }
+
+  /** The five machine rows, then what this computer reports about itself. */
+  machineBody(t, picked, remote) {
+    if (this.machinesError) {
+      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.machinesError);
+    }
+    const view = this.machines;
+    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    const limits = view.limits ?? {};
+    const setWord = picked ? "Set for this machine" : "Set for Everywhere";
+    return v_flex()
+      .child(this.heading(t, "When new tasks wait, on every machine"))
+      .child(v_flex().children(MACHINE_ROWS.map(([key, label, about, kind, min, max, step]) => {
+        const resolved = limits[key] ?? { value: null, source: "default", own: false };
+        return this.row(t, label, about, this.machineControl(t, { key, kind, resolved, min, max, step, remote }),
+          this.provenance(t, {
+            id: `ws-machine-${key}`, resolved, setWord, remote,
+            onReset: (cx) => this.writeMachineSetting({ key, value: null }, cx),
+          }));
+      })))
+      .child(this.healthBlock(t, view.health));
+  }
+
+  /** One machine row's control. A share of the cores is shown as a percentage and written back as a share. */
+  machineControl(t, { key, kind, resolved, min, max, step, remote }) {
+    const id = `ws-machine-${key}`;
+    const value = resolved?.value;
+    if (kind === "toggle") {
+      return toggleSwitch(id, value !== false,
+        (on, _e, cx) => this.writeMachineSetting({ key, value: on }, cx), { disabled: remote });
+    }
+    if (kind === "load") {
+      return this.stepper(t, {
+        id, value, min, max, step, remote,
+        show: (current) => `${Math.round(current * 100)}%`,
+        onChange: (next, cx) => this.writeMachineSetting({ key, value: next / 100 }, cx),
+      });
+    }
+    if (kind === "gb") {
+      return this.stepper(t, {
+        id, value, min, max, step, remote,
+        show: (current) => (current === 0 ? "Off" : `${current} GB`),
+        onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
+      });
+    }
+    return this.stepper(t, {
+      id, value, min, max, step, remote,
+      show: (current) => `${current}%`,
+      onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
+    });
+  }
+
+  /** What this computer reports about itself: three meters, or a plain line when it reports nothing. */
+  healthBlock(t, health) {
+    const head = v_flex().pt(18)
+      .child(this.heading(t, "This computer"))
+      .child(h_flex().w_full().py(10).items_center().justify_between()
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Health"))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child("Read just now")));
+    if (!health) {
+      return v_flex().child(head)
+        .child(div().pb(10).text_size(TEXT.label).text_color(t.dim).child("Health unavailable"));
+    }
+    const gb = (bytes) => (Number(bytes) / 1024 ** 3).toFixed(1);
+    const disks = Array.isArray(health.disks) ? health.disks : [];
+    const disk = disks.find((item) => item.path === "home") ?? disks[0] ?? null;
+    const meter = (label, pct, detail) => v_flex().w_full().gap(6).py(10).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().items_center().gap(16)
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(label))
+        .child(div().flex_1().h(6).rounded(3).bg(t.raised)
+          .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.min(100, Math.max(0, Number(pct) || 0))}%`)))
+        .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(`${pct}%`)))
+      .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(detail));
+    return v_flex().child(head)
+      .child(meter("CPU", health.cpu, `Load ${health.load} on ${health.cores} cores`))
+      .child(meter("Memory", health.memory, `${gb(health.mem_used)} of ${gb(health.mem_total)} GB`))
+      .child(meter("Disk", health.disk, disk ? `home ${disk.pct}% · ${disk.free_gb} GB free` : "—"));
   }
 
   diagnostics(t) {
@@ -650,7 +891,8 @@ export default class InboxSettings extends View {
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
     if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("ingress", "Ingress")]);
-    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("task", "Task")]);
+    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("System"))
@@ -889,6 +1131,9 @@ export default class InboxSettings extends View {
         this.section = id;
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
+        // The three Workspace groups read two different service routes.
+        if (id === "machines") this.loadMachines(cx);
+        else if ((id === "task" || id === "notify") && !this.workspace) this.loadWorkspace(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
@@ -902,7 +1147,9 @@ export default class InboxSettings extends View {
     if (this.section === "coordinator") return this.coordinator(t);
     if (this.section === "driver") return this.driver(t);
     if (this.section === "ingress") return this.ingress(t);
-    if (this.section === "task") return this.spacesSection(t);
+    if (this.section === "task") return this.taskSection(t);
+    if (this.section === "notify") return this.notifySection(t);
+    if (this.section === "machines") return this.machinesSection(t);
     if (this.section === "diagnostics") return this.diagnostics(t);
     return div();
   }

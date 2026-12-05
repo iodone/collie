@@ -24,7 +24,7 @@ User
 
 - `System` 下的 Coordinator / Driver 是固定系统角色，定义不可覆盖；页面只调整它们的 runner 配置。
 - `User` 下的 Roles / Playbooks 全部来自 `~/.config/collie/`，可编辑、可新建。
-- 「工作区」只配置 Task 怎么跑，按 Space 分层（见 §5）；定义文件本身没有 Builtin / User / Project 三层目录。
+- 「工作区」三组：`Task`、`Notify`（都按 Space 分层）和 `Machines`（机器层，不随空间）；定义文件本身没有 Builtin / User / Project 三层目录。
 
 ---
 
@@ -49,11 +49,17 @@ User config
 
 ```json
 {
-  "everywhere": { "tasks": { "max_running": 3 }, "roles": { "reviewer": { "model": "sonnet" } } },
-  "machines": { "local": { "tasks": { "max_running": 5 } } },
+  "everywhere": {
+    "tasks": { "max_running": 3 },
+    "notify": { "level": "all", "alerts": true },
+    "roles": { "reviewer": { "model": "sonnet" } },
+    "machine": { "start_memory": 80, "low_priority": true }
+  },
+  "machines": { "local": { "tasks": { "max_running": 5 }, "machine": { "start_memory": 70 } } },
   "spaces": {
     "collie": {
       "tasks": { "base": "release" },
+      "notify": { "level": "needs_me" },
       "roles": { "driver": { "agent": "codex" } }
     }
   }
@@ -64,6 +70,8 @@ User config
 - **只按 id 精确匹配，没有 folder 回落**：同一个 folder 上的两个 Space 各取各的值。
 - **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。`spaces[space].projects` 里的旧键不再被读取，下一次写入会把它从文件里去掉。
 - Task-store 设置只有四个键，走全部三层：`max_running`（同时在跑的 Task 上限）、`base`（新 Task 从哪个分支拉出）、`start_notes`（driver 开工前要做的）、`finish_notes`（driver 报 ready 前要做的）。
+- 通知设置（`notify.level`、`notify.alerts`）走同样三层。`level` 是 `all` / `needs_me` / `off`，只管 Coordinator 推给你的东西（Needs your reply）；**Task 永远推**。`alerts: false` 表示这台设备什么都不弹。
+- 机器设置（`machine.*`）只有两层：`everywhere.machine` → `machines[<name>].machine`，Space 不是它的层。五个键：`start_memory`、`start_disk`（百分比）、`start_load`（核数的倍数，1 = 100%）、`low_priority`（布尔）、`worker_memory`（GB，0 关）。adapter 自己读这两层（`settings.py` 的 `machine_limits` / `machine_option`），collie 只负责写。
 - 协作设置（`roles.<role>`）走同样三层，逐字段合并。
 - Coordinator runner 写在 `coordinator.json` 的 `everywhere.coordinator` 与 `spaces[space].coordinator`。
 - `base` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。配置的分支在这里或 origin 上找不到时，Task 回落到 folder 当前分支，并在 Task 上记下 `base_missing`，不会让 spawn 失败。
@@ -138,26 +146,48 @@ Playbooks
 
 ## 5. 工作区页面
 
-「工作区」左列只有一组 `Task`，页头是 `Applies to` 下拉：Everywhere，或某个 Space。
+「工作区」左列三组：`Task`、`Notify`、`Machines`。前两组页头是 `Applies to` 下拉（Everywhere，或某个 Space）；`Machines` 是机器层，页头写「The same for every space.」，下拉里是 Everywhere 和各台机器。
 
 ```text
-Applies to  [ collie ▾ ]
-Only this space, on This computer. What it doesn't set is inherited from Everywhere.
-~/work/system-weaver
+Task
+  Applies to  [ collie ▾ ]
+  Only this space, on This computer. What it doesn't set is inherited from Everywhere.
+  ~/work/system-weaver
 
-Tasks at once        −  5  +          Set for this space · Reset
-Base branch          [ release ]      Inherited from Everywhere
-Before you start     [ … ]            Inherited from Everywhere
-Before you say ready [ … ]            Inherited from Everywhere
+  Tasks at once        −  5  +          Set for this space · Reset
+  Base branch          [ release ]      Inherited from Everywhere
+  Before you start     [ … ]            Inherited from Everywhere
+  Before you say ready [ … ]            Inherited from Everywhere
+
+Notify
+  Notify               All | Needs me | Off    Inherited from Everywhere
+  Alerts on this device              [ on ]    Set for this space · Reset
+
+Machines
+  The same for every space.
+  When new tasks wait, on every machine
+  Memory busy above        −  80%  +
+  CPU busy above           − 100%  +
+  Disk busy above          −  90%  +
+  Workers run at low priority      [ on ]
+  Memory cap per worker   −  Off   +
+
+  This computer
+  Health                                  Read just now
+  CPU     89%   Load 10.6 on 12 cores
+  Memory  60%   14 GB of 24 GB
+  Disk    82%   home 82% · 82 GB free
 ```
 
-- 四行就是四个 task-store 键：`Tasks at once`（步进，最小 1）、`Base branch`（单行）、`Before you start` 与 `Before you say ready`（多行，进 driver 的 brief）。
-- 每行下面只有两种说明：本层有这个键时是 `Set for this space · Reset`（Everywhere 作用域下是 `Set for Everywhere · Reset`），`Reset` 删掉本层的键；本层没有时是 `Inherited from <Default | Everywhere | This machine | This Space>`。
+- **Task** 四行就是四个 task-store 键：`Tasks at once`（步进，最小 1）、`Base branch`（单行）、`Before you start` 与 `Before you say ready`（多行，进 driver 的 brief）。
+- **Notify** 两行：`Notify`（All / Needs me / Off，只管 Coordinator 推的 Needs your reply；Task 永远推）和 `Alerts on this device`（关掉这台设备什么都不弹）。
+- **Machines** 五行：`Memory busy above`、`CPU busy above`（核数的倍数，页面按百分比显示和步进）、`Disk busy above`、`Workers run at low priority`、`Memory cap per worker`（GB，0 显示 Off）。下面的 `This computer` 只读：CPU / Memory / Disk 由 vendored `machine.py` 现场读出，不落盘。
+- 每行下面只有两种说明：本层有这个键时是 `Set for this space · Reset`（机器层是 `Set for this machine · Reset`，Everywhere 作用域下是 `Set for Everywhere · Reset`），`Reset` 删掉本层的键；本层没有时是 `Inherited from <Default | Everywhere | This machine | This Space>`。
 - 直接改值就是写本层的键；清空输入框同样是删键，字段重新继承。
-- 远端机器上的 Space，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
+- 远端机器上的 Space、另一台机器自己的机器行，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
 - 角色与 Coordinator 的 runner 不在这一页：它们在「协作模式」里配置（写 `everywhere` 层）。
 
-写入走 service 路由 `GET /settings/workspace` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings workspace write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、本层是否设置这个键，以及可选的 Space 列表都由 service 返回。
+写入走 service 路由 `GET /settings/workspace`、`GET /settings/machines` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings machines` / `collie settings write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、本层是否设置这个键，以及可选的 Space / 机器列表都由 service 返回。
 
 ---
 
@@ -212,11 +242,11 @@ service/settings.ts
 
 service/answer-server.ts
   POST /v1/collaboration/reload
-  GET /settings/workspace, POST /settings/workspace/write
+  GET /settings/workspace, GET /settings/machines, POST /settings/workspace/write
 
 bin/collie
   roles reload
-  settings workspace / settings workspace write
+  settings workspace / settings machines / settings write
 ```
 
 Settings 不保存第二份 role/playbook 状态：列表来自运行中的 catalog，文件内容来自磁盘原文，保存后只调用一次 reload。
@@ -235,7 +265,7 @@ Settings 不保存第二份 role/playbook 状态：列表来自运行中的 cata
 | 推送副本 | `settings.json` 的 `pushed_from` | 拒绝写入 |
 | per-Space policy | `policy/<space>.md` | 只读展示 |
 
-Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；某个 Space 要自己的 runner，用 `collie settings workspace write` 写 `spaces[space].roles.<role>`。
+Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；某个 Space 要自己的 runner，用 `collie settings write` 写 `spaces[space].roles.<role>`。
 
 运行时消费：service 用唯一解析器按 Space 解析一次，把 task-store 键作为显式参数（`--task-store`）传给 Task 适配器，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段。适配器不再自己解析这些键。配置按 spawn 读取，不需要重启 service。
 

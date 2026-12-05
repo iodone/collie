@@ -34,6 +34,25 @@ export const TASK_STORE_DEFAULTS: Record<TaskStoreKey, unknown> = {
 
 export const RUNNER_KEYS = ["agent", "cli", "model", "effort", "fast", "perm", "argv"] as const;
 
+/** What a Space's Coordinator pushes to the person, and whether this device shows it at all. */
+export const NOTIFY_KEYS = ["level", "alerts"] as const;
+export type NotifyKey = (typeof NOTIFY_KEYS)[number];
+export const NOTIFY_DEFAULTS: Record<NotifyKey, unknown> = { level: "all", alerts: true };
+
+/** A machine's own rows: what the vendored adapter reads from `everywhere.machine` and
+ * `machines[<name>].machine` (`vendor/herdr-task/herdr_task/machine.py` HOLD and launch.py).
+ * `start_load` is a share of the cores (1 = 100%), the two percentages are shares, and
+ * `worker_memory` is in GB (0: off). */
+export const MACHINE_KEYS = ["start_memory", "start_load", "start_disk", "low_priority", "worker_memory"] as const;
+export type MachineKey = (typeof MACHINE_KEYS)[number];
+export const MACHINE_DEFAULTS: Record<MachineKey, unknown> = {
+  start_memory: 80,
+  start_load: 1,
+  start_disk: 90,
+  low_priority: true,
+  worker_memory: 0,
+};
+
 export type Target = {
   /** The machine whose layer applies; defaults to the file's own "here" (else "local"). */
   machine?: string | null;
@@ -120,6 +139,22 @@ export function resolveRoleRunner(settings: Json, target: Target, role: string):
   return out;
 }
 
+/** Notification settings for one Space, each with the layer it came from. */
+export function resolveNotify(settings: Json, target: Target = {}): ResolvedMap<NotifyKey> {
+  const chain = layerChain(settings, target);
+  const out = {} as ResolvedMap<NotifyKey>;
+  for (const key of NOTIFY_KEYS) out[key] = resolveKey(chain, "notify", key, NOTIFY_DEFAULTS[key]);
+  return out;
+}
+
+/** A machine's rows: Everywhere's `machine`, then that machine's own. A Space is not a layer here. */
+export function resolveMachine(settings: Json, machine?: string | null): ResolvedMap<MachineKey> {
+  const chain = layerChain(settings, { machine: machine ?? null }).filter((entry) => entry.name !== "space");
+  const out = {} as ResolvedMap<MachineKey>;
+  for (const key of MACHINE_KEYS) out[key] = resolveKey(chain, "machine", key, MACHINE_DEFAULTS[key]);
+  return out;
+}
+
 /** Coordinator runner: coordinator.json already merges everywhere with spaces[space]. */
 export function resolveCoordinator(coordinator: Json, space?: string | null): Resolved<Json> {
   let out: Resolved<Json> = { value: {}, source: "default" };
@@ -181,17 +216,38 @@ function pruneEmpty(settings: Json): Json {
   return out;
 }
 
-/** Set or clear one task-store key at one layer. value null/undefined/"" deletes the key, so the
- * field inherits again: "" is no value, not an override of nothing. */
+/** Set or clear one key of one section at one layer. value null/undefined/"" deletes the key, so
+ * the field inherits again: "" is no value, not an override of nothing. */
+function setSectionKey(settings: Json, where: Where, section: string, key: string, value: unknown): Json {
+  const layer = { ...layerObject(settings, where) };
+  const part = { ...object(layer[section]) };
+  if (value === null || value === undefined || value === "") delete part[key];
+  else part[key] = value;
+  if (Object.keys(part).length) layer[section] = part;
+  else delete layer[section];
+  return pruneEmpty(setLayer(settings, where, layer));
+}
+
+/** Set or clear one task-store key at one layer. */
 export function setTaskStoreKey(settings: Json, where: Where, key: TaskStoreKey, value: unknown): Json {
   if (!TASK_STORE_KEYS.includes(key)) throw new Error(`unknown task setting: ${key}`);
-  const layer = { ...layerObject(settings, where) };
-  const tasks = { ...object(layer.tasks) };
-  if (value === null || value === undefined || value === "") delete tasks[key];
-  else tasks[key] = value;
-  if (Object.keys(tasks).length) layer.tasks = tasks;
-  else delete layer.tasks;
-  return pruneEmpty(setLayer(settings, where, layer));
+  return setSectionKey(settings, where, "tasks", key, value);
+}
+
+/** Set or clear one notification key at one layer. */
+export function setNotifyKey(settings: Json, where: Where, key: NotifyKey, value: unknown): Json {
+  if (!NOTIFY_KEYS.includes(key)) throw new Error(`unknown notify setting: ${key}`);
+  return setSectionKey(settings, where, "notify", key, value);
+}
+
+/** Set or clear one machine row: Everywhere's `machine`, or one machine's own. A Space never
+ * carries machine rows, and the adapter reads exactly these two layers. */
+export function setMachineKey(settings: Json, where: Where, key: MachineKey, value: unknown): Json {
+  if (where.layer !== "everywhere" && where.layer !== "machine") {
+    throw new Error("a machine setting is set Everywhere or per machine");
+  }
+  if (!MACHINE_KEYS.includes(key)) throw new Error(`unknown machine setting: ${key}`);
+  return setSectionKey(settings, where, "machine", key, value);
 }
 
 /** Set or clear one role's runner fields at one layer. A null value deletes that field. */

@@ -22,13 +22,19 @@ import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
+  MACHINE_KEYS,
+  NOTIFY_KEYS,
   TASK_STORE_KEYS,
   isPushedCopy,
   layerObject,
   machineKey,
+  resolveMachine,
+  resolveNotify,
   resolveRoleRunner,
   resolveTaskStore,
   setCoordinatorRunner,
+  setMachineKey,
+  setNotifyKey,
   setRoleRunner,
   setTaskStoreKey,
   taskStoreForProcess,
@@ -214,7 +220,12 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
-  #notify(id: string, title: string, body: string): void {
+  #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
+    const notify = resolveNotify(this.#taskSettings(), { space });
+    // This device shows nothing at all when its alerts are off.
+    if (notify.alerts.value === false) return;
+    // A Task always alerts; what the Space's Coordinator pushes follows its Notify level.
+    if (kind === "request" && notify.level.value === "off") return;
     const directory = join(this.stateDir, "notifications");
     mkdirSync(directory, { recursive: true });
     const path = join(directory, `${id}.json`);
@@ -228,12 +239,12 @@ export class CollieService {
     const origin = this.#originInfo(decision);
     const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
     const title = origin?.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
-    this.#notify(decision.id, "New ticket", `${source} · ${title}`);
+    this.#notify(decision.id, "New ticket", `${source} · ${title}`, decision.space ?? null, "task");
   }
 
   #notifyResult(result: CoordinatorResult): void {
     if (result.request && this.ledger.pendingRequests(this.#at()).some((request) => request.request_id === result.request?.request_id)) {
-      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt);
+      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt, result.request.space ?? null, "request");
     }
   }
 
@@ -423,19 +434,64 @@ export class CollieService {
     const settings = this.#taskSettings();
     const target = { space, machine: input.machine ?? null };
     const tasks = resolveTaskStore(settings, target);
+    const notify = resolveNotify(settings, target);
     const layer = layerObject(settings, { layer: space ? "space" : "everywhere", space, machine: input.machine ?? null });
-    const own = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
+    const ownTasks = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
+    const ownNotify = layer.notify && typeof layer.notify === "object" ? layer.notify as Json : {};
+    const withOwn = (resolved: Json, own: Json, keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, {
+      ...resolved[key],
+      own: own[key] !== undefined && own[key] !== null,
+    }]));
     return {
       scope: space ? "space" : "everywhere",
       space,
       machine: machineKey(settings, input.machine ?? null),
       pushed_from: settings.pushed_from ?? null,
-      tasks: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, {
-        ...tasks[key],
-        own: own[key] !== undefined && own[key] !== null,
-      }])),
+      tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
+      notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
       spaces: this.#taskStoreTargets(),
     };
+  }
+
+  /**
+   * One machine's rows: Everywhere's `machine`, then that machine's own, plus what the machine
+   * reports about itself. No Space is a layer here, so the page says so instead of offering one.
+   */
+  async machineSettings(input: { machine?: string } = {}): Promise<Json> {
+    const settings = this.#taskSettings();
+    const machine = input.machine ?? null;
+    const limits = resolveMachine(settings, machine);
+    const layer = layerObject(settings, { layer: machine ? "machine" : "everywhere", machine });
+    const own = layer.machine && typeof layer.machine === "object" ? layer.machine as Json : {};
+    return {
+      scope: machine ? "machine" : "everywhere",
+      machine,
+      here: machineKey(settings, null),
+      machines: [...new Set([...Object.keys(settings.machines && typeof settings.machines === "object" ? settings.machines : {}), machineKey(settings, null)])].sort(),
+      limits: Object.fromEntries(MACHINE_KEYS.map((key) => [key, {
+        ...limits[key],
+        own: own[key] !== undefined && own[key] !== null,
+      }])),
+      pushed_from: settings.pushed_from ?? null,
+      health: await this.#machineHealth(),
+    };
+  }
+
+  /** The vendored machine module reads this machine's CPU, memory and disks and prints them as
+   * JSON; nothing here is stored. */
+  async #machineHealth(): Promise<Json | null> {
+    const script = [
+      resolve(new URL("../vendor/herdr-task/herdr_task/machine.py", import.meta.url).pathname),
+      join(homedir(), ".local", "share", "collie", "vendor", "herdr-task", "herdr_task", "machine.py"),
+    ].find((path) => existsSync(path));
+    if (!script) return null;
+    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    try {
+      const parsed = JSON.parse((await run("python3", [script])) || "{}");
+      return parsed.health ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -467,6 +523,13 @@ export class CollieService {
     if (input.kind === "task") {
       if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
       this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
+    } else if (input.kind === "notify") {
+      if (!input.key || !NOTIFY_KEYS.includes(input.key as never)) throw new Error(`unknown notify setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setNotifyKey(settings, where, input.key as never, input.value ?? null));
+    } else if (input.kind === "machine") {
+      if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
+      return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
     } else if (input.kind === "role") {
       if (!input.role) throw new Error("a role setting needs a role");
       this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));

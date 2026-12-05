@@ -72,6 +72,9 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           machine: query.get("machine") ?? undefined,
         }));
       }
+      if (request.method === "GET" && url === "/settings/machines") {
+        return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
+      }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
         const id = decodeURIComponent(url.slice("/v1/events/".length));
         const status = service.eventStatus(id);

@@ -4,9 +4,13 @@ import {
   knownSpaces,
   layerChain,
   resolveCoordinator,
+  resolveMachine,
+  resolveNotify,
   resolveRoleRunner,
   resolveTaskStore,
   setCoordinatorRunner,
+  setMachineKey,
+  setNotifyKey,
   setRoleRunner,
   setTaskStoreKey,
   taskStoreForProcess,
@@ -189,5 +193,61 @@ describe("collaboration settings live in the Space", () => {
   test("a pushed copy is recognised so writes are refused there", () => {
     expect(isPushedCopy({ pushed_from: "vm-b" })).toBe(true);
     expect(isPushedCopy({ everywhere: { tasks: {} } })).toBe(false);
+  });
+});
+
+describe("notification settings", () => {
+  test("level and alerts resolve everywhere to machine to space", () => {
+    const settings = {
+      everywhere: { notify: { level: "all", alerts: true } },
+      machines: { local: { notify: { alerts: false } } },
+      spaces: { alpha: { notify: { level: "needs_me" } } },
+    };
+    expect(resolveNotify(settings, { space: "alpha" }))
+      .toEqual({ level: { value: "needs_me", source: "space" }, alerts: { value: false, source: "machine" } });
+    expect(resolveNotify(settings, {}))
+      .toEqual({ level: { value: "all", source: "everywhere" }, alerts: { value: false, source: "machine" } });
+    expect(resolveNotify({}))
+      .toEqual({ level: { value: "all", source: "default" }, alerts: { value: true, source: "default" } });
+  });
+
+  test("an unknown notify key is refused, and clearing one restores inheritance", () => {
+    const set = setNotifyKey({}, { layer: "space", space: "alpha" }, "level", "off");
+    expect(set.spaces.alpha.notify).toEqual({ level: "off" });
+    expect(resolveNotify(set, { space: "alpha" }).level).toEqual({ value: "off", source: "space" });
+    const cleared = setNotifyKey(set, { layer: "space", space: "alpha" }, "level", null);
+    expect(knownSpaces(cleared)).toEqual([]);
+    expect(() => setNotifyKey({}, { layer: "everywhere" }, "sound" as never, true))
+      .toThrow("unknown notify setting: sound");
+  });
+});
+
+describe("machine rows", () => {
+  test("Everywhere's machine, then the machine's own; a Space is never a layer", () => {
+    const settings = {
+      everywhere: { machine: { start_memory: 70, low_priority: false } },
+      machines: { local: { machine: { start_memory: 60 } }, vm: { machine: { start_disk: 95 } } },
+      spaces: { alpha: { machine: { start_memory: 10 } } },
+    };
+    expect(resolveMachine(settings)).toEqual({
+      start_memory: { value: 60, source: "machine" },
+      start_load: { value: 1, source: "default" },
+      start_disk: { value: 90, source: "default" },
+      low_priority: { value: false, source: "everywhere" },
+      worker_memory: { value: 0, source: "default" },
+    });
+    expect(resolveMachine(settings, "vm").start_disk).toEqual({ value: 95, source: "machine" });
+    // A Space's `machine` block is not a layer: it is never read.
+    expect(resolveMachine({ ...settings, machines: {} }, "alpha").start_memory)
+      .toEqual({ value: 70, source: "everywhere" });
+  });
+
+  test("a machine row is written Everywhere or per machine, never into a Space", () => {
+    const set = setMachineKey({}, { layer: "machine", machine: "local" }, "worker_memory", 8);
+    expect(set.machines.local.machine).toEqual({ worker_memory: 8 });
+    expect(() => setMachineKey({}, { layer: "space", space: "alpha" }, "start_memory", 50))
+      .toThrow("a machine setting is set Everywhere or per machine");
+    expect(() => setMachineKey({}, { layer: "everywhere" }, "browser_idle_close" as never, 5))
+      .toThrow("unknown machine setting: browser_idle_close");
   });
 });

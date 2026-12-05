@@ -974,7 +974,18 @@ def settings_workspace(args) -> int:
     return 0
 
 
-def settings_workspace_write(args) -> int:
+def settings_machines(args) -> int:
+    """One machine's rows (Everywhere's, then its own) and what the machine reports about itself."""
+    query = []
+    machine = getattr(args, "machine", None)
+    if machine:
+        query.append(f"machine={urlencode({'machine': machine})[len('machine') + 1:]}")
+    route = "/settings/machines" + (f"?{'&'.join(query)}" if query else "")
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def settings_write(args) -> int:
     """Set or clear one setting at one layer. A null value deletes the key, so it inherits again."""
     payload = json.loads(sys.stdin.read() or "{}")
     print(json.dumps(_service_post(args.root, "/settings/workspace/write", payload, args.state_dir), ensure_ascii=False))
@@ -1275,11 +1286,17 @@ def parser() -> argparse.ArgumentParser:
     workspace.add_argument("--machine")
     workspace.add_argument("--json", action="store_true")
     workspace.set_defaults(function=settings_workspace)
-    workspace_write = settings_sub.add_parser("write", help="set or clear one setting at one layer (JSON on stdin)")
-    workspace_write.add_argument("--root", type=Path, default=Path.home())
-    workspace_write.add_argument("--state-dir", type=Path)
-    workspace_write.add_argument("--json", action="store_true")
-    workspace_write.set_defaults(function=settings_workspace_write)
+    machines = settings_sub.add_parser("machines", help="one machine's rows and its health")
+    machines.add_argument("--root", type=Path, default=Path.home())
+    machines.add_argument("--state-dir", type=Path)
+    machines.add_argument("--machine")
+    machines.add_argument("--json", action="store_true")
+    machines.set_defaults(function=settings_machines)
+    write = settings_sub.add_parser("write", help="set or clear one setting at one layer (JSON on stdin)")
+    write.add_argument("--root", type=Path, default=Path.home())
+    write.add_argument("--state-dir", type=Path)
+    write.add_argument("--json", action="store_true")
+    write.set_defaults(function=settings_write)
 
     ticket = sub.add_parser("ticket")
     ticket_sub = ticket.add_subparsers(dest="ticket_command", required=True)
