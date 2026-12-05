@@ -68,9 +68,6 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
     try { number = parseRef(options.ref).number; } catch { number = null; }
     const stored = number === null ? undefined : (data.tasks ?? []).find((item: Json) => item.id === number);
     if (stored) {
-      if (stored.state === "running" || stored.state === "ready") {
-        return { ok: false, reason: `${stored.state} tasks are projected over their live agents` };
-      }
       const title = flags.title === undefined ? stored.title : (flags.title.trim() || stored.title);
       if (title !== stored.title) {
         const { agents } = await liveOfTask(options.run, `${slug}#${stored.id}`, stored.created_at);
@@ -120,7 +117,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
 
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, live: [], now, mutable: false,
+      task, agents: [], running: [], known: false, now, mutable: false,
     });
     view.rename = [];
     committed = true;

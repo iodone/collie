@@ -32,6 +32,7 @@ import { listTasks } from "./flows/task-list.ts";
 import { showTask } from "./flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
+import { statusTask } from "./flows/task-status.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -739,13 +740,14 @@ export class CollieService {
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     if (command === "list" && this.#options.taskStore) {
-      const ported = listTasks({
+      const ported = await listTasks({
         root: storeRoot(this.#options.taskStore.dir),
         folder: argValue(rest, "--folder"),
         all: rest.includes("--all"),
         slim: rest.includes("--slim"),
         archived: rest.includes("--archived"),
         ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
       });
       // An empty group list is the vendored command's error to raise, not this one's.
       if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
@@ -771,6 +773,23 @@ export class CollieService {
         folder: argValue(rest, "--folder"),
         ref: rest[0],
         flags: editFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
+      const done = argValue(rest, "--done");
+      const ported = await statusTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: {
+          text: typeof rest[1] === "string" && !rest[1].startsWith("--") ? rest[1] : "",
+          ...(done === undefined ? {} : { done: Number(done) }),
+          ...(argValue(rest, "--left") === undefined ? {} : { left: argValue(rest, "--left") }),
+        },
         ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
         run: this.#run(),
       });

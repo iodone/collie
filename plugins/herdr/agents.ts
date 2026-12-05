@@ -50,6 +50,20 @@ export async function detail(run: RuntimeRunner, terminal: Json): Promise<Json> 
   return found && Object.keys(found).length > 0 ? { ...terminal, ...found } : terminal;
 }
 
+/** One live helper, without turning its role into a Task verdict. */
+export function subagentView(agent: Json): Json {
+  const labels = agent.labels ?? {};
+  const status = agent.status && typeof agent.status === "object" ? agent.status.state : agent.status;
+  const cli = labels["herdr.agent"]
+    ?? (String(agent.agent ?? "").includes("codex") ? "codex" : agent.agent ? "claude" : null);
+  return {
+    address: agent.address, parent: agent.parent ?? null, role: labels["herdr.role"] ?? "helper", agent: cli,
+    name: agent.name ?? null,
+    status: status === "working" ? "working" : status === "blocked" ? "needs" : "done",
+    at: agent.created_ms ?? null,
+  };
+}
+
 /** An agent runs in its terminal: the foreground is not a shell, or a shell with an agent under it. */
 export function agentRunning(terminal: Json): boolean {
   const foreground = terminal.foreground?.name ?? "";

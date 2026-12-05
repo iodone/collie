@@ -1,11 +1,14 @@
 // `list`: every folder's tasks, or one folder's, as the documents a reader gets.
 //
-// Only lists this port can project are answered here: a running or ready task is projected over
-// its live agents, a queued todo explains why it waits, and a list that still needs an id prefix
-// renames its tabs. Those go back to the vendored command until their pieces are ported.
+// A running or ready task is projected over its live agents. What this port cannot answer yet —
+// a queued todo's reason, a live agent's session, a status that reads an agent's log, a list
+// without an id prefix — is declined, and nothing is written.
 
 import { existsSync, statSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
+import { unportedReason } from "../../kernel/task-status.ts";
+import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/herdr/agents.ts";
+import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type StoreRoot, type Task } from "../../plugins/task/store.ts";
 
 const SLIM = [
@@ -14,24 +17,48 @@ const SLIM = [
   "progress", "summary", "details", "proof", "space", "project",
 ];
 
-export type ListOptions = { root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number };
+export type ListOptions = { root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number; run: RuntimeRunner };
 export type ListResult = { ok: true; groups: Json[] } | { ok: false; reason: string };
 
-/** Why a task is not projected here yet, or null when it is. */
+/** What this port cannot answer about a task before it looks at herdr, or null when it can. */
 function notPortedYet(task: Task): string | null {
-  if (task.state === "running" || task.state === "ready") return `${task.state} tasks are projected over their live agents`;
   if (task.state === "todo" && task.queued_at && !task.scheduled_for) return "a queued todo explains why it waits";
   return null;
 }
 
-export function listTasks(options: ListOptions): ListResult {
+/** A task's live agents, the ones running, and its helpers' rows; `reason` when it cannot be projected. */
+export async function liveProjection(input: { task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean }): Promise<{
+  agents: Json[]; running: Json[]; helpers: Json[]; reason: string | null;
+}> {
+  const { task, key, run, now } = input;
+  const inFlight = task.state === "running" || task.state === "ready";
+  // A list only reads the agents of a task in flight; show reads them whatever its state.
+  if (!inFlight && !input.always) return { agents: [], running: [], helpers: [], reason: null };
+  const { agents } = await liveOfTask(run, key, task.created_at);
+  const detailed: Json[] = [];
+  for (const agent of agents) detailed.push(await detail(run, agent));
+  if (detailed.some((agent) => agent.foreground?.pid)) {
+    return { agents: [], running: [], helpers: [], reason: "a live agent's session is recorded from its process" };
+  }
+  const reason = inFlight ? unportedReason(task, detailed, now) : null;
+  if (reason) return { agents: [], running: [], helpers: [], reason };
+  const running = detailed.filter(agentRunning);
+  const helpers: Json[] = [];
+  if (inFlight && running.length > 0) {
+    // Its helpers are read on their own: herdr's list, without this incarnation's filter.
+    const found = await liveOfTask(run, key);
+    for (const helper of found.helpers) helpers.push(subagentView(await detail(run, helper)));
+  }
+  return { agents: detailed, running, helpers, reason: null };
+}
+
+export async function listTasks(options: ListOptions): Promise<ListResult> {
   const { root } = options;
   const folders = options.all
     ? storeFiles(root).map((path) => readList(path)).filter(isTaskList).map((data) => (data as Json).folder as string)
     : [locate(root, options.folder ?? process.cwd()).folder];
 
-  // Decide before opening anything: opening a list corrects it, and a list handed back must be
-  // corrected the same way the vendored command corrects it.
+  // Decide before opening anything: opening a list corrects it.
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
     const path = storePath(root, locate(root, folder).folder).path;
@@ -47,6 +74,7 @@ export function listTasks(options: ListOptions): ListResult {
     }
   }
 
+  const now = options.now ?? Date.now();
   const groups: Json[] = [];
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
@@ -57,9 +85,12 @@ export function listTasks(options: ListOptions): ListResult {
       const tasks: Json[] = [];
       for (const task of store.data.tasks) {
         if (Boolean(task.archived) !== Boolean(options.archived)) continue;
+        const live = await liveProjection({ task, key: store.key(task), run: options.run, now });
+        if (live.reason) return { ok: false, reason: live.reason };
         let view = viewTask({
           identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-          task, now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
+          task, agents: live.agents, running: live.running, helpers: live.helpers, known: true, now,
+          onChange: () => { store.dirty = true; },
         });
         if (options.slim) view = Object.fromEntries(SLIM.filter((field) => field in view).map((field) => [field, view[field]]));
         tasks.push(view);

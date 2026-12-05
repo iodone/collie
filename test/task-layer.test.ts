@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { progressClock, reportOf, taskStatus, viewTask } from "../kernel/task.ts";
+import { progressClock, reportOf, viewTask } from "../kernel/task.ts";
+import { parseLeft, fit, taskStatus, unportedReason } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
@@ -132,8 +133,34 @@ describe("ported view", () => {
     }
   });
 
-  test("a running task is not projected here yet", () => {
-    expect(() => taskStatus(task({ state: "running" }))).toThrow(/live agents/);
+  test("a running task with no agent left reads as Needs you: the agent stopped", () => {
+    // Long started: past the starting window, so nothing says it is still starting.
+    const projected = taskStatus(task({ state: "running", started_at: 1 }), [], 1_700_000_000_000);
+    expect(projected).toEqual({ status: "needs", needs: "stopped", why: "Agent stopped" });
+    expect(taskStatus(task({ state: "running", started_at: 1_700_000_000_000 }), [], 1_700_000_000_000))
+      .toEqual({ status: "working", needs: null, why: null });
+  });
+
+  test("a running task whose agent works reads as Working; a ready one at work again says so", () => {
+    const working = [{ address: "t1", status: { state: "working" }, foreground: { name: "claude" } }];
+    expect(taskStatus(task({ state: "running", started_at: 1 }), working, 1_700_000_000_000)).toEqual({ status: "working", needs: null, why: null });
+    expect(taskStatus(task({ state: "ready", ready_at: 1 }), working, 1_700_000_000_000)).toEqual({ status: "working", needs: null, why: "Working again" });
+    const quiet = [{ address: "t1", status: { state: "idle" }, foreground: { name: "claude" } }];
+    expect(taskStatus(task({ state: "ready", ready_at: 1 }), quiet, 1_700_000_000_000)).toEqual({ status: "ready", needs: null, why: null });
+  });
+
+  test("a status that reads an agent's log is reported, not answered differently", () => {
+    const blocked = [{ address: "t1", status: { state: "blocked" }, foreground: { name: "claude" } }];
+    expect(unportedReason(task({ state: "running" }), blocked, 1_700_000_000_000)).toBe("a blocked agent's question is read from its log");
+    const quiet = [{ address: "t1", status: { state: "idle" }, foreground: { name: "claude" } }];
+    expect(unportedReason(task({ state: "running", started_at: 1 }), quiet, 1_700_000_000_000)).toBe("a quiet agent's own work and last words are read from its log");
+  });
+
+  test("a status line is cut at a word, and a time left is read as an agent writes it", () => {
+    expect(fit("  Fixing   the two failing tests  ")).toBe("Fixing the two failing tests");
+    expect(fit("A very long status line that goes past the limit")).toBe("A very long status line that goes past…");
+    expect([parseLeft("5m"), parseLeft("90s"), parseLeft("1h30m"), parseLeft("2")]).toEqual([300_000, 90_000, 5_400_000, 120_000]);
+    expect(() => parseLeft("soon")).toThrow(/--left takes a time/);
   });
 
   test("the estimated-time clock pauses while a task needs input and resumes after", () => {
@@ -210,13 +237,14 @@ describe("ported show", () => {
       seedTwo(root, folder);
       const options = { root, settings: {}, folder, run: hc() };
       expect(await showTask({ ...options, ref: "1", evidence: true })).toEqual({ ok: false, reason: "--evidence reads commits, changed files and checks" });
-      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running" })] });
-      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
+      expect(await showTask({ ...options, ref: "1", run: hc(blocked) })).toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: 1_700_000_000_000 })] });
       expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
       expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
-      seedTwo(root, folder);
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
       expect(await showTask({ ...options, ref: "1", run: withProcess })).toEqual({ ok: false, reason: "a live agent's session is recorded from its process" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -296,9 +324,10 @@ describe("ported edit", () => {
       await unchanged(async () => {
         expect(await editTask(options(root, folder, { flags: { title: "Renamed" }, run: withTab }))).toEqual({ ok: false, reason: "renaming an agent's tab is done through herdr-app" });
       });
-      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running" })] });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       await unchanged(async () => {
-        expect(await editTask(options(root, folder))).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
+        expect(await editTask(options(root, folder, { flags: { title: "Renamed" }, run: hc([{ address: "t1", state: "live", foreground: { name: "claude", pid: 42 }, labels: { "herdr.task": `${slugOf(root, folder)}#1`, "herdr.tab": "tab1" } }]) })))
+          .toEqual({ ok: false, reason: "renaming an agent's tab is done through herdr-app" });
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -350,11 +379,14 @@ describe("ported add", () => {
 });
 
 describe("ported list", () => {
-  test("list --slim answers the ref, status and needs a reader asks for", () => {
+  const list = (root: StoreRoot, folder: string, over: Json = {}) =>
+    listTasks({ root, folder, now: 1_700_000_000_000, run: hc(), ...over });
+
+  test("list --slim answers the ref, status and needs a reader asks for", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
-      const result = listTasks({ root, folder, slim: true, now: 1_700_000_000_000 });
+      const result = await list(root, folder, { slim: true });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       const first = result.groups[0].tasks[0];
@@ -364,20 +396,39 @@ describe("ported list", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("archived tasks are counted and hidden; --archived lists them and drops the count", () => {
+  test("a running task is projected over its live agents, and its helpers are listed", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      const key = `${slugOf(root, folder)}#1`;
+      const terminals = [
+        { address: "t1", state: "live", status: { state: "working" }, foreground: { name: "claude" }, labels: { "herdr.task": key, "herdr.role": "driver" } },
+        { address: "t2", state: "live", parent: "t1", status: { state: "working" }, foreground: { name: "claude" }, labels: { "herdr.task": key, "herdr.role": "reviewer", "herdr.tab": "tab2" } },
+      ];
+      const result = await listTasks({ root, folder, now: 1_700_000_000_000, run: hc(terminals) });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const first = result.groups[0].tasks[0];
+      expect([first.status, first.needs]).toEqual(["working", null]);
+      expect(first.live.map((agent: Json) => agent.address)).toEqual(["t1"]);
+      expect(first.subagents.map((agent: Json) => [agent.address, agent.role])).toEqual([["t2", "reviewer"]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("archived tasks are counted and hidden; --archived lists them and drops the count", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [task(), task({ id: 2, archived: 1_700_000_000_000 })] });
-      const live = listTasks({ root, folder, now: 1_700_000_000_000 });
-      expect(live.ok && live.groups[0].tasks.map((item) => item.id)).toEqual([1]);
+      const live = await list(root, folder);
+      expect(live.ok && live.groups[0].tasks.map((item: Json) => item.id)).toEqual([1]);
       expect(live.ok && live.groups[0].archived).toBe(1);
-      const archived = listTasks({ root, folder, archived: true, now: 1_700_000_000_000 });
-      expect(archived.ok && archived.groups[0].tasks.map((item) => item.id)).toEqual([2]);
+      const archived = await list(root, folder, { archived: true });
+      expect(archived.ok && archived.groups[0].tasks.map((item: Json) => item.id)).toEqual([2]);
       expect(archived.ok && "archived" in archived.groups[0]).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("--all answers every list in the root, and a list with no file yet is empty", () => {
+  test("--all answers every list in the root, and a list with no file yet is empty", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
@@ -385,22 +436,24 @@ describe("ported list", () => {
       const second = realpathSync(join(dir, "second"));
       // A list whose own file does not exist yet: the vendored command answers it as an empty group.
       writeFileSync(join(root.dir, "second.json"), JSON.stringify({ folder: second, prefix: "SEC", next: 1, tasks: [] }));
-      const result = listTasks({ root, all: true, now: 1_700_000_000_000 });
-      expect(result.ok && result.groups.map((group) => group.folder)).toEqual([folder, second]);
+      const result = await list(root, folder, { all: true });
+      expect(result.ok && result.groups.map((group: Json) => group.folder)).toEqual([folder, second]);
       expect(result.ok && result.groups[1].tasks).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("the lists this port cannot project are declined, not answered wrongly", () => {
+  test("the lists this port cannot project are declined, not answered wrongly", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const base = { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2 };
-      seed(root, folder, { ...base, tasks: [task({ state: "running" })] });
-      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
       seed(root, folder, { ...base, tasks: [task({ queued_at: 1_700_000_000_000 })] });
-      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
+      expect(await list(root, folder)).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
       seed(root, folder, { ...base, prefix: undefined, tasks: [task()] });
-      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+      expect(await list(root, folder)).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+      seed(root, folder, { ...base, tasks: [task({ state: "running", started_at: 1 })] });
+      const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
+      expect(await listTasks({ root, folder, now: 1_700_000_000_000, run: hc(blocked) }))
+        .toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

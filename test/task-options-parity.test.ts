@@ -5,6 +5,7 @@ import {
   type Json,
 } from "../kernel/task-options.ts";
 import { dependencyParts, parseDependsOn, setDependsOn } from "../kernel/task-deps.ts";
+import { fit, parseLeft } from "../kernel/task-status.ts";
 
 // The vendored collie-task is the oracle for how a task's options become an agent's command line.
 const REPO = new URL("../", import.meta.url).pathname;
@@ -26,6 +27,8 @@ function ported(item: Case): { ok?: unknown; error?: string } {
       case "task_settings": return { ok: taskSettings({ settings: item.settings ?? {}, folder: item.folder, space: item.space, task: item.task, argv: item.argv }) };
       case "set_task": { const task = { ...item.task }; setTask(task, item.key, item.value); return { ok: task }; }
       case "set_opts": { const task = { ...item.task }; setOpts(task, item.flags); return { ok: task }; }
+      case "fit": return { ok: fit(item.text, item.n) };
+      case "parse_left": return { ok: parseLeft(item.text) };
       case "dependency_parts": return { ok: dependencyParts(item.prefix, item.ref) };
       case "parse_depends_on": return { ok: parseDependsOn(item.prefix, item.text) };
       case "set_depends_on": {
@@ -112,6 +115,21 @@ const cases: Case[] = [
   { fn: "by_layer", settings: {}, folder: FOLDER, section: "worker", key: null, value: true, default: false },
   { fn: "by_layer", settings: { everywhere: { tasks: { base: "main" } } }, folder: FOLDER, section: "tasks", key: "base", value: "main", default: "" },
   { fn: "by_layer", settings: { machines: { local: { tasks: { base: "m" } } }, here: "local" }, folder: FOLDER, section: "tasks", key: "base", value: "m", default: "" },
+
+  // a status line cut at a word, and a time left as an agent writes it
+  { fn: "fit", text: "  Fixing   the two failing tests  " },
+  { fn: "fit", text: "A very long status line that goes past the limit" },
+  { fn: "fit", text: "A very long status line that goes past the limit", n: 20 },
+  { fn: "fit", text: "exactly forty characters in this line!!" },
+  { fn: "fit", text: "supercalifragilisticexpialidociousandthensome" },
+  { fn: "fit", text: "" },
+  { fn: "parse_left", text: "5m" },
+  { fn: "parse_left", text: "90s" },
+  { fn: "parse_left", text: "1h30m" },
+  { fn: "parse_left", text: "2" },
+  { fn: "parse_left", text: "1.5h" },
+  { fn: "parse_left", text: "soon" },
+  { fn: "parse_left", text: "5x" },
 
   // dependencies: canonical refs, and the two refusals
   { fn: "dependency_parts", prefix: "FOLD", ref: "3" },
