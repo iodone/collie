@@ -6,14 +6,14 @@
 // create, a Space to work out, whether it has to wait — goes back to the vendored command, decided
 // before the list is opened for writing.
 
-import { brief } from "../../kernel/task-brief.ts";
+import { brief, handoff } from "../../kernel/task-brief.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { fit } from "../../kernel/task-status.ts";
 import { viewTask } from "../../kernel/task.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
-import { liveOfTask } from "../../plugins/herdr/agents.ts";
-import { launchAgent, parentFor, roleInstructions, track, type LaunchMachine } from "../../plugins/herdr/launch.ts";
+import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
+import { launchAgent, parentFor, roleInstructions, sessionArgv as resumeArgv, track, type LaunchMachine } from "../../plugins/herdr/launch.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
@@ -76,12 +76,16 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     read.close(false);
   }
 
-  // An agent already at work on it is the vendored command's refusal to word.
-  const live = await liveOfTask(options.run, key, since);
-  if (live.agents.length > 0 || live.helpers.length > 0) return decline("an agent is at work on it");
+  // An agent at work on it is the vendored command's refusal to word; the others it ends once the
+  // new agent has started.
+  const listed = await liveOfTask(options.run, key, since);
+  const existing: Json[] = [];
+  for (const agent of listed.agents) existing.push(await detail(options.run, agent));
+  if (existing.some(agentRunning)) return decline("an agent is at work on it");
 
   const store = openStore(options.root, loc);
   let committed = false;
+  let ending: string[] = [];
   try {
     const current = store.find(options.ref);
     if (!["todo", "running", "ready"].includes(current.state)) {
@@ -98,7 +102,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
 
     const layers = { settings: options.settings, folder: loc.folder, space };
     const worktrees = loc.kind === "repo" && settingsFor(settingsLayers(layers)).tasks?.worktrees !== false;
-    const argv = flags.agent
+    let argv = flags.agent
       ? workerArgv({ ...layers, task: current, agent: flags.agent })
       : (Array.isArray(queue.argv) && queue.argv.length > 0 ? queue.argv.map(String) : workerArgv({ ...layers, task: current }));
     const parent = flags.parent ?? queue.parent ?? null;
@@ -122,38 +126,85 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       return { ok: true, view, reason: startsWords(at!, now) };
     }
 
-    // A launch: only a todo task that says --now, and only where no worktree has to be made.
-    if (current.state !== "todo" || !flags.now) return decline("whether it can start now is the vendored command's");
+    // A launch: a todo task that says --now, or one already running (or ready) that starts again.
+    const again = current.state === "running" || current.state === "ready";
+    if (!again && (!flags.now || current.state !== "todo")) return decline("whether it can start now is the vendored command's");
     if (current.mode === "worktree" && !current.worktree && worktrees) {
       return decline("its worktree has to be made first");
     }
     const cwd = current.mode === "worktree" && current.worktree ? String(current.worktree) : loc.folder;
-    const resolved = await parentFor(options.run, parent, space);
-
-    current.state = "running";
-    current.started_at = now;
-    current.ready_at = null;
-    current.done_at = null;
-    current.done_by = null;
-    for (const field of ["queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"]) delete current[field];
-    if (current.mode === "worktree" && !current.worktree && !worktrees) current.mode = "here";
-
-    const message = brief({
-      settings: options.settings, folder: loc.folder, space, ref: store.ref(current), task: current, argv,
-      instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
-    });
 
     let agent;
-    try {
-      agent = await launchAgent({
-        run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
-        space, argv, cwd, message, parent: resolved, now,
+    let resumed = false;
+    let message: string | null;
+    if (again) {
+      argv = flags.agent ? againArgv(current, flags.agent, layers) : argv;
+      if (current.archived !== undefined && current.archived !== null) {
+        delete current.archived;
+        current.unarchived = now;
+        store.dirty = true;
+      }
+      // A ready task goes back to work: its next delivery needs a new ready call.
+      if (current.state === "ready") {
+        current.state = "running";
+        current.started_at = now;
+        current.ready_at = null;
+        current.done_at = null;
+        current.done_by = null;
+        current.summary = null;
+        current.details = null;
+        current.proof = null;
+        delete current.ready_turns;
+        current.back = { at: now, why: "rework" };
+        current.progress = { text: fit("Working again"), at: now, set: now, by: "herdr" };
+        store.dirty = true;
+      }
+      const prev = current.agents?.length ? current.agents.at(-1) : null;
+      const keep = Boolean(prev?.argv) && (current.pick_at || 0) <= (prev?.at || 0);
+      if (!flags.agent && keep) argv = prev.argv;
+      const same = Boolean(prev) && argv[0].split("/").at(-1) === prev.agent && !prev.resume_failed;
+      const resume = same && prev.session ? resumeArgv(argv, prev.session) : null;
+      const handoffText = handoff({
+        settings: options.settings, folder: loc.folder, ref: store.ref(current), task: current, prev, argv,
+        instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
       });
-    } catch (error) {
-      // The vendored command says so and re-raises; nothing is written on the way out.
-      current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
-      store.dirty = true;
-      throw error;
+      resumed = Boolean(resume);
+      message = resume ? null : handoffText;
+      const resolved = await parentFor(options.run, parent ?? prev?.parent, space);
+      try {
+        agent = await launchAgent({
+          run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
+          space, argv, cwd, message, parent: resolved, resume, now,
+        });
+      } catch (error) {
+        current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
+        store.dirty = true;
+        throw error;
+      }
+    } else {
+      const resolved = await parentFor(options.run, parent, space);
+      current.state = "running";
+      current.started_at = now;
+      current.ready_at = null;
+      current.done_at = null;
+      current.done_by = null;
+      for (const field of ["queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"]) delete current[field];
+      if (current.mode === "worktree" && !current.worktree && !worktrees) current.mode = "here";
+      message = brief({
+        settings: options.settings, folder: loc.folder, space, ref: store.ref(current), task: current, argv,
+        instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
+      });
+      try {
+        agent = await launchAgent({
+          run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
+          space, argv, cwd, message, parent: resolved, now,
+        });
+      } catch (error) {
+        // The vendored command says so and re-raises; nothing is written on the way out.
+        current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
+        store.dirty = true;
+        throw error;
+      }
     }
     current.agents.push(agent);
     current.space = bare(space);
@@ -167,12 +218,20 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
       task: current, agents: [], running: [], known: false, now, mutable: false,
     });
+    ending = existing.filter((old) => old.address && old.address !== agent.address).map((old) => String(old.address));
     committed = true;
     return {
       ok: true, view,
-      started: { terminal: agent.address, space, parent: agent.parent ?? null, resumed: false },
+      started: { terminal: agent.address, space, parent: agent.parent ?? null, resumed },
     };
   } finally {
     store.close(committed);
+    // The new agent took over: the old ones end, terminal and shell and all, once the list is saved.
+    for (const address of ending) await options.run("hc", ["kill", address]);
   }
+}
+
+/** What an agent that starts again runs: the task's own agent when given, else Settings' pick. */
+function againArgv(task: Json, agent: string | undefined, layers: { settings: Json; folder: string; space: string }): string[] {
+  return agent ? workerArgv({ ...layers, task, agent }) : workerArgv({ ...layers, task });
 }

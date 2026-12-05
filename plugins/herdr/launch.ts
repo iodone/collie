@@ -47,7 +47,7 @@ export async function coordinatorTab(run: RuntimeRunner, address?: string | null
 /** The Space's live coordinator on this machine, or null. */
 export async function coordinatorIn(run: RuntimeRunner, space?: string | null): Promise<string | null> {
   if (!space) return null;
-  const listed = parse(await run("hc", ["ls", "--json"]))?.terminals ?? [];
+  const listed = (parse(await run("hc", ["ls", "--json"]))?.terminals ?? []).filter((terminal: Json) => terminal.template === "coordinator");
   const byRole = parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]))?.terminals ?? [];
   const addresses = [...new Set([...listed, ...byRole]
     .filter((terminal: Json) => terminal.state === "live" && !String(terminal.address).includes("/"))

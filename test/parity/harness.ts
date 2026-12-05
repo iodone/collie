@@ -188,7 +188,10 @@ export function scrub(input: string, root: string, folder: string): string {
     .replace(/1[6-9]\d{11}/g, "<ts>")
     // A starts phrase names a moment on the wall clock ("Starts Fri 9:00 (in 6h)"): its words move
     // with the day, so only its shape is compared here; kernel/when.ts pins the words.
-    .replace(/Starts [^"]*?\(in [^)]*\)/g, "Starts <clock> (in <span>)");
+    .replace(/Starts [^"]*?\(in [^)]*\)/g, "Starts <clock> (in <span>)")
+    // Codex's trusted-hook hash covers this checkout's own path, so it differs per worktree; its
+    // value for fixed inputs is pinned in test/launch-argv.test.ts, against the vendored command.
+    .replace(/sha256:[0-9a-f]{64}/g, "sha256:<digest>");
 }
 
 export function normalize(value: Json, root: string, folder: string): Json {

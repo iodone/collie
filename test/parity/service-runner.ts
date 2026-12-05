@@ -1,5 +1,6 @@
 // The ported task layer, as a parity runner: the same sandbox, the same commands, no vendor.
 
+import { spawnSync } from "node:child_process";
 import { argValue } from "../../kernel/args.ts";
 import { storeRoot } from "../../plugins/task/store.ts";
 import { readSettings } from "../../plugins/state/files.ts";
@@ -15,8 +16,11 @@ import { startFlagsFromArgv, startTask } from "../../service/flows/task-start.ts
 import { machineOf } from "../../plugins/herdr/launch.ts";
 import type { StepRunner } from "./harness.ts";
 
-const PYTHON = "python3";
-const VENDOR_ENTRY = new URL("../../bin/collie-task", import.meta.url).pathname;
+const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
+// The vendored command names sys.executable in an agent's hook; the harness scrubs both python
+// paths to one placeholder, so the port has to name the same interpreter the digest was made with.
+const PYTHON_REAL = spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || PYTHON;
+const VENDOR_ENTRY = new URL("../../vendor/herdr-task/herdr-task", import.meta.url).pathname;
 
 export const serviceRun: StepRunner = async (argv, box) => {
   const [command, ...rest] = argv;
@@ -89,7 +93,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
         flags: startFlagsFromArgv(rest), run: box.runtime,
         templates: box.env.COLLIE_TASK_TEMPLATES,
         // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
-        machine: { ...machineOf(settings, box.env), entry: box.env.COLLIE_TASK_ENTRY ?? VENDOR_ENTRY, python: PYTHON },
+        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return {
