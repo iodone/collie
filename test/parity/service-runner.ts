@@ -1,20 +1,35 @@
 // The ported task layer, as a parity runner: the same sandbox, the same commands, no vendor.
 
-import { listTasks } from "../../service/flows/task-list.ts";
-import { storeRoot } from "../../plugins/task/store.ts";
 import { argValue } from "../../kernel/args.ts";
+import { storeRoot } from "../../plugins/task/store.ts";
+import { readSettings, settingsPath } from "../../plugins/state/files.ts";
+import { listTasks } from "../../service/flows/task-list.ts";
+import { showTask } from "../../service/flows/task-show.ts";
 import type { StepRunner } from "./harness.ts";
 
-export const serviceRun: StepRunner = (argv, box) => {
+export const serviceRun: StepRunner = async (argv, box) => {
   const [command, ...rest] = argv;
-  if (command !== "list") throw new Error(`the ported task layer does not answer ${command} yet`);
-  const result = listTasks({
-    root: storeRoot(box.env.COLLIE_TASK_STORE),
-    folder: argValue(rest, "--folder"),
-    all: rest.includes("--all"),
-    slim: rest.includes("--slim"),
-    archived: rest.includes("--archived"),
-  });
-  if (!result.ok) throw new Error(`the ported task layer declined this list: ${result.reason}`);
-  return { status: 0, stdout: JSON.stringify(rest.includes("--all") ? result.groups : result.groups[0]) };
+  const root = storeRoot(box.env.COLLIE_TASK_STORE);
+  try {
+    if (command === "list") {
+      const result = listTasks({
+        root, folder: argValue(rest, "--folder"), all: rest.includes("--all"),
+        slim: rest.includes("--slim"), archived: rest.includes("--archived"),
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(rest.includes("--all") ? result.groups : result.groups[0]) };
+    }
+    if (command === "show") {
+      const result = await showTask({
+        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"),
+        ref: rest[0], evidence: rest.includes("--evidence"), run: box.runtime,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    throw new Error(`the ported task layer does not answer ${command} yet`);
+  } catch (error) {
+    // The vendored CLI prints {"error": ...} and exits 1 when a command fails.
+    return { status: 1, stdout: JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) };
+  }
 };

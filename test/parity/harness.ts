@@ -12,6 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { slugOf, storeRoot } from "../../plugins/task/store.ts";
+import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 export type Json = unknown;
 export type Step = { argv: string[]; given?: Record<string, Json>; then?: Record<string, Json>; artifacts?: Json[] };
@@ -41,9 +42,17 @@ export function loadScenario(path: string): Scenario {
   return scenario;
 }
 
-export type Sandbox = { root: string; folder: string; env: Record<string, string>; statePath: string; tracePath: string };
+export type Sandbox = {
+  root: string;
+  folder: string;
+  env: Record<string, string>;
+  statePath: string;
+  tracePath: string;
+  /** The sandbox's hc: the same fake the vendored command reaches through PATH. */
+  runtime: RuntimeRunner;
+};
 // How one implementation of the task layer runs a command in a sandbox.
-export type StepRunner = (argv: string[], box: Sandbox) => { status: number; stdout: string };
+export type StepRunner = (argv: string[], box: Sandbox) => { status: number; stdout: string } | Promise<{ status: number; stdout: string }>;
 
 function sandbox(scenario: Scenario): Sandbox {
   const root = mkdtempSync(join(tmpdir(), "collie-parity-"));
@@ -83,7 +92,13 @@ function sandbox(scenario: Scenario): Sandbox {
     PATH: `${join(root, "bin")}:/usr/bin:/bin`,
     PYTHONDONTWRITEBYTECODE: "1",
   } as Record<string, string>;
-  return { root, folder, env, statePath, tracePath };
+  const runtime: RuntimeRunner = async (file, args) => {
+    const run = spawnSync(join(root, "bin", file), args.map((arg) => String(arg)), { cwd: folder, env, encoding: "utf8" });
+    if (run.error) throw run.error;
+    if (run.status !== 0) throw new Error(`${file} ${args.join(" ")} failed: ${run.stderr}`);
+    return run.stdout;
+  };
+  return { root, folder, env, statePath, tracePath, runtime };
 }
 
 function mutate(sandbox: Sandbox, mutation: Record<string, Json> | undefined): void {
@@ -186,7 +201,7 @@ export const vendorRun: StepRunner = (argv, box) => {
 };
 
 // Runs one scenario against an implementation of the task layer and returns everything it did.
-export function runScenario(scenario: Scenario, run: StepRunner): Trace {
+export async function runScenario(scenario: Scenario, run: StepRunner): Promise<Trace> {
   const box = sandbox(scenario);
   try {
     const steps: Trace["steps"] = [];
@@ -195,7 +210,7 @@ export function runScenario(scenario: Scenario, run: StepRunner): Trace {
       if (step.artifacts) seedArtifacts(box, step.artifacts);
       const argv = step.argv.map((arg) => arg.split("{{folder}}").join(box.folder));
       if (!argv.includes("--json")) argv.push("--json");
-      const result = run(argv, box);
+      const result = await run(argv, box);
       let json: Json = null;
       try { json = JSON.parse(result.stdout); } catch { json = normalize(result.stdout.trim(), box.root, box.folder); }
       steps.push({ argv: normalize(argv, box.root, box.folder) as string[], exit: result.status, json: normalize(json, box.root, box.folder) });
@@ -234,4 +249,4 @@ export function runScenario(scenario: Scenario, run: StepRunner): Trace {
 }
 
 // The vendored task layer: the baseline every ported command is compared against.
-export const runVendor = (scenario: Scenario): Trace => runScenario(scenario, vendorRun);
+export const runVendor = (scenario: Scenario): Promise<Trace> => runScenario(scenario, vendorRun);

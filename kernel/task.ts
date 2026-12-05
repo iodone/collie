@@ -47,7 +47,7 @@ export function progressClock(task: Json, status: string, now: number): boolean 
 
 export type TaskIdentity = { key: string; prefix: string; ref: string; folder: string };
 
-/** The document a command prints for one task. `live` is the task's live agents, already detailed. */
+/** The document a command prints for one task. `live` is the task's running agents, already detailed. */
 export function viewTask(input: { identity: TaskIdentity; task: Json; live?: Json[]; now: number; mutable?: boolean; onChange?: () => void }): Json {
   const { identity, task, now } = input;
   const live = input.live ?? [];
@@ -57,7 +57,12 @@ export function viewTask(input: { identity: TaskIdentity; task: Json; live?: Jso
   if (input.mutable !== false && progressClock(task, status, now)) input.onChange?.();
   view.report = reportOf(task, status, now);
   view.status_text = STATUSES[status];
-  view.live = [];
+  view.live = live.map((agent) => ({
+    address: agent.address,
+    status: agent.status && typeof agent.status === "object" ? agent.status.state ?? null : agent.status ?? null,
+    tab: agent.labels?.["herdr.tab"] ?? null,
+    role: agent.labels?.["herdr.role"] ?? "worker",
+  }));
   view.subagents = [];
   view.ref = identity.ref;
   view.prefix = identity.prefix;

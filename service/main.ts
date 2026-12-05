@@ -24,11 +24,12 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { bindLane, originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { notify, projectIngress, projectQueue, readOutcome, readPolicy, writeOutcome } from "../plugins/state/files.ts";
+import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import { listTasks } from "./flows/task-list.ts";
+import { showTask } from "./flows/task-show.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -748,6 +749,18 @@ export class CollieService {
       if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
         return (rest.includes("--all") ? ported.groups : ported.groups[0]) as Json;
       }
+    }
+    if (command === "show" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await showTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        evidence: rest.includes("--evidence"),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
     }
     if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
 
