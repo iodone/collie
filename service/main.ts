@@ -27,6 +27,8 @@ import { roleProfile } from "../kernel/settings.ts";
 import { notify, projectIngress, projectQueue, readOutcome, readPolicy, writeOutcome } from "../plugins/state/files.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { listTasks } from "./flows/task-list.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -47,6 +49,8 @@ export interface CollieServiceOptions {
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
   runtime?: { run?: RuntimeRunner };
+  /** The task store the ported task layer reads; without it every task command goes to the vendored CLI. */
+  taskStore?: { dir?: string };
 }
 
 export class CollieService {
@@ -731,6 +735,20 @@ export class CollieService {
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    if (command === "list" && this.#options.taskStore) {
+      const ported = listTasks({
+        root: storeRoot(this.#options.taskStore.dir),
+        folder: argValue(rest, "--folder"),
+        all: rest.includes("--all"),
+        slim: rest.includes("--slim"),
+        archived: rest.includes("--archived"),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+      });
+      // An empty group list is the vendored command's error to raise, not this one's.
+      if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
+        return (rest.includes("--all") ? ported.groups : ported.groups[0]) as Json;
+      }
+    }
     if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
 
     if (command === "add") {
@@ -1251,6 +1269,7 @@ if (import.meta.main) {
     ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
     ...(existsSync(workspacesPath) ? { workspaces: JSON.parse(readFileSync(workspacesPath, "utf8")) } : {}),
     coordinator: { settingsPath: coordinatorPath },
+    taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
   const socketPath = join(stateDir, "service.sock");
   if (existsSync(socketPath)) unlinkSync(socketPath);

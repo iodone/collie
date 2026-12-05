@@ -1,0 +1,174 @@
+// Where a folder's tasks live (<root.dir>/<slug>.json) and the shape one list has.
+// IO only: what a task means is decided in kernel/.
+//
+// The format is the vendored collie-task's, so a list written here is read there and the other
+// way round. That stays true until the store moves behind the service for good.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, relative } from "node:path";
+
+export type Json = Record<string, any>;
+export type Loc = { folder: string; kind: "repo" | "folder"; name: string; common: string | null };
+export type Task = Json;
+export type StoreData = Json & { tasks: Task[] };
+/** Where lists live and what "home" means for a slug: nothing here reads the environment. */
+export type StoreRoot = { dir: string; home: string };
+
+const STATES = new Set(["todo", "running", "ready", "done"]);
+
+export function storeRoot(dir?: string): StoreRoot {
+  const home = process.env.HOME || homedir();
+  return { dir: dir ?? process.env.COLLIE_TASK_STORE ?? join(home, ".local", "share", "collie", "tasks"), home };
+}
+
+/** The task folder for a path: a git repo's main checkout, or the folder itself. */
+export function locate(root: StoreRoot, path: string): Loc {
+  const real = realpathSync(path.startsWith("~/") ? join(root.home, path.slice(2)) : path);
+  if (!existsSync(real) || !statSync(real).isDirectory()) throw new Error(`No such folder: ${real}`);
+  let lines: string[] = [];
+  try {
+    lines = execFileSync("git", ["-C", real, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
+  } catch {}
+  if (lines.length === 2) {
+    const [common, top] = lines;
+    const main = common.endsWith("/.git") ? common.slice(0, -5) : top;
+    return { folder: main, kind: "repo", name: basename(main) || "/", common };
+  }
+  return { folder: real, kind: "folder", name: real === root.home ? "~" : basename(real) || "/", common: null };
+}
+
+/** A folder's readable slug: folders in home drop the home part (~/dev/app -> dev-app, ~ -> home). */
+export function slugOf(root: StoreRoot, folder: string): string {
+  const rel = folder === root.home || folder.startsWith(`${root.home}/`) ? relative(root.home, folder) : folder;
+  const base = rel === "." ? "home" : rel.replace(/^\/+/, "").replace(/\/+$/, "");
+  return base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+/, "").replace(/-+$/, "") || "root";
+}
+
+/** The list's path; two folders can share a slug ("a-b/c", "a/b-c"), so the second gets a hash. */
+export function storePath(root: StoreRoot, folder: string): { slug: string; path: string } {
+  let slug = slugOf(root, folder);
+  let path = join(root.dir, `${slug}.json`);
+  if (existsSync(path)) {
+    try {
+      const folderInFile = JSON.parse(readFileSync(path, "utf8"))?.folder;
+      if (folderInFile != null && folderInFile !== folder) {
+        slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
+        path = join(root.dir, `${slug}.json`);
+      }
+    } catch {}
+  }
+  return { slug, path };
+}
+
+/** A task id prefix from a folder name: the initials of its words, or a single word's first letters. */
+export function autoPrefix(name: string): string {
+  const words = name.replace(/([a-z])([A-Z])/g, "$1 $2").split(/[^A-Za-z]+/).filter(Boolean);
+  let prefix = words.length > 1 ? words.map((word) => word[0]).join("").slice(0, 5) : (words[0]?.slice(0, 4) ?? "");
+  if (prefix.length < 2) {
+    const letters = words.join("");
+    prefix = letters.length >= 2 ? letters.slice(0, 2) : "TASK";
+  }
+  return prefix.toUpperCase();
+}
+
+export function readList(path: string): Json | null {
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+}
+
+/** What in the store directory is a folder's task list: an object with a string folder and a list of tasks. */
+export const isTaskList = (data: unknown): boolean =>
+  Boolean(data) && typeof (data as Json).folder === "string" && Array.isArray((data as Json).tasks);
+
+export function storeFiles(root: StoreRoot): string[] {
+  if (!existsSync(root.dir)) return [];
+  return readdirSync(root.dir).filter((name) => name.endsWith(".json")).sort()
+    .map((name) => join(root.dir, name)).filter((path) => isTaskList(readList(path)));
+}
+
+/** {prefix: folder} for every list in this root but `skip`. */
+export function prefixesInUse(root: StoreRoot, skip?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const path of storeFiles(root)) {
+    if (path === skip) continue;
+    const data = readList(path);
+    if (isTaskList(data) && data!.prefix) out[data!.prefix] = data!.folder;
+  }
+  return out;
+}
+
+export type Store = {
+  loc: Loc;
+  slug: string;
+  path: string;
+  data: StoreData;
+  dirty: boolean;
+  newPrefix: boolean;
+  key: (task: Task) => string;
+  readonly prefix: string;
+  ref: (task: Task) => string;
+  /** Writes the list when something changed, and lets go of the lock file. */
+  close: () => void;
+};
+
+/**
+ * Opens a folder's list, taking the same lock file and making the same corrections the vendored
+ * store does: the folder's own fields, the slug, the id counter and an id prefix unique in this
+ * root. Nothing is written until close().
+ *
+ * The lock is the file the vendored store flocks; this process holds it open, not locked, so two
+ * writers are still possible until the vendored commands stop writing (issue #74, Phase 3).
+ */
+export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
+  const { slug, path } = storePath(root, loc.folder);
+  mkdirSync(root.dir, { recursive: true });
+  const lock = openSync(join(root.dir, `.${basename(path)}.lock`), "a");
+  let data: StoreData;
+  if (existsSync(path)) {
+    try { data = JSON.parse(readFileSync(path, "utf8")); }
+    catch { closeSync(lock); throw new Error(`${path} isn't valid JSON. Fix it first.`); }
+  } else data = {} as StoreData;
+  data.version ??= 1;
+  data.folder = loc.folder;
+  data.kind = loc.kind;
+  data.name = loc.name;
+  let dirty = false;
+  if (data.slug !== slug && existsSync(path)) dirty = true;
+  data.slug = slug;
+  data.next ??= 1;
+  data.tasks ??= [];
+  for (const task of data.tasks) {
+    if (!STATES.has(task.state)) {
+      closeSync(lock);
+      throw new Error(`${path} has a task with unsupported state ${JSON.stringify(task.state)}; expected todo, running, ready or done.`);
+    }
+  }
+  let newPrefix = false;
+  if (write && !data.prefix) {
+    const taken = prefixesInUse(root, path);
+    const base = autoPrefix(basename(loc.folder));
+    let candidate = base;
+    for (let n = 2; taken[candidate]; n++) candidate = `${base}${n}`;
+    data.prefix = candidate;
+    newPrefix = dirty = Boolean(data.tasks.length) || existsSync(path);
+  }
+  const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
+  return {
+    loc, slug, path, data, newPrefix,
+    get dirty() { return dirty; },
+    set dirty(value: boolean) { dirty = value; },
+    key: (task) => `${slug}#${task.id}`,
+    get prefix() { return prefixNow(); },
+    ref: (task) => `${prefixNow()}-${task.id}`,
+    close: () => {
+      if (write && dirty) {
+        const temporary = `${path}.${process.pid}.tmp`;
+        writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`);
+        renameSync(temporary, path);
+      }
+      closeSync(lock);
+    },
+  };
+}

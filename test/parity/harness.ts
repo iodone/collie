@@ -8,13 +8,14 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { slugOf, storeRoot } from "../../plugins/task/store.ts";
 
 export type Json = unknown;
 export type Step = { argv: string[]; given?: Record<string, Json>; then?: Record<string, Json>; artifacts?: Json[] };
-export type Scenario = { name: string; settings?: Record<string, Json>; steps: Step[] };
+export type Scenario = { name: string; repo?: boolean; ported?: boolean; settings?: Record<string, Json>; files?: Record<string, string>; steps: Step[] };
 export type Trace = {
   steps: { argv: string[]; exit: number; json: Json }[];
   store: Record<string, Json>;
@@ -46,10 +47,19 @@ export type StepRunner = (argv: string[], box: Sandbox) => { status: number; std
 
 function sandbox(scenario: Scenario): Sandbox {
   const root = mkdtempSync(join(tmpdir(), "collie-parity-"));
-  const folder = join(root, "folder");
-  mkdirSync(folder, { recursive: true });
+  mkdirSync(join(root, "folder"), { recursive: true });
+  // What locate() resolves: a symlinked temp directory must not change the folder's identity.
+  const folder = realpathSync(join(root, "folder"));
+  if (scenario.repo) spawnSync("git", ["init", "-q", folder], { encoding: "utf8" });
   for (const dir of ["tasks", "templates", "artifacts", "worktrees", "bin"]) mkdirSync(join(root, dir), { recursive: true });
   writeFileSync(join(root, "settings.json"), JSON.stringify(scenario.settings ?? {}, null, 2));
+  // Files a scenario starts from; {{store}} is this folder's list file, {{folder}} its path.
+  const store = `${slugOf(storeRoot(join(root, "tasks")), folder)}.json`;
+  for (const [name, text] of Object.entries(scenario.files ?? {})) {
+    const path = join(root, name.split("{{store}}").join(store));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text.split("{{folder}}").join(folder));
+  }
   writeFileSync(join(root, "bin/hc"), readFileSync(FAKE_HC));
   chmodSync(join(root, "bin/hc"), 0o755);
   writeFileSync(join(root, "state.json"), JSON.stringify({ next: 1, terminals: {} }, null, 2));
@@ -169,7 +179,7 @@ function filesUnder(root: string, folder: string): Record<string, string> {
   return out;
 }
 
-const vendorRun: StepRunner = (argv, box) => {
+export const vendorRun: StepRunner = (argv, box) => {
   const run = spawnSync(PYTHON, [VENDOR, ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
   if (run.error) throw new Error(`collie-task ${argv.join(" ")} did not start: ${run.error.message}`);
   return { status: run.status ?? -1, stdout: run.stdout ?? "" };
