@@ -3,6 +3,7 @@
 //
 
 import { taskStatus } from "./task-status.ts";
+import { LABELS } from "./labels.ts";
 
 export type Json = Record<string, any>;
 
@@ -64,8 +65,8 @@ export function viewTask(input: {
   view.live = running.map((agent) => ({
     address: agent.address,
     status: agent.status && typeof agent.status === "object" ? agent.status.state ?? null : agent.status ?? null,
-    tab: agent.labels?.["herdr.tab"] ?? null,
-    role: agent.labels?.["herdr.role"] ?? "worker",
+    tab: agent.labels?.[LABELS.tab] ?? null,
+    role: agent.labels?.[LABELS.role] ?? "worker",
   }));
   // Its helpers are shown only when its own agents are running and the task is in flight.
   const inFlight = (task.state === "running" || task.state === "ready") && running.length > 0;

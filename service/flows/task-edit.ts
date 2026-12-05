@@ -17,6 +17,7 @@ import { detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
+import { LABELS } from "../../kernel/labels.ts";
 
 export type EditFlags = {
   title?: string; prompt?: string; promptFile?: string;
@@ -73,7 +74,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
         const { agents } = await liveOfTask(options.run, `${slug}#${stored.id}`, stored.created_at);
         for (const agent of agents) {
           const full = await detail(options.run, agent);
-          if (full.labels?.["herdr.tab"]) return { ok: false, reason: "renaming an agent's tab is done through herdr-app" };
+          if (full.labels?.[LABELS.tab]) return { ok: false, reason: "renaming an agent's tab is done through herdr-app" };
         }
       }
       if (flags.dependsOn !== undefined) {

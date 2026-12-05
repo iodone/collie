@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { statusState } from "../../core/terminal-status.js";
 import { runtimeJson, type RuntimeRunner } from "../runtime/runner.ts";
+import { LABELS } from "../../kernel/labels.ts";
 
 export type Json = Record<string, any>;
 
@@ -21,7 +22,7 @@ export function parentOf(terminal: Json): string | null {
 /** hc ls gives no labels: a helper is also told by its parent, another terminal of the same task. */
 export function isHelper(terminal: Json, mine: Set<string>): boolean {
   if (!terminal.parent) return false;
-  const role = terminal.labels?.["herdr.role"];
+  const role = terminal.labels?.[LABELS.role];
   const parent = parentOf(terminal);
   return HELPER_ROLES.includes(role) || (parent !== null && mine.has(parent));
 }
@@ -37,7 +38,7 @@ export async function liveOfTask(run: RuntimeRunner, key: string, since?: number
     return live || (typeof terminal.created_ms === "number" && since !== undefined && since !== null && terminal.created_ms >= since);
   });
   const mine = new Set<string>(terminals.map((terminal: Json) => String(terminal.address)));
-  const labelled = terminals.map((terminal: Json) => ({ ...terminal, labels: { ...(terminal.labels ?? {}), "herdr.task": key } }));
+  const labelled = terminals.map((terminal: Json) => ({ ...terminal, labels: { ...(terminal.labels ?? {}), [LABELS.task]: key } }));
   return {
     agents: labelled.filter((terminal: Json) => !isHelper(terminal, mine)),
     helpers: labelled.filter((terminal: Json) => isHelper(terminal, mine)),
@@ -54,10 +55,10 @@ export async function detail(run: RuntimeRunner, terminal: Json): Promise<Json> 
 export function subagentView(agent: Json): Json {
   const labels = agent.labels ?? {};
   const status = agent.status && typeof agent.status === "object" ? agent.status.state : agent.status;
-  const cli = labels["herdr.agent"]
+  const cli = labels[LABELS.agent]
     ?? (String(agent.agent ?? "").includes("codex") ? "codex" : agent.agent ? "claude" : null);
   return {
-    address: agent.address, parent: agent.parent ?? null, role: labels["herdr.role"] ?? "helper", agent: cli,
+    address: agent.address, parent: agent.parent ?? null, role: labels[LABELS.role] ?? "helper", agent: cli,
     name: agent.name ?? null,
     status: status === "working" ? "working" : status === "blocked" ? "needs" : "done",
     at: agent.created_ms ?? null,

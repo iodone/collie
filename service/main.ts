@@ -36,6 +36,7 @@ import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
 import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
+import { LABELS } from "../kernel/labels.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -240,10 +241,10 @@ export class CollieService {
     ]);
     const coordinators = (listed?.terminals ?? []).filter((terminal: Json) => {
       const labels = terminal.labels ?? {};
-      return labels["herdr.role"] === "coordinator" || labels["herdr.inbox"] === "true";
+      return labels[LABELS.role] === "coordinator" || labels[LABELS.inbox] === "true";
     }).map((terminal: Json) => {
       const labels = terminal.labels ?? {};
-      return { address: terminal.address, state: terminal.state, space: labels["herdr.coordinator.space"] ?? labels["herdr.space"] };
+      return { address: terminal.address, state: terminal.state, space: labels[LABELS.coordinatorSpace] ?? labels[LABELS.space] };
     });
     return {
       root: this.stateDir,
@@ -261,7 +262,7 @@ export class CollieService {
     if (!input.argv) {
       const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
       const labels = current.labels ?? {};
-      const space = labels["herdr.coordinator.space"] ?? labels["herdr.space"];
+      const space = labels[LABELS.coordinatorSpace] ?? labels[LABELS.space];
       if (typeof space !== "string" || !space) throw new Error("coordinator terminal has no Space");
       const config = coordinatorConfig(this.#coordinatorSettings(), space);
       const built = argvFor({
@@ -914,7 +915,7 @@ export class CollieService {
   async reapOrphanTerminals(live?: Json[]): Promise<string[]> {
     const terminals = live ?? await this.#liveTerminals();
     // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
-    if (!terminals.some((terminal) => typeof terminal.labels?.["herdr.task"] === "string")) return [];
+    if (!terminals.some((terminal) => typeof terminal.labels?.[LABELS.task] === "string")) return [];
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const runtime = this.#run();
     const known = new Set<string>();
@@ -930,7 +931,7 @@ export class CollieService {
       const address = String(terminal.address ?? "");
       // Another machine's service owns its terminals.
       if (!address || address.includes("/")) continue;
-      const key = terminal.labels?.["herdr.task"];
+      const key = terminal.labels?.[LABELS.task];
       if (typeof key !== "string" || known.has(key)) continue;
       await runtime("hc", ["kill", address]);
       reaped.push(address);
@@ -947,7 +948,7 @@ export class CollieService {
     for (const terminal of live) {
       const labels = terminal.labels ?? {};
       const address = String(terminal.address ?? "");
-      if (address.includes("/") && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
+      if (address.includes("/") && (labels[LABELS.role] === "coordinator" || labels[LABELS.resume])) {
         machines.add(address.split("/")[0]);
       }
     }

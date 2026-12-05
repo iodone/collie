@@ -11,6 +11,7 @@ import { dependencyParts, isForeign, parseDependsOn, setDependsOn } from "../../
 import { setOpts } from "../../kernel/task-options.ts";
 import { runtimeJson, type RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
+import { LABELS } from "../../kernel/labels.ts";
 
 export type AddFlags = {
   prompt?: string; promptFile?: string; space?: string;
@@ -50,7 +51,7 @@ async function callerSpace(run: RuntimeRunner): Promise<string | null> {
   if (!me) return null;
   const terminal = await runtimeJson(run, "hc", ["get", me, "--json"]).catch(() => null);
   const labels = terminal?.labels ?? {};
-  return labels["herdr.space"] ?? labels["herdr.coordinator.space"] ?? labels["herdr.task.space"] ?? null;
+  return labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
 }
 
 export async function addTask(options: AddOptions): Promise<AddResult> {
