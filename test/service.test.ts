@@ -802,20 +802,15 @@ describe("service review regressions", () => {
     }
   });
 
-  test("the Task adapter receives explicit task-store settings for one space/project pair", async () => {
+  test("the Task adapter receives explicit task-store settings for one Space", async () => {
     const dir = scratch();
     const web = join(dir, "web");
     mkdirSync(web, { recursive: true });
     const agent = worker();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
-      everywhere: { tasks: { max_running: 1, worktrees: false } },
-      spaces: {
-        collie: {
-          tasks: { max_running: 2, base: "release" },
-          projects: { web: { tasks: { max_running: 5, branch: "web/{n}-{slug}" } } },
-        },
-      },
+      everywhere: { tasks: { max_running: 1, start_notes: "install" } },
+      spaces: { collie: { tasks: { max_running: 2, base: "release" } } },
     }));
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
@@ -835,42 +830,36 @@ describe("service review regressions", () => {
     });
     const add = agent.calls.find((call) => call[0] === "add")!;
     expect(add).toContain("--task-store");
-    // The Task record keeps its Project identity for the later reads that resolve its layer.
+    // A Project still names the folder the Task runs in; it is not a settings layer.
     expect(add[add.indexOf("--project") + 1]).toBe("web");
     const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
-    // The Project's own values, with the Space's and Everywhere's where it sets none.
-    expect(passed).toEqual({
-      max_running: 5, worktrees: false, base: "release", branch: "web/{n}-{slug}",
-      archive_after: 7, start_notes: "", finish_notes: "",
-    });
+    // The Space's own values, with Everywhere's where it sets none, and the adapter's defaults.
+    expect(passed).toEqual({ max_running: 2, base: "release", start_notes: "install", finish_notes: "" });
     // start is a second adapter process: it resolves nothing itself, so it is told the same values.
     const start = agent.calls.find((call) => call[0] === "start")!;
     expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(passed);
   });
 
-  test("one Project's max_running never reaches a sibling Project's store", async () => {
+  test("one Space's max_running never reaches another Space's store", async () => {
     const dir = scratch();
-    const web = join(dir, "web"), api = join(dir, "api");
-    mkdirSync(web, { recursive: true });
-    mkdirSync(api, { recursive: true });
     const agent = worker();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
       everywhere: { tasks: { max_running: 1 } },
-      spaces: { collie: { projects: { web: { tasks: { max_running: 5 } }, api: { tasks: { max_running: 3 } } } } },
+      spaces: { collie: { tasks: { max_running: 5 } }, philip: { tasks: { max_running: 3 } } },
     }));
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
-      workspaces: { collie: { folder: dir, projects: { web, api } } },
+      workspaces: { collie: { folder: join(dir, "collie") }, philip: { folder: join(dir, "philip") } },
       decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
     });
-    for (const project of ["web", "api"] as const) {
+    for (const space of ["collie", "philip"] as const) {
       await service.commitCoordinatorResult({
-        space: "collie", project, turn_id: `turn-${project}`,
+        space, turn_id: `turn-${space}`,
         result: {
           decision: {
-            why: `Build ${project}`, project,
-            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${project} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+            why: `Build ${space}`,
+            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
             run: { kind: "build", task_ref: null },
           },
           request: null, message: null,
@@ -946,29 +935,34 @@ describe("service review regressions", () => {
 });
 
 describe("Workspace settings surface", () => {
-  test("the page gets the layer it edits and every pickable Project from the service", () => {
+  test("the page gets every task key with its source, and whether the picked scope sets it", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
-      spaces: { collie: { tasks: { base: "release" }, projects: { web: { tasks: { max_running: 5 } } } } },
+      everywhere: { tasks: { max_running: 1 } },
+      spaces: { collie: { tasks: { base: "release" } } },
     }));
-    const coordinatorPath = join(dir, "coordinator.json");
-    writeFileSync(coordinatorPath, JSON.stringify({ spaces: { collie: { coordinator: { model: "sonnet" } } } }));
     const service = new CollieService({
-      stateDir: dir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
-      workspaces: { collie: { folder: dir, projects: { web: join(dir, "web"), api: join(dir, "api") } } },
+      stateDir: dir, ruleset, settingsPath,
+      workspaces: { collie: { folder: dir }, philip: { folder: join(dir, "philip") } },
     });
-    const view = service.workspaceSettings({ space: "collie", project: "web" });
-    // The raw layer the page edits, so it never reads settings.json itself.
-    expect(view.settings_layer).toEqual({ tasks: { max_running: 5 } });
-    expect(view.coordinator_layer).toEqual({ model: "sonnet" });
-    // Projects named in the workspace but not in the settings file are still pickable.
-    const collie = view.spaces.find((entry: Json) => entry.id === "collie");
-    expect(collie.projects).toEqual(["api", "web"]);
-    expect(view.tasks.max_running).toEqual({ value: 5, source: "project" });
+    const space = service.workspaceSettings({ space: "collie" });
+    expect(space.scope).toBe("space");
+    expect(space.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: false });
+    expect(space.tasks.base).toEqual({ value: "release", source: "space", own: true });
+    expect(space.tasks.start_notes).toEqual({ value: "", source: "default", own: false });
+    // Every Space this machine may pick, from the settings file and the workspaces file.
+    expect(space.spaces).toEqual(["collie", "philip"]);
+
+    const everywhere = service.workspaceSettings();
+    expect(everywhere.scope).toBe("everywhere");
+    expect(everywhere.space).toBeNull();
+    expect(everywhere.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
+    // A Space's own key is not in force at Everywhere: there it is the default, unset here.
+    expect(everywhere.tasks.base).toEqual({ value: "", source: "default", own: false });
   });
 
-  test("writing refuses an empty coordinator key and clears a text override on an empty value", () => {
+  test("writing refuses an empty coordinator key and an unknown layer, and clears a text override on an empty value", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({ spaces: { collie: { tasks: { base: "release" } } } }));
@@ -979,6 +973,12 @@ describe("Workspace settings surface", () => {
     expect(() => service.writeWorkspaceSetting({
       file: "coordinator", layer: "space", space: "collie", kind: "coordinator", value: "x",
     })).toThrow("a coordinator setting needs a key");
+    expect(() => service.writeWorkspaceSetting({
+      layer: "project", space: "collie", kind: "task", key: "base", value: "x",
+    })).toThrow("unknown layer: project");
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", kind: "task", key: "worktrees", value: false,
+    })).toThrow("unknown task setting: worktrees");
     service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "task", key: "base", value: "" });
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });

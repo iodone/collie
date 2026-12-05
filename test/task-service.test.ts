@@ -206,13 +206,10 @@ describe("service-owned Task commands", () => {
     expect(service.ledger.decisions).toHaveLength(1);
     // The public add and start hand the adapter the values the resolver produced, exactly as a
     // spawn does: the adapter never reads these keys from settings.json itself.
-    const defaults = {
-      max_running: 10, worktrees: true, base: "", branch: "",
-      archive_after: 7, start_notes: "", finish_notes: "",
-    };
+    const defaults = { max_running: 10, base: "", start_notes: "", finish_notes: "" };
     const add = store.calls.find((call) => call[0] === "add")!;
     const addStore = JSON.parse(add[add.indexOf("--task-store") + 1]);
-    // The long form names every Space (and Space/Project) the adapter may place the Task in.
+    // The long form names every Space the adapter may place the Task in.
     expect(addStore.everywhere).toEqual(defaults);
     expect(addStore.spaces.collie).toEqual(defaults);
 
@@ -231,11 +228,11 @@ describe("service-owned Task commands", () => {
     expect(accepted.decision_id).toMatch(/^dc_/);
   });
 
-  test("a human start of a Project Task resolves the Project layer", async () => {
+  test("a human start resolves the Task's Space layer, and a read names every Space", async () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
-      spaces: { collie: { projects: { web: { tasks: { max_running: 5 } } } } },
+      spaces: { collie: { tasks: { max_running: 5 } } },
     }));
     const store = new TaskStore({
       ref: "TASK-1", title: "Web work", prompt: "Web", space: "collie", project: "web",
@@ -247,15 +244,17 @@ describe("service-owned Task commands", () => {
     });
     await service.taskCommand(["start", "TASK-1", "--folder", "/repo/web", "--space", "collie", "--json"]);
     const start = store.calls.at(-1)!;
-    // The adopted Decision carries the Task's Project, so the store it hands the adapter is the
-    // Project's, not the Space's.
+    // The adopted Decision carries the Task's Space, so the store it hands the adapter is that
+    // Space's. A Project names the folder, never a layer.
     expect(JSON.parse(start[start.indexOf("--task-store") + 1]).max_running).toBe(5);
 
-    // A read command answers from the stores too: the long form names each Space/Project, so the
-    // adapter picks the Task's own by exact id instead of its default.
+    // A read command answers from the stores too: the long form names each Space, so the adapter
+    // picks the Task's own by exact id instead of its default.
     await service.taskCommand(["list", "--folder", "/repo/web", "--json"]);
     const list = store.calls.at(-1)!;
-    expect(JSON.parse(list[list.indexOf("--task-store") + 1]).spaces["collie/web"].max_running).toBe(5);
+    const listStore = JSON.parse(list[list.indexOf("--task-store") + 1]);
+    expect(listStore.spaces.collie.max_running).toBe(5);
+    expect(Object.keys(listStore.spaces)).toEqual(["collie"]);
   });
 
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {
@@ -329,10 +328,9 @@ describe("service-owned Task commands", () => {
     expect(switched.ref).toBe("TASK-1");
     const switchCall = store.calls.at(-1)!;
     expect(switchCall.slice(0, 7)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
-    // switch re-arms from the store too: it is handed every Space/Project's values.
+    // switch re-arms from the store too: it is handed every Space's values.
     expect(JSON.parse(switchCall[switchCall.indexOf("--task-store") + 1]).everywhere).toEqual({
-      max_running: 10, worktrees: true, base: "", branch: "",
-      archive_after: 7, start_notes: "", finish_notes: "",
+      max_running: 10, base: "", start_notes: "", finish_notes: "",
     });
   });
 

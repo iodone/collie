@@ -69,7 +69,6 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (request.method === "GET" && url === "/settings/workspace") {
         return send(response, 200, service.workspaceSettings({
           space: query.get("space") ?? undefined,
-          project: query.get("project") ?? undefined,
           machine: query.get("machine") ?? undefined,
         }));
       }

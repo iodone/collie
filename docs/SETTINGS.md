@@ -24,7 +24,7 @@ User
 
 - `System` 下的 Coordinator / Driver 是固定系统角色，定义不可覆盖；页面只调整它们的 runner 配置。
 - `User` 下的 Roles / Playbooks 全部来自 `~/.config/collie/`，可编辑、可新建。
-- 「工作区」按 Space / Project 展示分层设置（见 §5）；定义文件本身没有 Builtin / User / Project 三层目录。
+- 「工作区」只配置 Task 怎么跑，按 Space 分层（见 §5）；定义文件本身没有 Builtin / User / Project 三层目录。
 
 ---
 
@@ -50,23 +50,25 @@ User config
 ```json
 {
   "everywhere": { "tasks": { "max_running": 3 }, "roles": { "reviewer": { "model": "sonnet" } } },
-  "machines": { "local": { "tasks": { "worktrees": false } } },
+  "machines": { "local": { "tasks": { "max_running": 5 } } },
   "spaces": {
     "collie": {
       "tasks": { "base": "release" },
-      "roles": { "driver": { "agent": "codex" } },
-      "projects": { "web": { "tasks": { "max_running": 5 } } }
+      "roles": { "driver": { "agent": "codex" } }
     }
   }
 }
 ```
 
-- 层序（由宽到窄）：`everywhere` → `machines[here]` → `spaces[spaceId]` → `spaces[spaceId].projects[projectId]`。
+- 层序（由宽到窄）：`everywhere` → `machines[here]` → `spaces[spaceId]`。
 - **只按 id 精确匹配，没有 folder 回落**：同一个 folder 上的两个 Space 各取各的值。
-- Task-store 设置（`max_running`、`worktrees`、`base`、`branch`、`archive_after`、`start_notes`、`finish_notes`）走全部四层。
-- 协作设置（`roles.<role>`）止于 Space 层：Project 是执行域，不决定谁来跑。
+- **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。`spaces[space].projects` 里的旧键不再被读取，下一次写入会把它从文件里去掉。
+- Task-store 设置只有四个键，走全部三层：`max_running`（同时在跑的 Task 上限）、`base`（新 Task 从哪个分支拉出）、`start_notes`（driver 开工前要做的）、`finish_notes`（driver 报 ready 前要做的）。
+- 协作设置（`roles.<role>`）走同样三层，逐字段合并。
 - Coordinator runner 写在 `coordinator.json` 的 `everywhere.coordinator` 与 `spaces[space].coordinator`。
-- `base` 和 `branch` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。
+- `base` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。配置的分支在这里或 origin 上找不到时，Task 回落到 folder 当前分支，并在 Task 上记下 `base_missing`，不会让 spawn 失败。
+- Task 永远在自己的 worktree 里跑，分支名按 `task/{n}-{slug}` 自动生成：两者都不是设置。
+- 没有自动归档：Done 的 Task 留在列表里，只有人的 Archive Reply 才会终结它。
 - 根层的 `driver` / `reviewer` / `verifier` profile 和 `tasks.review_rounds` 已删除：除断言其不存在的测试外，没有读取方，也没有写方；没有双读兼容层。
 
 以下旧路径已废弃：
@@ -136,30 +138,26 @@ Playbooks
 
 ## 5. 工作区页面
 
-「工作区」是 Space 列表 + 详情：
+「工作区」左列只有一组 `Task`，页头是 `Applies to` 下拉：Everywhere，或某个 Space。
 
 ```text
-Space    [ Collie ▾ ]
-Project  [ No Project | web | api ]
+Applies to  [ collie ▾ ]
+Only this space, on This computer. What it doesn't set is inherited from Everywhere.
+~/work/system-weaver
 
-Task store
-  Tasks at once        [ This Project ]  [ Inherit | Override ]   5
-  Base branch          [ This Space ]    [ Inherit | Override ]   release
-  ...
-Collaboration
-  Coordinator model    [ This Space ]    [ Inherit | Override ]
-  driver tool          [ This Space ]    [ Inherit | Override ]
-  Policy file          Read-only
+Tasks at once        −  5  +          Set for this space · Reset
+Base branch          [ release ]      Inherited from Everywhere
+Before you start     [ … ]            Inherited from Everywhere
+Before you say ready [ … ]            Inherited from Everywhere
 ```
 
-- 每个字段显示**生效值**和**来源**：`Default` / `Everywhere` / `This machine` / `This Space` / `This Project`。
-- 每个字段是三态：`Inherit`（本层没有键）、`Override`（本层有键）。切回 `Inherit` 会**删除**本层的键，字段重新继承；清空输入框同样是删除键。
-- Space 命名了 Project 时出现 Project 选择器：选中 Project 后，task-store 字段写进 `spaces[space].projects[project]`；role runner 和 Coordinator runner 始终写 Space 层。
-- `base` / `branch` 的说明写明**仅对新建 Task 生效**：运行中的 Task 保留创建时的快照。
+- 四行就是四个 task-store 键：`Tasks at once`（步进，最小 1）、`Base branch`（单行）、`Before you start` 与 `Before you say ready`（多行，进 driver 的 brief）。
+- 每行下面只有两种说明：本层有这个键时是 `Set for this space · Reset`（Everywhere 作用域下是 `Set for Everywhere · Reset`），`Reset` 删掉本层的键；本层没有时是 `Inherited from <Default | Everywhere | This machine | This Space>`。
+- 直接改值就是写本层的键；清空输入框同样是删键，字段重新继承。
 - 远端机器上的 Space，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
-- per-Space policy 文件只读展示。
+- 角色与 Coordinator 的 runner 不在这一页：它们在「协作模式」里配置（写 `everywhere` 层）。
 
-写入走 service 路由 `GET /settings/workspace` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings workspace write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、可编辑层和可选的 Project 列表都由 service 返回。
+写入走 service 路由 `GET /settings/workspace` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings workspace write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、本层是否设置这个键，以及可选的 Space 列表都由 service 返回。
 
 ---
 
@@ -200,7 +198,7 @@ mods/collie-settings/main.js
   Roles / Playbooks 列表与整文件编辑器
   Runner / Prompt tabs
   Delete 确认框
-  Workspace 页面：Space / Project 选择、来源标签、Inherit / Override
+  Workspace 页面：Applies to 下拉、四个 Task 行、Set for this space · Reset / Inherited from …
 
 lib/definition-files.js
   配置文件路径、ID 安全校验、新文件模板
@@ -237,8 +235,8 @@ Settings 不保存第二份 role/playbook 状态：列表来自运行中的 cata
 | 推送副本 | `settings.json` 的 `pushed_from` | 拒绝写入 |
 | per-Space policy | `policy/<space>.md` | 只读展示 |
 
-Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；工作区页面写 `spaces[space].roles.<role>`。
+Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；某个 Space 要自己的 runner，用 `collie settings workspace write` 写 `spaces[space].roles.<role>`。
 
-运行时消费：service 用唯一解析器按 space / project 解析一次，把 task-store 键作为显式参数（`--task-store`）传给 Task 适配器，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段。适配器不再自己解析这些键。配置按 spawn 读取，不需要重启 service。
+运行时消费：service 用唯一解析器按 Space 解析一次，把 task-store 键作为显式参数（`--task-store`）传给 Task 适配器，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段。适配器不再自己解析这些键。配置按 spawn 读取，不需要重启 service。
 
 已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省与恢复 fallback，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。

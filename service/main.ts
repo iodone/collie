@@ -26,7 +26,6 @@ import {
   isPushedCopy,
   layerObject,
   machineKey,
-  resolveCoordinator,
   resolveRoleRunner,
   resolveTaskStore,
   setCoordinatorRunner,
@@ -415,59 +414,28 @@ export class CollieService {
   }
 
   /**
-   * What one space/project pair runs on, read through the one resolver. The task-store keys go
-   * to the Task adapter as explicit arguments; the role runners go into the brief's Role catalog.
+   * What one scope runs on, read through the one resolver: every task-store key with the value in
+   * force, the layer it came from, and whether the picked scope sets it itself. No space names
+   * Everywhere. The page never reads settings.json itself.
    */
-  workspaceSettings(input: { space?: string; project?: string; machine?: string } = {}): Json {
+  workspaceSettings(input: { space?: string; machine?: string } = {}): Json {
     const space = input.space ?? null;
-    const project = input.project ?? null;
     const settings = this.#taskSettings();
-    const target = { space, project, machine: input.machine ?? null };
+    const target = { space, machine: input.machine ?? null };
     const tasks = resolveTaskStore(settings, target);
-    const roles = Object.fromEntries(this.collaboration.roleCatalog().roles.map((role) =>
-      [role.name, resolveRoleRunner(settings, target, role.name)]));
-    // The raw objects the page's inherit/override control edits, and every Space/Project it may
-    // pick: returned here so the page never reads settings.json or coordinator.json itself.
-    // Task-store keys edit the picked Project's layer (else the Space's); role runners always
-    // edit the Space's, never a Project's, so they keep their own raw layer.
-    const spaceLayer = this.workspaceLayer({ layer: "space", space: space ?? undefined }).settings;
-    const settingsLayer = project
-      ? this.workspaceLayer({ layer: "project", space: space ?? undefined, project }).settings
-      : spaceLayer;
-    const coordinatorFile = this.#coordinatorSettings();
-    const coordinatorSpaces = coordinatorFile.spaces && typeof coordinatorFile.spaces === "object" ? coordinatorFile.spaces : {};
-    const ownSpace = space && coordinatorSpaces[space] && typeof coordinatorSpaces[space] === "object" ? coordinatorSpaces[space] : {};
-    const coordinatorLayer = ownSpace.coordinator && typeof ownSpace.coordinator === "object" ? ownSpace.coordinator : {};
-    const listed = new Map<string, Set<string>>();
-    for (const { id, projects } of knownSpaces(settings)) listed.set(id, new Set(projects));
-    for (const [id, workspace] of Object.entries(this.#options.workspaces ?? {})) {
-      const projects = listed.get(id) ?? new Set<string>();
-      for (const projectId of Object.keys(workspace.projects ?? {})) projects.add(projectId);
-      listed.set(id, projects);
-    }
+    const layer = layerObject(settings, { layer: space ? "space" : "everywhere", space, machine: input.machine ?? null });
+    const own = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
     return {
-      space, project,
+      scope: space ? "space" : "everywhere",
+      space,
       machine: machineKey(settings, input.machine ?? null),
       pushed_from: settings.pushed_from ?? null,
-      tasks: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, tasks[key]])),
-      roles: Object.fromEntries(Object.entries(roles).map(([name, resolved]) => [name, resolved])),
-      coordinator: resolveCoordinator(coordinatorFile, space),
-      coordinator_layer: coordinatorLayer,
-      settings_layer: settingsLayer,
-      space_layer: spaceLayer,
-      spaces: [...listed].map(([id, projects]) => ({ id, projects: [...projects].sort() })),
-      policy: this.#policy(space ?? ""),
+      tasks: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, {
+        ...tasks[key],
+        own: own[key] !== undefined && own[key] !== null,
+      }])),
+      spaces: this.#taskStoreTargets(),
     };
-  }
-
-  /** One Space layer's raw object, so the UI can show what an override would sit next to. */
-  workspaceLayer(input: { layer: string; space?: string; project?: string; machine?: string }): Json {
-    const where = {
-      layer: input.layer as "everywhere" | "machine" | "space" | "project",
-      space: input.space ?? null, project: input.project ?? null, machine: input.machine ?? null,
-    };
-    if (!["everywhere", "machine", "space", "project"].includes(where.layer)) throw new Error(`unknown layer: ${input.layer}`);
-    return { ...where, settings: layerObject(this.#taskSettings(), where) };
   }
 
   /**
@@ -476,12 +444,13 @@ export class CollieService {
    * machine: the settings file belongs to the machine whose window set it.
    */
   writeWorkspaceSetting(input: {
-    file?: string; layer: string; space?: string; project?: string; machine?: string;
+    file?: string; layer: string; space?: string; machine?: string;
     kind: string; role?: string; key?: string; value?: unknown;
   }): Json {
-    const layer = input.layer as "everywhere" | "machine" | "space" | "project";
-    if (!["everywhere", "machine", "space", "project"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
-    const where = { layer, space: input.space ?? null, project: input.project ?? null, machine: input.machine ?? null };
+    const layer = input.layer as "everywhere" | "machine" | "space";
+    if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
+    const readBack = { space: layer === "space" ? where.space ?? undefined : undefined };
     if (input.machine && input.machine !== machineKey(this.#taskSettings())) {
       throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
     }
@@ -493,7 +462,7 @@ export class CollieService {
       if (!input.key) throw new Error("a coordinator setting needs a key");
       const next = setCoordinatorRunner(this.#coordinatorSettings(), where, { [input.key]: input.value ?? null });
       this.#writeJson(this.#coordinatorPath(), next);
-      return this.workspaceSettings({ space: where.space ?? undefined, project: where.project ?? undefined });
+      return this.workspaceSettings(readBack);
     }
     if (input.kind === "task") {
       if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
@@ -504,7 +473,7 @@ export class CollieService {
     } else {
       throw new Error(`unknown setting kind: ${input.kind}`);
     }
-    return this.workspaceSettings({ space: where.space ?? undefined, project: where.project ?? undefined });
+    return this.workspaceSettings(readBack);
   }
 
   #coordinatorPrompt(): string {
@@ -562,9 +531,9 @@ export class CollieService {
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
-    // One resolver for this space/project pair: the task-store keys go to the adapter as explicit
-    // arguments, the role runners go into the brief's Role catalog.
-    const target = { space: decision.space, project: decision.project ?? null };
+    // One resolver for this Space: the task-store keys go to the adapter as explicit arguments,
+    // the role runners go into the brief's Role catalog. A Project names the folder, not a layer.
+    const target = { space: decision.space };
     const settings = this.#taskSettings();
     const taskStore = taskStoreValues(settings, target);
     const roleCatalog = this.collaboration.roleCatalog();
@@ -1031,16 +1000,11 @@ export class CollieService {
       "--task-store", JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
   }
 
-  /** Every Space/Project this machine may touch, for a process that spans several stores. */
-  #taskStoreTargets(): { id: string; projects: string[] }[] {
-    const listed = new Map<string, Set<string>>();
-    for (const { id, projects } of knownSpaces(this.#taskSettings())) listed.set(id, new Set(projects));
-    for (const [id, workspace] of Object.entries(this.#options.workspaces ?? {})) {
-      const projects = listed.get(id) ?? new Set<string>();
-      for (const project of Object.keys(workspace.projects ?? {})) projects.add(project);
-      listed.set(id, projects);
-    }
-    return [...listed].map(([id, projects]) => ({ id, projects: [...projects] }));
+  /** Every Space this machine may touch: the ones the settings file knows and the ones the
+   * workspaces file configures. A process that spans several stores gets one entry each. */
+  #taskStoreTargets(): string[] {
+    const settings = this.#taskSettings();
+    return [...new Set([...knownSpaces(settings), ...Object.keys(this.#options.workspaces ?? {})])].sort();
   }
 
   async tickTasks(): Promise<Json> {
@@ -1121,7 +1085,7 @@ export class CollieService {
       // start is a second adapter process: it resolves nothing itself, so the public start
       // path hands it the same resolved values a spawn does.
       ...(command === "start" ? ["--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
-        space: decision.space, project: decision.project,
+        space: decision.space,
       }))] : [])];
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#options.agent?.run ?? defaultHerdrRunner;

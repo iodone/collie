@@ -16,7 +16,7 @@ import sys
 import time
 
 from .base import ENTRY, Fail, git, hc_json, now, run, WORKTREES
-from .settings import agent_key, ASSISTANT_TEMPLATES, bare, BRANCH_PATTERN, branch_pattern_problem, notes, notes_part, settings_block, task_store
+from .settings import agent_key, ASSISTANT_TEMPLATES, bare, BRANCH_PATTERN, notes, notes_part, settings_block
 from .templates import instructions
 from .agents import detail, LINE_MAX, live_agents, SUMMARY_MAX
 from .browsers import browser_line, browser_path
@@ -528,17 +528,12 @@ def set_branch(s, t, name):
 
 
 def branch_for(s, task):
-    """A task's branch: its own (--branch), else the pattern resolved for its space/project
-    ({n} its number, {key} its id, {slug} its title's words), else task/{n}-{slug}. The pattern is
-    the one captured when the task was added (branch_pattern), so a later change only touches new
-    tasks; a task with no captured pattern falls back to what is resolved now."""
+    """A task's branch: its own (--branch), else task/{n}-{slug} ({n} its number, {key} its id,
+    {slug} its title's words). Branch names are not a setting."""
     if task.get("branch"):
         return task["branch"]
     words = re.sub(r"[^a-z0-9]+", "-", task["title"].lower()).strip("-")[:40].strip("-") or "task"
-    pattern = str(task.get("branch_pattern") or task_store(task.get("space"), task.get("project")).get("branch") or "").strip()
-    if not pattern or branch_pattern_problem(pattern):
-        pattern = BRANCH_PATTERN
-    name = pattern.replace("{n}", str(task["id"])).replace("{key}", s.ref(task)).replace("{slug}", words)
+    name = BRANCH_PATTERN.replace("{n}", str(task["id"])).replace("{key}", s.ref(task)).replace("{slug}", words)
     if branch_problem(s.loc["folder"], name):
         name = BRANCH_PATTERN.replace("{n}", str(task["id"])).replace("{slug}", words)
     return name

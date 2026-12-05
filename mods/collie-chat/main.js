@@ -1847,7 +1847,7 @@ export default class Chat extends View {
     const seen = new Set(), out = [];
     for (const x of [...(this.tasks ?? []), ...(this.spaceTasks ?? [])]) {
       const k = `${x.folder}|${taskRef(x)}`;
-      if (x.ref && !seen.has(k) && !x.archived) { seen.add(k); out.push(x); }
+      if (x.ref && !seen.has(k)) { seen.add(k); out.push(x); }
     }
     return out;
   }
@@ -1855,15 +1855,17 @@ export default class Chat extends View {
   // ---- tasks (#4) -----------------------------------------------------------------------------
 
   // This folder's tasks, where the agent works (collie-task; on its machine for a remote agent).
-  // Archived ones too (list leaves them out unless --archived): a mention still finds them.
   async loadTasks() {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec(COLLIE(), ["task", ...a]).catch(() => null)));
-    const tasks = (out) => { try { const d = JSON.parse(out?.stdout ?? "{}"); return (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder })); } catch { return null; } };
-    const now = tasks(r);
-    if (now) this.tasks = [...now, ...(tasks(old) ?? [])];
+    const r = await exec(COLLIE(), ["task", ...args]).catch(() => null);
+    try {
+      const d = JSON.parse(r?.stdout ?? "{}");
+      this.tasks = (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder }));
+    } catch {
+      // a list that isn't JSON leaves the last known tasks in place
+    }
   }
 
   // The tasks a message mentions: by their id (HAT-1, from collie-task's `ref`) or as #4.

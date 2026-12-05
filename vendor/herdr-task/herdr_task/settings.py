@@ -3,7 +3,6 @@ the Settings block a task's brief ends with."""
 
 import json
 import os
-import re
 
 from .base import Fail, HOME, MAX_RUNNING, STORE
 
@@ -18,28 +17,27 @@ SETTINGS = os.environ.get("COLLIE_TASK_SETTINGS") or os.path.join(HOME, ".config
 # The role instructions are herdr-core templates (`hc templates` lists them).
 TEMPLATES = os.environ.get("COLLIE_TASK_TEMPLATES") or os.path.join(HOME, ".config", "herdr-core", "templates")
 ASSISTANT_TEMPLATES = ("coordinator",)
-DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "worktrees": True, "start_notes": "", "finish_notes": "",
-                      "archive_after": 7, "base": "", "branch": ""},
+DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "base": "", "start_notes": "", "finish_notes": ""},
             "automations": {"enabled": True}, "roles": {}, "coordinator": {}, "backup": {},
             "agents": {"reactions": True, "feedback": True, "feedback_repo": "iodone/collie"}}
 
 # Task-store settings are resolved by CollieService and handed to this adapter as explicit
 # arguments (see task_store()); the adapter never reads them from settings.json. What the adapter
 # falls back to when nobody passed any is its own default.
-TASK_STORE_KEYS = ("max_running", "worktrees", "base", "branch", "archive_after", "start_notes", "finish_notes")
+TASK_STORE_KEYS = ("max_running", "base", "start_notes", "finish_notes")
 TASK_STORE_DEFAULTS = dict(DEFAULTS["tasks"])
 
 # What this process was told by the one that resolved the layers (CollieService, through
 # --task-store <json>). None until told. Two shapes, both already resolved by exact id:
 #   {"max_running": 3, ...}                          one target: every store this process touches
-#   {"everywhere": {...}, "spaces": {"alpha": {...}, "alpha/web": {...}}}
-#                                                    one entry per space and space/project, for a
-#                                                    process that touches several (tick)
+#   {"everywhere": {...}, "spaces": {"alpha": {...}}}
+#                                                    one entry per space, for a process that
+#                                                    touches several (tick)
 _task_store = None
 
 # The layered values this machine's CollieService most recently resolved, kept where the scheduler
 # it starts can read them. The scheduler is its own process (`collie-task scheduler`), and it
-# ticks, archives and sets automations off for every store on the machine, so a single-target
+# ticks and sets automations off for every store on the machine, so a single-target
 # (flat) store is not written: only the layered map covers all of them.
 TASK_STORE_FILE = os.path.join(STORE, ".task-store.json")
 
@@ -53,8 +51,7 @@ def set_task_store(values):
         return
     layered = isinstance(values.get("spaces"), dict) or isinstance(values.get("everywhere"), dict)
     if layered:
-        _task_store = {"everywhere": _keys(values.get("everywhere")),
-                       "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items()}}
+        _task_store = _layers(values)
         _write_task_store_file(_task_store)
     else:
         _task_store = {"flat": _keys(values)}
@@ -83,18 +80,24 @@ def reload_task_store():
     if not isinstance(values, dict):
         return
     global _task_store
-    _task_store = {"everywhere": _keys(values.get("everywhere")),
-                   "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items() if isinstance(v, dict)}}
+    _task_store = _layers(values)
+
+
+def _layers(values):
+    """The layered map: Everywhere's values, then one entry per Space, named by its bare id.
+    There is no Project layer: a "<space>/<project>" entry is not a Space and is dropped."""
+    return {"everywhere": _keys(values.get("everywhere")),
+            "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items()
+                       if isinstance(v, dict) and "/" not in k}}
 
 
 def _keys(values):
     return {k: v for k, v in (values or {}).items() if k in TASK_STORE_KEYS}
 
 
-def task_store(space=None, project=None):
-    """The task-store settings for a space/project pair: the entry named by exact id, else the
-    space's own, else what was given for everything, else this adapter's defaults. Nothing here
-    reads a folder or a settings file."""
+def task_store(space=None):
+    """The task-store settings for a space: the entry named by exact id, else what was given for
+    everything, else this adapter's defaults. Nothing here reads a folder or a settings file."""
     out = dict(TASK_STORE_DEFAULTS)
     given = _task_store or {}
     if "flat" in given:
@@ -104,10 +107,6 @@ def task_store(space=None, project=None):
     spaces = given.get("spaces") or {}
     if space:
         out.update(spaces.get(bare(space)) or {})
-        if project:
-            # Both sides are keyed bare, as the service keys them; a Task record may still carry
-            # a machine-prefixed space ("vm/alpha"), and then the Project layer is this one.
-            out.update(spaces.get(f"{bare(space)}/{bare(project)}") or {})
     return out
 
 
@@ -227,7 +226,7 @@ def notes(s, task, which, space=None):
     (--start-notes / --finish-notes), else the ones resolved for its space/project. Herdr runs
     nothing itself: the notes go into the agents' starting prompts."""
     own = (task.get(f"{which}_notes") or "").strip()
-    return own or str(task_store(space or task.get("space"), task.get("project")).get(f"{which}_notes") or "").strip()
+    return own or str(task_store(space or task.get("space")).get(f"{which}_notes") or "").strip()
 
 
 def notes_part(head, text):
@@ -235,11 +234,10 @@ def notes_part(head, text):
     return f"{head}:\n{text}" if "\n" in text else f"{head}: {text}" if text else ""
 
 
-def worktrees_on(s, space=None, project=None):
-    """Tasks here get a git worktree each: in a git repo, unless the resolved task-store settings
-    turn worktrees off for this space/project (then it works in the folder itself, as a folder
-    without git)."""
-    return s.loc["kind"] == "repo" and task_store(space, project).get("worktrees") is not False
+def worktrees_on(s):
+    """Tasks here get a git worktree each: in a git repo. Worktrees are not a setting; a Task
+    that works in the folder itself says so with its own --here."""
+    return s.loc["kind"] == "repo"
 
 
 def argv_for(pick):
@@ -424,39 +422,16 @@ def settings_block(s, t, space=None, argv=None):
 
 
 
-def space_base(s, space=None, project=None):
-    """The branch this space/project's new tasks branch from (resolved by CollieService: the
-    Project's own, else its Space's, else Everywhere's); "" when unset: the folder's current
-    branch. Captured when a task is added, so a later change only touches new tasks."""
-    return str(task_store(space, project).get("base") or "").strip()
+def space_base(s, space=None):
+    """The branch this space's new tasks branch from (resolved by CollieService: the Space's own,
+    else Everywhere's); "" when unset: the folder's current branch. Captured when a task is added,
+    so a later change only touches new tasks."""
+    return str(task_store(space).get("base") or "").strip()
 
 
-def space_branch_pattern(space=None, project=None):
-    """The pattern this space/project's new tasks name their branch from (resolved by
-    CollieService: the Project's own, else its Space's, else Everywhere's); "" when unset.
-    Captured when a task is added, so a later change only touches new tasks."""
-    return str(task_store(space, project).get("branch") or "").strip()
-
-
-# Shepherdr settings > Tasks > Branch names (tasks.branch, #570): a folder's new task branches.
-# {n}: the task's number, {key}: its id (SHEP-4), {slug}: its title's words. Unset: this.
+# A folder's new task branches: {n}: the task's number, {key}: its id (SHEP-4), {slug}: its
+# title's words. Not a setting: a task names its own with --branch.
 BRANCH_PATTERN = "task/{n}-{slug}"
-
-
-def branch_pattern_problem(pattern):
-    """Why a Branch names pattern can't be used, or None (core/settings.js branchPattern says the same)."""
-    p = str(pattern or "").strip()
-    if not p:
-        return None
-    if "{n}" not in p and "{key}" not in p:
-        return "Put {n} or {key} in it, so each task's branch is its own."
-    if re.search(r"\{(?!(?:n|key|slug)\})[^}]*\}", p):
-        return "Only {n}, {key} and {slug} can be filled in."
-    sample = p.replace("{n}", "4").replace("{key}", "ABC-4").replace("{slug}", "fix-login")
-    if (sample.startswith("-") or sample.startswith("/") or sample.endswith("/") or sample.endswith(".") or sample.endswith(".lock")
-            or re.search(r"[\s~^:?*\[\\]|\.\.|@\{|//|/\.", sample)):
-        return "That isn't a name git allows for a branch."
-    return None
 
 
 

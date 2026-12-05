@@ -3,7 +3,7 @@ import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea }
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { coordinatorPath, mergeCoordinator, mergeRole, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
+import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
@@ -11,13 +11,24 @@ import { choiceFor } from "./lib/model-choice.js";
 const sectionIcon = "mods/collie-chrome/network.svg";
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
+// The Task settings group: exactly these four keys, in this order. kind is "number" (a stepper),
+// "text" (one line) or "multiline".
+const TASK_ROWS = [
+  ["max_running", "Tasks at once",
+    "More than this wait in the queue and start by themselves. Counted per folder.", "number"],
+  ["base", "Base branch",
+    "New tasks branch from it and their delivery is compared against it. Empty or missing: the branch the folder has checked out.", "text"],
+  ["start_notes", "Before you start",
+    "Steps the driver does before the work, and again on every continuation.", "multiline"],
+  ["finish_notes", "Before you say ready",
+    "Steps the driver does before it delivers its Receipt.", "multiline"],
+];
 // Where a value in force comes from, in the person's words.
 const SOURCE_WORD = {
   default: "Default",
   everywhere: "Everywhere",
   machine: "This machine",
   space: "This Space",
-  project: "This Project",
 };
 
 export default class InboxSettings extends View {
@@ -52,19 +63,13 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.clientInputs = {};
     this.newSource = InputState.new({ placeholder: "source name" });
-    this.spacePick = null;
-    this.projectPick = null;
-    this.spaceMenuOpen = false;
+    // The Workspace page's "Applies to" scope: null is Everywhere, anything else a Space id.
+    this.scope = null;
+    this.scopeMenuOpen = false;
     this.workspace = null;
-    this.workspaceLayer = null;
-    this.spaceLayer = {};
-    this.coordinatorLayer = {};
-    this.workspaceProjects = {};
     this.workspaceError = null;
-    this.valueInputs = {};
-    // A text field switched to Override with nothing in force: editing has begun, nothing is
-    // written until the person types a value, so an empty override never claims a source.
-    this.pendingOverrides = new Set();
+    this.taskInputs = {};
+    this.taskShown = {};
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -149,24 +154,20 @@ export default class InboxSettings extends View {
     }, cx);
   }
 
-  /** The Workspace page reads the effective values, their sources and the layer it edits from the service. */
+  /** The Spaces a person can pick: live folders, never a task's worktree. */
+  liveSpaces() {
+    return spaces().filter((space) => !isWorktreePath(space.folder));
+  }
+
+  /** The Workspace page reads the values in force, their sources and the spaces it may pick from the service. */
   async loadWorkspace(cx) {
-    const space = spaces().find((item) => item.id === this.spacePick) ?? spaces()[0];
-    if (!space) { this.workspace = null; this.workspaceLayer = null; return; }
-    this.spacePick = space.id;
     try {
-      const result = await exec(`${appHome()}/bin/collie`, ["settings", "workspace", "--space", space.id,
-        ...(this.projectPick ? ["--project", this.projectPick] : []), "--json"]);
+      const result = await exec(`${appHome()}/bin/collie`, ["settings", "workspace",
+        ...(this.scope ? ["--space", this.scope] : []), "--json"]);
       if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
       this.workspace = JSON.parse(result.stdout || "{}");
       this.workspaceError = null;
-      // The service returns the raw layer this page edits and every Space/Project it may pick,
-      // so the page never reads settings.json or coordinator.json itself.
-      this.workspaceLayer = this.workspace.settings_layer ?? {};
-      this.spaceLayer = this.workspace.space_layer ?? {};
-      this.coordinatorLayer = this.workspace.coordinator_layer ?? {};
-      this.workspaceProjects = Object.fromEntries((this.workspace.spaces ?? []).map((entry) =>
-        [entry.id, Object.fromEntries((entry.projects ?? []).map((project) => [project, true]))]));
+      this.syncTaskInputs();
     } catch (error) {
       this.workspace = null;
       this.workspaceError = String(error?.message ?? error);
@@ -174,67 +175,49 @@ export default class InboxSettings extends View {
     cx?.notify?.();
   }
 
-  /** What the layer this page edits holds for a key; undefined when it holds nothing. */
-  layerValue(key) {
-    if (key.startsWith("coordinator.")) return this.coordinatorLayer?.[key.slice("coordinator.".length)];
-    // Task-store keys follow the picked Project; role runners always live in the Space.
-    const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
-    if (role) return this.spaceLayer?.roles?.[role[1]]?.[role[2]];
-    return this.workspaceLayer?.tasks?.[key];
+  /** The text fields show the value in force; the page never reads settings.json itself. */
+  syncTaskInputs() {
+    const tasks = this.workspace?.tasks ?? {};
+    for (const [key, , , kind] of TASK_ROWS) {
+      if (kind === "number") continue;
+      const text = String(tasks[key]?.value ?? "");
+      this.taskShown[key] = text;
+      this.taskInputs[key]?.set_value(text);
+    }
   }
 
-  valueInput(key, kind, own) {
-    if (!this.valueInputs[key]) {
-      const state = InputState.new({ placeholder: kind === "number" ? "0" : "" });
+  /** One text field per key; leaving it writes what was typed, and an emptied field inherits again. */
+  taskInput(key, multiline) {
+    if (!this.taskInputs[key]) {
+      const state = multiline ? TextareaState.new({ placeholder: "", rows: 4 }) : InputState.new({ placeholder: "" });
+      // A field created after the values were read still starts at the value in force.
+      state.set_value(this.taskShown[key] ?? "");
       state.on("blur", (_e, cx) => {
-        const text = state.content().text.trim();
-        // An emptied field clears the override, so the key is deleted and the field inherits again.
-        if (text === "") { this.pendingOverrides.delete(key); this.writeSetting({ key, value: null }, cx); return; }
-        const value = kind === "number" ? Number(text) : text;
-        if (kind === "number" && !Number.isFinite(value)) return;
-        this.writeSetting({ key, value }, cx);
+        const text = state.content().text;
+        if (text === (this.taskShown[key] ?? "")) return;
+        // An emptied field deletes the key, so the field inherits again.
+        this.writeSetting({ key, value: text.trim() === "" ? null : text }, cx);
       });
-      this.valueInputs[key] = state;
+      this.taskInputs[key] = state;
     }
-    // Set the stored override when there is one; a pending override keeps what the person typed.
-    if (own !== undefined && own !== null) this.valueInputs[key].set_value(String(own));
-    return Input.new(this.valueInputs[key]);
-  }
-
-  beginOverride(key, kind, current, fallback, cx) {
-    // An override starts from the value in force, so the person edits rather than starts blank.
-    // With no value in force a text field opens for editing and writes nothing until it has one;
-    // an override of "" would claim a source without changing behaviour.
-    if (kind === "text" && (current === undefined || current === null || current === "")) {
-      this.pendingOverrides.add(key);
-      this.valueInputs[key]?.set_value("");
-      cx?.notify?.();
-      return;
-    }
-    const value = current === undefined || current === null || current === "" ? fallback : current;
-    this.writeSetting({ key, value }, cx);
+    return this.taskInputs[key];
   }
 
   /**
-   * Write one setting at the layer this page edits. A task-store key belongs to the Project when
-   * one is picked, else to the Space; a role runner and the Coordinator runner belong to the Space
-   * either way, and never to a Project. A null value deletes the key, so the field inherits again.
+   * Write one Task setting at the picked layer: Everywhere, or the picked Space. Editing a field
+   * that isn't overridden yet is what creates the override. A null value deletes the key, so the
+   * field inherits again.
    */
   writeSetting({ key, value }, cx) {
-    const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
-    const coordinator = key.startsWith("coordinator.");
-    const inProject = Boolean(this.projectPick) && !role && !coordinator;
-    // A Space on another machine is read-only here; naming it lets the service refuse the write
-    // too, instead of only the disabled control.
-    const machine = spaces().find((item) => item.id === this.spacePick)?.machine;
+    const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;
     const payload = {
-      layer: inProject ? "project" : "space",
-      space: this.spacePick,
-      ...(machine ? { machine } : {}),
-      ...(inProject ? { project: this.projectPick } : {}),
-      ...(coordinator ? { file: "coordinator", kind: "coordinator", key: key.slice("coordinator.".length) } : {}),
-      ...(role ? { kind: "role", role: role[1], key: role[2] } : {}),
-      ...(!role && !coordinator ? { kind: "task", key } : {}),
+      layer: space ? "space" : "everywhere",
+      ...(space ? { space: space.id } : {}),
+      // A Space on another machine is read-only here; naming it lets the service refuse the write
+      // too, instead of only the disabled control.
+      ...(space?.machine ? { machine: space.machine } : {}),
+      kind: "task",
+      key,
       value,
     };
     this.queueSave("workspace", async () => {
@@ -242,7 +225,6 @@ export default class InboxSettings extends View {
       await writeTextFile(file, JSON.stringify(payload), null);
       const result = await exec("sh", ["-c", `"${appHome()}/bin/collie" settings workspace write --json < "${file}"`]);
       if (result.code !== 0) throw new Error((result.stderr || result.stdout || "couldn't save").trim());
-      await this.load();
       await this.loadWorkspace(cx);
     }, cx);
   }
@@ -532,166 +514,96 @@ export default class InboxSettings extends View {
   }
 
   spacesSection(t) {
-    const list = spaces().filter((space) => !isWorktreePath(space.folder));
-    if (!list.length) {
-      return v_flex().child(this.heading(t, "Workspace", "Task and collaboration settings per Space."))
-        .child(div().py(12).text_size(TEXT.label).text_color(t.dim).child("No live spaces."));
-    }
-    const picked = list.find((space) => space.id === this.spacePick) ?? list[0];
-    const projects = Object.keys(this.workspaceProjects?.[picked.id] ?? {});
+    const list = this.liveSpaces();
+    const picked = list.find((space) => space.id === this.scope) ?? null;
+    // A Space that is gone (closed, or turned into a worktree) falls back to Everywhere.
+    if (this.scope && !picked) { this.scope = null; this.loadWorkspace(this._cx); }
+    const view = this.workspace;
+    const remote = Boolean(picked?.machine) || Boolean(view?.pushed_from);
+    const machine = picked?.machine ?? view?.pushed_from ?? null;
     return v_flex()
-      .child(this.heading(t, "Workspace", "Task settings live in a Project, collaboration settings in its Space. "
-        + "Every field shows the value in force and the layer it comes from."))
-      .child(h_flex().w_full().gap(8).py(10).border_b(1).border_color(t.border).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Space"))
-        .child(this.spaceMenu(t, list, picked))
-        .when(picked.machine, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
-          .text_size(TEXT.id).text_color(t.dim).child(`${picked.machine} · read-only`))))
-      .when(projects.length > 0, (el) => el.child(h_flex().w_full().gap(8).py(10).border_b(1).border_color(t.border).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Project"))
-        .child(segmented(`workspace-project-${picked.id}`,
-          [[null, "No Project"], ...projects.map((project) => [project, project])],
-          this.projectPick ?? null,
-          (value, _e, cx) => { this.projectPick = value; this.pendingOverrides.clear(); this.loadWorkspace(cx); cx.notify(); }, { size: "lg" }))))
-      .child(this.workspaceBody(t, picked));
+      .child(this.heading(t, "Task", "How tasks run in the scope you pick."))
+      .child(h_flex().w_full().gap(8).py(10).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.scopeMenu(t, list, picked))
+        .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
+          .text_size(TEXT.id).text_color(t.dim).child(`${machine} · read-only`))))
+      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
+          ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
+          : "Every space, unless it sets its own."))
+        .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
+          .text_color(t.dim).truncate().child(picked.folder))))
+      .child(this.workspaceBody(t, picked, remote));
   }
 
-  spaceMenu(t, list, picked) {
-    const open = this.spaceMenuOpen;
+  /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
+  scopeMenu(t, list, picked) {
+    const open = this.scopeMenuOpen;
+    const pick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
     return v_flex().relative()
-      .child(h_flex().id("workspace-space-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+      .child(h_flex().id("workspace-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.spaceMenuOpen = !open; cx.notify(); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.scopeMenuOpen = !open; cx.notify(); })
         .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
-          .child(picked.name ?? picked.id))
+          .child(picked ? picked.name ?? picked.id : "Everywhere"))
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .children(list.map((space) => menuRow(`workspace-space-${space.id}`, space.name ?? space.id, {
-          hint: space.machine ? space.machine : null,
-          check: space.id === picked.id,
-          onClick: (_e, cx) => {
-            this.spacePick = space.id;
-            this.projectPick = null;
-            this.spaceMenuOpen = false;
-            this.pendingOverrides.clear();
-            this.loadWorkspace(cx);
-            cx.notify();
-          },
+        .child(menuRow("workspace-scope-everywhere", "Everywhere", {
+          check: !picked,
+          onClick: (_e, cx) => pick(null, cx),
+        }))
+        .children(list.map((space) => menuRow(`workspace-scope-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ?? null,
+          check: space.id === picked?.id,
+          onClick: (_e, cx) => pick(space.id, cx),
         })))));
   }
 
-  /** The effective values with their sources, grouped: Project-owned task settings first. */
-  workspaceBody(t, space) {
-    const view = this.workspace;
+  /** The four Task fields, each with the value in force and the layer that holds it. */
+  workspaceBody(t, picked, remote) {
     if (this.workspaceError) {
       return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
     }
+    const view = this.workspace;
     if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
-    const remote = Boolean(space.machine) || Boolean(view.pushed_from);
     const tasks = view.tasks ?? {};
-    const rows = (keys) => keys.map(([key, label, about, kind]) => this.settingRow(t, {
+    return v_flex().children(TASK_ROWS.map(([key, label, about, kind]) => this.settingRow(t, {
       key, label, about, kind,
-      resolved: tasks[key] ?? { value: "", source: "default" },
-      remote,
-    }));
-    return v_flex()
-      .when(remote, (el) => el.child(div().pt(12).pb(4).text_size(TEXT.label).line_height("17px").text_color(t.dim)
-        .child(`${space.machine ?? view.pushed_from} holds this Space's settings file: this page reads the copy on this `
-          + "machine, so the values in force may be that machine's. Change them where that machine's window is.")))
-      .child(this.group(t, "Task store", "How tasks run in this Project."))
-      .children(rows([
-        ["max_running", "Tasks at once", "More than this wait in the queue and start by themselves.", "number"],
-        ["worktrees", "Worktrees", "A git worktree and branch per task; off works in the folder itself.", "boolean"],
-        ["base", "Base branch", "New tasks branch from it. Only new tasks: a running task keeps the base it was made with.", "text"],
-        ["branch", "Branch names", "A pattern for new tasks' branches: {n} its number, {key} its id, {slug} its title. Only new tasks: a running task keeps its branch.", "text"],
-        ["archive_after", "Archive Done after", "Days; 0 never archives.", "number"],
-        ["start_notes", "When a task starts", "Words every new task's brief starts with.", "text"],
-        ["finish_notes", "When a task finishes", "Words every new task's brief ends with.", "text"],
-      ]))
-      .child(this.group(t, "Collaboration", "Who runs what in this Space."))
-      .child(this.roleRunnerRows(t, view, remote));
+      resolved: tasks[key] ?? { value: "", source: "default", own: false },
+      picked, remote,
+    })));
   }
 
-  group(t, title, about) {
-    return v_flex().pt(18).pb(6).gap(3)
-      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(title))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child(about));
-  }
-
-  /** One field: the value in force, where it comes from, and inherit / override. */
-  settingRow(t, { key, label, about, kind, resolved, remote, options = null }) {
-    const own = this.layerValue(key);
-    // An override is a key in this layer; a text field can also be mid-edit before it has a value.
-    const overridden = own !== undefined || this.pendingOverrides.has(key);
+  /** One Task field: its control, and under it either the layer that holds the value or where it is inherited from. */
+  settingRow(t, { key, label, about, kind, resolved, picked, remote }) {
+    const own = Boolean(resolved?.own);
     const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
-    const shown = kind === "boolean" ? (resolved?.value === false ? "Off" : "On")
-      : String(resolved?.value ?? "").trim() || (key === "base" ? "the folder's checked-out branch" : "—");
-    const state = remote ? div().text_size(TEXT.label).text_color(t.dim).child("Read-only")
-      : segmented(`ws-${key}-state`, [["inherit", "Inherit"], ["override", "Override"]], overridden ? "override" : "inherit",
-        (value, _e, cx) => {
-          if (value === "inherit") {
-            this.pendingOverrides.delete(key);
-            if (own !== undefined) this.writeSetting({ key, value: null }, cx);
-            else cx.notify();
-            return;
-          }
-          this.beginOverride(key, kind, resolved?.value, kind === "choice" ? options?.[0]?.[0] ?? "" : "", cx);
-        });
-    const control = !overridden || remote
-      ? div().text_size(TEXT.body).text_color(t.muted).child(shown)
-      : kind === "boolean"
-        ? segmented(`ws-${key}-value`, [["true", "On"], ["false", "Off"]], String(own !== false),
-          (value, _e, cx) => this.writeSetting({ key, value: value === "true" }, cx), { disabled: remote })
-        : kind === "choice"
-          ? segmented(`ws-${key}-value`, options, String(own),
-            (value, _e, cx) => this.writeSetting({ key, value }, cx), { disabled: remote })
-          : div().w(260).child(this.valueInput(key, kind, own));
-    return this.row(t, label, about, v_flex().gap(6).items_end()
-      .child(h_flex().gap(8).items_center()
-        .child(div().px(6).py(2).rounded(5).bg(t.raised).text_size(TEXT.id).text_color(t.dim).child(source))
-        .child(state))
-      .child(control),
-      div().text_size(TEXT.label).text_color(t.dim).child(`In force: ${shown}`));
+    const control = kind === "number" ? this.stepper(t, key, resolved?.value, remote)
+      : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
+        .child(String(resolved?.value ?? "") || "—")
+      : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key, true)).w_full().text_size(TEXT.body))
+        : div().w(260).child(Input.new(this.taskInput(key, false)));
+    const setWord = `${picked ? "Set for this space" : "Set for Everywhere"}`;
+    const under = !own
+      ? div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`)
+      : remote
+        ? div().text_size(TEXT.label).text_color(t.dim).child(setWord)
+        : h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
+          .child(`${setWord} ·`)
+          .child(link(`ws-${key}-reset`, "Reset", (_e, cx) => this.writeSetting({ key, value: null }, cx)));
+    return this.row(t, label, about, control, under);
   }
 
-  roleRunnerRows(t, view, remote) {
-    const roles = Object.entries(view.roles ?? {});
-    const coordinator = view.coordinator ?? { value: {}, source: "default" };
-    const out = [this.settingRow(t, {
-      key: "coordinator.model", label: "Coordinator model", about: "The model this Space's Coordinator runs on.",
-      kind: "text", resolved: { value: coordinator.value?.model ?? "", source: coordinator.source },
-      remote,
-    }), this.settingRow(t, {
-      key: "coordinator.cli", label: "Coordinator tool", about: "The CLI this Space's Coordinator runs on.",
-      kind: "choice", options: [["claude", "Claude"], ["codex", "Codex"]],
-      resolved: { value: coordinator.value?.cli ?? "", source: coordinator.source }, remote,
-    }), this.settingRow(t, {
-      key: "coordinator.effort", label: "Coordinator effort", about: "How much thinking this Space's Coordinator puts into each step.",
-      kind: "choice", options: EFFORTS,
-      resolved: { value: coordinator.value?.effort ?? "", source: coordinator.source }, remote,
-    })];
-    for (const [role, resolved] of roles) {
-      out.push(this.settingRow(t, {
-        key: `roles.${role}.agent`, label: `${role} tool`,
-        about: `The CLI ${role} agents run on in this Space.`,
-        kind: "choice", options: [["claude", "Claude"], ["codex", "Codex"]],
-        resolved: { value: resolved.value?.agent ?? "", source: resolved.source }, remote,
-      }));
-      out.push(this.settingRow(t, {
-        key: `roles.${role}.model`, label: `${role} model`,
-        about: `The model ${role} agents run on in this Space.`,
-        kind: "text", resolved: { value: resolved.value?.model ?? "", source: resolved.source }, remote,
-      }));
-      out.push(this.settingRow(t, {
-        key: `roles.${role}.effort`, label: `${role} effort`,
-        about: `How much thinking ${role} agents put into each step in this Space.`,
-        kind: "choice", options: EFFORTS,
-        resolved: { value: resolved.value?.effort ?? "", source: resolved.source }, remote,
-      }));
-    }
-    out.push(this.row(t, "Policy file", "Read-only: what this Space's Coordinator is told to follow.",
-      div().text_size(TEXT.label).text_color(t.dim).child(view.policy ? `${String(view.policy).length} characters` : "none")));
-    return v_flex().children(out);
+  /** A stepper: −, the value in force, +. One at a time, never below 1. */
+  stepper(t, key, value, remote) {
+    const current = Number.isFinite(Number(value)) ? Number(value) : 1;
+    return h_flex().h(H.sm).gap(4).items_center()
+      .child(button(`ws-${key}-dec`, "−", { kind: "secondary", disabled: remote || current <= 1,
+        onClick: (_e, cx) => this.writeSetting({ key, value: Math.max(1, current - 1) }, cx) }))
+      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(String(current)))
+      .child(button(`ws-${key}-inc`, "+", { kind: "secondary", disabled: remote,
+        onClick: (_e, cx) => this.writeSetting({ key, value: current + 1 }, cx) }));
   }
 
   diagnostics(t) {
@@ -728,7 +640,7 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "spaces" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "task" : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
@@ -738,7 +650,7 @@ export default class InboxSettings extends View {
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
     if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("ingress", "Ingress")]);
-    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("spaces", "Spaces")]);
+    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("task", "Task")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("System"))
@@ -990,7 +902,7 @@ export default class InboxSettings extends View {
     if (this.section === "coordinator") return this.coordinator(t);
     if (this.section === "driver") return this.driver(t);
     if (this.section === "ingress") return this.ingress(t);
-    if (this.section === "spaces") return this.spacesSection(t);
+    if (this.section === "task") return this.spacesSection(t);
     if (this.section === "diagnostics") return this.diagnostics(t);
     return div();
   }

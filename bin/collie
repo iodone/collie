@@ -962,9 +962,10 @@ def roles_list(args) -> int:
 
 
 def settings_workspace(args) -> int:
-    """The effective settings for one space/project pair, each with the layer it comes from."""
+    """The effective settings for one scope (Everywhere, or the Space named by --space), each with
+    the layer it comes from."""
     query = []
-    for name in ("space", "project", "machine"):
+    for name in ("space", "machine"):
         value = getattr(args, name, None)
         if value:
             query.append(f"{name}={urlencode({name: value})[len(name) + 1:]}")
@@ -1267,11 +1268,10 @@ def parser() -> argparse.ArgumentParser:
 
     settings = sub.add_parser("settings")
     settings_sub = settings.add_subparsers(dest="settings_command", required=True)
-    workspace = settings_sub.add_parser("workspace", help="the effective settings for one space/project pair")
+    workspace = settings_sub.add_parser("workspace", help="the effective settings for one scope (Everywhere, or --space)")
     workspace.add_argument("--root", type=Path, default=Path.home())
     workspace.add_argument("--state-dir", type=Path)
     workspace.add_argument("--space")
-    workspace.add_argument("--project")
     workspace.add_argument("--machine")
     workspace.add_argument("--json", action="store_true")
     workspace.set_defaults(function=settings_workspace)

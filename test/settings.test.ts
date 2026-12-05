@@ -39,35 +39,31 @@ describe("exact id resolution", () => {
       .toEqual({ value: 10, source: "everywhere" });
   });
 
-  test("a Project is matched by id inside its own Space only", () => {
+  test("a Project is not a layer: its keys are never read", () => {
     const settings = {
       spaces: {
         alpha: { tasks: { max_running: 2 }, projects: { web: { tasks: { max_running: 7 } } } },
-        beta: { tasks: { max_running: 3 } },
       },
     };
-    expect(resolveTaskStore(settings, { space: "alpha", project: "web" }).max_running)
-      .toEqual({ value: 7, source: "project" });
-    expect(resolveTaskStore(settings, { space: "alpha", project: "api" }).max_running)
+    expect(resolveTaskStore(settings, { space: "alpha" }).max_running)
       .toEqual({ value: 2, source: "space" });
-    // The same Project id in another Space is a different thing and must not be read.
-    expect(resolveTaskStore(settings, { space: "beta", project: "web" }).max_running)
-      .toEqual({ value: 3, source: "space" });
+    expect(resolveRoleRunner(
+      { spaces: { alpha: { roles: { reviewer: { model: "sonnet" } }, projects: { web: { roles: { reviewer: { agent: "codex" } } } } } } },
+      { space: "alpha" }, "reviewer",
+    )).toEqual({ value: { model: "sonnet" }, source: "space" });
   });
 });
 
 describe("layer order", () => {
   const full = {
-    everywhere: { tasks: { max_running: 1, base: "main", worktrees: true } },
+    everywhere: { tasks: { max_running: 1, base: "main", start_notes: "install" } },
     machines: { local: { tasks: { max_running: 2 } } },
-    spaces: { alpha: { tasks: { max_running: 3 }, projects: { web: { tasks: { max_running: 4 } } } } },
+    spaces: { alpha: { tasks: { max_running: 3 } } },
   };
 
-  test("everywhere < machines[here] < spaces[spaceId] < projects[projectId]", () => {
-    expect(layerChain(full, { space: "alpha", project: "web" }).map((entry) => entry.name))
-      .toEqual(["everywhere", "machine", "space", "project"]);
-    expect(resolveTaskStore(full, { space: "alpha", project: "web" }).max_running)
-      .toEqual({ value: 4, source: "project" });
+  test("everywhere < machines[here] < spaces[spaceId]", () => {
+    expect(layerChain(full, { space: "alpha" }).map((entry) => entry.name))
+      .toEqual(["everywhere", "machine", "space"]);
     expect(resolveTaskStore(full, { space: "alpha" }).max_running)
       .toEqual({ value: 3, source: "space" });
     expect(resolveTaskStore(full, { space: "other" }).max_running)
@@ -77,11 +73,16 @@ describe("layer order", () => {
   });
 
   test("a key only an outer layer sets keeps that layer as its source", () => {
-    const resolved = resolveTaskStore(full, { space: "alpha", project: "web" });
+    const resolved = resolveTaskStore(full, { space: "alpha" });
     expect(resolved.base).toEqual({ value: "main", source: "everywhere" });
-    expect(resolved.worktrees).toEqual({ value: true, source: "everywhere" });
+    expect(resolved.start_notes).toEqual({ value: "install", source: "everywhere" });
     // Nothing sets it anywhere: the adapter's own default, marked as such.
-    expect(resolved.branch).toEqual({ value: "", source: "default" });
+    expect(resolved.finish_notes).toEqual({ value: "", source: "default" });
+  });
+
+  test("the task-store keys are the four a Task runs on", () => {
+    expect(Object.keys(resolveTaskStore(full, { space: "alpha" })))
+      .toEqual(["max_running", "base", "start_notes", "finish_notes"]);
   });
 
   test("a machine layer is chosen by here, and by the target's machine when named", () => {
@@ -97,27 +98,30 @@ describe("layer order", () => {
   });
 
   test("clearing an override restores inheritance and drops the empty layer", () => {
-    const cleared = setTaskStoreKey(full, { layer: "project", space: "alpha", project: "web" }, "max_running", null);
-    expect(resolveTaskStore(cleared, { space: "alpha", project: "web" }).max_running)
-      .toEqual({ value: 3, source: "space" });
-    expect(knownSpaces(cleared)).toEqual([{ id: "alpha", projects: [] }]);
-
-    const toSpace = setTaskStoreKey(cleared, { layer: "space", space: "alpha" }, "max_running", null);
-    expect(resolveTaskStore(toSpace, { space: "alpha", project: "web" }).max_running)
+    const cleared = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "max_running", null);
+    expect(resolveTaskStore(cleared, { space: "alpha" }).max_running)
       .toEqual({ value: 2, source: "machine" });
+    expect(knownSpaces(cleared)).toEqual([]);
   });
 
   test("setting an override at a layer writes only that layer", () => {
     const next = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "max_running", 8);
     expect(next.spaces.alpha.tasks).toEqual({ max_running: 8 });
-    expect(next.spaces.alpha.projects.web.tasks).toEqual({ max_running: 4 });
-    expect(next.everywhere.tasks).toEqual({ max_running: 1, base: "main", worktrees: true });
+    expect(next.everywhere.tasks).toEqual({ max_running: 1, base: "main", start_notes: "install" });
     expect(taskStoreValues(next, { space: "alpha" }).max_running).toBe(8);
   });
 
-  test("an unknown task setting is refused", () => {
-    expect(() => setTaskStoreKey(full, { layer: "everywhere" }, "review_rounds" as never, 2))
-      .toThrow("unknown task setting: review_rounds");
+  test("a write takes a Project layer out of the file: it is not a layer any more", () => {
+    const stale = { spaces: { alpha: { tasks: { max_running: 3 }, projects: { web: { tasks: { max_running: 4 } } } } } };
+    const next = setTaskStoreKey(stale, { layer: "space", space: "alpha" }, "max_running", 5);
+    expect(next.spaces.alpha).toEqual({ tasks: { max_running: 5 } });
+  });
+
+  test("a setting that is not one of the four is refused", () => {
+    for (const key of ["review_rounds", "worktrees", "branch", "archive_after"]) {
+      expect(() => setTaskStoreKey(full, { layer: "everywhere" }, key as never, 2))
+        .toThrow(`unknown task setting: ${key}`);
+    }
   });
 
   test("an empty string clears the override, so the field inherits again", () => {
@@ -136,43 +140,30 @@ describe("a process's store", () => {
       everywhere: { tasks: { max_running: 1 } },
       machines: { laptop: { tasks: { max_running: 2 } }, vm: { tasks: { max_running: 9 } } },
     };
-    const targets = [{ id: "alpha", projects: ["web"] }];
-    const local = taskStoreForProcess(settings, targets);
+    const local = taskStoreForProcess(settings, ["alpha"]);
     expect(local.everywhere.max_running).toBe(2);
     expect(local.spaces.alpha.max_running).toBe(2);
-    expect(local.spaces["alpha/web"].max_running).toBe(2);
-    const remote = taskStoreForProcess(settings, targets, "vm");
+    // One entry per Space: a process is handed no project entries.
+    expect(Object.keys(local.spaces)).toEqual(["alpha"]);
+    const remote = taskStoreForProcess(settings, ["alpha"], "vm");
     expect(remote.everywhere.max_running).toBe(9);
     expect(remote.spaces.alpha.max_running).toBe(9);
-    expect(remote.spaces["alpha/web"].max_running).toBe(9);
   });
 });
 
 describe("collaboration settings live in the Space", () => {
-  test("a role runner resolves everywhere to machine to space, and a Project never overrides it", () => {
+  test("a role runner resolves everywhere to machine to space", () => {
     const settings = {
       everywhere: { roles: { reviewer: { agent: "claude", effort: "low" } } },
       machines: { local: { roles: { reviewer: { effort: "medium" } } } },
-      spaces: {
-        alpha: {
-          roles: { reviewer: { model: "sonnet" } },
-          projects: { web: { roles: { reviewer: { agent: "codex" } } } },
-        },
-      },
+      spaces: { alpha: { roles: { reviewer: { model: "sonnet" } } } },
     };
     expect(resolveRoleRunner(settings, { space: "alpha" }, "reviewer"))
-      .toEqual({ value: { agent: "claude", effort: "medium", model: "sonnet" }, source: "space" });
-    expect(resolveRoleRunner(settings, { space: "alpha", project: "web" }, "reviewer"))
       .toEqual({ value: { agent: "claude", effort: "medium", model: "sonnet" }, source: "space" });
     expect(resolveRoleRunner(settings, { space: "beta" }, "reviewer"))
       .toEqual({ value: { agent: "claude", effort: "medium" }, source: "machine" });
     expect(resolveRoleRunner(settings, { space: "alpha" }, "verifier"))
       .toEqual({ value: {}, source: "default" });
-  });
-
-  test("a role runner cannot be written into a Project layer", () => {
-    expect(() => setRoleRunner({}, { layer: "project", space: "alpha", project: "web" }, "reviewer", { agent: "codex" }))
-      .toThrow("role runners live in the Space, not in a Project");
   });
 
   test("clearing a role's fields removes the role, so it inherits again", () => {

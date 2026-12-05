@@ -15,7 +15,6 @@ from .sessions import find_lost_logs, refresh_sessions, session_of
 from .launch import default_space
 from .store import locate, read_list, Store, store_files
 from .queues import machine_hold, pending_dependencies, running_count, set_hold
-from .archive import archive_pass
 from .browsers import browser_pass
 from .output import progress_clock, say
 from .commands import begin
@@ -56,7 +55,7 @@ def tick_store(s, report):
     for t in runnable:
         plan = t.get("queue") or {}
         space = plan.get("space") or t.get("space") or default_space()
-        if pending_dependencies(s, t, budget) or count >= s.max_running(space, t.get("project")):
+        if pending_dependencies(s, t, budget) or count >= s.max_running(space):
             if t.pop("held", None):
                 s.dirty = True
             continue
@@ -343,10 +342,6 @@ def cmd_tick(args):
         retry_pass(report)
     except Exception as e:  # never stops the queue
         report["retry_error"] = str(e)
-    try:
-        archive_pass(report, args.folder)
-    except Exception as e:  # never stops the queue
-        report["archive_error"] = str(e)
     for p in store_files(args.folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []

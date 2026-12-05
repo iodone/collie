@@ -12,7 +12,7 @@ from .agents import LINE_MAX, SUMMARY_MAX
 from .launch import cmd_allow, name_tabs
 from .commands import (
     cmd_accept, cmd_add, cmd_alert, cmd_config, cmd_done, cmd_edit, cmd_list, cmd_ready,
-    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_unarchive, cmd_where, cmd_release,
+    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_where, cmd_release,
 )
 from .tick import cmd_tick
 from .backups import cmd_backup, cmd_restore_spaces
@@ -191,7 +191,6 @@ def main(argv=None):
     cmd("where", cmd_where, "the task folder and store for a folder", id=False)
     c = cmd("list", cmd_list, "list tasks", id=False)
     c.add_argument("--all", action="store_true", help="every folder's tasks on this machine")
-    c.add_argument("--archived", action="store_true", help="the archived tasks instead (Done ones archive themselves after a week), latest first")
     c.add_argument("--slim", action="store_true", help="task fields only, no briefs or summaries (for navigation)")
     c = cmd("add", cmd_add, "add a task; prints its id", id=False)
     c.add_argument("title")
@@ -261,7 +260,6 @@ def main(argv=None):
     c = cmd("accept", cmd_accept, "accept a ready task as done; no merge or delivery action")
     c.add_argument("--done-by", choices=("coordinator", "human"), default="human")
     c.add_argument("--space", help=argparse.SUPPRESS)
-    cmd("unarchive", cmd_unarchive, "bring an archived task back into its list (only when the person asks; writing to it does too)")
     c = cmd("edit", cmd_edit, "change a task")
     c.add_argument("--title")
     c.add_argument("--prompt")
