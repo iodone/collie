@@ -1,0 +1,12 @@
+{
+  "name": "start-status-release",
+  "settings": { "tasks": { "worktrees": false } },
+  "steps": [
+    { "argv": ["add", "Start an agent and watch it work", "--folder", "{{folder}}", "--space", "alpha", "--here"] },
+    { "argv": ["start", "1", "--folder", "{{folder}}", "--space", "alpha", "--now"] },
+    { "argv": ["status", "1", "Building the harness", "--folder", "{{folder}}", "--done", "40", "--left", "5m"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] },
+    { "argv": ["release", "1", "--folder", "{{folder}}"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] }
+  ]
+}

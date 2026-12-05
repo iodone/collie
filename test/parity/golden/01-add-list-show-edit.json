@@ -1,0 +1,404 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "add",
+        "Prove the parity harness",
+        "--folder",
+        "$FOLDER",
+        "--space",
+        "alpha",
+        "--here",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Prove the parity harness",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "archived": 0,
+        "folder": "$FOLDER",
+        "kind": "folder",
+        "name": "folder",
+        "tasks": [
+          {
+            "agents": [],
+            "base": null,
+            "branch": null,
+            "created_at": "<ts>",
+            "depends_on": [],
+            "details": null,
+            "done_at": null,
+            "done_by": null,
+            "folder": "$FOLDER",
+            "id": 1,
+            "key": "$FOLDER#1",
+            "live": [],
+            "mode": "here",
+            "needs": null,
+            "own_work": false,
+            "prefix": "FOLD",
+            "progress": null,
+            "project": null,
+            "prompt": "",
+            "proof": null,
+            "ready_at": null,
+            "ref": "FOLD-1",
+            "report": null,
+            "space": "alpha",
+            "start": null,
+            "started_at": null,
+            "state": "todo",
+            "status": "todo",
+            "status_text": "To do",
+            "subagents": [],
+            "summary": null,
+            "title": "Prove the parity harness",
+            "why": null,
+            "worktree": null
+          }
+        ]
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Prove the parity harness",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "edit",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--title",
+        "Renamed by the scenario",
+        "--prompt",
+        "Do it once, then stop",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Do it once, then stop",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "rename": [],
+        "report": null,
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Renamed by the scenario",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Do it once, then stop",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Renamed by the scenario",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "$FOLDER",
+        "--all",
+        "--json"
+      ],
+      "exit": 0,
+      "json": [
+        {
+          "archived": 0,
+          "folder": "$FOLDER",
+          "kind": "folder",
+          "name": "folder",
+          "tasks": [
+            {
+              "agents": [],
+              "base": null,
+              "created_at": "<ts>",
+              "depends_on": [],
+              "details": null,
+              "done_at": null,
+              "done_by": null,
+              "folder": "$FOLDER",
+              "id": 1,
+              "key": "$FOLDER#1",
+              "live": [],
+              "mode": "here",
+              "needs": null,
+              "own_work": false,
+              "prefix": "FOLD",
+              "progress": null,
+              "project": null,
+              "prompt": "Do it once, then stop",
+              "proof": null,
+              "ready_at": null,
+              "ref": "FOLD-1",
+              "report": null,
+              "space": "alpha",
+              "start": null,
+              "started_at": null,
+              "state": "todo",
+              "status": "todo",
+              "status_text": "To do",
+              "subagents": [],
+              "summary": null,
+              "title": "Renamed by the scenario",
+              "why": null,
+              "worktree": null
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 2,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [],
+          "base": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Do it once, then stop",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Renamed by the scenario",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "2f42d9cf377bdb8a"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ]
+  ]
+}

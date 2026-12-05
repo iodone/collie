@@ -1,0 +1,12 @@
+{
+  "name": "add-list-show-edit",
+  "settings": { "tasks": { "worktrees": false } },
+  "steps": [
+    { "argv": ["add", "Prove the parity harness", "--folder", "{{folder}}", "--space", "alpha", "--here"] },
+    { "argv": ["list", "--folder", "{{folder}}"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] },
+    { "argv": ["edit", "1", "--folder", "{{folder}}", "--title", "Renamed by the scenario", "--prompt", "Do it once, then stop"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] },
+    { "argv": ["list", "--folder", "{{folder}}", "--all"] }
+  ]
+}
