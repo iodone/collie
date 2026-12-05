@@ -567,8 +567,10 @@ def cmd_config(args):
             if new != s.prefix:
                 s.data["prefix"] = new
                 s.dirty = tabs = True
-        out = {"folder": s.loc["folder"], "prefix": s.prefix, "max_running": s.max_running(), "settings": settings_for(s),
-               "worktrees": worktrees_on(s)}
+        space = bare(args.space) if getattr(args, "space", None) else None
+        project = getattr(args, "project", None)
+        out = {"folder": s.loc["folder"], "prefix": s.prefix, "max_running": s.max_running(space, project), "settings": settings_for(s),
+               "worktrees": worktrees_on(s, space, project)}
     out["rename"] = retag_tabs(s) if tabs else []
     n = out["max_running"]
     where = "a worktree each" if out["worktrees"] else "in the folder itself"

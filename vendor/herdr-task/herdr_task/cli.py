@@ -274,6 +274,8 @@ def main(argv=None):
     cmd("rm", cmd_rm, "remove a task")
     c = cmd("config", cmd_config, "this folder's settings", id=False)
     c.add_argument("--prefix", help="task ids' prefix, 2 to 5 letters (HAT -> HAT-4); unique on this machine")
+    c.add_argument("--space", help="report this space's settings instead of Everywhere's")
+    c.add_argument("--project", help="report this project's settings inside that space")
     c = cmd("tick", cmd_tick, "start runnable todo tasks and recover live agents (Herdr runs this)", id=False)
     c.add_argument("--machine", help=argparse.SUPPRESS)  # this machine's name, from Herdr's window (HERD-40)
     c.add_argument("--hold", help=argparse.SUPPRESS)  # its start limits as JSON, from Settings > Machines
