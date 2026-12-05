@@ -10,6 +10,7 @@ import { unportedReason } from "../../kernel/task-status.ts";
 import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/herdr/agents.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type StoreRoot, type Task } from "../../plugins/task/store.ts";
+import { refreshSessions } from "../../plugins/herdr/sessions.ts";
 
 const SLIM = [
   "id", "key", "ref", "title", "state", "status", "needs", "why", "created_at", "started_at", "ready_at", "done_at", "done_by",
@@ -27,7 +28,11 @@ function notPortedYet(task: Task): string | null {
 }
 
 /** A task's live agents, the ones running, and its helpers' rows; `reason` when it cannot be projected. */
-export async function liveProjection(input: { task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean }): Promise<{
+export async function liveProjection(input: {
+  task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean;
+  /** The list to record sessions in, and the home whose session files are read. */
+  store?: Store; home?: string;
+}): Promise<{
   agents: Json[]; running: Json[]; helpers: Json[]; reason: string | null;
 }> {
   const { task, key, run, now } = input;
@@ -37,8 +42,9 @@ export async function liveProjection(input: { task: Task; key: string; run: Runt
   const { agents } = await liveOfTask(run, key, task.created_at);
   const detailed: Json[] = [];
   for (const agent of agents) detailed.push(await detail(run, agent));
-  if (detailed.some((agent) => agent.foreground?.pid)) {
-    return { agents: [], running: [], helpers: [], reason: "a live agent's session is recorded from its process" };
+  // An agent's session is read from its process and kept on its row, so a later start can resume it.
+  if (input.store && input.home && detailed.some((agent) => agent.foreground?.pid)) {
+    await refreshSessions({ store: input.store, task, live: detailed, run, home: input.home });
   }
   const reason = inFlight ? unportedReason(task, detailed, now) : null;
   if (reason) return { agents: [], running: [], helpers: [], reason };
@@ -85,7 +91,7 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
       const tasks: Json[] = [];
       for (const task of store.data.tasks) {
         if (Boolean(task.archived) !== Boolean(options.archived)) continue;
-        const live = await liveProjection({ task, key: store.key(task), run: options.run, now });
+        const live = await liveProjection({ task, key: store.key(task), run: options.run, now, store, home: options.home ?? process.env.HOME ?? "" });
         if (live.reason) return { ok: false, reason: live.reason };
         let view = viewTask({
           identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },

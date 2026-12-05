@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { progressClock, reportOf, viewTask } from "../kernel/task.ts";
@@ -15,6 +16,7 @@ import { readyTask } from "../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
+import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -256,8 +258,12 @@ describe("ported show", () => {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
       expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      // A live agent with a process: its session is looked for, and the task is shown either way.
       const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
-      expect(await showTask({ ...options, ref: "1", run: withProcess })).toEqual({ ok: false, reason: "a live agent's session is recorded from its process" });
+      const shown = await showTask({ ...options, ref: "1", run: withProcess });
+      expect(shown.ok).toBe(true);
+      // No session file for that process, and no agent row to record it on: nothing is written.
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -898,6 +904,64 @@ describe("a task's worktree", () => {
     expect(branchPatternProblem("task/{slug}")).toBe("Put {n} or {key} in it, so each task's branch is its own.");
     expect(branchPatternProblem("task/{n}-{oops}")).toBe("Only {n}, {key} and {slug} can be filled in.");
     expect(branchPatternProblem("{n}/../x")).toBe("That isn't a name git allows for a branch.");
+  });
+});
+
+describe("an agent's session", () => {
+  const homeWith = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-session-"));
+    for (const [name, text] of Object.entries(files)) {
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    return dir;
+  };
+
+  test("Claude Code names its session for the process, and its log is under its project", () => {
+    const home = homeWith({
+      ".claude/sessions/4242.json": JSON.stringify({ sessionId: "sess-1" }),
+      ".claude/projects/-repo-collie/sess-1.jsonl": "{}\n",
+    });
+    try {
+      // A pid whose process tree has no children: the file for the pid itself is read.
+      expect(sessionOf(4242, home)).toEqual({ session: "sess-1", log: join(home, ".claude", "projects", "-repo-collie", "sess-1.jsonl") });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a process with no session file and no rollout has none", () => {
+    const home = homeWith({ ".claude/sessions/other.json": "{}" });
+    try {
+      expect(sessionOf(999999, home)).toBeNull();
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a live agent's session is recorded on its row, once", async () => {
+    const { root, folder, dir } = sandbox();
+    const home = homeWith({ ".claude/sessions/4242.json": JSON.stringify({ sessionId: "sess-1" }) });
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }],
+      })] });
+      const store = openStore(root, locate(root, folder));
+      const task1 = store.find("1");
+      const live = [{ address: "t1", state: "live", foreground: { name: "claude", pid: 4242 }, status: { state: "working" } }];
+      let current = live[0];
+      const run: RuntimeRunner = async (_file, args) => (args[0] === "get" ? JSON.stringify(current) : "{}");
+      await refreshSessions({ store, task: task1, live, run, home });
+      expect([task1.agents[0].session, task1.agents[0].log]).toEqual(["sess-1", null]);
+      // A second pass sees the same session: nothing changes.
+      const before = JSON.stringify(task1.agents);
+      await refreshSessions({ store, task: task1, live, run, home });
+      expect(JSON.stringify(task1.agents)).toBe(before);
+      // An agent that is not running is left alone.
+      const idle = [{ ...live[0], status: { state: "idle" }, foreground: { name: "zsh", pid: 4242 } }];
+      current = idle[0];
+      task1.agents[0].session = null;
+      await refreshSessions({ store, task: task1, live: idle, run, home });
+      expect(task1.agents[0].session).toBeNull();
+      store.close(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
   });
 });
 
