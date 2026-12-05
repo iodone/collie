@@ -802,9 +802,11 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; project?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
+    if (input.project !== undefined && (typeof input.project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(input.project))) throw new Error("invalid project");
+    const project = input.project;
     const taskRef = input.task_ref;
     if (typeof taskRef !== "string" || !taskRef.trim() || taskRef.length > 240) throw new Error("invalid task_ref");
     const task = input.folder ? await this.#showTask(taskRef, input.folder) : null;
@@ -839,6 +841,8 @@ export class CollieService {
           why: `接入已有 task：${title}`.slice(0, 140),
           actions: [],
           run: { task_ref: taskRef, kind },
+          // The Task's own Project, so a human start resolves the Project layer it belongs to.
+          ...(project ? { project } : {}),
         },
         request: null,
         message: null,
@@ -920,6 +924,7 @@ export class CollieService {
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
+      ...(typeof task.project === "string" && task.project ? { project: task.project } : {}),
     });
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }

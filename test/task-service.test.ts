@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -14,6 +14,7 @@ type Task = {
   title: string;
   prompt: string;
   space: string;
+  project?: string;
   state: string;
   folder: string;
   ready_at?: number;
@@ -225,6 +226,27 @@ describe("service-owned Task commands", () => {
     expect(store.task.state).toBe("done");
     expect(service.ledger.history("decision")).toHaveLength(before);
     expect(accepted.decision_id).toMatch(/^dc_/);
+  });
+
+  test("a human start of a Project Task resolves the Project layer", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      spaces: { collie: { projects: { web: { tasks: { max_running: 5 } } } } },
+    }));
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Web work", prompt: "Web", space: "collie", project: "web",
+      state: "todo", folder: "/repo/web", started_at: 1_763_664_030_000,
+    });
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: store.run }, settingsPath,
+      workspaces: { collie: { folder: "/repo" } },
+    });
+    await service.taskCommand(["start", "TASK-1", "--folder", "/repo/web", "--space", "collie", "--json"]);
+    const start = store.calls.at(-1)!;
+    // The adopted Decision carries the Task's Project, so the store it hands the adapter is the
+    // Project's, not the Space's.
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1]).max_running).toBe(5);
   });
 
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {
