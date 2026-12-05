@@ -94,8 +94,6 @@ export default class InboxSettings extends View {
     // The Machines page's "Applies to" scope: null is Everywhere, anything else a machine name.
     this.machines = null;
     this.machinesError = null;
-    this.machineScope = null;
-    this.machineMenuOpen = false;
     this.taskInputs = {};
     this.taskShown = {};
     // Field states must exist before the first render: gpui refuses to create them while
@@ -208,11 +206,10 @@ export default class InboxSettings extends View {
     cx?.notify?.();
   }
 
-  /** The Machines page reads one machine's rows, its health and the machines it may pick. */
+  /** The Machines page reads the rows every machine shares and this computer's health. */
   async loadMachines(cx) {
     try {
-      const result = await exec(`${appHome()}/bin/collie`, ["settings", "machines",
-        ...(this.machineScope ? ["--machine", this.machineScope] : []), "--json"]);
+      const result = await exec(`${appHome()}/bin/collie`, ["settings", "machines", "--json"]);
       if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
       this.machines = JSON.parse(result.stdout || "{}");
       this.machinesError = null;
@@ -283,16 +280,9 @@ export default class InboxSettings extends View {
     }, cx);
   }
 
-  /** Write one machine row at the picked layer: Everywhere, or the picked machine's own. */
+  /** Write one machine row: these are the same for every Space and every machine. */
   writeMachineSetting({ key, value }, cx) {
-    const machine = this.machineScope;
-    const payload = {
-      layer: machine ? "machine" : "everywhere",
-      ...(machine ? { machine } : {}),
-      kind: "machine",
-      key,
-      value,
-    };
+    const payload = { layer: "everywhere", kind: "machine", key, value };
     this.queueSave("machines", async () => {
       await this.postSetting(payload);
       await this.loadMachines(cx);
@@ -730,60 +720,27 @@ export default class InboxSettings extends View {
         onClick: (_e, cx) => onChange(clamp(current + step), cx) }));
   }
 
-  /** The Machines page: no Space is a layer here, so the dropdown offers machines, not spaces. */
+  /** The Machines page: these rows are the same for every Space and every machine, so there is
+   * nothing to pick. */
   machinesSection(t) {
-    const view = this.machines;
-    const names = view?.machines ?? [];
-    const here = view?.here ?? null;
-    const picked = this.machineScope && names.includes(this.machineScope) ? this.machineScope : null;
-    // A machine that is gone from the file falls back to Everywhere.
-    if (this.machineScope && !picked) { this.machineScope = null; this.loadMachines(this._cx); }
-    const remote = Boolean(picked && picked !== here) || Boolean(view?.pushed_from);
-    const machine = picked && picked !== here ? picked : view?.pushed_from ?? null;
+    const remote = Boolean(this.machines?.pushed_from);
     return v_flex()
-      .child(h_flex().w_full().gap(8).py(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
-        .child(this.machineMenu(t, view, picked))
-        .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
-          .text_size(TEXT.id).text_color(t.dim).child(`${machine} · read-only`))))
-      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
-        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space.")))
-      .child(this.machineBody(t, picked, remote));
-  }
-
-  /** The Machines page's dropdown: Everywhere, then every machine the file knows. */
-  machineMenu(t, view, picked) {
-    const open = this.machineMenuOpen;
-    const here = view?.here ?? null;
-    const pick = (name, cx) => { this.machineScope = name; this.machineMenuOpen = false; this.loadMachines(cx); cx.notify(); };
-    return v_flex().relative()
-      .child(h_flex().id("machines-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.machineMenuOpen = !open; cx.notify(); })
-        .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
-          .child(picked ?? "Everywhere"))
-        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .child(menuRow("machines-scope-everywhere", "Everywhere", {
-          check: !picked,
-          onClick: (_e, cx) => pick(null, cx),
-        }))
-        .children((view?.machines ?? []).map((name) => menuRow(`machines-scope-${name}`, name, {
-          hint: name === here ? null : "read-only",
-          check: name === picked,
-          onClick: (_e, cx) => pick(name, cx),
-        })))));
+      .child(v_flex().py(10).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
+        .when(remote, (el) => el.child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
+          .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`))))
+      .child(this.machineBody(t, remote));
   }
 
   /** The five machine rows, then what this computer reports about itself. */
-  machineBody(t, picked, remote) {
+  machineBody(t, remote) {
     if (this.machinesError) {
       return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.machinesError);
     }
     const view = this.machines;
     if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
     const limits = view.limits ?? {};
-    const setWord = picked ? "Set for this machine" : "Set for Everywhere";
+    const setWord = "Set for Everywhere";
     return v_flex()
       .child(this.heading(t, "When new tasks wait, on every machine"))
       .child(v_flex().children(MACHINE_ROWS.map(([key, label, about, kind, min, max, step]) => {

@@ -71,7 +71,7 @@ User config
 - **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。`spaces[space].projects` 里的旧键不再被读取，下一次写入会把它从文件里去掉。
 - Task-store 设置只有四个键，走全部三层：`max_running`（同时在跑的 Task 上限）、`base`（新 Task 从哪个分支拉出）、`start_notes`（driver 开工前要做的）、`finish_notes`（driver 报 ready 前要做的）。
 - 通知设置（`notify.level`、`notify.alerts`）走同样三层。`level` 是 `all` / `needs_me` / `off`，只管 Coordinator 推给你的东西（Needs your reply）；**Task 永远推**。`alerts: false` 表示这台设备什么都不弹。
-- 机器设置（`machine.*`）只有两层：`everywhere.machine` → `machines[<name>].machine`，Space 不是它的层。五个键：`start_memory`、`start_disk`（百分比）、`start_load`（核数的倍数，1 = 100%）、`low_priority`（布尔）、`worker_memory`（GB，0 关）。adapter 自己读这两层（`settings.py` 的 `machine_limits` / `machine_option`），collie 只负责写。
+- 机器设置（`machine.*`）只有两层：`everywhere.machine` → `machines[<name>].machine`，Space 不是它的层。五个键：`start_memory`、`start_disk`（百分比）、`start_load`（核数的倍数，1 = 100%）、`low_priority`（布尔）、`worker_memory`（GB，0 关）。页面只写 `everywhere.machine`（这些行对每个 Space、每台机器都一样）；`machines[<name>].machine` 仍被 adapter 读取（手写），生效值来自那一层时页面显示 `Inherited from This machine`。
 - 协作设置（`roles.<role>`）走同样三层，逐字段合并。
 - Coordinator runner 写在 `coordinator.json` 的 `everywhere.coordinator` 与 `spaces[space].coordinator`。
 - `base` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。配置的分支在这里或 origin 上找不到时，Task 回落到 folder 当前分支，并在 Task 上记下 `base_missing`，不会让 spawn 失败。
@@ -146,7 +146,7 @@ Playbooks
 
 ## 5. 工作区页面
 
-「工作区」左列三组：`Task`、`Notify`、`Machines`。前两组页头是 `Applies to` 下拉（Everywhere，或某个 Space）；`Machines` 是机器层，页头写「The same for every space.」，下拉里是 Everywhere 和各台机器。
+「工作区」左列三组：`Task`、`Notify`、`Machines`。前两组页头是 `Applies to` 下拉（Everywhere，或某个 Space）；`Machines` 没有下拉，页头只有一句「The same for every space.」。
 
 ```text
 Task
@@ -181,8 +181,8 @@ Machines
 
 - **Task** 四行就是四个 task-store 键：`Tasks at once`（步进，最小 1）、`Base branch`（单行）、`Before you start` 与 `Before you say ready`（多行，进 driver 的 brief）。
 - **Notify** 两行：`Notify`（All / Needs me / Off，只管 Coordinator 推的 Needs your reply；Task 永远推）和 `Alerts on this device`（关掉这台设备什么都不弹）。
-- **Machines** 五行：`Memory busy above`、`CPU busy above`（核数的倍数，页面按百分比显示和步进）、`Disk busy above`、`Workers run at low priority`、`Memory cap per worker`（GB，0 显示 Off）。下面的 `This computer` 只读：CPU / Memory / Disk 由 vendored `machine.py` 现场读出，不落盘。
-- 每行下面只有两种说明：本层有这个键时是 `Set for this space · Reset`（机器层是 `Set for this machine · Reset`，Everywhere 作用域下是 `Set for Everywhere · Reset`），`Reset` 删掉本层的键；本层没有时是 `Inherited from <Default | Everywhere | This machine | This Space>`。
+- **Machines** 五行：`Memory busy above`、`CPU busy above`（核数的倍数，页面按百分比显示和步进）、`Disk busy above`、`Workers run at low priority`、`Memory cap per worker`（GB，0 显示 Off）。这一组没有下拉：这些行对每个 Space、每台机器都一样，写在 `everywhere.machine`。下面的 `This computer` 只读：CPU / Memory / Disk 由 vendored `machine.py` 现场读出，不落盘。
+- 每行下面只有两种说明：本层有这个键时是 `Set for this space · Reset`（Everywhere 作用域下是 `Set for Everywhere · Reset`），`Reset` 删掉本层的键；本层没有时是 `Inherited from <Default | Everywhere | This machine | This Space>`。
 - 直接改值就是写本层的键；清空输入框同样是删键，字段重新继承。
 - 远端机器上的 Space、另一台机器自己的机器行，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
 - 角色与 Coordinator 的 runner 不在这一页：它们在「协作模式」里配置（写 `everywhere` 层）。

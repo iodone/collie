@@ -279,7 +279,7 @@ describe("Settings › Workspace", () => {
     expect(texts()).toContain("Set for this space ·");
   });
 
-  test("the Machines page has five rows, health meters, no Space, and writes a machine's own row", async () => {
+  test("the Machines page has five rows, health meters, nothing to pick, and writes Everywhere", async () => {
     await click("collie-settings-machines");
     const shown = texts();
     expect(shown).toContain("The same for every space.");
@@ -306,17 +306,14 @@ describe("Settings › Workspace", () => {
     expect(shown).toContain("Disk");
     expect(shown).toContain("home 82% · 82 GB free");
 
-    // The dropdown offers machines, never a Space.
-    await click("machines-scope-pick");
-    expect(byId("machines-scope-everywhere")).not.toBeNull();
-    expect(byId("machines-scope-local")).not.toBeNull();
-    expect(byId("machines-scope-vm")).not.toBeNull();
-    expect(byId("machines-scope-alpha")).toBeNull();
+    // Nothing to pick: these rows are the same for every Space and every machine.
+    expect(byId("machines-scope-pick")).toBeNull();
+    expect(byId("machines-scope-local")).toBeNull();
     expect(byId("workspace-scope-alpha")).toBeNull();
-    await click("machines-scope-local");
 
     await click("ws-machine-start_memory-inc");
-    expect(settings().machines.local.machine.start_memory).toBe(85);
-    expect(texts()).toContain("Set for this machine ·");
+    expect(settings().everywhere.machine.start_memory).toBe(85);
+    expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
+    expect(texts()).toContain("Set for Everywhere ·");
   });
 });
