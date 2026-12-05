@@ -2292,8 +2292,14 @@ export default class Chat extends View {
         const built = agent.argvFor(pick, { agent: this.kind, argv: t.foreground?.argv ?? [] });
         const on = k?.machine ?? this.machine;
         this.swapping = true;
-        const r = await exec(`${appHome()}/bin/collie-task`, [...(on ? ["--on", on] : []), "switch", ref, "--folder", folder,
-          "--argv", JSON.stringify(built.base), "--json"]);
+        // Local Swaps go through the service, which hands the adapter the resolved task-store
+        // settings (notes and branch pattern included). A remote chat still runs collie-task on
+        // its own machine, where that service resolves for it.
+        const r = on
+          ? await exec(`${appHome()}/bin/collie-task`, ["--on", on, "switch", ref, "--folder", folder,
+            "--argv", JSON.stringify(built.base), "--json"])
+          : await exec(`${appHome()}/bin/collie`, ["service", "switch", ref, "--folder", folder,
+            "--argv", JSON.stringify(built.base), "--json"]);
         let out = null;
         try { out = JSON.parse(r.stdout || "null"); } catch {}
         if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");
