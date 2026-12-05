@@ -982,4 +982,18 @@ describe("Workspace settings surface", () => {
     service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "task", key: "base", value: "" });
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
+
+  test("a write naming another machine's Space is refused, and this machine's passes", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ here: "local", spaces: { collie: {} } }));
+    const service = new CollieService({ stateDir: dir, ruleset, settingsPath });
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", machine: "vm-b", kind: "task", key: "max_running", value: 3,
+    })).toThrow("another machine");
+    service.writeWorkspaceSetting({
+      layer: "space", space: "collie", machine: "local", kind: "task", key: "max_running", value: 3,
+    });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(3);
+  });
 });
