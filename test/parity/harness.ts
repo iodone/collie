@@ -59,7 +59,19 @@ function sandbox(scenario: Scenario): Sandbox {
   mkdirSync(join(root, "folder"), { recursive: true });
   // What locate() resolves: a symlinked temp directory must not change the folder's identity.
   const folder = realpathSync(join(root, "folder"));
-  if (scenario.repo) spawnSync("git", ["init", "-q", folder], { encoding: "utf8" });
+  if (scenario.repo) {
+    // A repository with one commit on main, written the same way every run: a commit's hash is
+    // its content, so the author and the date are fixed here.
+    const gitEnv = {
+      ...process.env, GIT_AUTHOR_NAME: "Collie", GIT_AUTHOR_EMAIL: "collie@example.com",
+      GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "Collie",
+      GIT_COMMITTER_EMAIL: "collie@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00",
+    };
+    spawnSync("git", ["init", "-q", "-b", "main", folder], { encoding: "utf8", env: gitEnv });
+    writeFileSync(join(folder, "README.md"), "the folder\n");
+    spawnSync("git", ["-C", folder, "add", "README.md"], { encoding: "utf8", env: gitEnv });
+    spawnSync("git", ["-C", folder, "commit", "-q", "-m", "first"], { encoding: "utf8", env: gitEnv });
+  }
   for (const dir of ["tasks", "templates", "artifacts", "worktrees", "bin"]) mkdirSync(join(root, dir), { recursive: true });
   writeFileSync(join(root, "settings.json"), JSON.stringify(scenario.settings ?? {}, null, 2));
   // Files a scenario starts from; {{store}} is this folder's list file, {{folder}} its path.
@@ -213,7 +225,9 @@ function filesUnder(root: string, folder: string): Record<string, string> {
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = join(dir, entry.name);
-      if (entry.isDirectory()) { walk(path); continue; }
+      // A git directory's internals (objects, index, logs) are not an effect; the files a worktree
+      // holds are.
+      if (entry.isDirectory()) { if (entry.name === ".git") continue; walk(path); continue; }
       const rel = relative(root, path);
       if (NOT_EFFECTS.has(rel) || rel.endsWith(".tmp")) continue;
       const text = readFileSync(path, "utf8");

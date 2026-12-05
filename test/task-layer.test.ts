@@ -14,6 +14,7 @@ import { addTask } from "../service/flows/task-add.ts";
 import { readyTask } from "../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import { startTask } from "../service/flows/task-start.ts";
+import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -764,6 +765,76 @@ describe("ported start: what a start decides before an agent exists", () => {
       expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(noSpace);
       expect(before).toContain('"queued_at":1700000000000');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("a task's worktree", () => {
+  const repo = (): { dir: string; main: string; worktrees: string } => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-worktree-"));
+    const main = join(dir, "folder");
+    const worktrees = join(dir, "worktrees");
+    mkdirSync(main, { recursive: true });
+    mkdirSync(worktrees, { recursive: true });
+    const env = { ...process.env, GIT_AUTHOR_NAME: "C", GIT_AUTHOR_EMAIL: "c@example.com", GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "C", GIT_COMMITTER_EMAIL: "c@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00" };
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", main], { env });
+    writeFileSync(join(main, "README.md"), "the folder\n");
+    Bun.spawnSync(["git", "-C", main, "add", "README.md"], { env });
+    Bun.spawnSync(["git", "-C", main, "commit", "-q", "-m", "first"], { env });
+    return { dir, main, worktrees };
+  };
+
+  test("a task in the folder itself needs no git", () => {
+    const { dir, main, worktrees } = repo();
+    try {
+      const task1 = task({ mode: "here" });
+      expect(folderFor({ run: git, task: task1, main, kind: "folder", ref: "FOLD-1", settings: {}, worktreesRoot: worktrees })).toBe(main);
+      expect(task1.worktree).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a worktree task gets its own branch, from the folder's base", () => {
+    const { dir, main, worktrees } = repo();
+    try {
+      const task1 = task({ mode: "worktree", title: "Fix the login" });
+      const path = folderFor({ run: git, task: task1, main, kind: "repo", ref: "FOLD-1", settings: {}, worktreesRoot: worktrees });
+      expect(task1.branch).toBe("task/1-fix-the-login");
+      expect(task1.base).toBe("main");
+      expect(path).toBe(join(worktrees, "folder", "task-1-fix-the-login"));
+      expect(existsSync(join(path, "README.md"))).toBe(true);
+      expect(task1.start).toMatch(/^[0-9a-f]{40}$/);
+      // A second start finds the worktree it already has.
+      expect(folderFor({ run: git, task: task1, main, kind: "repo", ref: "FOLD-1", settings: {}, worktreesRoot: worktrees })).toBe(path);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a folder without git cannot have a worktree", () => {
+    const { dir, main, worktrees } = repo();
+    try {
+      expect(() => folderFor({ run: git, task: task({ mode: "worktree" }), main, kind: "folder", ref: "FOLD-1", settings: {}, worktreesRoot: worktrees }))
+        .toThrow("Worktrees need a git repo. Use --here.");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the folder's branch pattern names the branch, when it is one git allows", () => {
+    const { dir, main } = repo();
+    try {
+      const task1 = task({ mode: "worktree", title: "Fix the login" });
+      const settings = { everywhere: { tasks: { branch: "work/{key}-{slug}" } } };
+      expect(branchFor({ run: git, main, task: task1, ref: "FOLD-1", settings })).toBe("work/FOLD-1-fix-the-login");
+      // A pattern that cannot name a task's own branch falls back to the default.
+      const broken = { everywhere: { tasks: { branch: "work/{nope}" } } };
+      expect(branchFor({ run: git, main, task: task1, ref: "FOLD-1", settings: broken })).toBe("task/1-fix-the-login");
+      // The task's own branch wins.
+      expect(branchFor({ run: git, main, task: { ...task1, branch: "ABC-2137" }, ref: "FOLD-1", settings })).toBe("ABC-2137");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a branch pattern says why it can't be used", () => {
+    expect(branchPatternProblem("")).toBeNull();
+    expect(branchPatternProblem("task/{n}")).toBeNull();
+    expect(branchPatternProblem("task/{slug}")).toBe("Put {n} or {key} in it, so each task's branch is its own.");
+    expect(branchPatternProblem("task/{n}-{oops}")).toBe("Only {n}, {key} and {slug} can be filled in.");
+    expect(branchPatternProblem("{n}/../x")).toBe("That isn't a name git allows for a branch.");
   });
 });
 
