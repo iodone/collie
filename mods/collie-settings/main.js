@@ -1,26 +1,72 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { coordinatorPath, mergeCoordinator, mergeRole, mergeTaskSetting, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
+import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
+import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
 const sectionIcon = "mods/collie-chrome/network.svg";
+// The one place the page names the service's settings channel.
+const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
+const SNAPSHOT = () => channelFile("settings-snapshot.json");
+const WRITE_QUEUE = () => channelFile("settings-write.json");
+const PAGE_LOG = () => channelFile("settings-page.log");
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
+// The Task settings group: exactly these four keys, in this order. kind is "number" (a stepper),
+// "text" (one line) or "multiline".
+const TASK_ROWS = [
+  ["max_running", "Tasks at once",
+    "More than this wait in the queue and start by themselves. Counted per folder.", "number"],
+  ["base", "Base branch",
+    "New tasks branch from it and their delivery is compared against it. Empty or missing: the branch the folder has checked out.", "text"],
+  ["start_notes", "Before you start",
+    "Steps the driver does before the work, and again on every continuation.", "multiline"],
+  ["finish_notes", "Before you say ready",
+    "Steps the driver does before it delivers its Receipt.", "multiline"],
+];
+// The Notify settings group: what a Space's Coordinator pushes, and whether this device shows it.
+// kind is "level" (a segmented control) or "toggle".
+const NOTIFY_ROWS = [
+  ["level", "Notify",
+    "What reaches you from this space's Coordinator. Tasks always alert.", "level"],
+  ["alerts", "Alerts on this device",
+    "Off: this device gets no alerts.", "toggle"],
+];
+// The Machines group: the rows the vendored adapter reads on every machine. A Space is not a
+// layer here. kind "percent" (a share, shown with %), "load" (a share of the cores, shown as a
+// percentage and written back as a share), "toggle" and "gb" (0 is Off).
+const MACHINE_ROWS = [
+  ["start_memory", "Memory busy above",
+    "New tasks there wait while more memory is in use.", "percent", 10, 100, 5],
+  ["start_load", "CPU busy above",
+    "The 1-minute load, as a share of all its cores.", "load", 25, 400, 25],
+  ["start_disk", "Disk busy above",
+    "Its home or /tmp, whichever is fuller.", "percent", 10, 100, 5],
+  ["low_priority", "Workers run at low priority",
+    "Task agents start below the Assistant and your apps, and are ended first when memory runs out.", "toggle"],
+  ["worker_memory", "Memory cap per worker",
+    "A worker over it is slowed down, not ended. Applies to tasks started after a change.", "gb", 0, null, 1],
+];
+// Where a value in force comes from, in the person's words.
+const SOURCE_WORD = {
+  default: "Default",
+  everywhere: "Everywhere",
+  machine: "This machine",
+  space: "This Space",
+};
 
 export default class InboxSettings extends View {
   init(_props, cx) {
     this.tab = "collaboration";
     this.section = "coordinator";
-    this.cfg = {};
-    this.raw = null;
-    this.ingressCfg = {};
-    this.ingressRaw = null;
-    this.taskCfg = {};
-    this.taskRaw = null;
+    // What the service's snapshot says about the Collaboration and Ingress tabs.
+    this.coordinatorRunner = { value: {}, source: "default", own: false };
+    this.roleRunners = {};
+    this.ingress = { sources: {}, clients: {} };
+    this.pushedFrom = null;
     this.roles = [];
     this.playbooks = [];
     this.picks = {};
@@ -43,6 +89,21 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.clientInputs = {};
     this.newSource = InputState.new({ placeholder: "source name" });
+    // The Workspace page's "Applies to" scope: null is Everywhere, anything else a Space id.
+    this.scope = null;
+    this.scopeMenuOpen = false;
+    this.workspace = null;
+    this.workspaceError = null;
+    // The Machines page's "Applies to" scope: null is Everywhere, anything else a machine name.
+    this.machines = null;
+    this.machinesError = null;
+    this.taskInputs = {};
+    this.taskShown = {};
+    // Field states must exist before the first render: gpui refuses to create them while
+    // rendering, so every text row is built here, once.
+    for (const [key, , , kind] of TASK_ROWS) {
+      if (kind !== "number") this.taskInputs[key] = this.makeTaskInput(key, kind === "multiline");
+    }
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -52,15 +113,7 @@ export default class InboxSettings extends View {
   }
 
   async load() {
-    this.raw = await readTextFile(coordinatorPath(home())).catch(() => null);
-    try { this.cfg = JSON.parse(this.raw ?? "{}"); } catch { this.cfg = {}; }
-
-    this.ingressRaw = await readTextFile(`${home()}/.config/collie/sources.json`).catch(() => null);
-    try { this.ingressCfg = JSON.parse(this.ingressRaw ?? "{}"); } catch { this.ingressCfg = {}; }
-    this.ensureIngressInputs();
-
-    this.taskRaw = await readTextFile(taskSettingsPath(home())).catch(() => null);
-    try { this.taskCfg = JSON.parse(this.taskRaw ?? "{}"); } catch { this.taskCfg = {}; }
+    await this.readSnapshotState();
     try {
       const result = await exec(`${appHome()}/bin/collie`, ["roles", "list"]);
       const catalog = JSON.parse(result.stdout || "{}");
@@ -75,7 +128,7 @@ export default class InboxSettings extends View {
     try {
       this.modelData = await loadChoices();
       this.modelError = null;
-      this.coordinatorCoord = this.makeCoord("coordinator", this.cfg.everywhere?.coordinator ?? {});
+      this.coordinatorCoord = this.makeCoord("coordinator", this.coordinatorRunner.value ?? {});
       this.runnerCoords = new Map();
     } catch (error) {
       this.modelError = String(error?.message ?? error);
@@ -100,34 +153,203 @@ export default class InboxSettings extends View {
     });
   }
 
+  /** One read of the service's snapshot fills every page: the Workspace scopes, the machines, and
+   * what the Collaboration and Ingress tabs show. The page reads no configuration file itself. */
+  async readSnapshotState(cx) {
+    const snapshot = await this.readSnapshot();
+    const collaboration = snapshot?.collaboration ?? {};
+    this.pushedFrom = collaboration.pushed_from ?? null;
+    this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
+    this.roleRunners = collaboration.roles ?? {};
+    this.ingress = snapshot?.ingress ?? { sources: {}, clients: {} };
+    this.ensureIngressInputs();
+    this.applyWorkspace(snapshot);
+    this.applyMachines(snapshot);
+    cx?.notify?.();
+  }
+
+  /** Every read-append-write on a channel file goes through this one chain, so the queue and the
+   * log never lose each other's line. */
+  onChannel(step) {
+    this.channel = (this.channel ?? Promise.resolve()).then(step, step);
+    return this.channel;
+  }
+
+  /** One line to the page log, written with the file API rather than exec: a window whose exec
+   * never answers can still say how far it got. */
+  pageLog(line) {
+    const text = `${new Date().toISOString()} ${line}\n`;
+    return this.onChannel(async () => {
+      const previous = await readTextFile(PAGE_LOG()).catch(() => "");
+      await writeTextFile(PAGE_LOG(), `${previous ?? ""}${text}`);
+    }).catch(() => {});
+  }
+
+  /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
+   * and sources.json. */
+  queueWrites(payloads) {
+    return this.onChannel(async () => {
+      const previous = await readTextFile(WRITE_QUEUE()).catch(() => null);
+      let queued = [];
+      try { queued = JSON.parse(previous || "[]"); } catch { queued = []; }
+      if (!Array.isArray(queued)) queued = [queued];
+      await writeTextFile(WRITE_QUEUE(), JSON.stringify([...queued, ...payloads]));
+      // Logged after this step, not awaited inside it: the log shares this chain.
+      this.pageLog(`writes queued: ${payloads.map((item) => `${item.kind}${item.key ? `.${item.key}` : ""}`).join(", ")}`);
+    });
+  }
+
+  /** The one write path: queue the payloads, then re-read once the service has taken them. */
+  queueSetting(payloads, reload, cx) {
+    this.queueSave("settings", async () => {
+      await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, reload);
+    }, cx);
+  }
+
+  /** The service applies the queue on its next tick and takes the file away; re-read when it is
+   * gone rather than after a guessed delay. */
+  reloadWhenApplied(cx, reload, tries = 20) {
+    const step = () => {
+      readTextFile(WRITE_QUEUE()).then((pending) => {
+        if (pending === null || tries <= 0) { reload(); return; }
+        tries -= 1;
+        cx?.timer?.after(1000, step);
+      }).catch(() => reload());
+    };
+    cx?.timer?.after(1000, step);
+  }
+
   saveCoordinator(patch, cx) {
+    const payloads = Object.entries(patch).map(([key, value]) => ({
+      layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
+    }));
     this.queueSave("coordinator", async () => {
-      const next = mergeCoordinator(this.cfg, {
-        effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
-        ...patch,
-      });
-      await writeTextFile(coordinatorPath(home()), JSON.stringify(next, null, 2) + "\n", this.raw);
-      this.cfg = next;
-      this.raw = JSON.stringify(next, null, 2) + "\n";
+      if (this.pushedFrom) {
+        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
+      await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
     }, cx);
   }
 
   saveRole(role, patch, cx) {
+    const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
     this.queueSave("tasks", async () => {
-      const next = mergeRole(this.taskCfg, role, patch);
-      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-      this.taskCfg = next;
-      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
+      if (this.pushedFrom) {
+        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
+      await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
     }, cx);
   }
 
-  saveTasks(patch, cx) {
-    this.queueSave("tasks", async () => {
-      const next = mergeTaskSetting(this.taskCfg, patch);
-      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-      this.taskCfg = next;
-      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
-    }, cx);
+  /** The Spaces a person can pick: live folders, never a task's worktree. */
+  liveSpaces() {
+    return spaces().filter((space) => !isWorktreePath(space.folder));
+  }
+
+  /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
+   * on every tick. The window cannot run the CLI, so this file is what the page reads. */
+  loadWorkspace(cx) {
+    return this.readSnapshotState(cx);
+  }
+
+  applyWorkspace(snapshot) {
+    const scope = this.scope;
+    const view = scope ? snapshot?.workspace?.[scope] : snapshot?.workspace?.everywhere;
+    if (view) {
+      this.workspace = view;
+      this.workspaceError = null;
+      this.syncTaskInputs();
+      this.pageLog(`workspace: snapshot scope=${scope ?? "everywhere"}`);
+    } else {
+      this.workspace = null;
+      this.workspaceError = snapshot
+        ? "The service has no settings for this scope yet; it refreshes them on its next tick."
+        : "The service's settings snapshot is not there: is the Collie service running?";
+      this.pageLog(`workspace: no view (${this.workspaceError})`);
+    }
+  }
+
+  /** The service's snapshot of every scope, read with the file API. */
+  async readSnapshot() {
+    try {
+      return JSON.parse((await readTextFile(SNAPSHOT())) || "{}");
+    } catch {
+      return null;
+    }
+  }
+
+  /** The Machines page reads the rows every machine shares and this computer's health. */
+  loadMachines(cx) {
+    return this.readSnapshotState(cx);
+  }
+
+  applyMachines(snapshot) {
+    if (snapshot?.machines) {
+      this.machines = snapshot.machines;
+      this.machinesError = null;
+      this.pageLog("machines: snapshot");
+    } else {
+      this.machines = null;
+      this.machinesError = "The service's settings snapshot is not there: is the Collie service running?";
+      this.pageLog(`machines: no view (${this.machinesError})`);
+    }
+  }
+
+  /** The text fields show the value in force; the page never reads settings.json itself. */
+  syncTaskInputs() {
+    const tasks = this.workspace?.tasks ?? {};
+    for (const [key, , , kind] of TASK_ROWS) {
+      if (kind === "number") continue;
+      const text = String(tasks[key]?.value ?? "");
+      this.taskShown[key] = text;
+      this.taskInputs[key]?.set_value(text);
+    }
+  }
+
+  /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
+   * Built in init(): a state created while rendering is refused. */
+  makeTaskInput(key, multiline) {
+    const state = multiline ? TextareaState.new({ placeholder: "", rows: 4 }) : InputState.new({ placeholder: "" });
+    state.set_value(this.taskShown[key] ?? "");
+    state.on("blur", (_e, cx) => {
+      const text = state.content().text;
+      if (text === (this.taskShown[key] ?? "")) return;
+      // An emptied field deletes the key, so the field inherits again.
+      this.writeSetting({ key, value: text.trim() === "" ? null : text }, cx);
+    });
+    return state;
+  }
+
+  taskInput(key) {
+    return this.taskInputs[key];
+  }
+
+  /**
+   * Write one Task or Notify setting at the picked layer: Everywhere, or the picked Space.
+   * Editing a field that isn't overridden yet is what creates the override. A null value deletes
+   * the key, so the field inherits again.
+   */
+  writeSetting({ key, value, kind = "task" }, cx) {
+    const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;
+    const payload = {
+      layer: space ? "space" : "everywhere",
+      ...(space ? { space: space.id } : {}),
+      // A Space on another machine is read-only here; naming it lets the service refuse the write
+      // too, instead of only the disabled control.
+      ...(space?.machine ? { machine: space.machine } : {}),
+      kind,
+      key,
+      value,
+    };
+    this.queueSetting([payload], () => this.loadWorkspace(cx), cx);
+  }
+
+  /** Write one machine row: these are the same for every Space and every machine. */
+  writeMachineSetting({ key, value }, cx) {
+    this.queueSetting([{ layer: "everywhere", kind: "machine", key, value }], () => this.loadMachines(cx), cx);
   }
 
   ensureIngressInputs() {
@@ -142,7 +364,7 @@ export default class InboxSettings extends View {
       map.set_value(Object.entries(source.space_map ?? {}).map(([key, value]) => `${key}=${value}`).join(", "));
       return { adapter, space, secret, map };
     };
-    for (const [name, source] of Object.entries(this.ingressCfg.sources ?? {})) {
+    for (const [name, source] of Object.entries(this.ingress.sources ?? {})) {
       if (this.sourceInputs[name]) continue;
       const inputs = make(source);
       inputs.adapter.on("blur", (_e, cx) => this.saveSource(name, { adapter: inputs.adapter.content().text.trim() }, cx));
@@ -158,7 +380,7 @@ export default class InboxSettings extends View {
       });
       this.sourceInputs[name] = inputs;
     }
-    for (const [name, client] of Object.entries(this.ingressCfg.clients ?? {})) {
+    for (const [name, client] of Object.entries(this.ingress.clients ?? {})) {
       if (this.clientInputs[name]) continue;
       const token = InputState.new({ placeholder: "token env name" });
       const space = InputState.new({ placeholder: "space" });
@@ -171,26 +393,20 @@ export default class InboxSettings extends View {
   }
 
   saveSource(name, patch, cx) {
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    sources[name] = { ...(sources[name] ?? {}), ...patch };
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), ...patch } }, cx);
   }
 
   saveClient(name, patch, cx) {
-    const clients = { ...(this.ingressCfg.clients ?? {}) };
-    clients[name] = { ...(clients[name] ?? {}), ...patch };
-    this.saveIngress({ clients }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), ...patch } }, cx);
   }
 
   addSource(cx) {
     const name = this.newSource.content().text.trim();
-    if (!name) return;
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    if (sources[name]) return;
-    sources[name] = { adapter: name, enabled: true };
-    this.ingressCfg = { ...this.ingressCfg, sources };
+    if (!name || this.ingress.sources?.[name]) return;
+    const source = { adapter: name, enabled: true };
+    this.ingress = { ...this.ingress, sources: { ...(this.ingress.sources ?? {}), [name]: source } };
     this.ensureIngressInputs();
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: source }, cx);
     this.newSource.set_value("");
   }
 
@@ -226,35 +442,18 @@ export default class InboxSettings extends View {
   }
 
   saveIngress(patch, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const path = `${home()}/.config/collie/sources.json`;
-        const next = {
-          ...this.ingressCfg,
-          sources: { ...(this.ingressCfg.sources ?? {}) },
-          clients: { ...(this.ingressCfg.clients ?? {}) },
-          ...patch,
-        };
-        await writeTextFile(path, JSON.stringify(next, null, 2) + "\n", this.ingressRaw);
-        this.ingressCfg = next;
-        this.ingressRaw = JSON.stringify(next, null, 2) + "\n";
-        this.savedAt = Date.now();
-      } catch (error) { this.error = String(error?.message ?? error); }
-      cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-    });
+    this.queueSave("ingress", async () => {
+      await this.queueWrites([{ kind: "ingress", ...patch }]);
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
+    }, cx);
   }
 
   setSourceEnabled(name, enabled, cx) {
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    sources[name] = { ...(sources[name] ?? {}), enabled };
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), enabled } }, cx);
   }
 
   setClientEnabled(name, enabled, cx) {
-    const clients = { ...(this.ingressCfg.clients ?? {}) };
-    clients[name] = { ...(clients[name] ?? {}), enabled };
-    this.saveIngress({ clients }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), enabled } }, cx);
   }
 
   close() { closeOverlay(props().overlay); }
@@ -305,8 +504,13 @@ export default class InboxSettings extends View {
 
   roleCoord(role) {
     if (!this.modelData) return null;
-    if (!this.runnerCoords.has(role)) this.runnerCoords.set(role, this.makeCoord(role, this.taskCfg[role] ?? {}));
+    if (!this.runnerCoords.has(role)) this.runnerCoords.set(role, this.makeCoord(role, this.everywhereRole(role)));
     return this.runnerCoords.get(role);
+  }
+
+  /** This page's Runner tab writes Everywhere's layer, so it reads that layer and no other. */
+  everywhereRole(role) {
+    return this.roleRunners?.[role]?.value ?? {};
   }
 
   modelControl(t, role, coord) {
@@ -352,7 +556,7 @@ export default class InboxSettings extends View {
   }
 
   coordinator(t) {
-    const current = this.cfg.everywhere?.coordinator ?? {};
+    const current = this.coordinatorRunner.value ?? {};
     const coord = this.coordinatorCoord;
     return v_flex()
       .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
@@ -384,7 +588,7 @@ export default class InboxSettings extends View {
   }
 
   runnerRows(t, role) {
-    const current = this.taskCfg[role] ?? {};
+    const current = this.everywhereRole(role);
     const coord = this.roleCoord(role);
     return v_flex()
       .child(this.row(t, "工具", "执行这个角色时使用的工具。",
@@ -403,24 +607,261 @@ export default class InboxSettings extends View {
   }
 
   driver(t) {
-    const rounds = this.taskCfg.tasks?.review_rounds;
     return v_flex()
       .child(this.heading(t, "Driver", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(this.roleSummary(t, "driver"))
-      .child(this.runnerRows(t, "driver"))
-      .child(this.row(t, "检查轮次", "每个任务默认检查几轮。",
-        segmented("driver-review-rounds", [["0", "Off"], ["1", "1"], ["2", "2"], ["3", "3"]], String(rounds ?? 0),
-          (value, _e, cx) => this.saveTasks({ review_rounds: Number(value) }, cx))));
+      .child(this.runnerRows(t, "driver"));
   }
 
-  spacesSection(t) {
-    const list = spaces();
+  /** The Task page: the picked scope, then the four Task fields. */
+  taskSection(t) {
+    const { picked, remote } = this.scopeState();
     return v_flex()
-      .child(this.heading(t, "Spaces", "Workspace and folder mapping. Role overrides stay under Roles."))
-      .when(!list.length, (el) => el.child(div().py(12).text_size(TEXT.label).text_color(t.dim).child("No live spaces.")))
-      .children(list.map((space) => this.row(t, space.name ?? space.id,
-        `${space.folder ?? "no folder"}${space.machine ? ` · ${space.machine}` : ""}`,
-        div().text_size(TEXT.label).text_color(t.dim).child("Read-only"))));
+      .child(this.heading(t, "Task", "How tasks run in the scope you pick."))
+      .child(this.scopeHeader(t))
+      .child(this.taskBody(t, picked, remote));
+  }
+
+  /** The Notify page: the same scope, and what reaches the person from it. */
+  notifySection(t) {
+    const { picked, remote } = this.scopeState();
+    return v_flex()
+      .child(this.heading(t, "Notify", "What reaches you, and where."))
+      .child(this.scopeHeader(t))
+      .child(this.notifyBody(t, picked, remote));
+  }
+
+  /** The picked Space, and whether this window may write here at all. */
+  scopeState() {
+    const list = this.liveSpaces();
+    const picked = list.find((space) => space.id === this.scope) ?? null;
+    // A Space that is gone (closed, or turned into a worktree) falls back to Everywhere.
+    if (this.scope && !picked) { this.scope = null; this.loadWorkspace(this._cx); }
+    const view = this.workspace;
+    const remote = Boolean(picked?.machine) || Boolean(view?.pushed_from);
+    const machine = picked?.machine ?? view?.pushed_from ?? null;
+    return { list, picked, remote, machine };
+  }
+
+  /** "Applies to" and its hint lines: shared by the Task and Notify pages. */
+  scopeHeader(t) {
+    const { list, picked, remote, machine } = this.scopeState();
+    return v_flex()
+      .child(h_flex().w_full().gap(8).py(10).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.scopeMenu(t, list, picked))
+        .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
+          .text_size(TEXT.id).text_color(t.dim).child(`${machine} · read-only`))))
+      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
+          ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
+          : "Every space, unless it sets its own."))
+        .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
+          .text_color(t.dim).truncate().child(picked.folder))));
+  }
+
+  /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
+  scopeMenu(t, list, picked) {
+    const open = this.scopeMenuOpen;
+    const pick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
+    return v_flex().relative()
+      .child(h_flex().id("workspace-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.scopeMenuOpen = !open; cx.notify(); })
+        .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
+          .child(picked ? picked.name ?? picked.id : "Everywhere"))
+        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .child(menuRow("workspace-scope-everywhere", "Everywhere", {
+          check: !picked,
+          onClick: (_e, cx) => pick(null, cx),
+        }))
+        .children(list.map((space) => menuRow(`workspace-scope-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ?? null,
+          check: space.id === picked?.id,
+          onClick: (_e, cx) => pick(space.id, cx),
+        })))));
+  }
+
+  /** The four Task fields, each with the value in force and the layer that holds it. */
+  taskBody(t, picked, remote) {
+    const view = this.workspaceBody(t);
+    if (!view) return view;
+    const tasks = view.tasks ?? {};
+    const setWord = picked ? "Set for this space" : "Set for Everywhere";
+    return v_flex().children(TASK_ROWS.map(([key, label, about, kind]) => {
+      const resolved = tasks[key] ?? { value: "", source: "default", own: false };
+      const control = kind === "number"
+        ? this.stepper(t, {
+          id: `ws-${key}`, value: resolved?.value, min: 1, step: 1, remote,
+          onChange: (value, cx) => this.writeSetting({ key, value }, cx),
+        })
+        : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
+          .child(String(resolved?.value ?? "") || "—")
+        : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key)).w_full().text_size(TEXT.body))
+          : div().w(260).child(Input.new(this.taskInput(key)));
+      return this.row(t, label, about, control, this.provenance(t, {
+        id: `ws-${key}`, resolved, setWord, remote,
+        onReset: (cx) => this.writeSetting({ key, value: null }, cx),
+      }));
+    }));
+  }
+
+  /** The two Notify fields, each with the value in force and the layer that holds it. */
+  notifyBody(t, picked, remote) {
+    const view = this.workspaceBody(t);
+    if (!view) return view;
+    const notify = view.notify ?? {};
+    const setWord = picked ? "Set for this space" : "Set for Everywhere";
+    return v_flex().children(NOTIFY_ROWS.map(([key, label, about, kind]) => {
+      const resolved = notify[key] ?? { value: null, source: "default", own: false };
+      const control = kind === "level"
+        ? segmented(`ws-notify-${key}`, [["all", "All"], ["needs_me", "Needs me"], ["off", "Off"]],
+          String(resolved.value ?? "all"), (value, _e, cx) => this.writeSetting({ kind: "notify", key, value }, cx),
+          { disabled: remote })
+        : toggleSwitch(`ws-notify-${key}`, resolved.value !== false,
+          (on, _e, cx) => this.writeSetting({ kind: "notify", key, value: on }, cx), { disabled: remote });
+      return this.row(t, label, about, control, this.provenance(t, {
+        id: `ws-notify-${key}`, resolved, setWord, remote,
+        onReset: (cx) => this.writeSetting({ kind: "notify", key, value: null }, cx),
+      }));
+    }));
+  }
+
+  /** The values in force for the picked scope, or the page's own error and loading lines. */
+  workspaceBody(t) {
+    if (this.workspaceError) {
+      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
+    }
+    if (!this.workspace) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    return this.workspace;
+  }
+
+  /** Under a row: the layer that holds the value, or where it is inherited from. */
+  provenance(t, { id, resolved, setWord, remote, onReset }) {
+    const own = Boolean(resolved?.own);
+    const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
+    if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`);
+    if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(setWord);
+    return h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
+      .child(`${setWord} ·`)
+      .child(link(`${id}-reset`, "Reset", (_e, cx) => onReset(cx)));
+  }
+
+  /** A stepper: −, the value in force, +. One step at a time, never outside its range. */
+  stepper(t, { id, value, min = 1, max = null, step = 1, show = String, remote = false, onChange }) {
+    const current = Number.isFinite(Number(value)) ? Number(value) : min;
+    const clamp = (next) => Math.min(max ?? Infinity, Math.max(min, next));
+    return h_flex().h(H.sm).gap(4).items_center()
+      .child(button(`${id}-dec`, "−", { kind: "secondary", disabled: remote || current <= min,
+        onClick: (_e, cx) => onChange(clamp(current - step), cx) }))
+      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(show(current)))
+      .child(button(`${id}-inc`, "+", { kind: "secondary", disabled: remote || current >= (max ?? Infinity),
+        onClick: (_e, cx) => onChange(clamp(current + step), cx) }));
+  }
+
+  /** The Machines page: these rows are the same for every Space and every machine, so there is
+   * nothing to pick. */
+  machinesSection(t) {
+    try {
+      return this.machinesBody(t);
+    } catch (error) {
+      // A page that cannot be drawn says so here instead of leaving the window blank, and leaves
+      // the reason in the log.
+      const message = String(error?.message ?? error);
+      this.pageLog(`machines render failed: ${message}`);
+      return v_flex().py(12).gap(6)
+        .child(div().text_size(TEXT.body).text_color(t.ansi1).child("The Machines page could not be drawn."))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child(message));
+    }
+  }
+
+  machinesBody(t) {
+    const remote = Boolean(this.machines?.pushed_from);
+    return v_flex()
+      .child(div().pt(4).pb(10).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
+      .child(this.heading(t, "Machines"))
+      .child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("When new tasks wait, on every machine"))
+      .when(remote, (el) => el.child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim)
+        .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`)))
+      .child(this.machineBody(t, remote));
+  }
+
+  /** The five machine rows, then what this computer reports about itself. */
+  machineBody(t, remote) {
+    if (this.machinesError) {
+      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.machinesError);
+    }
+    const view = this.machines;
+    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    const limits = view.limits ?? {};
+    const setWord = "Set for Everywhere";
+    return v_flex()
+      .child(v_flex().children(MACHINE_ROWS.map(([key, label, about, kind, min, max, step]) => {
+        const resolved = limits[key] ?? { value: null, source: "default", own: false };
+        return this.row(t, label, about, this.machineControl(t, { key, kind, resolved, min, max, step, remote }),
+          this.provenance(t, {
+            id: `ws-machine-${key}`, resolved, setWord, remote,
+            onReset: (cx) => this.writeMachineSetting({ key, value: null }, cx),
+          }));
+      })))
+      .child(this.healthBlock(t, view.health));
+  }
+
+  /** One machine row's control. A share of the cores is shown as a percentage and written back as a share. */
+  machineControl(t, { key, kind, resolved, min, max, step, remote }) {
+    const id = `ws-machine-${key}`;
+    const value = resolved?.value;
+    if (kind === "toggle") {
+      return toggleSwitch(id, value !== false,
+        (on, _e, cx) => this.writeMachineSetting({ key, value: on }, cx), { disabled: remote });
+    }
+    if (kind === "load") {
+      return this.stepper(t, {
+        id, value, min, max, step, remote,
+        show: (current) => `${Math.round(current * 100)}%`,
+        onChange: (next, cx) => this.writeMachineSetting({ key, value: next / 100 }, cx),
+      });
+    }
+    if (kind === "gb") {
+      return this.stepper(t, {
+        id, value, min, max, step, remote,
+        show: (current) => (current === 0 ? "Off" : `${current} GB`),
+        onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
+      });
+    }
+    return this.stepper(t, {
+      id, value, min, max, step, remote,
+      show: (current) => `${current}%`,
+      onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
+    });
+  }
+
+  /** What this computer reports about itself: three meters, or a plain line when it reports nothing. */
+  healthBlock(t, health) {
+    const head = v_flex().pt(18)
+      .child(this.heading(t, "This computer"))
+      .child(h_flex().w_full().py(10).items_center().justify_between()
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Health"))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child("Read just now")));
+    if (!health) {
+      return v_flex().child(head)
+        .child(div().pb(10).text_size(TEXT.label).text_color(t.dim).child("Health unavailable"));
+    }
+    const gb = (bytes) => (Number(bytes) / 1024 ** 3).toFixed(1);
+    const disks = Array.isArray(health.disks) ? health.disks : [];
+    const disk = disks.find((item) => item.path === "home") ?? disks[0] ?? null;
+    const meter = (label, pct, detail) => v_flex().w_full().gap(6).py(10).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().items_center().gap(16)
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(label))
+        .child(div().flex_1().h(6).rounded(3).bg(t.raised)
+          .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.min(100, Math.max(0, Number(pct) || 0))}%`)))
+        .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(`${pct}%`)))
+      .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(detail));
+    return v_flex().child(head)
+      .child(meter("CPU", health.cpu, `Load ${health.load} on ${health.cores} cores`))
+      .child(meter("Memory", health.memory, `${gb(health.mem_used)} of ${gb(health.mem_total)} GB`))
+      .child(meter("Disk", health.disk, disk ? `home ${disk.pct}% · ${disk.free_gb} GB free` : "—"));
   }
 
   diagnostics(t) {
@@ -435,8 +876,8 @@ export default class InboxSettings extends View {
   }
 
   ingress(t) {
-    const sources = Object.entries(this.ingressCfg.sources ?? {});
-    const clients = Object.entries(this.ingressCfg.clients ?? {});
+    const sources = Object.entries(this.ingress.sources ?? {});
+    const clients = Object.entries(this.ingress.clients ?? {});
     return v_flex()
       .child(this.heading(t, "Ingress", "Native Collie Event clients and vendor webhook adapters."))
       .child(this.row(t, "Native clients", "Clients that already speak the Collie Event contract; use /v1/ingress.",
@@ -457,7 +898,8 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "spaces" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "task" : "diagnostics";
+        if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
       .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label));
@@ -466,7 +908,8 @@ export default class InboxSettings extends View {
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
     if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("ingress", "Ingress")]);
-    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("spaces", "Spaces")]);
+    if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("System"))
@@ -703,8 +1146,12 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.section = id;
+        this.pageLog(`nav: ${id}`);
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
+        // The three Workspace groups read two different service routes.
+        if (id === "machines") this.loadMachines(cx);
+        else if ((id === "task" || id === "notify") && !this.workspace) this.loadWorkspace(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
@@ -718,7 +1165,9 @@ export default class InboxSettings extends View {
     if (this.section === "coordinator") return this.coordinator(t);
     if (this.section === "driver") return this.driver(t);
     if (this.section === "ingress") return this.ingress(t);
-    if (this.section === "spaces") return this.spacesSection(t);
+    if (this.section === "task") return this.taskSection(t);
+    if (this.section === "notify") return this.notifySection(t);
+    if (this.section === "machines") return this.machinesSection(t);
     if (this.section === "diagnostics") return this.diagnostics(t);
     return div();
   }

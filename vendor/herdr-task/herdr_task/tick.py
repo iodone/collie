@@ -15,7 +15,6 @@ from .sessions import find_lost_logs, refresh_sessions, session_of
 from .launch import default_space
 from .store import locate, read_list, Store, store_files
 from .queues import machine_hold, pending_dependencies, running_count, set_hold
-from .archive import archive_pass
 from .browsers import browser_pass
 from .output import progress_clock, say
 from .commands import begin
@@ -54,7 +53,9 @@ def tick_store(s, report):
     count = running_count(s) if runnable else 0
     budget = [3]
     for t in runnable:
-        if pending_dependencies(s, t, budget) or count >= s.max_running():
+        plan = t.get("queue") or {}
+        space = plan.get("space") or t.get("space") or default_space()
+        if pending_dependencies(s, t, budget) or count >= s.max_running(space):
             if t.pop("held", None):
                 s.dirty = True
             continue
@@ -66,9 +67,7 @@ def tick_store(s, report):
             s.dirty = True
         if held:
             continue
-        plan = t.get("queue") or {}
         try:
-            space = plan.get("space") or t.get("space") or default_space()
             agent = begin(s, t, plan.get("argv") or worker_argv(s, t, space), space, plan.get("parent"))
         except Fail as e:
             t["attention"] = f"Couldn't start: {e}"
@@ -343,10 +342,6 @@ def cmd_tick(args):
         retry_pass(report)
     except Exception as e:  # never stops the queue
         report["retry_error"] = str(e)
-    try:
-        archive_pass(report, args.folder)
-    except Exception as e:  # never stops the queue
-        report["archive_error"] = str(e)
     for p in store_files(args.folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []

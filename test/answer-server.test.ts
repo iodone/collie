@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
@@ -157,7 +157,13 @@ describe("Service-owned Task command transport", () => {
     const response = await post(socket, { argv: ["list", "--all", "--json"] }, "/task");
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ tasks: [] });
-    expect(calls).toEqual([["list", "--all", "--json"]]);
+    // A read command is handed every store's resolved values too: the adapter answers from them.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(0, 3)).toEqual(["list", "--all", "--json"]);
+    expect(calls[0][3]).toBe("--task-store");
+    const store = JSON.parse(calls[0][4]);
+    expect(store.everywhere).toBeDefined();
+    expect(store.spaces).toBeDefined();
   });
 });
 
@@ -308,5 +314,46 @@ describe("Collie service health", () => {
     const response = await get(socket, "/inbox");
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ decisions: [], task_groups: [], receipts: [], decision_history: [] });
+  });
+});
+
+describe("the settings endpoints", () => {
+  test("they read and write every scope through the service", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-settings-http-"));
+    paths.push(dir);
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, settingsPath,
+      runtime: { run: async () => JSON.stringify({ health: { cpu: 5, cores: 2, load: 0.1, memory: 10, mem_total: 100, mem_used: 10, disk: 20, disks: [] } }) },
+    });
+    const socket = join(dir, "service.sock");
+    const server = startAnswerServer(service, socket);
+    servers.push(server);
+    if (!server.listening) await once(server, "listening");
+
+    const everywhere = await get(socket, "/settings/workspace");
+    expect(everywhere.status).toBe(200);
+    expect(everywhere.body.scope).toBe("everywhere");
+    expect(everywhere.body.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
+
+    const written = await post(socket, { layer: "space", space: "alpha", kind: "task", key: "base", value: "release" }, "/settings/workspace/write");
+    expect(written.status).toBe(200);
+    expect(written.body.tasks.base).toEqual({ value: "release", source: "space", own: true });
+
+    const space = await get(socket, "/settings/workspace?space=alpha");
+    expect(space.body.scope).toBe("space");
+    expect(space.body.tasks.base).toEqual({ value: "release", source: "space", own: true });
+
+    const machines = await get(socket, "/settings/machines");
+    expect(machines.status).toBe(200);
+    expect(machines.body.scope).toBe("everywhere");
+    expect(machines.body.limits.start_memory).toEqual({ value: 80, source: "default", own: false });
+    expect(machines.body.health).toMatchObject({ cpu: 5 });
+
+    const refused = await post(socket, { layer: "everywhere", kind: "task", key: "worktrees", value: false }, "/settings/workspace/write");
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain("unknown task setting: worktrees");
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.tasks.worktrees).toBeUndefined();
   });
 });

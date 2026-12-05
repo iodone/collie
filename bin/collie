@@ -32,6 +32,9 @@ HELPERS = Path(".local/bin")
 SOURCE = Path(__file__).resolve().parent.parent
 # Herdr ships these; collie's layout may name them but must not install or doctor them.
 HERDR_MODS = {"pane", "spaces", "workspace-chrome", "workspace-status"}
+# Herdr writes these into every mod it loads and rewrites them while it runs: Collie neither
+# installs nor tracks them, so a window that touched them never fails `doctor`.
+HERDR_GENERATED = {"gpui-kit.d.ts", "jsconfig.json"}
 
 
 class InstallError(Exception):
@@ -124,7 +127,8 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
         if not base.is_dir():
             return
         for path in sorted(base.rglob("*")):
-            if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and ".last" not in path.parts and path.suffix != ".pyc":
+            if (path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and ".last" not in path.parts
+                    and path.suffix != ".pyc" and path.name not in HERDR_GENERATED):
                 rel = path.relative_to(base)
                 files[(destination / rel).as_posix()] = path
 
@@ -434,9 +438,12 @@ def install(args, source_override: Path | None = None) -> int:
         target = target_path(root, rel)
         action = item["action"]
         if action == "stale-modified":
-            manifest["files"][rel] = item["sha256"]
-            if rel in old.get("modes", {}):
-                manifest["modes"][rel] = old["modes"][rel]
+            # A file Collie no longer ships, whose copy on disk is not the one it installed: leave
+            # the file alone, stop tracking it, and drop any pending update beside it.
+            pending = target.with_name(target.name + ".new")
+            if pending.exists():
+                pending.unlink()
+            print(f"untrack         {target}")
             continue
         if action == "remove":
             backups.save(root, rel)
@@ -961,6 +968,37 @@ def roles_list(args) -> int:
     return 0
 
 
+def settings_workspace(args) -> int:
+    """The effective settings for one scope (Everywhere, or the Space named by --space), each with
+    the layer it comes from."""
+    query = []
+    for name in ("space", "machine"):
+        value = getattr(args, name, None)
+        if value:
+            query.append(f"{name}={urlencode({name: value})[len(name) + 1:]}")
+    route = "/settings/workspace" + (f"?{'&'.join(query)}" if query else "")
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def settings_machines(args) -> int:
+    """One machine's rows (Everywhere's, then its own) and what the machine reports about itself."""
+    query = []
+    machine = getattr(args, "machine", None)
+    if machine:
+        query.append(f"machine={urlencode({'machine': machine})[len('machine') + 1:]}")
+    route = "/settings/machines" + (f"?{'&'.join(query)}" if query else "")
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def settings_write(args) -> int:
+    """Set or clear one setting at one layer. A null value deletes the key, so it inherits again."""
+    payload = json.loads(sys.stdin.read() or "{}")
+    print(json.dumps(_service_post(args.root, "/settings/workspace/write", payload, args.state_dir), ensure_ascii=False))
+    return 0
+
+
 def roles_reload(args) -> int:
     print(json.dumps(_service_post(args.root, "/v1/collaboration/reload", {}, args.state_dir), ensure_ascii=False))
     return 0
@@ -1245,6 +1283,27 @@ def parser() -> argparse.ArgumentParser:
     roles_reload_command.add_argument("--root", type=Path, default=Path.home())
     roles_reload_command.add_argument("--state-dir", type=Path)
     roles_reload_command.set_defaults(function=roles_reload)
+
+    settings = sub.add_parser("settings")
+    settings_sub = settings.add_subparsers(dest="settings_command", required=True)
+    workspace = settings_sub.add_parser("workspace", help="the effective settings for one scope (Everywhere, or --space)")
+    workspace.add_argument("--root", type=Path, default=Path.home())
+    workspace.add_argument("--state-dir", type=Path)
+    workspace.add_argument("--space")
+    workspace.add_argument("--machine")
+    workspace.add_argument("--json", action="store_true")
+    workspace.set_defaults(function=settings_workspace)
+    machines = settings_sub.add_parser("machines", help="one machine's rows and its health")
+    machines.add_argument("--root", type=Path, default=Path.home())
+    machines.add_argument("--state-dir", type=Path)
+    machines.add_argument("--machine")
+    machines.add_argument("--json", action="store_true")
+    machines.set_defaults(function=settings_machines)
+    write = settings_sub.add_parser("write", help="set or clear one setting at one layer (JSON on stdin)")
+    write.add_argument("--root", type=Path, default=Path.home())
+    write.add_argument("--state-dir", type=Path)
+    write.add_argument("--json", action="store_true")
+    write.set_defaults(function=settings_write)
 
     ticket = sub.add_parser("ticket")
     ticket_sub = ticket.add_subparsers(dest="ticket_command", required=True)

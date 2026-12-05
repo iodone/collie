@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -14,6 +14,7 @@ type Task = {
   title: string;
   prompt: string;
   space: string;
+  project?: string;
   state: string;
   folder: string;
   ready_at?: number;
@@ -69,6 +70,9 @@ class TaskStore {
 function serviceFor(store: TaskStore): CollieService {
   return new CollieService({
     stateDir: scratch(), ruleset, agent: { run: store.run },
+    // A Settings file with no values, so the resolved store is the adapter's own defaults
+    // rather than whatever the person running the tests has configured.
+    settingsPath: join(scratch(), "settings.json"),
     workspaces: { collie: { folder: "/repo" } },
   });
 }
@@ -170,7 +174,9 @@ describe("service-owned Task commands", () => {
 
     const result = await service.tickTasks();
     expect(result.reaped).toEqual(["t2"]);
-    expect(calls).toContainEqual(["--on", "vm", "tick", "--json"]);
+    // The other machine is handed values resolved for its own layer, so it reads no file itself.
+    const remote = calls.find((call) => call[0] === "--on")!;
+    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
   });
 
   test("every adapter call requests JSON exactly once", async () => {
@@ -190,7 +196,10 @@ describe("service-owned Task commands", () => {
       expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
     }
     await service.switchTask({ task: "MIER-34" });
-    expect(store.calls.at(-1)).toEqual(["switch", "MIER-34", "--json"]);
+    const switched = store.calls.at(-1)!;
+    expect(switched.slice(0, 2)).toEqual(["switch", "MIER-34"]);
+    expect(switched).toContain("--task-store");
+    expect(switched.filter((arg) => arg === "--json")).toHaveLength(1);
   });
 
   test("remote status also requests JSON exactly once", async () => {
@@ -309,10 +318,20 @@ describe("service-owned Task commands", () => {
     const service = serviceFor(store);
     await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(service.ledger.decisions).toHaveLength(1);
+    // The public add and start hand the adapter the values the resolver produced, exactly as a
+    // spawn does: the adapter never reads these keys from settings.json itself.
+    const defaults = { max_running: 10, base: "", start_notes: "", finish_notes: "" };
+    const add = store.calls.find((call) => call[0] === "add")!;
+    const addStore = JSON.parse(add[add.indexOf("--task-store") + 1]);
+    // The long form names every Space the adapter may place the Task in.
+    expect(addStore.everywhere).toEqual(defaults);
+    expect(addStore.spaces.collie).toEqual(defaults);
 
     await service.taskCommand(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(store.task.state).toBe("running");
-    expect(store.calls.at(-1)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    const start = store.calls.at(-1)!;
+    expect(start.slice(0, 7)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(defaults);
 
     await service.taskCommand(["ready", "TASK-1", "--folder", "/repo/project", "--json"]);
     const before = service.ledger.history("decision").length;
@@ -323,13 +342,44 @@ describe("service-owned Task commands", () => {
     expect(accepted.decision_id).toMatch(/^dc_/);
   });
 
+  test("a human start resolves the Task's Space layer, and a read names every Space", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      spaces: { collie: { tasks: { max_running: 5 } } },
+    }));
+    const store = new TaskStore({
+      ref: "TASK-1", title: "Web work", prompt: "Web", space: "collie", project: "web",
+      state: "todo", folder: "/repo/web", started_at: 1_763_664_030_000,
+    });
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: store.run }, settingsPath,
+      workspaces: { collie: { folder: "/repo" } },
+    });
+    await service.taskCommand(["start", "TASK-1", "--folder", "/repo/web", "--space", "collie", "--json"]);
+    const start = store.calls.at(-1)!;
+    // The adopted Decision carries the Task's Space, so the store it hands the adapter is that
+    // Space's. A Project names the folder, never a layer.
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1]).max_running).toBe(5);
+
+    // A read command answers from the stores too: the long form names each Space, so the adapter
+    // picks the Task's own by exact id instead of its default.
+    await service.taskCommand(["list", "--folder", "/repo/web", "--json"]);
+    const list = store.calls.at(-1)!;
+    const listStore = JSON.parse(list[list.indexOf("--task-store") + 1]);
+    expect(listStore.spaces.collie.max_running).toBe(5);
+    expect(Object.keys(listStore.spaces)).toEqual(["collie"]);
+  });
+
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
     await service.taskCommand(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
-    expect(store.calls).toEqual([["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]]);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].slice(0, 7)).toEqual(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
+    expect(store.calls[0][7]).toBe("--task-store");
     expect((await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"])).prompt).toBe("Ship it");
     expect(service.ledger.decisions).toHaveLength(0);
     expect(store.task.state).toBe("todo");
@@ -390,7 +440,12 @@ describe("service-owned Task commands", () => {
 
     const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });
     expect(switched.ref).toBe("TASK-1");
-    expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
+    const switchCall = store.calls.at(-1)!;
+    expect(switchCall.slice(0, 7)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
+    // switch re-arms from the store too: it is handed every Space's values.
+    expect(JSON.parse(switchCall[switchCall.indexOf("--task-store") + 1]).everywhere).toEqual({
+      max_running: 10, base: "", start_notes: "", finish_notes: "",
+    });
   });
 
   test("Artifact commands use private local and remote service adapters", async () => {
@@ -429,8 +484,11 @@ describe("service-owned Task commands", () => {
       },
     });
     await service.tickTasks();
-    expect(store.calls[0]).toEqual(["tick", "--json"]);
-    expect(store.calls).toContainEqual(["--on", "vm", "tick", "--json"]);
+    // A tick works on every store here, so it is given each target's resolved settings.
+    expect(store.calls[0].slice(0, 2)).toEqual(["tick", "--json"]);
+    expect(JSON.parse(store.calls[0][store.calls[0].indexOf("--task-store") + 1]).everywhere.max_running).toBe(2);
+    const remote = store.calls.at(-1)!;
+    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
   });
 
   test("list and show stay read-only without creating Decisions", async () => {

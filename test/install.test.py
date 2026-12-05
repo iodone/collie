@@ -357,6 +357,29 @@ class InstallTest(unittest.TestCase):
         result = self.run_cli("doctor", "--root", self.root, expected=1)
         self.assertIn("pending update", result.stdout)
 
+    def test_herdr_generated_stubs_are_neither_installed_nor_tracked(self):
+        (self.source / "mods/collie-inbox/gpui-kit.d.ts").write_text("// written by herdr\n")
+        (self.source / "mods/collie-inbox/jsconfig.json").write_text("{}\n")
+        self.install()
+        self.assertFalse((self.root / ".config/herdr-app/mods/collie-inbox/gpui-kit.d.ts").exists())
+        self.assertFalse((self.root / ".config/herdr-app/mods/collie-inbox/jsconfig.json").exists())
+        manifest = json.loads((self.root / ".config/herdr-app/installed.collie.json").read_text())
+        self.assertNotIn(".config/herdr-app/mods/collie-inbox/gpui-kit.d.ts", manifest["files"])
+        self.assertNotIn(".config/herdr-app/mods/collie-inbox/jsconfig.json", manifest["files"])
+
+    def test_a_file_no_longer_shipped_is_left_on_disk_and_untracked(self):
+        self.install()
+        relative = ".config/herdr-app/mods/collie-inbox/main.js"
+        target = self.root / relative
+        target.write_text("export const mod = 'mine';\n")
+        (self.source / "mods/collie-inbox/main.js").unlink()
+        result = self.run_cli("update", "--root", self.root, "--yes")
+        self.assertIn("untrack", result.stdout)
+        self.assertEqual(target.read_text(), "export const mod = 'mine';\n")
+        manifest = json.loads((self.root / ".config/herdr-app/installed.collie.json").read_text())
+        self.assertNotIn(relative, manifest["files"])
+        self.run_cli("doctor", "--root", self.root)
+
     def test_unmanaged_conflict_requires_adopt_and_is_backed_up(self):
         target = self.root / ".config/herdr-app/layouts/collie.json"
         target.parent.mkdir(parents=True, exist_ok=True)

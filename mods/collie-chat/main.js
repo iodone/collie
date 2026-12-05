@@ -1847,7 +1847,7 @@ export default class Chat extends View {
     const seen = new Set(), out = [];
     for (const x of [...(this.tasks ?? []), ...(this.spaceTasks ?? [])]) {
       const k = `${x.folder}|${taskRef(x)}`;
-      if (x.ref && !seen.has(k) && !x.archived) { seen.add(k); out.push(x); }
+      if (x.ref && !seen.has(k)) { seen.add(k); out.push(x); }
     }
     return out;
   }
@@ -1855,15 +1855,17 @@ export default class Chat extends View {
   // ---- tasks (#4) -----------------------------------------------------------------------------
 
   // This folder's tasks, where the agent works (collie-task; on its machine for a remote agent).
-  // Archived ones too (list leaves them out unless --archived): a mention still finds them.
   async loadTasks() {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const [r, old] = await Promise.all([args, [...args, "--archived"]].map((a) => exec(COLLIE(), ["task", ...a]).catch(() => null)));
-    const tasks = (out) => { try { const d = JSON.parse(out?.stdout ?? "{}"); return (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder })); } catch { return null; } };
-    const now = tasks(r);
-    if (now) this.tasks = [...now, ...(tasks(old) ?? [])];
+    const r = await exec(COLLIE(), ["task", ...args]).catch(() => null);
+    try {
+      const d = JSON.parse(r?.stdout ?? "{}");
+      this.tasks = (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder }));
+    } catch {
+      // a list that isn't JSON leaves the last known tasks in place
+    }
   }
 
   // The tasks a message mentions: by their id (HAT-1, from collie-task's `ref`) or as #4.
@@ -2292,8 +2294,15 @@ export default class Chat extends View {
         const built = agent.argvFor(pick, { agent: this.kind, argv: t.foreground?.argv ?? [] });
         const on = k?.machine ?? this.machine;
         this.swapping = true;
-        const r = await exec(`${appHome()}/bin/collie-task`, [...(on ? ["--on", on] : []), "switch", ref, "--folder", folder,
-          "--argv", JSON.stringify(built.base), "--json"]);
+        // Local Swaps go through the service, which hands the adapter the resolved task-store
+        // settings (notes and branch pattern included). A remote Swap still runs collie-task on
+        // its own machine, and that call does not carry the resolved store yet: its notes fall
+        // back to the adapter's defaults.
+        const r = on
+          ? await exec(`${appHome()}/bin/collie-task`, ["--on", on, "switch", ref, "--folder", folder,
+            "--argv", JSON.stringify(built.base), "--json"])
+          : await exec(`${appHome()}/bin/collie`, ["service", "switch", ref, "--folder", folder,
+            "--argv", JSON.stringify(built.base), "--json"]);
         let out = null;
         try { out = JSON.parse(r.stdout || "null"); } catch {}
         if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");

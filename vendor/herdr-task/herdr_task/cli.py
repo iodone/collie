@@ -12,14 +12,13 @@ from .agents import LINE_MAX, SUMMARY_MAX
 from .launch import cmd_allow, name_tabs
 from .commands import (
     cmd_accept, cmd_add, cmd_alert, cmd_config, cmd_done, cmd_edit, cmd_list, cmd_ready,
-    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_unarchive, cmd_where, cmd_release,
+    cmd_rm, cmd_show, cmd_start, cmd_status, cmd_switch, cmd_where, cmd_release,
 )
 from .tick import cmd_tick
 from .backups import cmd_backup, cmd_restore_spaces
 from .automations import auto_list, cmd_auto, cmd_scheduler, cmd_track, EVENTS, HOW
 from .machines import cmd_assistants, cmd_machines, cmd_sync_auto, cmd_tell
 from .autopilot import cmd_autopilot, cmd_complete, cmd_progress
-from .star import cmd_star
 from .home import cmd_home
 from .assistant_settings import cmd_session_note
 from .feedback import cmd_feedback
@@ -74,7 +73,8 @@ def remote_run(machine, argv, timeout=None):
 
 def remote(machine, argv):
     """Runs collie-task on the machine that holds the folder (installing it there first), then
-    names a new tab from here, where the window is."""
+    names a new tab from here, where the window is. The command line already carries the
+    task-store settings resolved here, so the other machine resolves nothing itself."""
     if argv[:1] == ["tick"]:
         # Its start limits live in Settings here, where the window is (HERD-40).
         from .settings import machine_limits
@@ -107,12 +107,41 @@ def remote(machine, argv):
     return r.returncode
 
 
+def _take_task_store(argv):
+    """Pull every `--task-store <json>` out of a command line and return the last one's values (or
+    None when nobody passed it). Everything else in argv is left as it is, in order."""
+    found = None
+    at = 0
+    while at < len(argv):
+        if argv[at] != "--task-store":
+            at += 1
+            continue
+        raw = argv[at + 1] if at + 1 < len(argv) else "{}"
+        del argv[at:at + 2]
+        try:
+            values = json.loads(raw)
+        except ValueError:
+            raise Fail("--task-store takes a JSON object.")
+        if not isinstance(values, dict):
+            raise Fail("--task-store takes a JSON object.")
+        found = values
+    return found
+
+
 # ---- cli ------------------------------------------------------------------------------------
 
-def main():
-    argv = sys.argv[1:]
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--on"] and len(argv) > 1:
+        # The other machine's collie-task takes the --task-store off the forwarded line and sets
+        # it in its own process: leave the flag in place for it.
         return remote(argv[1], argv[2:])
+    # CollieService resolves the task-store settings (layer order, exact space/project ids) and
+    # passes them here, so this adapter never reads them from settings.json itself.
+    store = _take_task_store(argv)
+    if store is not None:
+        from .settings import set_task_store
+        set_task_store(store)
     if argv[:1] == ["--version"]:
         print(VERSION)
         return 0
@@ -161,7 +190,6 @@ def main():
     cmd("where", cmd_where, "the task folder and store for a folder", id=False)
     c = cmd("list", cmd_list, "list tasks", id=False)
     c.add_argument("--all", action="store_true", help="every folder's tasks on this machine")
-    c.add_argument("--archived", action="store_true", help="the archived tasks instead (Done ones archive themselves after a week), latest first")
     c.add_argument("--slim", action="store_true", help="task fields only, no briefs or summaries (for navigation)")
     c = cmd("add", cmd_add, "add a task; prints its id", id=False)
     c.add_argument("title")
@@ -174,6 +202,7 @@ def main():
     g.add_argument("--worktree", action="store_true", help="work in a git worktree (default in repos)")
     c.add_argument("--depends-on", help="start only once these task refs are done: 3,5; WEB-2; vm-b:HAT-12")
     c.add_argument("--space", help="the space it's for, whose settings it takes (default: yours)")
+    c.add_argument("--project", help="the project inside that space, whose settings it takes (default: none)")
     when_opts(c)
     c = cmd("show", cmd_show, "one task")
     c.add_argument("--evidence", action="store_true", help="with what its Accept card shows: commits, changed files, checks and its proof")
@@ -230,7 +259,6 @@ def main():
     c = cmd("accept", cmd_accept, "accept a ready task as done; no merge or delivery action")
     c.add_argument("--done-by", choices=("coordinator", "human"), default="human")
     c.add_argument("--space", help=argparse.SUPPRESS)
-    cmd("unarchive", cmd_unarchive, "bring an archived task back into its list (only when the person asks; writing to it does too)")
     c = cmd("edit", cmd_edit, "change a task")
     c.add_argument("--title")
     c.add_argument("--prompt")
@@ -245,6 +273,8 @@ def main():
     cmd("rm", cmd_rm, "remove a task")
     c = cmd("config", cmd_config, "this folder's settings", id=False)
     c.add_argument("--prefix", help="task ids' prefix, 2 to 5 letters (HAT -> HAT-4); unique on this machine")
+    c.add_argument("--space", help="report this space's settings instead of Everywhere's")
+    c.add_argument("--project", help="report this project's settings inside that space")
     c = cmd("tick", cmd_tick, "start runnable todo tasks and recover live agents (Herdr runs this)", id=False)
     c.add_argument("--machine", help=argparse.SUPPRESS)  # this machine's name, from Herdr's window (HERD-40)
     c.add_argument("--hold", help=argparse.SUPPRESS)  # its start limits as JSON, from Settings > Machines
@@ -311,12 +341,6 @@ def main():
     c.set_defaults(fn=cmd_autopilot)
     ap_cmd("on", "turn it on in this space (makes the heartbeat file)")
     ap_cmd("off", "turn it off in this space")
-    c = ap_cmd("set", "when this space's Autopilot wakes and from what (--everywhere: every space that doesn't set its own); "
-               "kept in Shepherdr settings", everywhere=True)
-    c.add_argument("--every", help=HOW + ' "" or off: no schedule; default: follow Everywhere\'s.')
-    c.add_argument("--on", help="task events that wake it, comma-separated (\"\": none; default: Everywhere's): " + ", ".join(EVENTS))
-    c.add_argument("--heartbeat", help="its heartbeat's words (default: Everywhere's)")
-    c.add_argument("--direction", help="one line it steers toward (\"\" or default: none, it works out what matters from the project)")
     c = ap.add_parser("check", help="check a schedule's words without saving them")
     c.add_argument("--every", required=True)
     c.add_argument("--json", action="store_true")
@@ -328,18 +352,6 @@ def main():
     c.add_argument("--space")
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_progress)
-    st = sub.add_parser("star", help="the one-time \"Enjoying Shepherdr?\" card: an Assistant asks the person once, ever, at a good moment").add_subparsers(dest="star")
-    c = st.add_parser("check", help="whether it may ask (never asked, not switched off, enough done)")
-    c.add_argument("--json", action="store_true")
-    c.set_defaults(fn=cmd_star)
-    c = st.add_parser("ask", help="record the ask, then show the card in your chat (a plain link to the repo, and No thanks)")
-    c.add_argument("--folder")
-    c.add_argument("--json", action="store_true")
-    c.set_defaults(fn=cmd_star)
-    c = st.add_parser("answer", help="keep the person's answer from the card")
-    c.add_argument("answer", choices=["github", "no"])
-    c.add_argument("--json", action="store_true")
-    c.set_defaults(fn=cmd_star)
     c = sub.add_parser("complete", help="an Assistant on Autopilot proved its heartbeat's stopping goal: turns Autopilot off")
     c.add_argument("evidence")
     c.add_argument("--space")

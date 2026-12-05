@@ -250,6 +250,16 @@ else:
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(current.read_text(), custom)
 
+    def test_task_store_flag_gives_the_adapter_its_resolved_settings(self):
+        self.configure_coll_42()
+        self.settings.write_text(json.dumps({"everywhere": {"tasks": {"max_running": 2}}}))
+        given = self.run_cli("--task-store", json.dumps({"max_running": 3, "base": "release"}),
+                             "config", "--folder", self.folder, "--json")
+        self.assertEqual(json.loads(given.stdout)["max_running"], 3)
+        # Without the flag it uses its own default, not what the file says.
+        plain = self.run_cli("config", "--folder", self.folder, "--json")
+        self.assertEqual(json.loads(plain.stdout)["max_running"], 10)
+
     def test_public_edit_round_trips_through_the_service(self):
         self.configure_coll_42()
         added = self.add()
@@ -308,7 +318,10 @@ class VendorInternalsTest(unittest.TestCase):
     def make_store(self, name, max_running=2):
         folder = self.base / name
         folder.mkdir()
+        # Task-store settings are resolved by CollieService and handed to the adapter; the file
+        # still holds a value to prove the adapter no longer reads it for these keys.
         Path(self.settings.SETTINGS).write_text(json.dumps({"everywhere": {"tasks": {"max_running": max_running}}}))
+        self.settings.set_task_store({"max_running": max_running})
         s = self.store.Store(self.store.locate(str(folder)))
         with s:
             s.data["prefix"] = "COLL"
@@ -620,12 +633,211 @@ class VendorInternalsTest(unittest.TestCase):
             cfg = self.settings.settings_for(s)
             task = s.new("Current settings")
             rows = self.settings.task_settings(s, task)
+        # The adapter resolves no task-store key of its own: settings.json's tasks section is
+        # never read here, so review_rounds has no reader even if a stale file still holds one.
+        self.assertEqual(cfg["tasks"], {})
         for field in ("merge", "review_rounds", "must_fix", "proof", "verify"):
             self.assertNotIn(field, cfg["tasks"])
         self.assertNotIn("reviewer", cfg)
         self.assertEqual([row["label"] for row in rows], ["Agent", "Proof"])
         assistant = self.assistant_settings.rows(None, d=raw, auto=(False, "", ""))
         self.assertFalse({"review", "merge", "proof"}.intersection(row["key"] for row in assistant))
+
+    def test_assistant_settings_block_does_not_fork_task_store_resolution(self):
+        raw = {
+            "everywhere": {"tasks": {"max_running": 2, "base": "main", "start_notes": "read the brief"}},
+            "spaces": {"alpha": {"tasks": {"max_running": 9}}},
+        }
+        rows = self.assistant_settings.rows("alpha", d=raw, auto=(False, "", ""))
+        keys = [row["key"] for row in rows]
+        # Task-store keys are resolved once, by the service, and handed to the adapter; this block
+        # must not read or restate them.
+        for key in ("base", "start_notes", "max_running", "notes"):
+            self.assertNotIn(key, keys)
+        self.assertIn("reactions", keys)
+
+    def test_task_store_settings_come_from_the_service_not_the_file(self):
+        folder = self.make_store("task-store")
+        # The file says one thing for a space on this folder; the service says another. The
+        # adapter must work from what it was passed.
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "everywhere": {"tasks": {"max_running": 2, "base": "from-file"}},
+            "spaces": {"alpha": {"folder": str(folder), "tasks": {"max_running": 9}}},
+        }))
+        self.settings.set_task_store({"max_running": 4, "base": "release"})
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), 4)
+            self.assertEqual(self.settings.space_base(s, "alpha"), "release")
+            task = s.new("Uses the passed settings")
+            # Branch names are not a setting: the task's own --branch, else the built-in pattern.
+            self.assertEqual(self.launch.branch_for(s, task), "task/42-uses-the-passed-settings")
+        # With nothing passed it falls back to its own defaults, never to the file.
+        self.settings.set_task_store(None)
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
+            self.assertEqual(self.settings.space_base(s, "alpha"), "")
+
+    def test_the_task_store_has_exactly_four_keys(self):
+        self.assertEqual(self.settings.TASK_STORE_KEYS, ("max_running", "base", "start_notes", "finish_notes"))
+        self.assertEqual(self.settings.DEFAULTS["tasks"], {
+            "max_running": self.base_module.MAX_RUNNING, "base": "", "start_notes": "", "finish_notes": "",
+        })
+        # Nothing else survives, whatever the service (or a stale caller) hands over.
+        self.settings.set_task_store({
+            "max_running": 3, "base": "release", "start_notes": "read the brief", "finish_notes": "say what changed",
+            "worktrees": False, "branch": "task/{n}", "archive_after": 1,
+        })
+        self.assertEqual(self.settings.task_store(), {
+            "max_running": 3, "base": "release", "start_notes": "read the brief", "finish_notes": "say what changed",
+        })
+        self.settings.set_task_store(None)
+        self.assertEqual(self.settings.task_store(), self.settings.DEFAULTS["tasks"])
+
+    def test_task_store_has_no_project_layer(self):
+        folder = self.make_store("task-store-layers")
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 10, "base": "main"},
+            "spaces": {"alpha": {"max_running": 2}, "alpha/web": {"max_running": 6}, "alpha/api": {"max_running": 7}},
+        })
+        # The layered map holds Everywhere and one entry per Space, by bare id: no "<space>/<project>".
+        self.assertEqual(sorted(self.settings._task_store["spaces"]), ["alpha"])
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running("alpha"), 2)
+            self.assertEqual(s.max_running("beta"), 10)
+        # task_store takes a space and nothing else: a project argument is not one it answers to.
+        with self.assertRaises(TypeError):
+            self.settings.task_store("alpha", "web")
+        # What the service left for the scheduler keeps no project entry either.
+        self.settings.reload_task_store()
+        self.assertEqual(sorted(self.settings._task_store["spaces"]), ["alpha"])
+        self.settings.set_task_store(None)
+
+    def test_worktrees_on_is_true_for_a_repo_whatever_the_settings(self):
+        folder = self.make_store("worktrees-repo")
+        repo = SimpleNamespace(loc={"folder": str(folder), "kind": "repo"})
+        plain = SimpleNamespace(loc={"folder": str(folder), "kind": "folder"})
+        self.settings.set_task_store({"worktrees": False})
+        self.assertTrue(self.settings.worktrees_on(repo))
+        self.settings.set_task_store({
+            "everywhere": {"worktrees": False},
+            "spaces": {"alpha": {"worktrees": False}, "alpha/web": {"worktrees": False}},
+        })
+        self.assertTrue(self.settings.worktrees_on(repo))
+        # Only a folder without git works in the folder itself.
+        self.assertFalse(self.settings.worktrees_on(plain))
+        self.settings.set_task_store(None)
+
+    def test_a_configured_base_that_is_not_here_never_fails_a_spawn(self):
+        repo, _ = self.worktree_repo("base-missing", "side")
+        self.settings.set_task_store({"base": "release"})
+        worktrees = self.base / "worktrees"
+        with mock.patch.object(self.launch, "WORKTREES", str(worktrees)):
+            with self.store.Store(self.store.locate(str(repo))) as s:
+                task = s.new("Starts anyway", mode="worktree")
+                task["space"] = "alpha"
+                s.dirty = True
+                # The configured base is not in this folder: no refusal, and the task says which one.
+                self.commands.set_base(s, task, None, "alpha", new=True)
+                self.assertEqual(task.get("base_missing"), "release")
+                self.assertNotIn("base_set", task)
+                with mock.patch.object(self.commands, "parent_for", return_value=None), \
+                        mock.patch.object(self.commands, "brief", return_value=""), \
+                        mock.patch.object(self.commands, "launch", return_value={"address": "t-new"}) as launched:
+                    agent = self.commands.begin(s, task, ["claude"], "alpha")
+                self.assertEqual(agent["address"], "t-new")
+                launched.assert_called_once()
+                self.assertEqual(task["state"], "running")
+                self.assertTrue(os.path.isdir(task["worktree"]))
+                # The Task JSON carries it, so the person can see why it branched from the folder.
+                self.assertEqual(self.commands.view(s, task)["base_missing"], "release")
+        self.settings.set_task_store(None)
+
+    def test_the_driver_runner_comes_from_the_layered_schema_only(self):
+        folder = self.make_store("driver-runner")
+        # A stale root-level profile, and the layered role that replaces it.
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "driver": {"agent": "claude", "model": "root-model"},
+            "worker": {"agent": "claude", "model": "root-worker"},
+            "spaces": {"alpha": {"roles": {"driver": {"agent": "codex", "model": "space-model"}}}},
+        }))
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            pick = self.settings.worker_pick(s, {}, "alpha")
+        self.assertEqual(pick, {"agent": "codex", "model": "space-model"})
+        # With no layered role at all, the adapter starts from its own default: no root profile.
+        Path(self.settings.SETTINGS).write_text(json.dumps({"driver": {"agent": "claude", "model": "root-model"}}))
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(self.settings.worker_pick(s, {}, "alpha"), {"agent": "claude"})
+
+    def test_two_spaces_keep_their_own_task_store_settings(self):
+        folder = self.make_store("spaces")
+        # One process (a tick) is told every target it may touch; each is picked by exact id.
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 10},
+            "spaces": {"alpha": {"max_running": 2}, "beta": {"max_running": 6}},
+        })
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running("alpha"), 2)
+            self.assertEqual(s.max_running("beta"), 6)
+            self.assertEqual(s.max_running("gamma"), 10)
+
+    def test_a_machine_prefixed_space_still_reaches_its_space_layer(self):
+        folder = self.make_store("prefixed-space")
+        # The service keys the layer bare; a Task record may carry the space as a label does.
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 10},
+            "spaces": {"alpha": {"max_running": 2}},
+        })
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running("vm/alpha"), 2)
+            self.assertEqual(s.max_running("vm/beta"), 10)
+        self.settings.set_task_store(None)
+
+    def test_the_scheduler_round_picks_up_the_store_the_service_left(self):
+        # cmd_scheduler is its own process with no --task-store on its line: it reads the values
+        # the service wrote, each round, so a change reaches it without a restart.
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 7},
+            "spaces": {"alpha": {"max_running": 1}},
+        })
+        self.assertTrue(Path(self.settings.TASK_STORE_FILE).exists())
+        self.settings.set_task_store(None)
+        with mock.patch.object(self.automations, "store_files", return_value=[]), \
+             mock.patch.object(self.automations, "read_list", return_value={}), \
+             mock.patch.object(self.automations, "retry_pass"), \
+             mock.patch.object(self.automations, "news_pass"), \
+             mock.patch.object(self.automations, "end_done_pass"), \
+             mock.patch.object(self.automations, "lost_logs_pass"), \
+             mock.patch.object(self.automations, "backup_pass"), \
+             mock.patch.object(self.automations, "cli_check_pass"), \
+             mock.patch.object(self.automations, "machines_pass"), \
+             mock.patch("herdr_task.autopilot.autopilot_pass"), \
+             mock.patch("herdr_task.home.home_pass"):
+            self.automations.one_pass({"started": []})
+        self.assertEqual(self.settings.task_store("alpha").get("max_running"), 1)
+        self.assertEqual(self.settings.task_store("beta").get("max_running"), 7)
+        self.settings.set_task_store(None)
+
+    def test_two_spaces_on_one_folder_never_borrow_each_other(self):
+        folder = self.make_store("no-fallback")
+        Path(self.settings.SETTINGS).write_text(json.dumps({
+            "everywhere": {"tasks": {"max_running": 2}},
+            "spaces": {
+                "alpha": {"folder": str(folder), "tasks": {"max_running": 5}},
+                "beta": {"folder": str(folder), "tasks": {"max_running": 7}},
+            },
+        }))
+        self.settings.set_task_store(None)
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            _, _, alpha = self.settings.settings_layers(s, "alpha")
+            _, _, beta = self.settings.settings_layers(s, "beta")
+            _, _, unknown = self.settings.settings_layers(s, "gamma")
+        # Each space is found by its id; an id that is not in the file contributes nothing.
+        self.assertEqual(alpha["tasks"]["max_running"], 5)
+        self.assertEqual(beta["tasks"]["max_running"], 7)
+        self.assertEqual(unknown, {})
+        # ...and no task-store key is taken from any of these layers.
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
 
     def test_brief_does_not_write_reviewer_and_old_role_is_not_migrated(self):
         folder = self.make_store("templates")
@@ -743,6 +955,19 @@ class VendorInternalsTest(unittest.TestCase):
             result = self.machines.sync(["vm"])
             self.assertEqual(result["machines"][0]["state"], "current")
             synced.assert_called_once()
+
+
+    def test_a_forwarded_line_keeps_its_task_store_for_the_other_machine(self):
+        answer = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        with mock.patch.object(self.settings, "set_task_store") as local, \
+                mock.patch.object(self.cli, "remote_run", return_value=answer) as sent:
+            code = self.cli.main(["--on", "vm", "list", "--json", "--task-store", '{"max_running": 3}'])
+        self.assertEqual(code, 0)
+        # The store belongs to the process on the other machine, not to this one.
+        local.assert_not_called()
+        machine, forwarded = sent.call_args.args[:2]
+        self.assertEqual(machine, "vm")
+        self.assertEqual(forwarded[forwarded.index("--task-store") + 1], '{"max_running": 3}')
 
 
 class DriverModelSettingsTest(unittest.TestCase):

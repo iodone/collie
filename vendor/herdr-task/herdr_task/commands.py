@@ -5,7 +5,6 @@ import json
 import os
 import re
 import secrets
-import time
 
 from .base import Fail, git, now, run, STORE, VERSION
 from .settings import (
@@ -22,7 +21,6 @@ from .launch import (
 )
 from .store import is_task_list, locate, open_store, prefixes_in_use, read_list, Store, store_files
 from .queues import parse_depends_on, queue_reason, set_depends_on
-from .archive import unarchive
 from .output import line, minutes, say, view
 from .scheduler import ensure_scheduler
 from .proof import evidence, find_proof
@@ -50,10 +48,7 @@ def cmd_list(args):
             continue
         with Store(locate(folder)) as s:
             out = []
-            archived = sum(1 for t in s.data["tasks"] if t.get("archived"))
             for t in s.data["tasks"]:
-                if bool(t.get("archived")) != args.archived:
-                    continue
                 mine = live_agents(s.key(t), t.get("created_at")) if t["state"] in ("running", "ready") else []
                 if mine:
                     refresh_sessions(s, t, mine)
@@ -67,10 +62,7 @@ def cmd_list(args):
                 if t["state"] == "todo" and t.get("queued_at") and not t.get("scheduled_for"):
                     v["reason"] = queue_reason(s, t)
                 out.append(v)
-            if args.archived:
-                out.sort(key=lambda v: -(v.get("archived") or 0))
-            groups.append({"folder": s.loc["folder"], "name": s.loc["name"], "kind": s.loc["kind"], "tasks": out,
-                           **({} if args.archived else {"archived": archived})})
+            groups.append({"folder": s.loc["folder"], "name": s.loc["name"], "kind": s.loc["kind"], "tasks": out})
     if args.json:
         print(json.dumps(groups if args.all else groups[0]))
         return
@@ -78,16 +70,14 @@ def cmd_list(args):
         if args.all:
             print(f"{g['name']}  {g['folder']}")
         for v in g["tasks"]:
-            if v["state"] != "done" or args.all or args.archived:
+            if v["state"] != "done" or args.all:
                 print(("  " if args.all else "") + line(v))
-        hidden = sum(1 for v in g["tasks"] if v["state"] == "done") if not args.archived else 0
+        hidden = sum(1 for v in g["tasks"] if v["state"] == "done")
         more = [f"{hidden} done"] if hidden and not args.all else []
-        if g.get("archived") and not args.all:
-            more.append(f"{g['archived']} archived: --archived lists them")
         if more:
             print(f"({'; '.join(more)})")
         elif not g["tasks"] and not args.all:
-            print("No archived tasks." if args.archived else "No tasks.")
+            print("No tasks.")
 
 
 def cmd_add(args):
@@ -100,12 +90,14 @@ def cmd_add(args):
         repo = s.loc["kind"] == "repo"
         if args.worktree and not repo:
             raise Fail("Worktrees need a git repo; this folder isn't one.")
-        # The person's setting wins: worktrees off for this repo means in the folder, --worktree or not.
+        space = bare(args.space) if args.space else caller_space()
+        project = getattr(args, "project", None)
+        # A repo Task gets a worktree of its own unless it says --here.
         mode = "here" if args.here or not worktrees_on(s) else "worktree"
         t = s.new(args.title.strip(), prompt, mode)
         set_opts(t, args)
-        space = bare(args.space) if args.space else caller_space()
         t["space"] = space or None
+        t["project"] = project or None
         set_base(s, t, args.base, space, new=True)
         set_branch(s, t, getattr(args, "branch", None))
         set_notes(t, args)
@@ -158,21 +150,24 @@ def ensure_scheduler_quietly():
 
 def set_base(s, t, base, space=None, new=False):
     """--base: the branch a worktree task branches from and compares its delivery against.
-    Without it a new task takes its space's base branch (Shepherdr settings > Tasks > Base branch,
-    as Shepherdr's space.base: captured when added, so a later change only touches new tasks);
-    unset, the folder's current branch, kept unmarked. "" goes back to the folder's."""
+    Without it a new task takes its space's base branch (resolved by CollieService: captured when
+    added, so a later change only touches new tasks); unset, the folder's current branch, kept
+    unmarked. "" goes back to the folder's. A configured base this folder can't resolve never
+    stops a spawn: the task branches from the folder's current branch and records which
+    configured base was missing."""
     if base is None:
         own = space_base(s, space) if new and t.get("mode") == "worktree" else ""
         main = s.loc["folder"]
         if own and own != current_base(main):
             try:
                 base_ref(main, own)
-            except Fail as e:
-                raise Fail(f"This space's base branch is {own} (Shepherdr settings > Tasks > Base branch), but: {e} "
-                           "Change the setting, or pass --base.")
+            except Fail:
+                t["base_missing"] = own
+                return
             t["base"], t["base_set"], t["base_by"] = own, True, "space"
         return
     t.pop("base_by", None)
+    t.pop("base_missing", None)
     base = base.strip()
     if t.get("worktree"):
         raise Fail(f"{s.ref(t)} already has its worktree from {t.get('base')}; its base can't change now.")
@@ -220,6 +215,8 @@ def cmd_show(args):
         text.append(f"branch: {v['branch']} (set for this task)")
     if v.get("base_set"):
         text.append(f"base: {v['base']} (" + ("its space's base branch" if v.get("base_by") == "space" else "set for this task") + ")")
+    elif v.get("base_missing"):
+        text.append(f"base: the folder's branch (configured base \"{v['base_missing']}\" not found here)")
     if v.get("depends_on"):
         text.append("depends on: " + ", ".join(v["depends_on"]))
     if v.get("agents_md"):
@@ -228,8 +225,6 @@ def cmd_show(args):
         text.append(f"needs the person: {v['why']}")
     if v.get("proof"):
         text.append(f"proof: {v['proof']['title']} ({v['proof']['id']})")
-    if v.get("archived"):
-        text.append(f"archived: {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['archived'] / 1000))} (still kept; writing to it brings it back)")
     for k in v["live"]:
         text.append(f"agent: {k['address']} {k['status'] or ''}")
     if v.get("prompt"):
@@ -244,8 +239,6 @@ def begin(s, t, argv, space, parent=None):
     t["ready_at"], t["done_at"], t["done_by"] = None, None, None
     for key in ("queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"):
         t.pop(key, None)
-    if t.get("mode") == "worktree" and not t.get("worktree") and not worktrees_on(s, space):
-        t["mode"] = "here"
     folder_for(s, t)
     parent = parent_for(parent, space)
     try:
@@ -493,15 +486,6 @@ def back_to_work(s, t, why, said=WORKING_AGAIN):
 
 
 
-def cmd_unarchive(args):
-    with open_store(args) as s:
-        t = s.find(args.id)
-        was = bool(t.get("archived"))
-        unarchive(s, t)
-        v = view(s, t)
-    say(args, v, f"{s.ref(t)} is back in its list." if was else f"{s.ref(t)} isn't archived.")
-
-
 def cmd_edit(args):
     with open_store(args) as s:
         t = s.find(args.id)
@@ -562,7 +546,8 @@ def cmd_config(args):
             if new != s.prefix:
                 s.data["prefix"] = new
                 s.dirty = tabs = True
-        out = {"folder": s.loc["folder"], "prefix": s.prefix, "max_running": s.max_running(), "settings": settings_for(s),
+        space = bare(args.space) if getattr(args, "space", None) else None
+        out = {"folder": s.loc["folder"], "prefix": s.prefix, "max_running": s.max_running(space), "settings": settings_for(s),
                "worktrees": worktrees_on(s)}
     out["rename"] = retag_tabs(s) if tabs else []
     n = out["max_running"]
@@ -589,7 +574,6 @@ def last_agent(t):
 def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None):
     """Starts an agent for the task: the last agent's own session when it's the same kind of agent
     and the session is known; else a fresh one with a handoff. `message` goes after either."""
-    unarchive(s, t)
     prev = last_agent(t)
     parent = parent_for(parent or (prev or {}).get("parent"), space)
     # The last agent's argv again, unless the task's agent, model or effort changed since (edit).

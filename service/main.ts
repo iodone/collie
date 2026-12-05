@@ -21,6 +21,28 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
+import {
+  MACHINE_KEYS,
+  NOTIFY_KEYS,
+  TASK_STORE_KEYS,
+  isPushedCopy,
+  layerObject,
+  machineKey,
+  resolveMachine,
+  resolveNotify,
+  resolveCoordinator,
+  resolveRoleRunner,
+  resolveTaskStore,
+  normalizeCoordinatorRunner,
+  setCoordinatorRunner,
+  setMachineKey,
+  setNotifyKey,
+  setRoleRunner,
+  setTaskStoreKey,
+  taskStoreForProcess,
+  taskStoreValues,
+  knownSpaces,
+} from "./settings.ts";
 
 const execFileAsync = promisify(execFile);
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -60,6 +82,10 @@ export interface CollieServiceOptions {
   coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
+  /** Where the Settings page's snapshot and write queue live. The window reads the standard
+   * `~/.local/state/collie`, so a service started with another state dir must name that path here
+   * for the Settings window to find them. Defaults to the state dir. */
+  settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
 }
 
@@ -67,6 +93,8 @@ const argValue = (args: string[], name: string): string | undefined => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;
 };
+
+const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
 
 const isoMs = (value: unknown): string => {
   const time = typeof value === "number" ? value : Date.parse(String(value));
@@ -79,6 +107,9 @@ export class CollieService {
   readonly ingress: Ingress;
   readonly stateDir: string;
   readonly configDir: string;
+  readonly settingsFilesDir: string;
+  #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
+  #health: { at: number; value: Json | null } | null = null;
   readonly collaboration: CollaborationRegistry;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
@@ -87,6 +118,8 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
+    this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
+    mkdirSync(this.settingsFilesDir, { recursive: true });
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
@@ -97,6 +130,93 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    // The Settings page reads this when the window cannot run the CLI; it is refreshed on every
+    // tick and after every write. At boot it is seeded without the health probe, so starting the
+    // service runs nothing but its own bookkeeping.
+    void this.refreshSettingsSnapshot(false);
+  }
+
+  /** Everywhere's Coordinator runner and role runners, each with its layer and whether Everywhere
+   * sets it: what the Settings page's Collaboration tab shows. */
+  collaborationView(): Json {
+    const settings = this.#taskSettings();
+    const coordinatorFile = this.#coordinatorSettings();
+    const ownCoordinator = asMap(asMap(coordinatorFile.everywhere).coordinator);
+    const ownRoles = asMap(asMap(settings.everywhere).roles);
+    const roles: Json = {};
+    for (const role of this.collaboration.roleCatalog().roles) {
+      roles[role.name] = {
+        ...resolveRoleRunner(settings, {}, role.name),
+        own: Object.keys(asMap(ownRoles[role.name])).length > 0,
+      };
+    }
+    return {
+      pushed_from: settings.pushed_from ?? null,
+      coordinator: { ...resolveCoordinator(coordinatorFile, null), own: Object.keys(ownCoordinator).length > 0 },
+      roles,
+    };
+  }
+
+  /** Ingress sources and clients as the page shows them. */
+  ingressView(): Json {
+    try {
+      const parsed = JSON.parse(readFileSync(join(this.configDir, "sources.json"), "utf8"));
+      return { sources: asMap(parsed.sources), clients: asMap(parsed.clients) };
+    } catch {
+      return { sources: {}, clients: {} };
+    }
+  }
+
+  /**
+   * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
+   * still shows the values in force. Refreshed at boot, on every tick and after every write.
+   */
+  async refreshSettingsSnapshot(withHealth = true): Promise<void> {
+    try {
+      const workspace: Json = { everywhere: this.workspaceSettings() };
+      for (const id of this.#taskStoreTargets()) workspace[id] = this.workspaceSettings({ space: id });
+      const machines = await this.machineSettings({ health: withHealth });
+      const path = join(this.settingsFilesDir, "settings-snapshot.json");
+      const temporary = `${path}.${process.pid}.tmp`;
+      writeFileSync(temporary, `${JSON.stringify({
+        at: Date.now(), workspace, machines, collaboration: this.collaborationView(), ingress: this.ingressView(), last_write: this.#lastWrite,
+      }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(temporary, path);
+    } catch {
+      // A snapshot that cannot be written leaves the last one in place.
+    }
+  }
+
+  /**
+   * Writes the page left for the service: one request or several, applied in order. What happened
+   * to them is kept as the snapshot's `last_write`, so a refused write is something the page can
+   * show instead of silently keeping the old value.
+   */
+  async applyPendingSettingsWrite(): Promise<void> {
+    const path = join(this.settingsFilesDir, "settings-write.json");
+    if (!existsSync(path)) return;
+    let queued: unknown;
+    try {
+      queued = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      unlinkSync(path);
+      this.#lastWrite = { at: Date.now(), ok: false, keys: [], error: "the queued write was not JSON" };
+      return;
+    }
+    unlinkSync(path);
+    const keys: string[] = [];
+    let error: string | undefined;
+    for (const input of Array.isArray(queued) ? queued : [queued]) {
+      if (!input || typeof input !== "object") continue;
+      const item = input as Json;
+      keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
+      try {
+        await this.writeWorkspaceSetting(item);
+      } catch (failure) {
+        error = error ?? String(failure instanceof Error ? failure.message : failure);
+      }
+    }
+    this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -200,7 +320,12 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
-  #notify(id: string, title: string, body: string): void {
+  #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
+    const notify = resolveNotify(this.#taskSettings(), { space });
+    // This device shows nothing at all when its alerts are off.
+    if (notify.alerts.value === false) return;
+    // A Task always alerts; what the Space's Coordinator pushes follows its Notify level.
+    if (kind === "request" && notify.level.value === "off") return;
     const directory = join(this.stateDir, "notifications");
     mkdirSync(directory, { recursive: true });
     const path = join(directory, `${id}.json`);
@@ -214,12 +339,12 @@ export class CollieService {
     const origin = this.#originInfo(decision);
     const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
     const title = origin?.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
-    this.#notify(decision.id, "New ticket", `${source} · ${title}`);
+    this.#notify(decision.id, "New ticket", `${source} · ${title}`, decision.space ?? null, "task");
   }
 
   #notifyResult(result: CoordinatorResult): void {
     if (result.request && this.ledger.pendingRequests(this.#at()).some((request) => request.request_id === result.request?.request_id)) {
-      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt);
+      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt, result.request.space ?? null, "request");
     }
   }
 
@@ -270,7 +395,10 @@ export class CollieService {
 
   async inboxSnapshot(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const groups = await run(["list", "--all", "--json", "--slim"]);
+    // A queued Task's reason is its store's max_running, so the Inbox read is handed every
+    // store's resolved values too.
+    const groups = await run(["list", "--all", "--json", "--slim", "--task-store",
+      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
     this.#projectQueue(groups);
     const queue = this.#queueFacts();
     return {
@@ -381,8 +509,168 @@ export class CollieService {
     } catch { return {}; }
   }
 
-  #roleProfile(role: string, settings = this.#taskSettings()): Json {
-    return settings?.[role] && typeof settings[role] === "object" ? settings[role] : {};
+  #settingsPath(): string {
+    return this.#options.settingsPath ?? join(this.configDir, "settings.json");
+  }
+
+  #coordinatorPath(): string {
+    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
+  }
+
+  #writeJson(path: string, value: Json): void {
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  /**
+   * What one scope runs on, read through the one resolver: every task-store key with the value in
+   * force, the layer it came from, and whether the picked scope sets it itself. No space names
+   * Everywhere. The page never reads settings.json itself.
+   */
+  workspaceSettings(input: { space?: string; machine?: string } = {}): Json {
+    const space = input.space ?? null;
+    const settings = this.#taskSettings();
+    const target = { space, machine: input.machine ?? null };
+    const tasks = resolveTaskStore(settings, target);
+    const notify = resolveNotify(settings, target);
+    const layer = layerObject(settings, { layer: space ? "space" : "everywhere", space, machine: input.machine ?? null });
+    const ownTasks = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
+    const ownNotify = layer.notify && typeof layer.notify === "object" ? layer.notify as Json : {};
+    const withOwn = (resolved: Json, own: Json, keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, {
+      ...resolved[key],
+      own: own[key] !== undefined && own[key] !== null,
+    }]));
+    return {
+      scope: space ? "space" : "everywhere",
+      space,
+      machine: machineKey(settings, input.machine ?? null),
+      pushed_from: settings.pushed_from ?? null,
+      tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
+      notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
+    };
+  }
+
+  /**
+   * One machine's rows: Everywhere's `machine`, then that machine's own, plus what the machine
+   * reports about itself. No Space is a layer here, so the page says so instead of offering one.
+   */
+  async machineSettings(input: { machine?: string; health?: boolean } = {}): Promise<Json> {
+    const settings = this.#taskSettings();
+    const machine = input.machine ?? null;
+    const limits = resolveMachine(settings, machine);
+    const layer = layerObject(settings, { layer: machine ? "machine" : "everywhere", machine });
+    const own = layer.machine && typeof layer.machine === "object" ? layer.machine as Json : {};
+    return {
+      scope: machine ? "machine" : "everywhere",
+      machine,
+      limits: Object.fromEntries(MACHINE_KEYS.map((key) => [key, {
+        ...limits[key],
+        own: own[key] !== undefined && own[key] !== null,
+      }])),
+      pushed_from: settings.pushed_from ?? null,
+      health: input.health === false ? null : await this.#machineHealth(),
+    };
+  }
+
+  /** The vendored machine module reads this machine's CPU, memory and disks and prints them as
+   * JSON; nothing here is stored. */
+  async #machineHealth(): Promise<Json | null> {
+    const now = Date.now();
+    if (this.#health && now - this.#health.at < 30_000) return this.#health.value;
+    const script = [
+      resolve(new URL("../vendor/herdr-task/herdr_task/machine.py", import.meta.url).pathname),
+      join(homedir(), ".local", "share", "collie", "vendor", "herdr-task", "herdr_task", "machine.py"),
+    ].find((path) => existsSync(path));
+    if (!script) return null;
+    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    try {
+      // The module reads memory with sysctl, which lives in /usr/sbin: a service PATH that stops
+      // at /usr/bin would report 0 bytes.
+      const parsed = JSON.parse((await run("python3", [script], {
+        env: { PATH: `${process.env.PATH ?? ""}:/usr/sbin:/sbin` },
+      })) || "{}");
+      this.#health = { at: now, value: parsed.health ?? null };
+      return this.#health.value;
+    } catch {
+      this.#health = { at: now, value: null };
+      return null;
+    }
+  }
+
+  /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
+   * (null removes it) and the service merges just that entry, so a change made meanwhile is not
+   * overwritten by a map the page read earlier. */
+  writeIngressConfig(input: { source?: string; client?: string; value?: Json | null }): Json {
+    const path = join(this.configDir, "sources.json");
+    let current: Json = {};
+    try {
+      current = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      // No file yet, or one that is not JSON: it starts empty.
+    }
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+    const next: Json = { ...current, sources: { ...asMap(current.sources) }, clients: { ...asMap(current.clients) } };
+    const group = input.source !== undefined ? next.sources : input.client !== undefined ? next.clients : null;
+    const name = input.source ?? input.client;
+    if (group && name) {
+      if (input.value === null || input.value === undefined) delete group[name];
+      else group[name] = input.value;
+    }
+    this.#writeJson(path, next);
+    return next;
+  }
+
+  /**
+   * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
+   * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
+   * machine: the settings file belongs to the machine whose window set it.
+   */
+  writeWorkspaceSetting(input: {
+    file?: string; layer: string; space?: string; machine?: string;
+    kind: string; role?: string; key?: string; value?: unknown;
+    source?: string; client?: string;
+  }): Json {
+    // Ingress sources and clients are not layered: they are one file's two maps.
+    if (input.kind === "ingress") return this.writeIngressConfig(input as { source?: string; client?: string; value?: Json | null });
+    const layer = input.layer as "everywhere" | "machine" | "space";
+    if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
+    const readBack = { space: layer === "space" ? where.space ?? undefined : undefined };
+    if (input.machine && input.machine !== machineKey(this.#taskSettings())) {
+      throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
+    }
+    const settings = this.#taskSettings();
+    if (isPushedCopy(settings)) {
+      throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
+    }
+    if (input.file === "coordinator") {
+      if (!input.key) throw new Error("a coordinator setting needs a key");
+      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
+      this.#writeJson(this.#coordinatorPath(), next);
+      void this.refreshSettingsSnapshot();
+      return this.workspaceSettings(readBack);
+    }
+    if (input.kind === "task") {
+      if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
+    } else if (input.kind === "notify") {
+      if (!input.key || !NOTIFY_KEYS.includes(input.key as never)) throw new Error(`unknown notify setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setNotifyKey(settings, where, input.key as never, input.value ?? null));
+    } else if (input.kind === "machine") {
+      if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
+      this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
+      void this.refreshSettingsSnapshot();
+      return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
+    } else if (input.kind === "role") {
+      if (!input.role) throw new Error("a role setting needs a role");
+      this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+    } else {
+      throw new Error(`unknown setting kind: ${input.kind}`);
+    }
+    void this.refreshSettingsSnapshot();
+    return this.workspaceSettings(readBack);
   }
 
   #coordinatorPrompt(): string {
@@ -440,10 +728,14 @@ export class CollieService {
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
-    const roleSettings = this.#taskSettings();
+    // One resolver for this Space: the task-store keys go to the adapter as explicit arguments,
+    // the role runners go into the brief's Role catalog. A Project names the folder, not a layer.
+    const target = { space: decision.space };
+    const settings = this.#taskSettings();
+    const taskStore = taskStoreValues(settings, target);
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
-      const runner = this.#roleProfile(role.name, roleSettings);
+      const runner = resolveRoleRunner(settings, target, role.name).value;
       if (Object.keys(runner).length) (role as Json).runner = runner;
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
@@ -456,13 +748,15 @@ export class CollieService {
         ? { ...action, spawn: { ...action.spawn, brief_ref: brief } }
         : action),
     };
-    const driverProfile = this.#roleProfile("driver", roleSettings);
+    const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     const rule = {
       to: {
         kind: "herdr_task", space: decision.space,
         ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
+        // Resolved here, by exact space/project id: the adapter reads none of these itself.
+        task_store: taskStore,
       },
       agent: {
         ...(driverProfile.agent || workspace.cli ? { cli: driverProfile.agent ?? workspace.cli } : {}),
@@ -673,9 +967,11 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; project?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
+    if (input.project !== undefined && (typeof input.project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(input.project))) throw new Error("invalid project");
+    const project = input.project;
     const taskRef = input.task_ref;
     if (typeof taskRef !== "string" || !taskRef.trim() || taskRef.length > 240) throw new Error("invalid task_ref");
     const task = input.folder ? await this.#showTask(taskRef, input.folder) : null;
@@ -710,6 +1006,8 @@ export class CollieService {
           why: `接入已有 task：${title}`.slice(0, 140),
           actions: [],
           run: { task_ref: taskRef, kind },
+          // The Task's own Project, so a human start resolves the Project layer it belongs to.
+          ...(project ? { project } : {}),
         },
         request: null,
         message: null,
@@ -791,6 +1089,7 @@ export class CollieService {
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
+      ...(typeof task.project === "string" && task.project ? { project: task.project } : {}),
     });
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
@@ -815,10 +1114,20 @@ export class CollieService {
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
+    if (["list", "show", "status", "edit"].includes(command)) {
+      // These answer from the stores too (a queued Task's reason is its store's max_running),
+      // so they get every store's resolved values, picked by the Task's own ids.
+      return run(args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
+        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
+    }
 
     if (command === "add") {
-      const task = await run(forwarded);
+      // A human's add gets the same resolved values a spawn gets. The long form names each
+      // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
+      // Space's layer. The adapter resolves none of these keys itself.
+      const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
+        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
+      const task = await run(line);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
@@ -884,8 +1193,19 @@ export class CollieService {
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    // switch re-arms the agent from the Task's store (notes, branch pattern): hand it every
+    // store's resolved values, picked by the Task's own ids.
     const args = ["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])];
-    return run(args.includes("--json") ? args : [...args, "--json"]);
+    const line = args.includes("--task-store") ? args : [...args, "--task-store",
+      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
+    return run(line.includes("--json") ? line : [...line, "--json"]);
+  }
+
+  /** Every Space this machine may touch: the ones the settings file knows and the ones the
+   * workspaces file configures. A process that spans several stores gets one entry each. */
+  #taskStoreTargets(): string[] {
+    const settings = this.#taskSettings();
+    return [...new Set([...knownSpaces(settings), ...Object.keys(this.#options.workspaces ?? {})])].sort();
   }
 
   // Live terminals with their labels: `hc ls` carries none, so each one is read.
@@ -934,7 +1254,12 @@ export class CollieService {
 
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const result = await run(["tick", "--json"]);
+    // A tick touches every store on this machine: it gets each space and space/project's
+    // already-resolved task-store settings, picked by exact id, instead of reading a file.
+    const settings = this.#taskSettings();
+    const targets = this.#taskStoreTargets();
+    const store = taskStoreForProcess(settings, targets);
+    const result = await run(["tick", "--json", "--task-store", JSON.stringify(store)]);
     const live = await this.#liveTerminals().catch(() => []);
     // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();
@@ -945,13 +1270,20 @@ export class CollieService {
         machines.add(address.split("/")[0]);
       }
     }
-    for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    for (const machine of machines) {
+      // The other machine answers to its own layer (machines[machine]) in this file, not to
+      // machines[here]: it is handed values resolved for it, and reads no file itself.
+      const remoteStore = taskStoreForProcess(settings, targets, machine);
+      await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(remoteStore)]);
+    }
     // Reaping must never keep receipts from being reconciled.
     const reaped = await this.reapOrphanTerminals(live).catch((error) => {
       console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
+    await this.applyPendingSettingsWrite();
+    await this.refreshSettingsSnapshot();
     return { ...result, reaped };
   }
 
@@ -995,7 +1327,12 @@ export class CollieService {
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
-      ...(command === "start" ? ["--space", decision.space] : []), "--json"];
+      ...(command === "start" ? ["--space", decision.space] : []), "--json",
+      // start is a second adapter process: it resolves nothing itself, so the public start
+      // path hands it the same resolved values a spawn does.
+      ...(command === "start" ? ["--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
+        space: decision.space,
+      }))] : [])];
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     try {

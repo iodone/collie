@@ -18,7 +18,6 @@ mock.module("gpui-base", () => ({
 
 const { default: InboxSettings } = await import("../main.js");
 const { choiceFor } = await import("../lib/model-choice.js");
-const { mergeCoordinator } = await import("../lib/inbox-settings.js");
 const { parseDefaults, menuFor } = await import("../core/agents.js");
 mock.restore();
 
@@ -86,13 +85,6 @@ describe("model choices", () => {
     expect(menuFor("codex", dflt).models[0]).toMatchObject({
       id: "mify/moonshot/kimi-k3.1-pro", name: "moonshot/kimi-k3.1-pro · Mify", efforts: ["low", "high"], defaultEffort: "high",
     });
-  });
-
-  test("Coordinator can use model-default effort and persist speed", () => {
-    const next = mergeCoordinator({ everywhere: { coordinator: { effort: "high" } } }, {
-      cli: "codex", effort: null, fast: true, perm: "full",
-    });
-    expect(next.everywhere.coordinator).toEqual({ cli: "codex", fast: true, perm: "full" });
   });
 
   test("Coordinator and Role selections save to their own profiles", () => {

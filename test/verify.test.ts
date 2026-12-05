@@ -41,9 +41,15 @@ describe("playbook verify", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
-      driver: { agent: "codex", model: "gpt-5", effort: "high", fast: true, perm: "full" },
-      reviewer: { agent: "claude", model: "sonnet", effort: "low", fast: false, perm: "manual" },
-      verifier: { agent: "codex", model: "o3", effort: "xhigh", fast: true, perm: "auto" },
+      spaces: {
+        verify: {
+          roles: {
+            driver: { agent: "codex", model: "gpt-5", effort: "high", fast: true, perm: "full" },
+            reviewer: { agent: "claude", model: "sonnet", effort: "low", fast: false, perm: "manual" },
+            verifier: { agent: "codex", model: "o3", effort: "xhigh", fast: true, perm: "auto" },
+          },
+        },
+      },
     }));
     const agent = fakeAgent();
     const service = new CollieService({

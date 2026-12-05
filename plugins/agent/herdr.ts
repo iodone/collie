@@ -123,7 +123,13 @@ export async function spawnHerdrTask(
 
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
+    // The Task record carries its Project, so later reads (tick, queue, archive) resolve the
+    // Project layer rather than the Space's.
+    ...(rule.to.project ? ["--project", String(rule.to.project)] : []),
     "--prompt-file", spawn.brief_ref, "--worktree",
+    // The task-store settings CollieService resolved for this space/project, as explicit
+    // arguments: the adapter reads none of them from settings.json itself.
+    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
@@ -141,7 +147,12 @@ export async function spawnHerdrTask(
     ...(rule.to.project ? { project: rule.to.project } : {}), previousState: "todo",
   };
   await options.onSpawn?.(task);
-  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
+  // start is a second adapter process: it resolves nothing itself, so it is told the same
+  // already-resolved task-store settings the add got.
+  await run([
+    "start", ref, "--folder", folder, "--space", space, "--json",
+    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
+  ]);
   return task;
 }
 

@@ -11,14 +11,14 @@ import re
 import time
 
 from .base import addon_off, Fail, hc_json, HOME, now, run, STORE
-from .settings import autopilot_layers, bare, read_settings, write_autopilot
+from .settings import autopilot_layers, bare, read_settings
 from .agents import agent_running, status_word
 from .launch import caller_labels, coordinator_in
 from .store import locate, read_list, Store, store_files
 from .output import say
 from .news import news_send, typing
 from .scheduler import ensure_scheduler
-from .automations import EVENTS, events_in, HOW, next_run, parse_every, parse_on, trigger_words
+from .automations import EVENTS, events_in, HOW, next_run, parse_every, trigger_words
 
 
 # ---- autopilot ------------------------------------------------------------------------------
@@ -749,25 +749,6 @@ def any_on(d=None):
 PER_SPACE = "Autopilot is switched on per space, with the switch in its Assistant's header: pass --space."
 
 
-def set_values(args):
-    """set's --every, --on and --heartbeat as Settings keeps them; "default" unsets one at that
-    level, so it follows the level above again."""
-    out = {}
-    dflt = lambda x: x.strip().lower() == "default"
-    if args.every is not None:
-        x = args.every.strip()
-        out["every"] = None if dflt(x) else "" if not x or x.lower() in ("off", "none", "never") else parse_every(x)["text"]
-    if args.on is not None:
-        out["events"] = None if dflt(args.on) else parse_on(args.on)
-    if getattr(args, "heartbeat", None) is not None:
-        out["heartbeat"] = None if dflt(args.heartbeat) else args.heartbeat[:HEARTBEAT_MAX]
-    if getattr(args, "direction", None) is not None:
-        out["direction"] = None if dflt(args.direction) or not one_line(args.direction) else one_line(args.direction)
-    if not out:
-        raise Fail("Give --every, --on, --heartbeat or --direction (\"default\": follow Everywhere's again).")
-    return out
-
-
 def cmd_autopilot(args):
     sub = args.autopilot
     ensure_heartbeat(make=False)  # an earlier version's starter in the file: today's, before anyone reads it
@@ -789,14 +770,6 @@ def cmd_autopilot(args):
         return
     # Everywhere's (what every space works from unless it sets its own), a space's own, or its switch.
     machine, there_id = machine_of(getattr(args, "space", None) if not getattr(args, "everywhere", False) else None)
-    if sub == "set":
-        vals = set_values(args)
-        # Settings name another machine's space as this computer does ("vm/sp1"); it gets its copy from here.
-        write_autopilot(args.space if machine else my_space(args), vals)
-        if machine:
-            v = {"space": args.space, "machine": machine, "own": [k for k, x in vals.items() if x is not None]}
-            say(args, v, f"Saved for this space; {machine} follows it once Settings reaches it.")
-            return
     if machine:
         v = forward(args, machine, there_id)
         say(args, v, line_of(v))
