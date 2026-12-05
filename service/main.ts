@@ -795,6 +795,7 @@ export class CollieService {
         run: this.#run(),
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         machine: machineOf(readSettings(settingsPath()), process.env),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
       });
       if (!ported.ok) return await run(forwarded);
       return {

@@ -14,6 +14,7 @@ import { workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { launchAgent, parentFor, roleInstructions, sessionArgv as resumeArgv, track, type LaunchMachine } from "../../plugins/herdr/launch.ts";
+import { folderFor, git } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
@@ -27,6 +28,8 @@ export type StartOptions = {
   now?: number; run: RuntimeRunner;
   /** Where the role templates live, and what this machine says about a launch. */
   templates: string; machine: LaunchMachine;
+  /** Where a task's worktree is made. */
+  worktreesRoot: string;
   /** The task's browser line in a brief, when it has one. */
   browserLine?: string;
 };
@@ -129,10 +132,10 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     // A launch: a todo task that says --now, or one already running (or ready) that starts again.
     const again = current.state === "running" || current.state === "ready";
     if (!again && (!flags.now || current.state !== "todo")) return decline("whether it can start now is the vendored command's");
-    if (current.mode === "worktree" && !current.worktree && worktrees) {
-      return decline("its worktree has to be made first");
-    }
-    const cwd = current.mode === "worktree" && current.worktree ? String(current.worktree) : loc.folder;
+    const cwd = folderFor({
+      run: git, task: current, main: loc.folder, kind: loc.kind, ref: store.ref(current),
+      settings: options.settings, space, worktreesRoot: options.worktreesRoot,
+    });
 
     let agent;
     let resumed = false;

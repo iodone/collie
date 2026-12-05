@@ -94,6 +94,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
         templates: box.env.COLLIE_TASK_TEMPLATES,
         // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
         machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
+        worktreesRoot: box.env.COLLIE_WORKTREES,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return {
