@@ -655,6 +655,96 @@ describe("ported start: what a start decides before an agent exists", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  const launching = (): { run: RuntimeRunner; calls: string[][] } => {
+    const calls: string[][] = [];
+    const run: RuntimeRunner = async (_file, args) => {
+      calls.push(args);
+      if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+      if (args[0] === "get") return JSON.stringify({ state: "gone" });
+      if (args[0] === "run") return JSON.stringify({ address: "t2" });
+      return "{}";
+    };
+    return { run, calls };
+  };
+  const lastAgent = (over: Json = {}): Json => ({ address: "t1", agent: "claude", argv: ["claude"], at: 1_700_000_000_000, ...over });
+
+  test("a running task starts again in its own session when it is the same agent", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1, agents: [lastAgent({ session: "sess-1" })] })] });
+      const { run, calls } = launching();
+      const result = await startTask(options(root, folder, { flags: {}, run }));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.started?.resumed).toBe(true);
+      const launched = calls.find((call) => call[0] === "run")!;
+      // The session is continued, and no handoff is written after it.
+      expect(launched.join(" ")).toContain("--resume sess-1");
+      expect(launched.join(" ")).not.toContain("You are taking over task");
+      expect(stored(root, folder).agents.at(-1).resume).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("another agent takes over with a handoff, and a changed pick is not kept", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1, pick_at: 2_000_000_000_000, agents: [lastAgent({ agent: "codex", argv: ["codex", "--no-daemon"], session: "sess-1" })] })] });
+      const { run, calls } = launching();
+      const result = await startTask(options(root, folder, { flags: {}, run }));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.started?.resumed).toBe(false);
+      const launched = calls.find((call) => call[0] === "run")!;
+      expect(launched.join(" ")).toContain("You are taking over task FOLD-1");
+      // The task's pick changed after that agent started: its argv is not reused.
+      expect(launched.join(" ")).toContain("herdr.agent=claude");
+      expect(stored(root, folder).agents.at(-1).resume).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a ready task goes back to work, and its delivery has to be made again", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "ready", started_at: 1, ready_at: 2, summary: "Delivered", details: "- checked", proof: { id: "p1", title: "P" },
+        ready_turns: { t1: 2 }, agents: [lastAgent()],
+      })] });
+      const { run } = launching();
+      const result = await startTask(options(root, folder, { flags: {}, run }));
+      expect(result.ok).toBe(true);
+      const now1 = stored(root, folder);
+      expect([now1.state, now1.ready_at, now1.summary, now1.details, now1.proof, now1.ready_turns])
+        .toEqual(["running", null, null, null, null, undefined]);
+      expect(now1.back).toEqual({ at: NOW, why: "rework" });
+      expect(now1.progress).toEqual({ text: "Working again", at: NOW, set: NOW, by: "herdr" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an agent at work is the vendored command's refusal; the others end when the new one starts", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1, agents: [lastAgent()] })] });
+      const working = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "claude" }, status: { state: "working" } }];
+      const busy: RuntimeRunner = async (_file, args) => (args[0] === "ls" ? JSON.stringify({ terminals: working }) : args[0] === "get" ? JSON.stringify(working[0]) : "{}");
+      expect((await startTask(options(root, folder, { flags: {}, run: busy }))).ok).toBe(false);
+
+      // An old agent that is no longer working is ended once the new one has started.
+      const idle = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "zsh" }, status: { state: "idle" } }];
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: idle });
+        if (args[0] === "get") return args[1] === "t1" ? JSON.stringify(idle[0]) : JSON.stringify({ state: "gone" });
+        if (args[0] === "run") return JSON.stringify({ address: "t2" });
+        return "{}";
+      };
+      const result = await startTask(options(root, folder, { flags: {}, run }));
+      expect(result.ok).toBe(true);
+      expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t1"]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("what this port does not answer goes back to the vendored command, with the list as it was", async () => {
     const { root, folder, dir } = sandbox();
     try {

@@ -1,0 +1,96 @@
+{
+  "name": "start-again",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 4, \"tasks\": [{\"id\": 1, \"title\": \"Resume me\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000, \"session\": \"sess-1\"}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 2, \"title\": \"Hand off\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"codex\", \"argv\": [\"codex\", \"--no-daemon\"], \"at\": 1700000000000}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 3, \"title\": \"Ready again\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"ready\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": 1700000001000, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000, \"session\": \"sess-1\"}], \"progress\": null, \"summary\": \"Delivered\", \"details\": \"- checked\", \"proof\": {\"id\": \"p1\", \"title\": \"P\"}, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "2",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "3",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "3",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    }
+  ]
+}
