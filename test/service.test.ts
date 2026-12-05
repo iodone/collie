@@ -835,6 +835,8 @@ describe("service review regressions", () => {
     });
     const add = agent.calls.find((call) => call[0] === "add")!;
     expect(add).toContain("--task-store");
+    // The Task record keeps its Project identity for the later reads that resolve its layer.
+    expect(add[add.indexOf("--project") + 1]).toBe("web");
     const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
     // The Project's own values, with the Space's and Everywhere's where it sets none.
     expect(passed).toEqual({

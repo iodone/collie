@@ -217,9 +217,13 @@ export default class InboxSettings extends View {
     const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
     const coordinator = key.startsWith("coordinator.");
     const inProject = Boolean(this.projectPick) && !role && !coordinator;
+    // A Space on another machine is read-only here; naming it lets the service refuse the write
+    // too, instead of only the disabled control.
+    const machine = spaces().find((item) => item.id === this.spacePick)?.machine;
     const payload = {
       layer: inProject ? "project" : "space",
       space: this.spacePick,
+      ...(machine ? { machine } : {}),
       ...(inProject ? { project: this.projectPick } : {}),
       ...(coordinator ? { file: "coordinator", kind: "coordinator", key: key.slice("coordinator.".length) } : {}),
       ...(role ? { kind: "role", role: role[1], key: role[2] } : {}),
@@ -650,6 +654,14 @@ export default class InboxSettings extends View {
       key: "coordinator.model", label: "Coordinator model", about: "The model this Space's Coordinator runs on.",
       kind: "text", resolved: { value: coordinator.value?.model ?? "", source: coordinator.source },
       remote,
+    }), this.settingRow(t, {
+      key: "coordinator.cli", label: "Coordinator tool", about: "The CLI this Space's Coordinator runs on.",
+      kind: "choice", options: [["claude", "Claude"], ["codex", "Codex"]],
+      resolved: { value: coordinator.value?.cli ?? "", source: coordinator.source }, remote,
+    }), this.settingRow(t, {
+      key: "coordinator.effort", label: "Coordinator effort", about: "How much thinking this Space's Coordinator puts into each step.",
+      kind: "choice", options: EFFORTS,
+      resolved: { value: coordinator.value?.effort ?? "", source: coordinator.source }, remote,
     })];
     for (const [role, resolved] of roles) {
       out.push(this.settingRow(t, {

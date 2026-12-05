@@ -904,6 +904,19 @@ class VendorInternalsTest(unittest.TestCase):
             synced.assert_called_once()
 
 
+    def test_a_forwarded_line_keeps_its_task_store_for_the_other_machine(self):
+        answer = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
+        with mock.patch.object(self.settings, "set_task_store") as local, \
+                mock.patch.object(self.cli, "remote_run", return_value=answer) as sent:
+            code = self.cli.main(["--on", "vm", "list", "--json", "--task-store", '{"max_running": 3}'])
+        self.assertEqual(code, 0)
+        # The store belongs to the process on the other machine, not to this one.
+        local.assert_not_called()
+        machine, forwarded = sent.call_args.args[:2]
+        self.assertEqual(machine, "vm")
+        self.assertEqual(forwarded[forwarded.index("--task-store") + 1], '{"max_running": 3}')
+
+
 class DriverModelSettingsTest(unittest.TestCase):
     def test_task_fast_and_perm_reach_codex_argv(self):
         sys.path.insert(0, str(VENDOR))

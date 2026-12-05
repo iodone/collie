@@ -945,7 +945,13 @@ export class CollieService {
     if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
 
     if (command === "add") {
-      const task = await run(args);
+      // A human's add gets the same resolved values a spawn gets; the adapter resolves none of
+      // these keys itself.
+      const line = args.includes("--task-store") ? args : [...args, "--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
+        space: argValue(args, "--space"),
+        project: argValue(args, "--project"),
+      }))];
+      const task = await run(line);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
@@ -1090,7 +1096,12 @@ export class CollieService {
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
-      ...(command === "start" ? ["--space", decision.space] : []), "--json"];
+      ...(command === "start" ? ["--space", decision.space] : []), "--json",
+      // start is a second adapter process: it resolves nothing itself, so the public start
+      // path hands it the same resolved values a spawn does.
+      ...(command === "start" ? ["--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
+        space: decision.space, project: decision.project,
+      }))] : [])];
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     try {

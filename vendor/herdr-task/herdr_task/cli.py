@@ -133,14 +133,16 @@ def _take_task_store(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--on"] and len(argv) > 1:
+        # The other machine's collie-task takes the --task-store off the forwarded line and sets
+        # it in its own process: leave the flag in place for it.
+        return remote(argv[1], argv[2:])
     # CollieService resolves the task-store settings (layer order, exact space/project ids) and
     # passes them here, so this adapter never reads them from settings.json itself.
     store = _take_task_store(argv)
     if store is not None:
         from .settings import set_task_store
         set_task_store(store)
-    if argv[:1] == ["--on"] and len(argv) > 1:
-        return remote(argv[1], argv[2:])
     if argv[:1] == ["--version"]:
         print(VERSION)
         return 0

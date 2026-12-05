@@ -69,6 +69,9 @@ class TaskStore {
 function serviceFor(store: TaskStore): CollieService {
   return new CollieService({
     stateDir: scratch(), ruleset, agent: { run: store.run },
+    // A Settings file with no values, so the resolved store is the adapter's own defaults
+    // rather than whatever the person running the tests has configured.
+    settingsPath: join(scratch(), "settings.json"),
     workspaces: { collie: { folder: "/repo" } },
   });
 }
@@ -200,10 +203,20 @@ describe("service-owned Task commands", () => {
     const service = serviceFor(store);
     await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(service.ledger.decisions).toHaveLength(1);
+    // The public add and start hand the adapter the values the resolver produced, exactly as a
+    // spawn does: the adapter never reads these keys from settings.json itself.
+    const defaults = {
+      max_running: 10, worktrees: true, base: "", branch: "",
+      archive_after: 7, start_notes: "", finish_notes: "",
+    };
+    const add = store.calls.find((call) => call[0] === "add")!;
+    expect(JSON.parse(add[add.indexOf("--task-store") + 1])).toEqual(defaults);
 
     await service.taskCommand(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(store.task.state).toBe("running");
-    expect(store.calls.at(-1)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    const start = store.calls.at(-1)!;
+    expect(start.slice(0, 7)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(defaults);
 
     await service.taskCommand(["ready", "TASK-1", "--folder", "/repo/project", "--json"]);
     const before = service.ledger.history("decision").length;
