@@ -199,11 +199,11 @@ def notes_part(head, text):
     return f"{head}:\n{text}" if "\n" in text else f"{head}: {text}" if text else ""
 
 
-def worktrees_on(s, space=None):
+def worktrees_on(s, space=None, project=None):
     """Tasks here get a git worktree each: in a git repo, unless the resolved task-store settings
     turn worktrees off for this space/project (then it works in the folder itself, as a folder
     without git)."""
-    return s.loc["kind"] == "repo" and task_store(space).get("worktrees") is not False
+    return s.loc["kind"] == "repo" and task_store(space, project).get("worktrees") is not False
 
 
 def argv_for(pick):

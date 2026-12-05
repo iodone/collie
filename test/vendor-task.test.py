@@ -309,6 +309,7 @@ class VendorInternalsTest(unittest.TestCase):
         cls.machines = importlib.import_module("herdr_task.machines")
         cls.commands = importlib.import_module("herdr_task.commands")
         cls.automations = importlib.import_module("herdr_task.automations")
+        cls.archive = importlib.import_module("herdr_task.archive")
 
     @classmethod
     def tearDownClass(cls):
@@ -681,6 +682,40 @@ class VendorInternalsTest(unittest.TestCase):
             self.assertEqual(s.max_running(), self.base_module.MAX_RUNNING)
             self.assertEqual(self.settings.space_base(s, "alpha"), "")
         self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
+
+    def test_worktrees_on_takes_a_project_and_reads_the_project_layer(self):
+        folder = self.make_store("worktrees-project")
+        repo = SimpleNamespace(loc={"folder": str(folder), "kind": "repo"})
+        self.settings.set_task_store({
+            "everywhere": {"worktrees": True},
+            "spaces": {"alpha": {"worktrees": True}, "alpha/web": {"worktrees": False}},
+        })
+        # The same three-argument call add/start/fire make: the project's layer wins.
+        self.assertFalse(self.settings.worktrees_on(repo, "alpha", "web"))
+        self.assertTrue(self.settings.worktrees_on(repo, "alpha", "api"))
+        self.assertTrue(self.settings.worktrees_on(repo, "alpha"))
+        self.settings.set_task_store(None)
+
+    def test_archive_after_resolves_per_space_and_project(self):
+        folder = self.make_store("archive-layers")
+        self.settings.set_task_store({
+            "everywhere": {"archive_after": 7},
+            "spaces": {"alpha/web": {"archive_after": 1}, "alpha/api": {"archive_after": 0}},
+        })
+        old = self.base_module.now() - 2 * 86400000
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            web = s.new("Web is done")
+            web.update(state="done", done_at=old, space="alpha", project="web")
+            api = s.new("Api is done")
+            api.update(state="done", done_at=old, space="alpha", project="api")
+            s.dirty = True
+        report = {}
+        with mock.patch.object(self.archive, "busy_task_keys", return_value=set()):
+            self.archive.archive_pass(report, str(folder))
+        # One day for the web project; the api project never archives. Everywhere's seven would
+        # have archived neither.
+        self.assertEqual(report.get("archived"), ["COLL-42"])
+        self.settings.set_task_store(None)
 
     def test_a_branch_pattern_change_only_touches_new_tasks(self):
         folder = self.make_store("branch-snapshot")

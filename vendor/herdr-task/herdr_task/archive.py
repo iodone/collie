@@ -50,10 +50,11 @@ def archive_pass(report, folder=None):
         tasks = (d or {}).get("tasks") or []
         if not d or not os.path.isdir(d.get("folder") or "") or not any(t.get("state") == "done" or t.get("archived") for t in tasks):
             continue
-        ms = archive_after_ms(task_store().get("archive_after"))
         slug = os.path.basename(p)[:-5]
 
         def due(t):
+            # Each task's own space/project: a Project can archive sooner or later than its Space.
+            ms = archive_after_ms(task_store(t.get("space"), t.get("project")).get("archive_after"))
             return (ms and t.get("state") == "done" and not t.get("archived") and t.get("done_at")
                     and t0 - max(t["done_at"], t.get("unarchived") or 0) >= ms and f"{slug}#{t['id']}" not in busy)
 
