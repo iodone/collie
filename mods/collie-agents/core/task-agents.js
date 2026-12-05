@@ -4,6 +4,7 @@
 // it reports to. Only when no Coordinator is left to hang it under does it get a row of
 // its own, so a live Driver never disappears from the list.
 import { statusWord } from "./terminal-status.js";
+import { LABELS } from "./labels.js";
 
 export { statusWord };
 
@@ -15,10 +16,10 @@ export function withTaskParents(all) {
   const byTab = new Map();
   const bySpace = new Map();
   for (const t of live.values()) {
-    const tab = t.labels?.["herdr.coordinator.tab"];
+    const tab = t.labels?.[LABELS.coordinatorTab];
     if (tab) byTab.set(tab, t.address);
-    const space = t.labels?.["herdr.coordinator.space"];
-    if (space && t.labels?.["herdr.role"] === "coordinator") bySpace.set(space, t.address);
+    const space = t.labels?.[LABELS.coordinatorSpace];
+    if (space && t.labels?.[LABELS.role] === "coordinator") bySpace.set(space, t.address);
   }
   // A Coordinator that already reports to this terminal would close a loop the tree walk
   // could never leave, so it is never made its parent.
@@ -31,9 +32,9 @@ export function withTaskParents(all) {
     return false;
   };
   return all.map((t) => {
-    if (t.state !== "live" || !t.labels?.["herdr.task"]) return t;
+    if (t.state !== "live" || !t.labels?.[LABELS.task]) return t;
     if (t.parent && live.has(t.parent)) return t;
-    const coord = byTab.get(t.labels["herdr.coordinator"]) ?? bySpace.get(t.labels["herdr.task.space"]);
+    const coord = byTab.get(t.labels[LABELS.coordinator]) ?? bySpace.get(t.labels[LABELS.taskSpace]);
     if (!coord || coord === t.address || coord === t.parent || reportsTo(coord, t.address)) return t;
     return { ...t, parent: coord };
   });
@@ -46,15 +47,15 @@ export function withTaskParents(all) {
 export function taskAgentRows(all, known, own, spaceNames = new Map(), subrows = true) {
   const out = [];
   for (const k of all) {
-    if (k.state !== "live" || !k.labels?.["herdr.task"]) continue;
+    if (k.state !== "live" || !k.labels?.[LABELS.task]) continue;
     if (known.has(k.address) || own.has(k.address)) continue;
     if (subrows && k.parent && known.has(k.parent)) continue;
-    const space = k.labels["herdr.task.space"] ?? null;
+    const space = k.labels[LABELS.taskSpace] ?? null;
     out.push({
       address: k.address, pane: null, space, space_name: spaceNames.get(space) ?? "",
       tab: null, tab_index: 0, tab_name: "", status: statusWord(k), app: k.report?.app ?? null,
       program: k.program, title: k.title ?? "", seq: k.turn ?? 0, focused: false,
-      pinned: Boolean(k.labels["herdr.pinned"]),
+      pinned: Boolean(k.labels[LABELS.pinned]),
     });
   }
   return out;

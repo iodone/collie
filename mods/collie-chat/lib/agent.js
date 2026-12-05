@@ -14,6 +14,7 @@ export * from "../core/agents.js";
 
 export const MODEL_DISCOVERY = String.raw`
 import json, subprocess, selectors, sys, time
+import { LABELS } from "../core/labels.js";
 kind = sys.argv[1]
 if kind == "codex":
     command = ["codex", "app-server"]
@@ -83,14 +84,14 @@ export async function defaults(kind, machine) {
 // Restarts the agent `t` (hc get's record) with `argv`, parked behind chat pane `pane`.
 // Resolves with the new agent's address.
 export async function restart(t, built, pane) {
-  const task = t.labels?.["herdr.task"];
+  const task = t.labels?.[LABELS.task];
   if (task) {
     // collie-task resumes its own session when the agent stays the same.
     const r = await exec(`${appHome()}/bin/collie`, ["service", "switch", task, "--folder", t.foreground?.cwd ?? t.cwd, "--argv", JSON.stringify(built.base), "--json"]);
     let out = {};
     try { out = JSON.parse(r.stdout || "{}"); } catch {}
     if (r.code !== 0 || !out.terminal) throw new Error((r.stderr || r.stdout).trim() || "collie-task switch failed");
-    const origin = t.labels?.["herdr.chat.origin"] || t.address;
+    const origin = t.labels?.[LABELS.chatOrigin] || t.address;
     await hc(["label", out.terminal, `herdr.chat=${pane}`, `herdr.chat.origin=${origin}`]);
     // It started in the tab: park it behind this chat, as the Chat switch does.
     await exec("herdr-app", ["do", "terminal.park", "--terminal", out.terminal]);

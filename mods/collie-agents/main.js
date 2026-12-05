@@ -6,6 +6,7 @@ import { agents, terminals, panes, focused, spaces, run, theme, shared, setShare
 import { taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
+import { LABELS } from "./core/labels.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -52,7 +53,7 @@ function chatAgents(ps, ts, ss) {
   const current = focused()?.pane;
   const out = [];
   for (const k of ts) {
-    const label = k.labels?.["herdr.chat"];
+    const label = k.labels?.[LABELS.chat];
     const machine = k.address?.includes("/") ? k.address.split("/")[0] : null;
     const pane = label ? (machine ? `${machine}/${label}` : label) : null;
     const p = pane && chats.get(pane);
@@ -63,7 +64,7 @@ function chatAgents(ps, ts, ss) {
     out.push({ address: k.address, pane, space: w?.s.id ?? null, space_name: w?.s.name ?? "", tab: p.tab,
       tab_index: w?.tab.index ?? 0, tab_name: w?.tab.name ?? "", status, app: k.report?.app ?? null,
       program: k.program, title: k.title ?? "", seq: k.turn ?? 0, focused: current === pane,
-      pinned: Boolean(k.labels?.["herdr.pinned"]) });
+      pinned: Boolean(k.labels?.[LABELS.pinned]) });
   }
   return out;
 }
@@ -145,7 +146,7 @@ export default class Agents extends View {
     const pending = this.pendingPins.filter((address) => {
       const terminal = listed.get(address);
       if (!terminal) return true;
-      if (terminal.labels?.["herdr.pinned"]) return false;
+      if (terminal.labels?.[LABELS.pinned]) return false;
       if (!this.migratingPins.has(address)) {
         this.migratingPins.add(address);
         run("terminal.pin", { terminal: address, pinned: true });
@@ -230,7 +231,7 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.["herdr.task"] ? taskAgentName(k) : k.name || k.template || k.program?.name || k.address))
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.[LABELS.task] ? taskAgentName(k) : k.name || k.template || k.program?.name || k.address))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -335,7 +336,7 @@ export default class Agents extends View {
       const many = tabCounts.get(a.tab) > 1;
       const lead = many || parked.has(a.address) ? a : leads.get(a.tab);
       const terminal = terminalsByAddress.get(a.address);
-      const taskLabel = terminal?.labels?.["herdr.task"] ? taskAgentName(terminal) : null;
+      const taskLabel = terminal?.labels?.[LABELS.task] ? taskAgentName(terminal) : null;
       return [a.address, taskLabel ?? (tab ? title(many ? { ...tab, named: false } : tab, lead) : (a.title || a.program?.name || ""))];
     }));
     const label = (a) => labels.get(a.address);

@@ -40,6 +40,8 @@ export const LABELS = {
   alert: "herdr.alert",
   /** Whether a terminal takes Inbox cards. */
   inbox: "herdr.inbox",
+  /** The artifact a terminal is showing. */
+  show: "herdr.show",
 } as const;
 
 export type LabelName = keyof typeof LABELS;
