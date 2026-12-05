@@ -4,6 +4,7 @@ import {
   agentArgv, agentKey, argvFor, argvModel, byLayer, setOpts, setTask, taskSettings, workerArgv, workerPick,
   type Json,
 } from "../kernel/task-options.ts";
+import { dependencyParts, parseDependsOn, setDependsOn } from "../kernel/task-deps.ts";
 
 // The vendored collie-task is the oracle for how a task's options become an agent's command line.
 const REPO = new URL("../", import.meta.url).pathname;
@@ -25,6 +26,14 @@ function ported(item: Case): { ok?: unknown; error?: string } {
       case "task_settings": return { ok: taskSettings({ settings: item.settings ?? {}, folder: item.folder, space: item.space, task: item.task, argv: item.argv }) };
       case "set_task": { const task = { ...item.task }; setTask(task, item.key, item.value); return { ok: task }; }
       case "set_opts": { const task = { ...item.task }; setOpts(task, item.flags); return { ok: task }; }
+      case "dependency_parts": return { ok: dependencyParts(item.prefix, item.ref) };
+      case "parse_depends_on": return { ok: parseDependsOn(item.prefix, item.text) };
+      case "set_depends_on": {
+        const tasks = item.tasks.map((task: Json) => ({ ...task }));
+        const task = tasks.find((candidate: Json) => candidate.id === item.task_id);
+        setDependsOn({ list: { prefix: item.prefix, tasks, ref: (candidate: Json) => `${item.prefix}-${candidate.id}` }, task, refs: item.refs });
+        return { ok: { task, dirty: true } };
+      }
       default: throw new Error(`unknown fn ${item.fn}`);
     }
   } catch (error) {
@@ -103,6 +112,22 @@ const cases: Case[] = [
   { fn: "by_layer", settings: {}, folder: FOLDER, section: "worker", key: null, value: true, default: false },
   { fn: "by_layer", settings: { everywhere: { tasks: { base: "main" } } }, folder: FOLDER, section: "tasks", key: "base", value: "main", default: "" },
   { fn: "by_layer", settings: { machines: { local: { tasks: { base: "m" } } }, here: "local" }, folder: FOLDER, section: "tasks", key: "base", value: "m", default: "" },
+
+  // dependencies: canonical refs, and the two refusals
+  { fn: "dependency_parts", prefix: "FOLD", ref: "3" },
+  { fn: "dependency_parts", prefix: "FOLD", ref: "fold-3" },
+  { fn: "dependency_parts", prefix: "FOLD", ref: "WEB-2" },
+  { fn: "dependency_parts", prefix: "FOLD", ref: "vm-b:HAT-12" },
+  { fn: "dependency_parts", prefix: "FOLD", ref: "vm-b/HAT-12" },
+  { fn: "parse_depends_on", prefix: "FOLD", text: "3, 5;WEB-2 3" },
+  { fn: "parse_depends_on", prefix: "FOLD", text: "" },
+  { fn: "parse_depends_on", prefix: "FOLD", text: "  " },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: ["FOLD-2"], tasks: [{ id: 1, depends_on: [] }, { id: 2, depends_on: [] }] },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: ["2", "3"], tasks: [{ id: 1, depends_on: [] }, { id: 2, depends_on: [] }, { id: 3, depends_on: ["FOLD-2"] }] },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: [], tasks: [{ id: 1, depends_on: ["FOLD-2"] }, { id: 2, depends_on: [] }] },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: ["9"], tasks: [{ id: 1, depends_on: [] }] },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: ["1"], tasks: [{ id: 1, depends_on: [] }] },
+  { fn: "set_depends_on", prefix: "FOLD", task_id: 1, refs: ["2"], tasks: [{ id: 1, depends_on: [] }, { id: 2, depends_on: ["FOLD-1"] }] },
 
   // task_settings: the block a brief ends with
   { fn: "task_settings", settings: worker, folder: FOLDER, task: { space: "alpha" } },

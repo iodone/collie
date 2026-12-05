@@ -3,9 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { progressClock, reportOf, taskStatus, viewTask } from "../kernel/task.ts";
-import { locate, openStore, parseRef, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
+import { parseRef } from "../kernel/task-ref.ts";
+import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
+import { editTask } from "../service/flows/task-edit.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -216,6 +218,87 @@ describe("ported show", () => {
       seedTwo(root, folder);
       const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
       expect(await showTask({ ...options, ref: "1", run: withProcess })).toEqual({ ok: false, reason: "a live agent's session is recorded from its process" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported edit", () => {
+  const seedThree = (root: StoreRoot, folder: string): void => {
+    seed(root, folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4,
+      tasks: [task({ prompt: "First brief" }), task({ id: 2, state: "done", done_at: 1_700_000_004_000 }), task({ id: 3 })],
+    });
+  };
+  const options = (root: StoreRoot, folder: string, over: Json = {}) => ({
+    root, settings: {}, folder, ref: "1", flags: {}, now: 1_700_000_000_000, run: hc(), ...over,
+  });
+
+  test("a task's prompt, title and notes change, and nothing is left to rename", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedThree(root, folder);
+      const result = await editTask(options(root, folder, { flags: { prompt: "Updated brief", title: "Renamed", startNotes: "Read the brief" } }));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([result.view.title, result.view.prompt, result.view.start_notes]).toEqual(["Renamed", "Updated brief", "Read the brief"]);
+      expect(result.view.rename).toEqual([]);
+      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored.title, stored.prompt, stored.start_notes]).toEqual(["Renamed", "Updated brief", "Read the brief"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an empty note hands the task back to its folder's", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ start_notes: "mine" })] });
+      const result = await editTask(options(root, folder, { flags: { startNotes: "" } }));
+      expect(result.ok && "start_notes" in result.view).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a new agent choice is stamped, and a queued agent's argv follows it", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queue: { argv: ["claude"], space: "alpha" } })] });
+      const result = await editTask(options(root, folder, { flags: { model: "opus", effort: "high" } }));
+      expect(result.ok && result.view.pick_at).toBe(1_700_000_000_000);
+      expect(result.ok && result.view.queue.argv).toEqual(["claude", "--model", "opus", "--effort", "high", "--settings", '{"fastMode": false}']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("dependencies are set, refused when unknown, and refused when they loop", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedThree(root, folder);
+      const set = await editTask(options(root, folder, { ref: "3", flags: { dependsOn: "1, 2" } }));
+      expect(set.ok && set.view.depends_on).toEqual(["FOLD-1", "FOLD-2"]);
+      await expect(editTask(options(root, folder, { ref: "3", flags: { dependsOn: "9" } }))).rejects.toThrow("No task FOLD-9 here.");
+      await expect(editTask(options(root, folder, { ref: "3", flags: { dependsOn: "3" } }))).rejects.toThrow("That makes a loop: FOLD-3 would end up waiting for itself.");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("what this port cannot change is declined, and nothing is written", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const unchanged = async (run: () => Promise<unknown>): Promise<void> => {
+        const before = readFileSync(storePath(root, folder).path, "utf8");
+        await run();
+        expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+      };
+      seedThree(root, folder);
+      await unchanged(async () => {
+        for (const flags of [{ base: "main" }, { branch: "ABC-1" }, { at: "2026-01-01" }, { in: "5m" }, { here: true }, { worktree: true }]) {
+          expect((await editTask(options(root, folder, { flags }))).ok).toBe(false);
+        }
+      });
+      const withTab = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1`, "herdr.tab": "tab1" } }]);
+      await unchanged(async () => {
+        expect(await editTask(options(root, folder, { flags: { title: "Renamed" }, run: withTab }))).toEqual({ ok: false, reason: "renaming an agent's tab is done through herdr-app" });
+      });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running" })] });
+      await unchanged(async () => {
+        expect(await editTask(options(root, folder))).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
+      });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

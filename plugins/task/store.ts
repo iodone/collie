@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { parseRef } from "../../kernel/task-ref.ts";
 import { dlopen, FFIType } from "bun:ffi";
 
 export type Json = Record<string, any>;
@@ -112,20 +113,6 @@ export function prefixesInUse(root: StoreRoot, skip?: string): Record<string, st
     if (isTaskList(data) && data!.prefix) out[data!.prefix] = data!.folder;
   }
   return out;
-}
-
-// The vendored message quotes the id the way python's repr does; the ported one says the same words.
-const pyRepr = (value: string): string => `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-
-/** "HAT-1", "hat-1", "#1", "1" or a label key "<slug>#1" -> (prefix or null, number). */
-export function parseRef(ref: string): { prefix: string | null; number: number } {
-  let text = String(ref).trim();
-  if (text.slice(1).includes("#")) text = text.slice(text.lastIndexOf("#") + 1);
-  text = text.replace(/^#+/, "");
-  const match = /^([A-Za-z]+[0-9]*)-([0-9]+)$/.exec(text);
-  if (match) return { prefix: match[1].toUpperCase(), number: Number(match[2]) };
-  if (/^[0-9]+$/.test(text)) return { prefix: null, number: Number(text) };
-  throw new Error(`${pyRepr(String(ref))} isn't a task id; use one like HAT-4 or 4.`);
 }
 
 export type Store = {
