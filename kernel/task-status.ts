@@ -1,3 +1,4 @@
+import { LABELS } from "./labels.ts";
 // A task's status as its live agents show it: a projection over the four stored states.
 // Pure: the task, its live agents and the clock are passed in.
 //
@@ -69,13 +70,13 @@ export function busyAgain(task: Json, live: Json[], now: number): boolean {
   const seen = task.ready_turns;
   if (seen === undefined && now - (task.ready_at ?? 0) < STARTING_MS) return false;
   return live.some((agent) => statusWord(agent) === "working"
-    && agent.labels?.["herdr.role"] !== "reviewer"
+    && agent.labels?.[LABELS.role] !== "reviewer"
     && (agent.turn ?? 0) >= ((seen ?? {})[agent.address] ?? 0));
 }
 
 /** Someone is on what needs the person: an agent at work, or its own status line said recently. */
 export function onIt(task: Json, live: Json[], now: number): boolean {
-  if (live.some((agent) => ["working", "blocked"].includes(statusWord(agent) ?? "") && agent.labels?.["herdr.role"] !== "reviewer")) return true;
+  if (live.some((agent) => ["working", "blocked"].includes(statusWord(agent) ?? "") && agent.labels?.[LABELS.role] !== "reviewer")) return true;
   const progress = task.progress ?? {};
   const said = progress.set ?? 0;
   if (progress.by || live.length === 0 || !said) return false;
