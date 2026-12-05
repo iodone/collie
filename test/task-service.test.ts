@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { slugOf, storeRoot } from "../plugins/task/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -171,6 +172,29 @@ describe("service-owned Task commands", () => {
     const result = await service.tickTasks();
     expect(result.reaped).toEqual(["t2"]);
     expect(calls).toContainEqual(["--on", "vm", "tick", "--json"]);
+  });
+
+  test("list is answered by the ported task layer only when a store root is given", async () => {
+    const base = scratch();
+    mkdirSync(join(base, "folder"), { recursive: true });
+    const folder = realpathSync(join(base, "folder"));
+    const store = join(base, "tasks");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, `${slugOf(storeRoot(store), folder)}.json`), JSON.stringify({
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+      tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
+    }));
+    const calls: string[][] = [];
+    const agent = { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } };
+
+    const ported = new CollieService({ stateDir: scratch(), ruleset, agent, taskStore: { dir: store } });
+    const listed = await ported.taskCommand(["list", "--folder", folder]);
+    expect(calls).toEqual([]);
+    expect(listed.tasks[0].ref).toBe("FOLD-1");
+
+    const vendored = new CollieService({ stateDir: scratch(), ruleset, agent });
+    await vendored.taskCommand(["list", "--folder", folder]);
+    expect(calls.at(-1)?.[0]).toBe("list");
   });
 
   test("every adapter call requests JSON exactly once", async () => {
