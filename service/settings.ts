@@ -266,6 +266,27 @@ export function setRoleRunner(settings: Json, where: Where, role: string, patch:
   return pruneEmpty(setLayer(settings, where, layer));
 }
 
+/** The Coordinator runner's fields, checked and shaped the one way they are ever written: `cli`
+ * is one of the two CLIs, `effort` one of the levels, `fast` is a boolean, a model that is only
+ * spaces becomes the CLI's own default, and an empty value stays empty so the field is deleted. */
+export function normalizeCoordinatorRunner(patch: Json): Json {
+  const out: Json = {};
+  for (const [key, item] of Object.entries(patch)) {
+    if (item === null || item === undefined || item === "") {
+      out[key] = null;
+      continue;
+    }
+    if (key === "cli" && !["claude", "codex"].includes(item)) throw new Error("CLI must be claude or codex");
+    if (key === "effort" && !["none", "minimal", "lowest", "low", "medium", "high", "xhigh", "max", "ultra"].includes(item)) {
+      throw new Error("invalid effort");
+    }
+    if (key === "model") out.model = String(item).trim() || "default";
+    else if (key === "fast") out.fast = Boolean(item);
+    else out[key] = item;
+  }
+  return out;
+}
+
 /** Set or clear the Coordinator runner at one layer of coordinator.json. */
 export function setCoordinatorRunner(coordinator: Json, where: Where, patch: Json): Json {
   if (where.layer !== "everywhere" && where.layer !== "space") {

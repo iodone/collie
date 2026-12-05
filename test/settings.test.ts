@@ -7,6 +7,7 @@ import {
   resolveMachine,
   resolveNotify,
   resolveRoleRunner,
+  normalizeCoordinatorRunner,
   resolveTaskStore,
   setCoordinatorRunner,
   setMachineKey,
@@ -249,5 +250,18 @@ describe("machine rows", () => {
       .toThrow("a machine setting is set Everywhere or per machine");
     expect(() => setMachineKey({}, { layer: "everywhere" }, "browser_idle_close" as never, 5))
       .toThrow("unknown machine setting: browser_idle_close");
+  });
+});
+
+describe("the Coordinator runner's fields", () => {
+  test("they are checked and shaped one way, and an empty value stays a delete", () => {
+    expect(normalizeCoordinatorRunner({ cli: "codex", effort: "xhigh" })).toEqual({ cli: "codex", effort: "xhigh" });
+    expect(normalizeCoordinatorRunner({ model: "  sonnet " })).toEqual({ model: "sonnet" });
+    expect(normalizeCoordinatorRunner({ model: "   " })).toEqual({ model: "default" });
+    expect(normalizeCoordinatorRunner({ fast: 1, perm: "full" })).toEqual({ fast: true, perm: "full" });
+    // Clearing a field must stay a clear: the writer deletes a null.
+    expect(normalizeCoordinatorRunner({ model: "", effort: null })).toEqual({ model: null, effort: null });
+    expect(() => normalizeCoordinatorRunner({ cli: "pi" })).toThrow("CLI must be claude or codex");
+    expect(() => normalizeCoordinatorRunner({ effort: "turbo" })).toThrow("invalid effort");
   });
 });

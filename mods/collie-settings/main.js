@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { coordinatorPath, mergeCoordinator, mergeRole, taskSettingsPath } from "./lib/inbox-settings.js";
+import { coordinatorPath, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -110,15 +110,7 @@ export default class InboxSettings extends View {
   }
 
   async load() {
-    this.raw = await readTextFile(coordinatorPath(home())).catch(() => null);
-    try { this.cfg = JSON.parse(this.raw ?? "{}"); } catch { this.cfg = {}; }
-
-    this.ingressRaw = await readTextFile(`${home()}/.config/collie/sources.json`).catch(() => null);
-    try { this.ingressCfg = JSON.parse(this.ingressRaw ?? "{}"); } catch { this.ingressCfg = {}; }
-    this.ensureIngressInputs();
-
-    this.taskRaw = await readTextFile(taskSettingsPath(home())).catch(() => null);
-    try { this.taskCfg = JSON.parse(this.taskRaw ?? "{}"); } catch { this.taskCfg = {}; }
+    await this.loadConfigFiles();
     try {
       const result = await exec(`${appHome()}/bin/collie`, ["roles", "list"]);
       const catalog = JSON.parse(result.stdout || "{}");
@@ -158,30 +150,64 @@ export default class InboxSettings extends View {
     });
   }
 
+  /** The three config files the page shows. It reads them here; only the service writes them. */
+  async loadConfigFiles() {
+    this.raw = await readTextFile(coordinatorPath(home())).catch(() => null);
+    try { this.cfg = JSON.parse(this.raw ?? "{}"); } catch { this.cfg = {}; }
+
+    this.ingressRaw = await readTextFile(`${home()}/.config/collie/sources.json`).catch(() => null);
+    try { this.ingressCfg = JSON.parse(this.ingressRaw ?? "{}"); } catch { this.ingressCfg = {}; }
+    this.ensureIngressInputs();
+
+    this.taskRaw = await readTextFile(taskSettingsPath(home())).catch(() => null);
+    try { this.taskCfg = JSON.parse(this.taskRaw ?? "{}"); } catch { this.taskCfg = {}; }
+  }
+
+  /** The service applies a queued write on its next tick; the page re-reads the files then. */
+  reloadConfigSoon(cx) {
+    for (const ms of [2500, 17000]) {
+      cx?.timer?.after(ms, (after) => { this.loadConfigFiles().then(() => after?.notify?.()); });
+    }
+  }
+
+  /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
+   * and sources.json. */
+  queueWrites(payloads) {
+    // One file, so the read-append-write is serialized: two saves must never lose each other.
+    const path = `${home()}/.local/state/collie/settings-write.json`;
+    const append = async () => {
+      const previous = await readTextFile(path).catch(() => null);
+      let queued = [];
+      try { queued = JSON.parse(previous || "[]"); } catch { queued = []; }
+      if (!Array.isArray(queued)) queued = [queued];
+      await writeTextFile(path, JSON.stringify([...queued, ...payloads]));
+      this.pageLog(`writes queued: ${payloads.map((item) => `${item.kind}${item.key ? `.${item.key}` : ""}`).join(", ")}`);
+    };
+    this.configWrites = (this.configWrites ?? Promise.resolve()).then(append, append);
+    return this.configWrites;
+  }
+
   saveCoordinator(patch, cx) {
+    const payloads = Object.entries(patch).map(([key, value]) => ({
+      layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
+    }));
     this.queueSave("coordinator", async () => {
       if (this.taskCfg?.pushed_from) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      const next = mergeCoordinator(this.cfg, {
-        effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
-        ...patch,
-      });
-      await writeTextFile(coordinatorPath(home()), JSON.stringify(next, null, 2) + "\n", this.raw);
-      this.cfg = next;
-      this.raw = JSON.stringify(next, null, 2) + "\n";
+      await this.queueWrites(payloads);
+      this.reloadConfigSoon(cx);
     }, cx);
   }
 
   saveRole(role, patch, cx) {
+    const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
     this.queueSave("tasks", async () => {
       if (this.taskCfg?.pushed_from) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      const next = mergeRole(this.taskCfg, role, patch);
-      await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
-      this.taskCfg = next;
-      this.taskRaw = JSON.stringify(next, null, 2) + "\n";
+      await this.queueWrites(payloads);
+      this.reloadConfigSoon(cx);
     }, cx);
   }
 
@@ -190,42 +216,68 @@ export default class InboxSettings extends View {
     return spaces().filter((space) => !isWorktreePath(space.folder));
   }
 
-  /** The Workspace page reads the values in force, their sources and the spaces it may pick from the service. */
+  /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
+   * on every tick. The window cannot run the CLI, so this file is what the page reads. */
   async loadWorkspace(cx) {
-    try {
-      const result = await exec(`${appHome()}/bin/collie`, ["settings", "workspace",
-        ...(this.scope ? ["--space", this.scope] : []), "--json"]);
-      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
-      this.workspace = JSON.parse(result.stdout || "{}");
+    const scope = this.scope;
+    const snapshot = await this.readSnapshot();
+    const view = scope ? snapshot?.workspace?.[scope] : snapshot?.workspace?.everywhere;
+    if (view) {
+      this.workspace = view;
       this.workspaceError = null;
       this.syncTaskInputs();
-    } catch (error) {
+      this.pageLog(`workspace: snapshot scope=${scope ?? "everywhere"}`);
+    } else {
       this.workspace = null;
-      this.workspaceError = String(error?.message ?? error);
+      this.workspaceError = snapshot
+        ? "The service has no settings for this scope yet; it refreshes them on its next tick."
+        : "The service's settings snapshot is not there: is the Collie service running?";
+      this.pageLog(`workspace: no view (${this.workspaceError})`);
     }
     cx?.notify?.();
+  }
+
+  /** One line to ~/.local/state/collie/settings-page.log, written with the file API rather than
+   * exec, so a page whose exec never answers can still say how far it got. Writes are queued, so
+   * two lines never race each other away. */
+  pageLog(line) {
+    const path = `${home()}/.local/state/collie/settings-page.log`;
+    const text = `${new Date().toISOString()} ${line}\n`;
+    this.logQueue = (this.logQueue ?? Promise.resolve())
+      .then(() => readTextFile(path).catch(() => ""))
+      .then((previous) => writeTextFile(path, `${previous ?? ""}${text}`))
+      .catch(() => {});
+  }
+
+  /** The service's snapshot of every scope, read with the file API. */
+  async readSnapshot() {
+    try {
+      return JSON.parse((await readTextFile(`${home()}/.local/state/collie/settings-snapshot.json`)) || "{}");
+    } catch {
+      return null;
+    }
   }
 
   /** The Machines page reads the rows every machine shares and this computer's health. */
   async loadMachines(cx) {
-    try {
-      const result = await exec(`${appHome()}/bin/collie`, ["settings", "machines", "--json"]);
-      if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
-      this.machines = JSON.parse(result.stdout || "{}");
+    const snapshot = await this.readSnapshot();
+    if (snapshot?.machines) {
+      this.machines = snapshot.machines;
       this.machinesError = null;
-    } catch (error) {
+      this.pageLog("machines: snapshot");
+    } else {
       this.machines = null;
-      this.machinesError = String(error?.message ?? error);
+      this.machinesError = "The service's settings snapshot is not there: is the Collie service running?";
+      this.pageLog(`machines: no view (${this.machinesError})`);
     }
     cx?.notify?.();
   }
 
-  /** One write through the service; the page never writes settings.json itself. */
+  /** One write, left in the service's queue file: it applies on the next tick and refreshes the
+   * snapshot, which the page re-reads. The page never writes settings.json itself. */
   async postSetting(payload) {
-    const file = `${appHome()}/data/collie-settings-write.json`;
-    await writeTextFile(file, JSON.stringify(payload), null);
-    const result = await exec("sh", ["-c", `"${appHome()}/bin/collie" settings write --json < "${file}"`]);
-    if (result.code !== 0) throw new Error((result.stderr || result.stdout || "couldn't save").trim());
+    await writeTextFile(`${home()}/.local/state/collie/settings-write.json`, JSON.stringify(payload));
+    this.pageLog(`write queued: ${payload.kind}.${payload.key}`);
   }
 
   /** The text fields show the value in force; the page never reads settings.json itself. */
@@ -276,7 +328,9 @@ export default class InboxSettings extends View {
     };
     this.queueSave("workspace", async () => {
       await this.postSetting(payload);
-      await this.loadWorkspace(cx);
+      // The service applies the queued write on its next tick and refreshes what the page reads.
+      cx?.timer?.after(2500, () => this.loadWorkspace(cx));
+      cx?.timer?.after(17000, () => this.loadWorkspace(cx));
     }, cx);
   }
 
@@ -285,7 +339,8 @@ export default class InboxSettings extends View {
     const payload = { layer: "everywhere", kind: "machine", key, value };
     this.queueSave("machines", async () => {
       await this.postSetting(payload);
-      await this.loadMachines(cx);
+      cx?.timer?.after(2500, () => this.loadMachines(cx));
+      cx?.timer?.after(17000, () => this.loadMachines(cx));
     }, cx);
   }
 
@@ -385,23 +440,10 @@ export default class InboxSettings extends View {
   }
 
   saveIngress(patch, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const path = `${home()}/.config/collie/sources.json`;
-        const next = {
-          ...this.ingressCfg,
-          sources: { ...(this.ingressCfg.sources ?? {}) },
-          clients: { ...(this.ingressCfg.clients ?? {}) },
-          ...patch,
-        };
-        await writeTextFile(path, JSON.stringify(next, null, 2) + "\n", this.ingressRaw);
-        this.ingressCfg = next;
-        this.ingressRaw = JSON.stringify(next, null, 2) + "\n";
-        this.savedAt = Date.now();
-      } catch (error) { this.error = String(error?.message ?? error); }
-      cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-    });
+    this.queueSave("ingress", async () => {
+      await this.queueWrites([{ kind: "ingress", ...patch }]);
+      this.reloadConfigSoon(cx);
+    }, cx);
   }
 
   setSourceEnabled(name, enabled, cx) {
@@ -723,12 +765,28 @@ export default class InboxSettings extends View {
   /** The Machines page: these rows are the same for every Space and every machine, so there is
    * nothing to pick. */
   machinesSection(t) {
+    this.pageLog(`machines render: data=${Boolean(this.machines)} error=${this.machinesError ?? ""}`);
+    try {
+      return this.machinesBody(t);
+    } catch (error) {
+      // A page that cannot be drawn says so here instead of leaving the window blank, and leaves
+      // the reason in the log.
+      const message = String(error?.message ?? error);
+      this.pageLog(`machines render failed: ${message}`);
+      return v_flex().py(12).gap(6)
+        .child(div().text_size(TEXT.body).text_color(t.ansi1).child("The Machines page could not be drawn."))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child(message));
+    }
+  }
+
+  machinesBody(t) {
     const remote = Boolean(this.machines?.pushed_from);
     return v_flex()
-      .child(v_flex().py(10).gap(3).border_b(1).border_color(t.border)
-        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
-        .when(remote, (el) => el.child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
-          .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`))))
+      .child(div().pt(4).pb(10).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
+      .child(this.heading(t, "Machines"))
+      .child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("When new tasks wait, on every machine"))
+      .when(remote, (el) => el.child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim)
+        .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`)))
       .child(this.machineBody(t, remote));
   }
 
@@ -742,7 +800,6 @@ export default class InboxSettings extends View {
     const limits = view.limits ?? {};
     const setWord = "Set for Everywhere";
     return v_flex()
-      .child(this.heading(t, "When new tasks wait, on every machine"))
       .child(v_flex().children(MACHINE_ROWS.map(([key, label, about, kind, min, max, step]) => {
         const resolved = limits[key] ?? { value: null, source: "default", own: false };
         return this.row(t, label, about, this.machineControl(t, { key, kind, resolved, min, max, step, remote }),
@@ -1092,6 +1149,7 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.section = id;
+        this.pageLog(`nav: ${id}`);
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
         // The three Workspace groups read two different service routes.

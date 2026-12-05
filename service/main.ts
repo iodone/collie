@@ -32,6 +32,7 @@ import {
   resolveNotify,
   resolveRoleRunner,
   resolveTaskStore,
+  normalizeCoordinatorRunner,
   setCoordinatorRunner,
   setMachineKey,
   setNotifyKey,
@@ -117,6 +118,51 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    // The Settings page reads this when the window cannot run the CLI; it is refreshed on every
+    // tick and after every write. At boot it is seeded without the health probe, so starting the
+    // service runs nothing but its own bookkeeping.
+    void this.refreshSettingsSnapshot(false);
+  }
+
+  /**
+   * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
+   * still shows the values in force. Refreshed at boot, on every tick and after every write.
+   */
+  async refreshSettingsSnapshot(withHealth = true): Promise<void> {
+    try {
+      const workspace: Json = { everywhere: this.workspaceSettings() };
+      for (const id of this.#taskStoreTargets()) workspace[id] = this.workspaceSettings({ space: id });
+      const machines = await this.machineSettings({ health: withHealth });
+      const path = join(this.stateDir, "settings-snapshot.json");
+      const temporary = `${path}.${process.pid}.tmp`;
+      writeFileSync(temporary, `${JSON.stringify({ at: Date.now(), workspace, machines }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(temporary, path);
+    } catch {
+      // A snapshot that cannot be written leaves the last one in place.
+    }
+  }
+
+  /** Writes the page left for the service: one request or several, applied in order. A refused or
+   * malformed one is dropped; the page then shows the values that are still in force. */
+  async applyPendingSettingsWrite(): Promise<void> {
+    const path = join(this.stateDir, "settings-write.json");
+    if (!existsSync(path)) return;
+    let queued: unknown;
+    try {
+      queued = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      unlinkSync(path);
+      return;
+    }
+    unlinkSync(path);
+    for (const input of Array.isArray(queued) ? queued : [queued]) {
+      if (!input || typeof input !== "object") continue;
+      try {
+        await this.writeWorkspaceSetting(input as Json);
+      } catch {
+        // Refused: nothing is written for this one.
+      }
+    }
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -457,7 +503,7 @@ export class CollieService {
    * One machine's rows: Everywhere's `machine`, then that machine's own, plus what the machine
    * reports about itself. No Space is a layer here, so the page says so instead of offering one.
    */
-  async machineSettings(input: { machine?: string } = {}): Promise<Json> {
+  async machineSettings(input: { machine?: string; health?: boolean } = {}): Promise<Json> {
     const settings = this.#taskSettings();
     const machine = input.machine ?? null;
     const limits = resolveMachine(settings, machine);
@@ -473,7 +519,7 @@ export class CollieService {
         own: own[key] !== undefined && own[key] !== null,
       }])),
       pushed_from: settings.pushed_from ?? null,
-      health: await this.#machineHealth(),
+      health: input.health === false ? null : await this.#machineHealth(),
     };
   }
 
@@ -498,6 +544,23 @@ export class CollieService {
     }
   }
 
+  /** Ingress sources and clients live in sources.json: the page sends the maps it changed and the
+   * service merges them into the file. */
+  writeIngressConfig(input: { sources?: Json; clients?: Json }): Json {
+    const path = join(this.configDir, "sources.json");
+    let current: Json = {};
+    try {
+      current = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      // No file yet, or one that is not JSON: the maps sent replace what is there.
+    }
+    const next: Json = { ...current };
+    if (input.sources) next.sources = input.sources;
+    if (input.clients) next.clients = input.clients;
+    this.#writeJson(path, next);
+    return next;
+  }
+
   /**
    * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
    * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
@@ -506,7 +569,10 @@ export class CollieService {
   writeWorkspaceSetting(input: {
     file?: string; layer: string; space?: string; machine?: string;
     kind: string; role?: string; key?: string; value?: unknown;
+    sources?: Json; clients?: Json;
   }): Json {
+    // Ingress sources and clients are not layered: they are one file's two maps.
+    if (input.kind === "ingress") return this.writeIngressConfig(input);
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
@@ -520,8 +586,9 @@ export class CollieService {
     }
     if (input.file === "coordinator") {
       if (!input.key) throw new Error("a coordinator setting needs a key");
-      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, { [input.key]: input.value ?? null });
+      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
       this.#writeJson(this.#coordinatorPath(), next);
+      void this.refreshSettingsSnapshot();
       return this.workspaceSettings(readBack);
     }
     if (input.kind === "task") {
@@ -533,6 +600,7 @@ export class CollieService {
     } else if (input.kind === "machine") {
       if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
       this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
+      void this.refreshSettingsSnapshot();
       return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
     } else if (input.kind === "role") {
       if (!input.role) throw new Error("a role setting needs a role");
@@ -540,6 +608,7 @@ export class CollieService {
     } else {
       throw new Error(`unknown setting kind: ${input.kind}`);
     }
+    void this.refreshSettingsSnapshot();
     return this.workspaceSettings(readBack);
   }
 
@@ -1105,6 +1174,8 @@ export class CollieService {
       await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(remoteStore)]);
     }
     await this.reconcileReadyReceipts();
+    await this.applyPendingSettingsWrite();
+    await this.refreshSettingsSnapshot();
     return result;
   }
 

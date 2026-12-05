@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { coordinatorConfig } from "../plugins/agent/coordinator.ts";
 import { CollieService } from "../service/main.ts";
-import { mergeCoordinator } from "../lib/inbox-settings.js";
+import { normalizeCoordinatorRunner } from "../service/settings.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -35,13 +35,11 @@ describe("Coordinator Host", () => {
     expect(() => coordinatorConfig({}, "alpha")).toThrow("needs coordinator.cli");
   });
 
-  test("Inbox 设置保留 space 覆盖，并校验 CLI / effort", () => {
-    const current = { spaces: { alpha: { coordinator: { cli: "claude" } } } };
-    const next = mergeCoordinator(current, { cli: "codex", model: "default", effort: "high" });
-    expect(next.spaces).toEqual(current.spaces);
-    expect(next.everywhere.coordinator.cli).toBe("codex");
-    expect(() => mergeCoordinator({}, { cli: "other", model: "default", effort: "high" })).toThrow("claude or codex");
-    expect(() => mergeCoordinator({}, { cli: "codex", model: "default", effort: "extreme" })).toThrow("invalid effort");
+  test("Coordinator runner 的字段只在 service 一处校验：CLI / effort", () => {
+    expect(normalizeCoordinatorRunner({ cli: "codex", model: "default", effort: "high" }))
+      .toEqual({ cli: "codex", model: "default", effort: "high" });
+    expect(() => normalizeCoordinatorRunner({ cli: "other", model: "default", effort: "high" })).toThrow("claude or codex");
+    expect(() => normalizeCoordinatorRunner({ cli: "codex", model: "default", effort: "extreme" })).toThrow("invalid effort");
   });
 
   test("New / Build 是 human Message，不占事件预算，并实际 spawn", async () => {

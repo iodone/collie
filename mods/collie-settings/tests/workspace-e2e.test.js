@@ -1,27 +1,28 @@
-// The Workspace page against the real service: the three groups, their rows and provenance, and
-// writes that land in settings.json only because the service put them there.
-import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+// The Workspace page against the real service, the way the window runs it: the page reads the
+// service's snapshot file and leaves its writes in the service's queue file. It never runs the
+// CLI — in a Herdr window `exec` never answers — so this test does not give it one either.
+import { afterAll, describe, expect, mock, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../../../service/main.ts";
-import { startAnswerServer } from "../../../service/answer-server.ts";
 
 const root = new URL("../../..", import.meta.url).pathname;
-const python = Bun.which("python3") ?? "python3";
 const ruleset = await Bun.file(join(root, "protocol", "fixtures", "ruleset.json")).json();
 
-// The page's world: a temp home, a temp state dir with the service's socket, two fake Spaces.
+// The page's world: a temp home whose `.local/state/collie` is the service's state dir, so the
+// snapshot and the write queue are the files the page reads and writes.
 const scratch = mkdtempSync(join(tmpdir(), "collie-settings-e2e-"));
 const appHomePath = join(scratch, "home");
-const stateDir = join(scratch, "state");
+const stateDir = join(appHomePath, ".local", "state", "collie");
 const configDir = join(scratch, "config");
-const settingsPath = join(scratch, "settings.json");
-mkdirSync(appHomePath, { recursive: true });
+// Every configuration file lives where the service expects it, so a write the page made itself
+// would show up here.
+const settingsPath = join(configDir, "settings.json");
+const coordinatorPath = join(configDir, "coordinator.json");
+const sourcesPath = join(configDir, "sources.json");
 mkdirSync(stateDir, { recursive: true });
 mkdirSync(configDir, { recursive: true });
-// The page runs `${appHome()}/bin/collie`; the repo's CLI answers, against this test's service.
-symlinkSync(join(root, "bin"), join(appHomePath, "bin"));
 
 const SPACES = [
   { id: "alpha", name: "Alpha", folder: join(scratch, "alpha"), machine: null },
@@ -33,21 +34,20 @@ const HEALTH = {
   disks: [{ path: "home", pct: 82, free_gb: 82 }],
 };
 
-// Everywhere sets one Task key and one machine row; another machine's rows are read-only here.
+// Everywhere sets one Task key; another machine's rows exist in the file and must stay untouched.
 writeFileSync(settingsPath, JSON.stringify({
   everywhere: { tasks: { max_running: 2 } },
   machines: { vm: { machine: { start_memory: 50 } } },
 }, null, 2));
 
 const service = new CollieService({
-  stateDir, configDir, ruleset, settingsPath,
+  stateDir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
   agent: { run: async () => [] },
   workspaces: Object.fromEntries(SPACES.map((space) => [space.id, { folder: space.folder }])),
   // The health probe is the vendored machine module; here it answers with a known reading.
   runtime: { run: async () => JSON.stringify({ health: HEALTH }) },
 });
-const server = startAnswerServer(service, join(stateDir, "service.sock"));
-await new Promise((done) => (server.listening ? done() : server.once("listening", done)));
+await service.refreshSettingsSnapshot();
 
 // --- recording builders: every element is a serializable { tag, props, children, text } node ---
 const NODE = Symbol("node");
@@ -105,34 +105,19 @@ const track = (promise) => {
   promise.finally(() => inflight.delete(promise)).catch(() => {});
   return promise;
 };
-const run = (command, args) => track((async () => {
-  const argv = command.endsWith("/bin/collie") && args[0] === "settings"
-    ? [...args, "--root", appHomePath, "--state-dir", stateDir]
-    : args;
-  // The repo's CLI is Python; everything else (the page's `sh -c` writes) runs as it is.
-  const spawnArgv = [];
-  if (command.endsWith("/bin/collie")) spawnArgv.push(python, command);
-  else spawnArgv.push(command);
-  for (const arg of argv) spawnArgv.push(arg);
-  const child = Bun.spawn(spawnArgv, {
-    cwd: appHomePath,
-    env: { ...process.env, HOME: appHomePath, COLLIE_STATE_DIR: stateDir },
-    stdout: "pipe", stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-  ]);
-  return { code, stdout, stderr };
-})());
-
 const noop = () => {};
+const execCalls = [];
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
   home: () => appHomePath,
   closeOverlay: noop,
   openOverlay: noop,
   props: () => ({}),
-  exec: (command, args = []) => run(command, args),
+  // The window's exec never answers for this page; the page must not depend on it.
+  exec: async (command, args = []) => {
+    execCalls.push([command, ...args]);
+    return { code: 0, stdout: "{}", stderr: "" };
+  },
   readTextFile: async (path) => {
     try { return readFileSync(path, "utf8"); } catch { return null; }
   },
@@ -217,10 +202,21 @@ async function click(id) {
   await node.props.on_click({}, cx);
   await settle();
 }
+
+const queuePath = join(stateDir, "settings-write.json");
+const queued = () => JSON.parse(readFileSync(queuePath, "utf8"));
 const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
+/** What the service does on its tick: apply the queued write, refresh the snapshot; the page
+ * then re-reads it. */
+async function tick() {
+  await service.applyPendingSettingsWrite();
+  await service.refreshSettingsSnapshot();
+  await view.loadWorkspace(cx);
+  await view.loadMachines(cx);
+  await settle();
+}
 
 afterAll(() => {
-  server.close();
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -231,9 +227,6 @@ describe("Settings › Workspace", () => {
     expect(byId("collie-settings-task", page)).not.toBeNull();
     expect(byId("collie-settings-notify", page)).not.toBeNull();
     expect(byId("collie-settings-machines", page)).not.toBeNull();
-    expect(texts(byId("collie-settings-task", page))).toContain("Task");
-    expect(texts(byId("collie-settings-notify", page))).toContain("Notify");
-    expect(texts(byId("collie-settings-machines", page))).toContain("Machines");
 
     const shown = texts();
     expect(shown).toContain("Applies to");
@@ -246,9 +239,11 @@ describe("Settings › Workspace", () => {
     expect(shown.filter((text) => text === "Inherited from Default")).toHaveLength(3);
     expect(byId("ws-max_running-inc", page)).not.toBeNull();
     expect(texts()).toContain("2");
+    // The page read the snapshot; it never asked the window to run the CLI.
+    expect(execCalls.filter((call) => call[1] === "settings")).toEqual([]);
   });
 
-  test("picking a Space re-reads the scope, and the stepper writes through the service", async () => {
+  test("picking a Space reads that scope, and the stepper queues a write the service applies", async () => {
     await click("workspace-scope-pick");
     expect(byId("workspace-scope-alpha")).not.toBeNull();
     await click("workspace-scope-alpha");
@@ -259,11 +254,15 @@ describe("Settings › Workspace", () => {
     expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
 
     await click("ws-max_running-inc");
+    expect(queued()).toEqual({ layer: "space", space: "alpha", kind: "task", key: "max_running", value: 3 });
+    // Nothing is in settings.json until the service has applied it.
+    expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
+    await tick();
     expect(settings().spaces.alpha.tasks.max_running).toBe(3);
     expect(texts()).toContain("Set for this space ·");
   });
 
-  test("the Notify page has two rows and its level lands in settings.json", async () => {
+  test("the Notify page has two rows and its level reaches settings.json through the service", async () => {
     await click("collie-settings-notify");
     const shown = texts();
     expect(shown).toContain("Notify");
@@ -275,14 +274,42 @@ describe("Settings › Workspace", () => {
     expect(byId("ws-notify-alerts")).not.toBeNull();
 
     await click("ws-notify-level-off");
+    expect(queued()).toEqual({ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" });
+    await tick();
     expect(settings().spaces.alpha.notify.level).toBe("off");
     expect(texts()).toContain("Set for this space ·");
   });
 
-  test("the Machines page has five rows, health meters, nothing to pick, and writes Everywhere", async () => {
+  test("role, Coordinator and ingress writes are queued for the service, never written by the page", async () => {
+    const before = readFileSync(settingsPath, "utf8");
+    view.saveRole("reviewer", { model: "sonnet", effort: "high" }, cx);
+    view.saveCoordinator({ effort: "xhigh" }, cx);
+    view.saveIngress({ sources: { gitlab: { adapter: "gitlab", space: "alpha" } } }, cx);
+    await settle();
+
+    expect(queued()).toEqual([
+      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
+      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
+      { layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" },
+      { kind: "ingress", sources: { gitlab: { adapter: "gitlab", space: "alpha" } } },
+    ]);
+    // The page wrote none of the three files: only the service does.
+    expect(readFileSync(settingsPath, "utf8")).toBe(before);
+    expect(existsSync(coordinatorPath)).toBe(false);
+    expect(existsSync(sourcesPath)).toBe(false);
+
+    await tick();
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.roles.reviewer)
+      .toEqual({ model: "sonnet", effort: "high" });
+    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator).toEqual({ effort: "xhigh" });
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources.gitlab.space).toBe("alpha");
+  });
+
+  test("the Machines page has five rows and health, nothing to pick, and writes Everywhere", async () => {
     await click("collie-settings-machines");
     const shown = texts();
     expect(shown).toContain("The same for every space.");
+    expect(shown).toContain("Machines");
     expect(shown).toContain("When new tasks wait, on every machine");
     for (const label of ["Memory busy above", "CPU busy above", "Disk busy above",
       "Workers run at low priority", "Memory cap per worker"]) {
@@ -312,8 +339,12 @@ describe("Settings › Workspace", () => {
     expect(byId("workspace-scope-alpha")).toBeNull();
 
     await click("ws-machine-start_memory-inc");
+    expect(queued()).toEqual({ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 });
+    await tick();
     expect(settings().everywhere.machine.start_memory).toBe(85);
+    // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
+    expect(existsSync(queuePath)).toBe(false);
   });
 });

@@ -187,7 +187,13 @@ Machines
 - 远端机器上的 Space、另一台机器自己的机器行，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
 - 角色与 Coordinator 的 runner 不在这一页：它们在「协作模式」里配置（写 `everywhere` 层）。
 
-写入走 service 路由 `GET /settings/workspace`、`GET /settings/machines` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings machines` / `collie settings write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、本层是否设置这个键，以及可选的 Space / 机器列表都由 service 返回。
+页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：
+
+- **读**：`$HOME/.local/state/collie/settings-snapshot.json`。service 在启动、每次写入之后和每 15s tick 都会重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）。页面用文件 API 读它——Herdr 窗口里的 `exec` 对这个页面不返回，所以读不能依赖 `collie settings …`。
+- **写**：页面把请求写进 `$HOME/.local/state/collie/settings-write.json`（一条或多条，按顺序），service 下一次 tick 应用它并刷新快照，页面随后重读。CLI 的 `collie settings workspace` / `collie settings machines` / `collie settings write` 仍然可用，只是不再是页面的通道。
+- **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（Ingress 源与 client）。窗口不再直接写这三个文件，`lib/inbox-settings.js` 里的 `mergeRole` / `mergeCoordinator` 已删除。
+- **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接读写，保存后调用 `collie roles reload`。
+- 排错：`$HOME/.local/state/collie/settings-page.log` 记录页面走了哪条路、读到了什么。
 
 ---
 

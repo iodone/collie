@@ -1055,3 +1055,88 @@ describe("Notify and Machines settings", () => {
     })).toThrow("a machine setting is set Everywhere or per machine");
   });
 });
+
+describe("the settings snapshot and queued writes", () => {
+  test("the snapshot holds every scope, and a write the page could not send is applied on the tick", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1 } },
+      spaces: { collie: { tasks: { base: "release" } } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" }, philip: { folder: "/repo/philip" } },
+      runtime: { run: async () => JSON.stringify({ health: { cpu: 12, cores: 4, load: 0.5, memory: 30, mem_total: 100, mem_used: 30, disk: 40, disks: [] } }) },
+    });
+    await service.refreshSettingsSnapshot();
+    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
+    expect(snapshot.workspace.everywhere.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
+    expect(snapshot.workspace.collie.tasks.base).toEqual({ value: "release", source: "space", own: true });
+    expect(snapshot.workspace.philip.tasks.base).toEqual({ value: "", source: "default", own: false });
+    expect(snapshot.machines.health).toMatchObject({ cpu: 12 });
+    expect(snapshot.machines.limits.start_memory).toEqual({ value: 80, source: "default", own: false });
+
+    // A page that could not run the CLI leaves the write for the service.
+    writeFileSync(join(dir, "settings-write.json"), JSON.stringify({
+      layer: "space", space: "collie", kind: "task", key: "max_running", value: 4,
+    }));
+    await service.applyPendingSettingsWrite();
+    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(4);
+    await service.refreshSettingsSnapshot();
+    const next = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
+    expect(next.workspace.collie.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
+  });
+});
+
+describe("every configuration write goes through the service", () => {
+  test("a Coordinator runner field is validated there, and clearing one deletes it", () => {
+    const dir = scratch();
+    const coordinatorPath = join(dir, "coordinator.json");
+    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "claude", model: "sonnet" } } }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, configDir: dir, coordinator: { settingsPath: coordinatorPath },
+      runtime: { run: async () => "{}" },
+    });
+    expect(() => service.writeWorkspaceSetting({
+      file: "coordinator", layer: "everywhere", kind: "coordinator", key: "cli", value: "pi",
+    })).toThrow("CLI must be claude or codex");
+    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "effort", value: "xhigh" });
+    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+      .toEqual({ cli: "claude", model: "sonnet", effort: "xhigh" });
+    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "model", value: "" });
+    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+      .toEqual({ cli: "claude", effort: "xhigh" });
+  });
+
+  test("ingress sources and clients are written by the service, and a queued batch applies in order", async () => {
+    const dir = scratch();
+    const service = new CollieService({
+      stateDir: dir, ruleset, configDir: dir, runtime: { run: async () => "{}" },
+    });
+    service.writeWorkspaceSetting({
+      layer: "everywhere", kind: "ingress", sources: { gitlab: { adapter: "gitlab", space: "collie" } },
+    });
+    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
+      .toEqual({ sources: { gitlab: { adapter: "gitlab", space: "collie" } } });
+    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", clients: { laptop: { space: "collie" } } });
+    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"))).toEqual({
+      sources: { gitlab: { adapter: "gitlab", space: "collie" } },
+      clients: { laptop: { space: "collie" } },
+    });
+
+    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
+      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
+      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
+      { layer: "everywhere", kind: "task", key: "max_running", value: 4 },
+      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "opus" },
+    ]));
+    await service.applyPendingSettingsWrite();
+    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+    // In order: the last write for a key wins.
+    expect(settings.everywhere.roles.reviewer).toEqual({ model: "opus", effort: "high" });
+    expect(settings.everywhere.tasks.max_running).toBe(4);
+    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+  });
+});
