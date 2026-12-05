@@ -170,7 +170,7 @@ export type Where = {
   project?: string | null;
 };
 
-function layerObject(settings: Json, where: Where): Json {
+export function layerObject(settings: Json, where: Where): Json {
   if (where.layer === "everywhere") return object(settings.everywhere);
   if (where.layer === "machine") return object(object(settings.machines)[machineKey(settings, where.machine)]);
   if (where.layer === "space") return spaceLayer(settings, where.space);

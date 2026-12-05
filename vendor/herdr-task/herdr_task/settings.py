@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from .base import Fail, HOME, MAX_RUNNING
+from .base import Fail, HOME, MAX_RUNNING, STORE
 
 
 # What each agent key starts by default. Unknown keys run as themselves; --argv overrides.
@@ -37,6 +37,12 @@ TASK_STORE_DEFAULTS = dict(DEFAULTS["tasks"])
 #                                                    process that touches several (tick)
 _task_store = None
 
+# The layered values this machine's CollieService most recently resolved, kept where the scheduler
+# it starts can read them. The scheduler is its own process (`collie-task scheduler`), and it
+# ticks, archives and sets automations off for every store on the machine, so a single-target
+# (flat) store is not written: only the layered map covers all of them.
+TASK_STORE_FILE = os.path.join(STORE, ".task-store.json")
+
 
 def set_task_store(values):
     """Tell this process the task-store settings it must work from; None goes back to the
@@ -49,8 +55,36 @@ def set_task_store(values):
     if layered:
         _task_store = {"everywhere": _keys(values.get("everywhere")),
                        "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items()}}
+        _write_task_store_file(_task_store)
     else:
         _task_store = {"flat": _keys(values)}
+
+
+def _write_task_store_file(values):
+    """Leaves the resolved map for the scheduler (writing a file it later reads, not settings)."""
+    try:
+        os.makedirs(STORE, exist_ok=True)
+        tmp = f"{TASK_STORE_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(values, f)
+        os.replace(tmp, TASK_STORE_FILE)
+    except OSError:
+        pass  # a scheduler that cannot read it falls back to the values it was started with
+
+
+def reload_task_store():
+    """Picks up the values the service last resolved: the scheduler calls this each round, so
+    settings changed in the window reach it without restarting the scheduler."""
+    try:
+        with open(TASK_STORE_FILE) as f:
+            values = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(values, dict):
+        return
+    global _task_store
+    _task_store = {"everywhere": _keys(values.get("everywhere")),
+                   "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items() if isinstance(v, dict)}}
 
 
 def _keys(values):
@@ -71,7 +105,9 @@ def task_store(space=None, project=None):
     if space:
         out.update(spaces.get(bare(space)) or {})
         if project:
-            out.update(spaces.get(f"{bare(space)}/{project}") or {})
+            # Both sides are keyed bare, as the service keys them; a Task record may still carry
+            # a machine-prefixed space ("vm/alpha"), and then the Project layer is this one.
+            out.update(spaces.get(f"{bare(space)}/{bare(project)}") or {})
     return out
 
 

@@ -24,6 +24,7 @@ import publicTaskCommands from "../protocol/task-commands.json" with { type: "js
 import {
   TASK_STORE_KEYS,
   isPushedCopy,
+  layerObject,
   machineKey,
   resolveCoordinator,
   resolveRoleRunner,
@@ -284,7 +285,10 @@ export class CollieService {
 
   async inboxSnapshot(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const groups = await run(["list", "--all", "--json", "--slim"]);
+    // A queued Task's reason is its store's max_running, so the Inbox read is handed every
+    // store's resolved values too.
+    const groups = await run(["list", "--all", "--json", "--slim", "--task-store",
+      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
     this.#projectQueue(groups);
     const queue = this.#queueFacts();
     return {
@@ -463,12 +467,7 @@ export class CollieService {
       space: input.space ?? null, project: input.project ?? null, machine: input.machine ?? null,
     };
     if (!["everywhere", "machine", "space", "project"].includes(where.layer)) throw new Error(`unknown layer: ${input.layer}`);
-    const settings = this.#taskSettings();
-    const own = where.layer === "everywhere" ? (settings.everywhere ?? {})
-      : where.layer === "machine" ? ((settings.machines ?? {})[machineKey(settings, where.machine)] ?? {})
-        : where.layer === "space" ? ((settings.spaces ?? {})[where.space ?? ""] ?? {})
-          : (((settings.spaces ?? {})[where.space ?? ""] ?? {}).projects ?? {})[where.project ?? ""] ?? {};
-    return { ...where, settings: own && typeof own === "object" ? own : {} };
+    return { ...where, settings: layerObject(this.#taskSettings(), where) };
   }
 
   /**

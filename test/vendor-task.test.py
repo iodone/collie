@@ -764,6 +764,44 @@ class VendorInternalsTest(unittest.TestCase):
             # A project id under another space is not this project.
             self.assertEqual(s.max_running("beta", "web"), 10)
 
+    def test_a_machine_prefixed_space_still_reaches_its_project_layer(self):
+        folder = self.make_store("prefixed-space")
+        # The service keys both layers bare; a Task record may carry the space as a label does.
+        self.settings.set_task_store({
+            "everywhere": {"max_running": 10},
+            "spaces": {"alpha": {"max_running": 2}, "alpha/web": {"max_running": 6}},
+        })
+        with self.store.Store(self.store.locate(str(folder))) as s:
+            self.assertEqual(s.max_running("vm/alpha", "web"), 6)
+            self.assertEqual(s.max_running("vm/alpha", "api"), 2)
+        self.settings.set_task_store(None)
+
+    def test_the_scheduler_round_picks_up_the_store_the_service_left(self):
+        # cmd_scheduler is its own process with no --task-store on its line: it reads the values
+        # the service wrote, each round, so a change reaches it without a restart.
+        self.settings.set_task_store({
+            "everywhere": {"archive_after": 7},
+            "spaces": {"alpha/web": {"archive_after": 1}},
+        })
+        self.assertTrue(Path(self.settings.TASK_STORE_FILE).exists())
+        self.settings.set_task_store(None)
+        with mock.patch.object(self.automations, "store_files", return_value=[]), \
+             mock.patch.object(self.automations, "read_list", return_value={}), \
+             mock.patch.object(self.automations, "retry_pass"), \
+             mock.patch.object(self.automations, "archive_pass"), \
+             mock.patch.object(self.automations, "news_pass"), \
+             mock.patch.object(self.automations, "end_done_pass"), \
+             mock.patch.object(self.automations, "lost_logs_pass"), \
+             mock.patch.object(self.automations, "backup_pass"), \
+             mock.patch.object(self.automations, "cli_check_pass"), \
+             mock.patch.object(self.automations, "machines_pass"), \
+             mock.patch("herdr_task.autopilot.autopilot_pass"), \
+             mock.patch("herdr_task.home.home_pass"):
+            self.automations.one_pass({"started": []})
+        self.assertEqual(self.settings.task_store("alpha", "web").get("archive_after"), 1)
+        self.assertEqual(self.settings.task_store("alpha", "api").get("archive_after"), 7)
+        self.settings.set_task_store(None)
+
     def test_two_spaces_on_one_folder_never_borrow_each_other(self):
         folder = self.make_store("no-fallback")
         Path(self.settings.SETTINGS).write_text(json.dumps({

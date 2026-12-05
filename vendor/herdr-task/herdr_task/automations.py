@@ -13,7 +13,7 @@ import time
 
 from .base import ENTRY, Fail, guard, hc_json, now, run, STORE
 from .when import parse_at
-from .settings import bare, settings_for, worker_argv, worktrees_on
+from .settings import bare, reload_task_store, settings_for, worker_argv, worktrees_on
 from .agents import agent_running, fit, live_agents, starting, status_of, task_status
 from .sessions import session_of
 from .launch import default_space
@@ -622,6 +622,9 @@ def one_pass(report):
         lock.close()
         return
     try:
+        # The service resolves the task-store settings and leaves them for this process; read
+        # them each round so a change in the window reaches the next tick, archive and automation.
+        reload_task_store()
         seen_all = read_list(SEEN) or {}
         lists = [d for d in map(read_list, store_files()) if d and os.path.isdir(d.get("folder") or "")]
         feeds = feeds_for(lists)
