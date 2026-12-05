@@ -942,3 +942,42 @@ describe("service review regressions", () => {
     expect(briefs[0]).not.toContain("root-model");
   });
 });
+
+describe("Workspace settings surface", () => {
+  test("the page gets the layer it edits and every pickable Project from the service", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      spaces: { collie: { tasks: { base: "release" }, projects: { web: { tasks: { max_running: 5 } } } } },
+    }));
+    const coordinatorPath = join(dir, "coordinator.json");
+    writeFileSync(coordinatorPath, JSON.stringify({ spaces: { collie: { coordinator: { model: "sonnet" } } } }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+      workspaces: { collie: { folder: dir, projects: { web: join(dir, "web"), api: join(dir, "api") } } },
+    });
+    const view = service.workspaceSettings({ space: "collie", project: "web" });
+    // The raw layer the page edits, so it never reads settings.json itself.
+    expect(view.settings_layer).toEqual({ tasks: { max_running: 5 } });
+    expect(view.coordinator_layer).toEqual({ model: "sonnet" });
+    // Projects named in the workspace but not in the settings file are still pickable.
+    const collie = view.spaces.find((entry: Json) => entry.id === "collie");
+    expect(collie.projects).toEqual(["api", "web"]);
+    expect(view.tasks.max_running).toEqual({ value: 5, source: "project" });
+  });
+
+  test("writing refuses an empty coordinator key and clears a text override on an empty value", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ spaces: { collie: { tasks: { base: "release" } } } }));
+    const coordinatorPath = join(dir, "coordinator.json");
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+    });
+    expect(() => service.writeWorkspaceSetting({
+      file: "coordinator", layer: "space", space: "collie", kind: "coordinator", value: "x",
+    })).toThrow("a coordinator setting needs a key");
+    service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "task", key: "base", value: "" });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
+  });
+});

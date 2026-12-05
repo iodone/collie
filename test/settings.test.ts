@@ -9,6 +9,7 @@ import {
   setCoordinatorRunner,
   setRoleRunner,
   setTaskStoreKey,
+  taskStoreForProcess,
   taskStoreValues,
 } from "../service/settings.ts";
 
@@ -117,6 +118,33 @@ describe("layer order", () => {
   test("an unknown task setting is refused", () => {
     expect(() => setTaskStoreKey(full, { layer: "everywhere" }, "review_rounds" as never, 2))
       .toThrow("unknown task setting: review_rounds");
+  });
+
+  test("an empty string clears the override, so the field inherits again", () => {
+    const set = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "base", "release");
+    expect(set.spaces.alpha.tasks).toEqual({ max_running: 3, base: "release" });
+    const cleared = setTaskStoreKey(set, { layer: "space", space: "alpha" }, "base", "");
+    expect(cleared.spaces.alpha.tasks).toEqual({ max_running: 3 });
+    expect(resolveTaskStore(cleared, { space: "alpha" }).base).toEqual({ value: "main", source: "everywhere" });
+  });
+});
+
+describe("a process's store", () => {
+  test("resolving for another machine takes its layer, not this machine's", () => {
+    const settings = {
+      here: "laptop",
+      everywhere: { tasks: { max_running: 1 } },
+      machines: { laptop: { tasks: { max_running: 2 } }, vm: { tasks: { max_running: 9 } } },
+    };
+    const targets = [{ id: "alpha", projects: ["web"] }];
+    const local = taskStoreForProcess(settings, targets);
+    expect(local.everywhere.max_running).toBe(2);
+    expect(local.spaces.alpha.max_running).toBe(2);
+    expect(local.spaces["alpha/web"].max_running).toBe(2);
+    const remote = taskStoreForProcess(settings, targets, "vm");
+    expect(remote.everywhere.max_running).toBe(9);
+    expect(remote.spaces.alpha.max_running).toBe(9);
+    expect(remote.spaces["alpha/web"].max_running).toBe(9);
   });
 });
 

@@ -33,6 +33,7 @@ import {
   setTaskStoreKey,
   taskStoreForProcess,
   taskStoreValues,
+  knownSpaces,
 } from "./settings.ts";
 
 const execFileAsync = promisify(execFile);
@@ -421,13 +422,36 @@ export class CollieService {
     const tasks = resolveTaskStore(settings, target);
     const roles = Object.fromEntries(this.collaboration.roleCatalog().roles.map((role) =>
       [role.name, resolveRoleRunner(settings, target, role.name)]));
+    // The raw objects the page's inherit/override control edits, and every Space/Project it may
+    // pick: returned here so the page never reads settings.json or coordinator.json itself.
+    // Task-store keys edit the picked Project's layer (else the Space's); role runners always
+    // edit the Space's, never a Project's, so they keep their own raw layer.
+    const spaceLayer = this.workspaceLayer({ layer: "space", space: space ?? undefined }).settings;
+    const settingsLayer = project
+      ? this.workspaceLayer({ layer: "project", space: space ?? undefined, project }).settings
+      : spaceLayer;
+    const coordinatorFile = this.#coordinatorSettings();
+    const coordinatorSpaces = coordinatorFile.spaces && typeof coordinatorFile.spaces === "object" ? coordinatorFile.spaces : {};
+    const ownSpace = space && coordinatorSpaces[space] && typeof coordinatorSpaces[space] === "object" ? coordinatorSpaces[space] : {};
+    const coordinatorLayer = ownSpace.coordinator && typeof ownSpace.coordinator === "object" ? ownSpace.coordinator : {};
+    const listed = new Map<string, Set<string>>();
+    for (const { id, projects } of knownSpaces(settings)) listed.set(id, new Set(projects));
+    for (const [id, workspace] of Object.entries(this.#options.workspaces ?? {})) {
+      const projects = listed.get(id) ?? new Set<string>();
+      for (const projectId of Object.keys(workspace.projects ?? {})) projects.add(projectId);
+      listed.set(id, projects);
+    }
     return {
       space, project,
       machine: machineKey(settings, input.machine ?? null),
       pushed_from: settings.pushed_from ?? null,
       tasks: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, tasks[key]])),
       roles: Object.fromEntries(Object.entries(roles).map(([name, resolved]) => [name, resolved])),
-      coordinator: resolveCoordinator(this.#coordinatorSettings(), space),
+      coordinator: resolveCoordinator(coordinatorFile, space),
+      coordinator_layer: coordinatorLayer,
+      settings_layer: settingsLayer,
+      space_layer: spaceLayer,
+      spaces: [...listed].map(([id, projects]) => ({ id, projects: [...projects].sort() })),
       policy: this.#policy(space ?? ""),
     };
   }
@@ -467,8 +491,8 @@ export class CollieService {
       throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
     }
     if (input.file === "coordinator") {
-      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, { [input.key ?? ""]: input.value ?? null });
       if (!input.key) throw new Error("a coordinator setting needs a key");
+      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, { [input.key]: input.value ?? null });
       this.#writeJson(this.#coordinatorPath(), next);
       return this.workspaceSettings({ space: where.space ?? undefined, project: where.project ?? undefined });
     }
@@ -1017,7 +1041,10 @@ export class CollieService {
       }
     } catch {}
     for (const machine of machines) {
-      await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(store)]);
+      // The other machine answers to its own layer (machines[machine]) in this file, not to
+      // machines[here]: it is handed values resolved for it, and reads no file itself.
+      const remoteStore = taskStoreForProcess(settings, targets, machine);
+      await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(remoteStore)]);
     }
     await this.reconcileReadyReceipts();
     return result;

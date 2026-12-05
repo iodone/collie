@@ -115,14 +115,19 @@ export function taskStoreValues(settings: Json, target: Target = {}): Record<Tas
  * (a tick over many stores): one already-resolved entry per space and per space/project, picked
  * by exact id. A single-target command passes the plain values instead.
  */
-export function taskStoreForProcess(settings: Json, spaces: { id: string; projects?: string[] }[]): Json {
+export function taskStoreForProcess(
+  settings: Json,
+  spaces: { id: string; projects?: string[] }[],
+  machine?: string | null,
+): Json {
+  const target = (space?: string, project?: string) => ({ space, project, machine: machine ?? null });
   const out: Json = {
-    everywhere: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, resolveTaskStore(settings, {})[key].value])),
+    everywhere: Object.fromEntries(TASK_STORE_KEYS.map((key) => [key, resolveTaskStore(settings, target())[key].value])),
     spaces: {},
   };
   for (const { id, projects } of spaces) {
-    out.spaces[id] = taskStoreValues(settings, { space: id });
-    for (const project of projects ?? []) out.spaces[`${id}/${project}`] = taskStoreValues(settings, { space: id, project });
+    out.spaces[id] = taskStoreValues(settings, target(id));
+    for (const project of projects ?? []) out.spaces[`${id}/${project}`] = taskStoreValues(settings, target(id, project));
   }
   return out;
 }
@@ -223,12 +228,13 @@ function pruneEmpty(settings: Json): Json {
   return out;
 }
 
-/** Set or clear one task-store key at one layer. value null/undefined deletes the key. */
+/** Set or clear one task-store key at one layer. value null/undefined/"" deletes the key, so the
+ * field inherits again: "" is no value, not an override of nothing. */
 export function setTaskStoreKey(settings: Json, where: Where, key: TaskStoreKey, value: unknown): Json {
   if (!TASK_STORE_KEYS.includes(key)) throw new Error(`unknown task setting: ${key}`);
   const layer = { ...layerObject(settings, where) };
   const tasks = { ...object(layer.tasks) };
-  if (value === null || value === undefined) delete tasks[key];
+  if (value === null || value === undefined || value === "") delete tasks[key];
   else tasks[key] = value;
   if (Object.keys(tasks).length) layer.tasks = tasks;
   else delete layer.tasks;

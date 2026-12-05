@@ -67,7 +67,7 @@ User config
 - 协作设置（`roles.<role>`）止于 Space 层：Project 是执行域，不决定谁来跑。
 - Coordinator runner 写在 `coordinator.json` 的 `everywhere.coordinator` 与 `spaces[space].coordinator`。
 - `base` 和 `branch` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。
-- 根层的 `driver` / `reviewer` / `verifier` profile 和 `tasks.review_rounds` 已删除，没有读取方，也没有双读兼容层。
+- 根层的 `driver` / `reviewer` / `verifier` profile 和 `tasks.review_rounds` 已删除：除断言其不存在的测试外，没有读取方，也没有写方；没有双读兼容层。
 
 以下旧路径已废弃：
 
@@ -159,7 +159,7 @@ Collaboration
 - 远端机器上的 Space，以及被窗口推送过来的副本，在本页**只读**：设置文件属于那台机器，去它的窗口改。
 - per-Space policy 文件只读展示。
 
-写入走 service 路由 `GET /settings/workspace` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings workspace write`）；页面不直接写文件，也不自己解析层序。
+写入走 service 路由 `GET /settings/workspace` 与 `POST /settings/workspace/write`（`collie settings workspace` / `collie settings workspace write`）；页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：生效值、来源、可编辑层和可选的 Project 列表都由 service 返回。
 
 ---
 

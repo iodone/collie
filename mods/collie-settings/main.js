@@ -56,9 +56,14 @@ export default class InboxSettings extends View {
     this.spaceMenuOpen = false;
     this.workspace = null;
     this.workspaceLayer = null;
+    this.spaceLayer = {};
+    this.coordinatorLayer = {};
     this.workspaceProjects = {};
     this.workspaceError = null;
     this.valueInputs = {};
+    // A text field switched to Override with nothing in force: editing has begun, nothing is
+    // written until the person types a value, so an empty override never claims a source.
+    this.pendingOverrides = new Set();
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -137,7 +142,7 @@ export default class InboxSettings extends View {
     }, cx);
   }
 
-  /** The Workspace page reads the effective values and their sources from the service. */
+  /** The Workspace page reads the effective values, their sources and the layer it edits from the service. */
   async loadWorkspace(cx) {
     const space = spaces().find((item) => item.id === this.spacePick) ?? spaces()[0];
     if (!space) { this.workspace = null; this.workspaceLayer = null; return; }
@@ -148,42 +153,27 @@ export default class InboxSettings extends View {
       if (result.code !== 0) throw new Error((result.stderr || result.stdout || "settings unavailable").trim());
       this.workspace = JSON.parse(result.stdout || "{}");
       this.workspaceError = null;
+      // The service returns the raw layer this page edits and every Space/Project it may pick,
+      // so the page never reads settings.json or coordinator.json itself.
+      this.workspaceLayer = this.workspace.settings_layer ?? {};
+      this.spaceLayer = this.workspace.space_layer ?? {};
+      this.coordinatorLayer = this.workspace.coordinator_layer ?? {};
+      this.workspaceProjects = Object.fromEntries((this.workspace.spaces ?? []).map((entry) =>
+        [entry.id, Object.fromEntries((entry.projects ?? []).map((project) => [project, true]))]));
     } catch (error) {
       this.workspace = null;
       this.workspaceError = String(error?.message ?? error);
     }
-    await this.loadLayer();
     cx?.notify?.();
-  }
-
-  async loadLayer() {
-    try {
-      const raw = await readTextFile(taskSettingsPath(home()));
-      const settings = JSON.parse(raw ?? "{}");
-      const coordinator = JSON.parse(await readTextFile(coordinatorPath(home())) ?? "{}");
-      const layer = this.projectPick
-        ? (settings.spaces?.[this.spacePick]?.projects?.[this.projectPick] ?? {})
-        : (settings.spaces?.[this.spacePick] ?? {});
-      this.workspaceLayer = layer;
-      this.workspaceSettings = settings;
-      // The Projects a Space names, so the person can pick one; the service resolves by exact id.
-      this.workspaceProjects = { ...this.workspaceProjects,
-        [this.spacePick]: Object.keys(settings.spaces?.[this.spacePick]?.projects ?? {}) };
-      this.coordinatorLayer = coordinator.spaces?.[this.spacePick]?.coordinator ?? {};
-    } catch {
-      this.workspaceLayer = {};
-      this.workspaceSettings = {};
-      this.coordinatorLayer = {};
-    }
   }
 
   /** What the layer this page edits holds for a key; undefined when it holds nothing. */
   layerValue(key) {
-    const layer = this.workspaceLayer ?? {};
     if (key.startsWith("coordinator.")) return this.coordinatorLayer?.[key.slice("coordinator.".length)];
+    // Task-store keys follow the picked Project; role runners always live in the Space.
     const role = /^roles\.([^.]+)\.([^.]+)$/.exec(key);
-    if (role) return layer.roles?.[role[1]]?.[role[2]];
-    return layer.tasks?.[key];
+    if (role) return this.spaceLayer?.roles?.[role[1]]?.[role[2]];
+    return this.workspaceLayer?.tasks?.[key];
   }
 
   valueInput(key, kind, own) {
@@ -192,21 +182,29 @@ export default class InboxSettings extends View {
       state.on("blur", (_e, cx) => {
         const text = state.content().text.trim();
         // An emptied field clears the override, so the key is deleted and the field inherits again.
-        if (text === "") { this.writeSetting({ key, value: null }, cx); return; }
+        if (text === "") { this.pendingOverrides.delete(key); this.writeSetting({ key, value: null }, cx); return; }
         const value = kind === "number" ? Number(text) : text;
         if (kind === "number" && !Number.isFinite(value)) return;
         this.writeSetting({ key, value }, cx);
       });
       this.valueInputs[key] = state;
     }
-    this.valueInputs[key].set_value(own === undefined || own === null ? "" : String(own));
+    // Set the stored override when there is one; a pending override keeps what the person typed.
+    if (own !== undefined && own !== null) this.valueInputs[key].set_value(String(own));
     return Input.new(this.valueInputs[key]);
   }
 
-  beginOverride(key, kind, current, cx) {
+  beginOverride(key, kind, current, fallback, cx) {
     // An override starts from the value in force, so the person edits rather than starts blank.
-    const blank = kind === "boolean" ? true : kind === "number" ? 0 : "";
-    const value = current === undefined || current === null || current === "" ? blank : current;
+    // With no value in force a text field opens for editing and writes nothing until it has one;
+    // an override of "" would claim a source without changing behaviour.
+    if (kind === "text" && (current === undefined || current === null || current === "")) {
+      this.pendingOverrides.add(key);
+      this.valueInputs[key]?.set_value("");
+      cx?.notify?.();
+      return;
+    }
+    const value = current === undefined || current === null || current === "" ? fallback : current;
     this.writeSetting({ key, value }, cx);
   }
 
@@ -543,7 +541,7 @@ export default class InboxSettings extends View {
         .child(segmented(`workspace-project-${picked.id}`,
           [[null, "No Project"], ...projects.map((project) => [project, project])],
           this.projectPick ?? null,
-          (value, _e, cx) => { this.projectPick = value; this.loadWorkspace(cx); cx.notify(); }, { size: "lg" }))))
+          (value, _e, cx) => { this.projectPick = value; this.pendingOverrides.clear(); this.loadWorkspace(cx); cx.notify(); }, { size: "lg" }))))
       .child(this.workspaceBody(t, picked));
   }
 
@@ -564,6 +562,7 @@ export default class InboxSettings extends View {
             this.spacePick = space.id;
             this.projectPick = null;
             this.spaceMenuOpen = false;
+            this.pendingOverrides.clear();
             this.loadWorkspace(cx);
             cx.notify();
           },
@@ -611,15 +610,21 @@ export default class InboxSettings extends View {
   /** One field: the value in force, where it comes from, and inherit / override. */
   settingRow(t, { key, label, about, kind, resolved, remote, options = null }) {
     const own = this.layerValue(key);
-    const overridden = own !== undefined;
+    // An override is a key in this layer; a text field can also be mid-edit before it has a value.
+    const overridden = own !== undefined || this.pendingOverrides.has(key);
     const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
     const shown = kind === "boolean" ? (resolved?.value === false ? "Off" : "On")
       : String(resolved?.value ?? "").trim() || (key === "base" ? "the folder's checked-out branch" : "—");
     const state = remote ? div().text_size(TEXT.label).text_color(t.dim).child("Read-only")
       : segmented(`ws-${key}-state`, [["inherit", "Inherit"], ["override", "Override"]], overridden ? "override" : "inherit",
         (value, _e, cx) => {
-          if (value === "inherit") { this.writeSetting({ key, value: null }, cx); return; }
-          this.beginOverride(key, kind, kind === "choice" ? options[0]?.[0] : resolved?.value, cx);
+          if (value === "inherit") {
+            this.pendingOverrides.delete(key);
+            if (own !== undefined) this.writeSetting({ key, value: null }, cx);
+            else cx.notify();
+            return;
+          }
+          this.beginOverride(key, kind, resolved?.value, kind === "choice" ? options?.[0]?.[0] ?? "" : "", cx);
         });
     const control = !overridden || remote
       ? div().text_size(TEXT.body).text_color(t.muted).child(shown)
