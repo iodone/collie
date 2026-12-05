@@ -1,0 +1,77 @@
+{
+  "name": "add-a-task",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "steps": [
+    {
+      "argv": [
+        "add",
+        "First task",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha",
+        "--here"
+      ]
+    },
+    {
+      "argv": [
+        "add",
+        "Second task",
+        "--folder",
+        "{{folder}}",
+        "--prompt",
+        "Do it",
+        "--here"
+      ]
+    },
+    {
+      "argv": [
+        "add",
+        "Third task",
+        "--folder",
+        "{{folder}}",
+        "--here",
+        "--depends-on",
+        "1",
+        "--start-notes",
+        "Read the brief"
+      ]
+    },
+    {
+      "argv": [
+        "add",
+        "Fourth",
+        "--folder",
+        "{{folder}}",
+        "--here",
+        "--model",
+        "opus",
+        "--set",
+        "fast=true"
+      ]
+    },
+    {
+      "argv": [
+        "add",
+        "Fifth",
+        "--folder",
+        "{{folder}}",
+        "--here",
+        "--depends-on",
+        "9"
+      ]
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}

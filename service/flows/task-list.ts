@@ -51,6 +51,7 @@ export function listTasks(options: ListOptions): ListResult {
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
     const store = openStore(root, locate(root, folder));
+    let committed = false;
     try {
       const archived = store.data.tasks.filter((task) => Boolean(task.archived)).length;
       const tasks: Json[] = [];
@@ -68,8 +69,10 @@ export function listTasks(options: ListOptions): ListResult {
         folder: store.loc.folder, name: store.loc.name, kind: store.loc.kind, tasks,
         ...(options.archived ? {} : { archived }),
       });
+      // Each list is written on its own success; one that throws leaves its file as it was.
+      committed = true;
     } finally {
-      store.close();
+      store.close(committed);
     }
   }
   return { ok: true, groups };

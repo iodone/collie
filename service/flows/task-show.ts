@@ -47,6 +47,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
   if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
 
   const store = openStore(options.root, loc);
+  let committed = false;
   try {
     const task = store.find(options.ref);
     const reason = notPortedYet(task);
@@ -62,8 +63,9 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
       task, live: detailed.filter(agentRunning), now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
     });
     view.settings = taskSettings({ settings: options.settings, folder: store.loc.folder, task });
+    committed = true;
     return { ok: true, view };
   } finally {
-    store.close();
+    store.close(committed);
   }
 }

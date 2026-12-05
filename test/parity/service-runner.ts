@@ -6,6 +6,7 @@ import { readSettings, settingsPath } from "../../plugins/state/files.ts";
 import { listTasks } from "../../service/flows/task-list.ts";
 import { showTask } from "../../service/flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "../../service/flows/task-edit.ts";
+import { addFlagsFromArgv, addTask } from "../../service/flows/task-add.ts";
 import type { StepRunner } from "./harness.ts";
 
 export const serviceRun: StepRunner = async (argv, box) => {
@@ -33,6 +34,14 @@ export const serviceRun: StepRunner = async (argv, box) => {
         root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"), ref: rest[0],
         flags: editFlagsFromArgv(rest),
         run: box.runtime,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "add") {
+      const result = await addTask({
+        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"),
+        title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
