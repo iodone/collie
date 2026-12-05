@@ -1,0 +1,206 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { progressClock, reportOf, taskStatus, viewTask } from "../kernel/task.ts";
+import { locate, openStore, parseRef, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
+import { listTasks } from "../service/flows/task-list.ts";
+
+// The ported task layer's own net: the assertions the vendored tests make about a list and a task
+// view, made here against the port. test/parity-ported.test.ts compares whole runs; this pins the
+// pieces, so a change that breaks one of them says which.
+
+const task = (over: Json = {}): Json => ({
+  id: 1, title: "First", prompt: "", mode: "here", state: "todo",
+  created_at: 1_700_000_000_000, started_at: null, ready_at: null, done_at: null, done_by: null,
+  space: "alpha", project: null, worktree: null, branch: null, base: null, start: null,
+  agents: [], progress: null, summary: null, details: null, proof: null, depends_on: [],
+  ...over,
+});
+
+function sandbox(): { root: StoreRoot; folder: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), "collie-task-layer-"));
+  mkdirSync(join(dir, "folder"), { recursive: true });
+  mkdirSync(join(dir, "tasks"), { recursive: true });
+  const folder = realpathSync(join(dir, "folder"));
+  return { root: storeRoot(join(dir, "tasks")), folder, dir };
+}
+
+function seed(root: StoreRoot, folder: string, data: Json): string {
+  const path = storePath(root, folder).path;
+  writeFileSync(path, JSON.stringify(data));
+  return path;
+}
+
+describe("ported store", () => {
+  test("a list without a prefix takes one that is free in its root", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
+      const store = openStore(root, locate(root, folder));
+      expect(store.prefix).toBe("FOLD");
+      expect(store.newPrefix).toBe(true);
+      store.close();
+      expect(JSON.parse(readFileSync(store.path, "utf8")).prefix).toBe("FOLD");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a prefix already taken in the root gets a number", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      writeFileSync(join(root.dir, "other.json"), JSON.stringify({ folder: "/elsewhere", prefix: "FOLD", tasks: [] }));
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
+      const store = openStore(root, locate(root, folder));
+      expect(store.prefix).toBe("FOLD2");
+      store.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a list whose slug changed is corrected and saved", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const path = seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", slug: "stale", next: 1, tasks: [] });
+      const store = openStore(root, locate(root, folder));
+      expect(store.slug).toBe(slugOf(root, folder));
+      store.close();
+      expect(JSON.parse(readFileSync(path, "utf8")).slug).toBe(slugOf(root, folder));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task with an unsupported state is refused", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "weird" })] });
+      expect(() => openStore(root, locate(root, folder))).toThrow(/unsupported state/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a list that is not JSON is refused", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      writeFileSync(storePath(root, folder).path, "{not json");
+      expect(() => openStore(root, locate(root, folder))).toThrow(/isn't valid JSON/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task is found by its ref, its number or its label key, and only in its own list", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [task(), task({ id: 2 })] });
+      const store = openStore(root, locate(root, folder), false);
+      expect(store.find("FOLD-2").id).toBe(2);
+      expect(store.find("fold-2").id).toBe(2);
+      expect(store.find("2").id).toBe(2);
+      expect(store.find(`${store.slug}#2`).id).toBe(2);
+      expect(store.ref(store.find("1"))).toBe("FOLD-1");
+      expect(store.key(store.find("1"))).toBe(`${store.slug}#1`);
+      expect(() => store.find("OTHER-1")).toThrow(/isn't a task in/);
+      expect(() => store.find("9")).toThrow(/No task FOLD-9/);
+      expect(() => parseRef("nope")).toThrow(/isn't a task id/);
+      store.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported view", () => {
+  const identity = { key: "slug#1", prefix: "FOLD", ref: "FOLD-1", folder: "/repo/collie" };
+
+  test("a todo task reads as To do, with nothing to answer and no report", () => {
+    const view = viewTask({ identity, task: task(), now: 1_700_000_000_000 });
+    expect(view.status).toBe("todo");
+    expect(view.needs).toBeNull();
+    expect(view.why).toBeNull();
+    expect(view.status_text).toBe("To do");
+    expect(view.report).toBeNull();
+    expect(view.own_work).toBe(false);
+    expect(view.live).toEqual([]);
+    expect(view.subagents).toEqual([]);
+    expect([view.key, view.ref, view.prefix, view.folder]).toEqual(["slug#1", "FOLD-1", "FOLD", "/repo/collie"]);
+  });
+
+  test("a done task carries none of the old model's fields", () => {
+    const view = viewTask({ identity, task: task({ state: "done", done_at: 1_700_000_001_000, done_by: "human" }), now: 1_700_000_002_000 });
+    expect(view.status).toBe("done");
+    expect(view.status_text).toBe("Done");
+    for (const field of ["stage", "seats", "gate_results", "fix_requested", "handed_at", "attention_at", "reviewers", "review", "merge", "verify"]) {
+      expect(field in view).toBe(false);
+    }
+  });
+
+  test("a running task is not projected here yet", () => {
+    expect(() => taskStatus(task({ state: "running" }))).toThrow(/live agents/);
+  });
+
+  test("the estimated-time clock pauses while a task needs input and resumes after", () => {
+    const running = task({ state: "running", progress: { text: "Working", at: 1_000, set: 1_000, left: 300_000 } });
+    expect(progressClock(running, "needs", 5_000)).toBe(true);
+    expect(running.progress.paused_at).toBe(5_000);
+    expect(progressClock(running, "needs", 9_000)).toBe(false);
+    expect(progressClock(running, "working", 9_000)).toBe(true);
+    expect(running.progress.at).toBe(5_000);
+    expect("paused_at" in running.progress).toBe(false);
+  });
+
+  test("a report exists only while a running task works or needs", () => {
+    const running = task({ state: "running", progress: { text: "Working", at: 1_000, set: 1_000, done: 40, left: 300_000 } });
+    expect(reportOf(running, "working", 61_000)).toEqual({ text: "Working", done: 40, left: 4, paused: false });
+    expect(reportOf(running, "needs", 61_000)?.paused).toBe(true);
+    expect(reportOf(task({ state: "todo" }), "todo", 61_000)).toBeNull();
+  });
+});
+
+describe("ported list", () => {
+  test("list --slim answers the ref, status and needs a reader asks for", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      const result = listTasks({ root, folder, slim: true, now: 1_700_000_000_000 });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const first = result.groups[0].tasks[0];
+      expect([first.ref, first.status, first.needs]).toEqual(["FOLD-1", "todo", null]);
+      expect(first.folder).toBeUndefined();
+      expect(first.status_text).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("archived tasks are counted and hidden; --archived lists them and drops the count", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [task(), task({ id: 2, archived: 1_700_000_000_000 })] });
+      const live = listTasks({ root, folder, now: 1_700_000_000_000 });
+      expect(live.ok && live.groups[0].tasks.map((item) => item.id)).toEqual([1]);
+      expect(live.ok && live.groups[0].archived).toBe(1);
+      const archived = listTasks({ root, folder, archived: true, now: 1_700_000_000_000 });
+      expect(archived.ok && archived.groups[0].tasks.map((item) => item.id)).toEqual([2]);
+      expect(archived.ok && "archived" in archived.groups[0]).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--all answers every list in the root, and a list with no file yet is empty", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      mkdirSync(join(dir, "second"), { recursive: true });
+      const second = realpathSync(join(dir, "second"));
+      // A list whose own file does not exist yet: the vendored command answers it as an empty group.
+      writeFileSync(join(root.dir, "second.json"), JSON.stringify({ folder: second, prefix: "SEC", next: 1, tasks: [] }));
+      const result = listTasks({ root, all: true, now: 1_700_000_000_000 });
+      expect(result.ok && result.groups.map((group) => group.folder)).toEqual([folder, second]);
+      expect(result.ok && result.groups[1].tasks).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the lists this port cannot project are declined, not answered wrongly", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const base = { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2 };
+      seed(root, folder, { ...base, tasks: [task({ state: "running" })] });
+      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
+      seed(root, folder, { ...base, tasks: [task({ queued_at: 1_700_000_000_000 })] });
+      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
+      seed(root, folder, { ...base, prefix: undefined, tasks: [task()] });
+      expect(listTasks({ root, folder })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

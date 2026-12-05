@@ -114,6 +114,17 @@ export function prefixesInUse(root: StoreRoot, skip?: string): Record<string, st
   return out;
 }
 
+/** "HAT-1", "hat-1", "#1", "1" or a label key "<slug>#1" -> (prefix or null, number). */
+export function parseRef(ref: string): { prefix: string | null; number: number } {
+  let text = String(ref).trim();
+  if (text.slice(1).includes("#")) text = text.slice(text.lastIndexOf("#") + 1);
+  text = text.replace(/^#+/, "");
+  const match = /^([A-Za-z]+[0-9]*)-([0-9]+)$/.exec(text);
+  if (match) return { prefix: match[1].toUpperCase(), number: Number(match[2]) };
+  if (/^[0-9]+$/.test(text)) return { prefix: null, number: Number(text) };
+  throw new Error(`${JSON.stringify(ref)} isn't a task id; use one like HAT-4 or 4.`);
+}
+
 export type Store = {
   loc: Loc;
   slug: string;
@@ -124,6 +135,7 @@ export type Store = {
   key: (task: Task) => string;
   readonly prefix: string;
   ref: (task: Task) => string;
+  find: (ref: string) => Task;
   /** Writes the list when something changed, and lets go of the lock file. */
   close: () => void;
 };
@@ -179,6 +191,13 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
     key: (task) => `${slug}#${task.id}`,
     get prefix() { return prefixNow(); },
     ref: (task) => `${prefixNow()}-${task.id}`,
+    find: (ref) => {
+      const { prefix, number } = parseRef(ref);
+      if (prefix && prefix !== prefixNow()) throw new Error(`${prefix}-${number} isn't a task in ${loc.folder} (its tasks are ${prefixNow()}-n).`);
+      const task = data.tasks.find((item) => item.id === number);
+      if (!task) throw new Error(`No task ${prefixNow()}-${number} in ${loc.folder}.`);
+      return task;
+    },
     close: () => {
       if (write && dirty) {
         const temporary = `${path}.${process.pid}.tmp`;

@@ -34,8 +34,13 @@ export function listTasks(options: ListOptions): ListResult {
   // corrected the same way the vendored command corrects it.
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
-    const data = readList(storePath(root, locate(root, folder).folder).path);
-    if (!data || !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
+    const path = storePath(root, locate(root, folder).folder).path;
+    // A list that has no file yet is empty: opening it corrects nothing and renames nothing.
+    if (!existsSync(path)) continue;
+    const data = readList(path);
+    // An unreadable list is the vendored command's error to raise, not a reason to step aside.
+    if (!data) continue;
+    if (!data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
     for (const task of data.tasks ?? []) {
       const reason = notPortedYet(task);
       if (reason) return { ok: false, reason };
