@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -241,6 +241,46 @@ describe("service-owned Task commands", () => {
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptList("OTHER-1")[0].number).toBe(2);
     expect(service.receiptList().map((receipt) => receipt.number)).toEqual([2, 1]);
+  });
+
+  test("an Inbox accept finalizes a Task in the store that owns it, not the Space root", async () => {
+    const root = join(scratch(), "space");
+    const project = join(root, "projects", "collie");
+    mkdirSync(project, { recursive: true });
+    const calls: string[][] = [];
+    // The adapter answers like the real one: a folder's store knows only its own prefix, so the
+    // Space root refuses a ref that lives in a Project's store.
+    const run = async (args: string[]) => {
+      calls.push(args);
+      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      if (["show", "accept", "done"].includes(args[0])) {
+        if (folder !== project || args[1] !== "COLL2-1") throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
+        return { ref: "COLL2-1", id: 1, state: args[0] === "show" ? "ready" : "done", folder, space: "sp1" };
+      }
+      return {};
+    };
+    const service = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run },
+      workspaces: { sp1: { folder: root, projects: { collie: project } } },
+      runtime: { run: async () => "{}" },
+    });
+    // A Receipt for a Task that lives in the Project's store; the Decision that follows it names
+    // the Space and no project, which is what the Inbox accept has to work from.
+    service.ledger.append("receipt", {
+      id: "rc_1", decision_ref: null, received_at: new Date().toISOString(), origin: "test",
+      summary: "ready", details: "", progress: { basis: "task_state_advance", advanced: true, verdict: "advanced" },
+      task: {
+        id: "COLL2-1", space: "sp1", state: "ready", previous_state: "running",
+        state_changed_at: new Date().toISOString(), started_at: new Date().toISOString(),
+      },
+    });
+
+    await service.reply({ task_ref: "COLL2-1", receipt_ref: "rc_1", option: "accept", message: "", turn_id: "turn-inbox-accept" });
+
+    // The first attempt names the Space root and is refused; the one that finalizes the Task is
+    // the retry in the store that owns it.
+    const accept = calls.filter((call) => call[0] === "accept").at(-1)!;
+    expect(accept[accept.indexOf("--folder") + 1]).toBe(project);
   });
 
   test("reconcileReadyReceipts recovers a ready Task once after restart", async () => {
