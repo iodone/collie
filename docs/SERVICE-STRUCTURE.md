@@ -108,7 +108,7 @@ Review 按这六条卡，违反即退回：
 | 类别 | 模块（行数） | 处置 |
 |---|---|---|
 | service 契约路径 | `commands` 706、`agents` 705、`launch` 679、`settings` 426、`tick` 376、`revive` 302、`store` 224、`sessions` 192、`when` 168、`proof` 118、`output` 115、`archive` 80 ≈ 4,300 | 移植进 service |
-| shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`star` 145、`browsers` 130、`reactions` 125 ≈ 6,300 | 先测使用面；无人调用就删，不移植 |
+| shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`browsers` 130、`reactions` 125 ≈ 6,150 | 先测使用面；无人调用就删，不移植 |
 
 `bin/collie-task` 最终是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch` 已存在），不含逻辑。远端可用：vendor 已要求远端 worker 必须有 `collie service` 在跑（`cli.py:43-56`）。过渡期 shim 按命令分流——已迁的走 service，未迁的仍走 vendor，同一个命令不会同时存在两份实现。
 
