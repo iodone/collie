@@ -37,6 +37,7 @@ import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
+import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 
@@ -71,6 +72,8 @@ export class CollieService {
   readonly collaboration: CollaborationRegistry;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
+
+  #watch = newWatchState();
 
   constructor(options: CollieServiceOptions) {
     this.#options = options;
@@ -960,6 +963,23 @@ export class CollieService {
     return reaped;
   }
 
+  /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
+  async watchTasks(): Promise<Json> {
+    if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
+    const settings = readSettings(settingsPath());
+    return await watchAgents({
+      root: storeRoot(this.#options.taskStore.dir),
+      settings,
+      run: this.#run(),
+      now: Date.now(),
+      home: process.env.HOME ?? "",
+      machine: machineOf(settings, process.env),
+      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+      state: this.#watch,
+    });
+  }
+
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const result = await run(["tick", "--json"]);
@@ -1411,6 +1431,7 @@ if (import.meta.main) {
   await drain();
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
+  setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }

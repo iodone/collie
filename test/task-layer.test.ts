@@ -17,6 +17,7 @@ import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
 import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
+import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -961,6 +962,94 @@ describe("an agent's session", () => {
       await refreshSessions({ store, task: task1, live: idle, run, home });
       expect(task1.agents[0].session).toBeNull();
       store.close(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
+describe("the service's agent watch", () => {
+  const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
+  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const running = (address: string, over: Json = {}): Json => ({
+    address, state: "live", foreground: { name: "claude" }, status: { state: "working" }, labels: {}, ...over,
+  });
+  const watch = (root: StoreRoot, folder: string, terminals: Record<string, Json | null>, over: Json = {}) => {
+    const calls: string[][] = [];
+    const run: RuntimeRunner = async (_file, args) => {
+      calls.push(args);
+      if (args[0] === "get") return JSON.stringify(terminals[args[1]] ?? { address: args[1], state: "gone" });
+      if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+      if (args[0] === "run") return JSON.stringify({ address: `t${calls.filter((call) => call[0] === "run").length}` });
+      return "{}";
+    };
+    return {
+      calls,
+      options: {
+        root, settings: {}, run, now: NOW, home: join(root.dir, "home"), machine, templates: join(root.dir, "templates"),
+        worktreesRoot: join(root.dir, "worktrees"), state: newWatchState(), folders: [folder], ...over,
+      },
+    };
+  };
+  const seedRunning = (root: StoreRoot, folder: string, agents: Json[], over: Json = {}): void => {
+    seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+      state: "running", started_at: 1, agents, ...over,
+    })] });
+  };
+
+  test("an agent whose terminal is gone is ended, once", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedRunning(root, folder, [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }]);
+      const { options } = watch(root, folder, { t1: null });
+      expect((await watchAgents(options)).ended).toEqual(["t1"]);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents[0].ended).toBe(NOW);
+      // A second pass has nothing left to end.
+      expect((await watchAgents(options)).ended).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a resume that never attached gets a fresh agent, and the old terminal ends", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedRunning(root, folder, [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, session: "lost", resume: true }]);
+      const { calls, options } = watch(root, folder, { t1: running("t1", { foreground: { name: "zsh" }, status: { state: "idle" } }) });
+      // The first pass only notes that a shell is left; the second sees it has been one for a while.
+      expect((await watchAgents(options)).recovered).toEqual([]);
+      const second = await watchAgents({ ...options, now: NOW + 2000 });
+      expect(second.recovered).toEqual(["t1"]);
+      const agents = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents;
+      expect(agents).toHaveLength(2);
+      expect([agents[0].resume_failed, agents[0].resume_failure, agents[0].ended]).toEqual([true, "Agent exited before the session resumed", NOW + 2000]);
+      expect(agents[1].resume).toBeUndefined();
+      expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t1"]]);
+      expect(calls.some((call) => call[0] === "label" && call[2] === "herdr.recovery=pending")).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an agent that never started is called out, and one that ran is not", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedRunning(root, folder, [
+        { address: "t1", agent: "claude", argv: ["claude"], at: NOW - 20_000 },
+        { address: "t2", agent: "claude", argv: ["claude"], at: NOW - 20_000, session: "sess-1" },
+      ]);
+      const shell = { foreground: { name: "zsh" }, status: { state: "idle" } };
+      const { options } = watch(root, folder, { t1: running("t1", shell), t2: running("t2", shell) });
+      expect((await watchAgents(options)).noted).toEqual(["t1"]);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].attention)
+        .toBe("Agent failed to start; only its shell remains");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a running agent's session is recorded as it goes", async () => {
+    const { root, folder, dir } = sandbox();
+    const home = mkdtempSync(join(tmpdir(), "collie-watch-home-"));
+    try {
+      mkdirSync(join(home, ".claude", "sessions"), { recursive: true });
+      writeFileSync(join(home, ".claude", "sessions", "4242.json"), JSON.stringify({ sessionId: "sess-9" }));
+      seedRunning(root, folder, [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }]);
+      const { options } = watch(root, folder, { t1: running("t1", { foreground: { name: "claude", pid: 4242 } }) }, { home });
+      await watchAgents(options);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents[0].session).toBe("sess-9");
     } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
   });
 });
