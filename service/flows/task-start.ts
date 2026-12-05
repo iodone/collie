@@ -1,15 +1,19 @@
-// `start`: what a start decides before an agent exists.
+// `start`: what a start decides, and the first agent it launches.
 //
-// Only the scheduled path is answered here — a start that launches or resumes an agent, that names
-// a branch, that carries its own argv, or that has to work out which Space it is in, goes back to
-// the vendored command. Every decline is decided before the store is opened for writing, so the
-// vendored command sees a list exactly as it left it.
+// Answered here: a start that schedules (the moment and the plan it will run), and a start that
+// launches a task's first agent (`--now` on a todo task that needs no worktree). Everything else —
+// an agent already at work, resuming or restarting, a branch, an argv of its own, a worktree to
+// create, a Space to work out, whether it has to wait — goes back to the vendored command, decided
+// before the list is opened for writing.
 
+import { brief } from "../../kernel/task-brief.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
+import { fit } from "../../kernel/task-status.ts";
 import { viewTask } from "../../kernel/task.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
 import { liveOfTask } from "../../plugins/herdr/agents.ts";
+import { launchAgent, parentFor, roleInstructions, track, type LaunchMachine } from "../../plugins/herdr/launch.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
@@ -19,10 +23,16 @@ export type StartFlags = {
   branch?: string; space?: string; agent?: string; argv?: string; parent?: string; now?: boolean;
 };
 export type StartOptions = {
-  root: StoreRoot; settings: Json; folder?: string; ref: string;
-  flags: StartFlags; now?: number; run: RuntimeRunner;
+  root: StoreRoot; settings: Json; folder?: string; ref: string; flags: StartFlags;
+  now?: number; run: RuntimeRunner;
+  /** Where the role templates live, and what this machine says about a launch. */
+  templates: string; machine: LaunchMachine;
+  /** The task's browser line in a brief, when it has one. */
+  browserLine?: string;
 };
-export type StartResult = { ok: true; view: Json; reason: string } | { ok: false; reason: string };
+export type StartResult =
+  | { ok: true; view: Json; reason?: string; started?: { terminal: string; space: string; parent: string | null; resumed: boolean } }
+  | { ok: false; reason: string };
 
 /** start's flags, as the command line carries them. */
 export function startFlagsFromArgv(rest: string[]): StartFlags {
@@ -41,19 +51,15 @@ export function startFlagsFromArgv(rest: string[]): StartFlags {
   return flags;
 }
 
-/** A start that schedules: the moment, the plan it will run, and the task as it now stands. */
+/** A start: its moment and plan when it schedules, its agent when it launches one. */
 export async function startTask(options: StartOptions): Promise<StartResult> {
   const { flags } = options;
   const now = options.now ?? Date.now();
-  if (flags.branch !== undefined) return { ok: false, reason: "--branch names a task's branch" };
-  if (flags.argv !== undefined) return { ok: false, reason: "--argv is a command line the vendored command builds" };
-  if (flags.at === undefined && flags.in === undefined) {
-    return { ok: false, reason: "starting an agent is the vendored command's" };
-  }
+  const decline = (reason: string): StartResult => ({ ok: false, reason });
+  if (flags.branch !== undefined) return decline("--branch names a task's branch");
+  if (flags.argv !== undefined) return decline("--argv is a command line the vendored command builds");
   // The command line refuses both at once before the task layer runs; so does this, by leaving it.
-  if (flags.at !== undefined && flags.in !== undefined) {
-    return { ok: false, reason: "--at and --in together are the command line's refusal" };
-  }
+  if (flags.at !== undefined && flags.in !== undefined) return decline("--at and --in together are the command line's refusal");
 
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   const read = openStore(options.root, loc, false);
@@ -72,9 +78,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
 
   // An agent already at work on it is the vendored command's refusal to word.
   const live = await liveOfTask(options.run, key, since);
-  if (live.agents.length > 0 || live.helpers.length > 0) {
-    return { ok: false, reason: "an agent is at work on it" };
-  }
+  if (live.agents.length > 0 || live.helpers.length > 0) return decline("an agent is at work on it");
 
   const store = openStore(options.root, loc);
   let committed = false;
@@ -83,37 +87,91 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     if (!["todo", "running", "ready"].includes(current.state)) {
       throw new Error(`${store.ref(current)} is ${current.state}; only todo, running or ready tasks can start.`);
     }
+    const scheduling = flags.at !== undefined || flags.in !== undefined;
     // The moment, before anything is written: a bad time is refused on a list nothing changed.
-    const at = whenFrom({ ...(flags.at === undefined ? {} : { at: flags.at }), ...(flags.in === undefined ? {} : { within: flags.in }), now });
+    const at = scheduling
+      ? whenFrom({ ...(flags.at === undefined ? {} : { at: flags.at }), ...(flags.in === undefined ? {} : { within: flags.in }), now })
+      : null;
 
     const space = flags.space ? bare(flags.space) : (queue.space || current.space || null);
-    if (!space) return { ok: false, reason: "which Space it starts in is the vendored command's" };
+    if (!space) return decline("which Space it starts in is the vendored command's");
 
     const layers = { settings: options.settings, folder: loc.folder, space };
     const worktrees = loc.kind === "repo" && settingsFor(settingsLayers(layers)).tasks?.worktrees !== false;
-    if (flags.here) current.mode = "here";
-    else if (flags.worktree && worktrees) current.mode = "worktree";
-
     const argv = flags.agent
       ? workerArgv({ ...layers, task: current, agent: flags.agent })
       : (Array.isArray(queue.argv) && queue.argv.length > 0 ? queue.argv.map(String) : workerArgv({ ...layers, task: current }));
-    const plan = { argv, space, parent: flags.parent ?? queue.parent ?? null };
+    const parent = flags.parent ?? queue.parent ?? null;
 
-    if (current.state !== "todo") {
-      throw new Error(`${store.ref(current)} has already started; only a todo task can be scheduled.`);
+    if (scheduling) {
+      if (flags.here) current.mode = "here";
+      else if (flags.worktree && worktrees) current.mode = "worktree";
+      if (current.state !== "todo") {
+        throw new Error(`${store.ref(current)} has already started; only a todo task can be scheduled.`);
+      }
+      current.scheduled_for = at;
+      current.queue = { argv, space, parent };
+      delete current.queued_at;
+      delete current.held;
+      store.dirty = true;
+      const view = viewTask({
+        identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
+        task: current, agents: [], running: [], known: false, now, mutable: false,
+      });
+      committed = true;
+      return { ok: true, view, reason: startsWords(at!, now) };
     }
-    current.scheduled_for = at;
-    current.queue = plan;
-    delete current.queued_at;
-    delete current.held;
-    store.dirty = true;
 
+    // A launch: only a todo task that says --now, and only where no worktree has to be made.
+    if (current.state !== "todo" || !flags.now) return decline("whether it can start now is the vendored command's");
+    if (current.mode === "worktree" && !current.worktree && worktrees) {
+      return decline("its worktree has to be made first");
+    }
+    const cwd = current.mode === "worktree" && current.worktree ? String(current.worktree) : loc.folder;
+    const resolved = await parentFor(options.run, parent, space);
+
+    current.state = "running";
+    current.started_at = now;
+    current.ready_at = null;
+    current.done_at = null;
+    current.done_by = null;
+    for (const field of ["queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"]) delete current[field];
+    if (current.mode === "worktree" && !current.worktree && !worktrees) current.mode = "here";
+
+    const message = brief({
+      settings: options.settings, folder: loc.folder, space, ref: store.ref(current), task: current, argv,
+      instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
+    });
+
+    let agent;
+    try {
+      agent = await launchAgent({
+        run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
+        space, argv, cwd, message, parent: resolved, now,
+      });
+    } catch (error) {
+      // The vendored command says so and re-raises; nothing is written on the way out.
+      current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
+      store.dirty = true;
+      throw error;
+    }
+    current.agents.push(agent);
+    current.space = bare(space);
+    delete current.tab;
+    store.dirty = true;
+    track({ python: options.machine.python, entry: options.machine.entry, id: current.id, address: agent.address, folder: loc.folder });
+
+    // start answers with the task as it stands, not with a poll of the agent it just started: the
+    // vendored command builds this view without its live terminals.
     const view = viewTask({
       identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
       task: current, agents: [], running: [], known: false, now, mutable: false,
     });
     committed = true;
-    return { ok: true, view, reason: startsWords(at, now) };
+    return {
+      ok: true, view,
+      started: { terminal: agent.address, space, parent: agent.parent ?? null, resumed: false },
+    };
   } finally {
     store.close(committed);
   }

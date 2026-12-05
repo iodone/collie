@@ -1,0 +1,55 @@
+{
+  "name": "launch-a-task",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 3, \"tasks\": [{\"id\": 1, \"title\": \"Start me\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha",
+        "--now"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        }
+      }
+    }
+  ]
+}

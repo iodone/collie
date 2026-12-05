@@ -37,6 +37,7 @@ import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
+import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -792,8 +793,14 @@ export class CollieService {
         flags: startFlagsFromArgv(rest),
         ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
         run: this.#run(),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+        machine: machineOf(readSettings(settingsPath()), process.env),
       });
-      if (ported.ok) return { ...ported.view, reason: ported.reason } as Json;
+      if (!ported.ok) return await run(forwarded);
+      return {
+        ...ported.view, ...(ported.reason ? { reason: ported.reason } : {}),
+        ...(ported.started ? { terminal: ported.started.terminal, space: ported.started.space, parent: ported.started.parent, resumed: ported.started.resumed } : {}),
+      } as Json;
     }
     if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
       const done = argValue(rest, "--done");

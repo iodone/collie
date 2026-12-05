@@ -553,8 +553,10 @@ describe("ported start: what a start decides before an agent exists", () => {
       ],
     });
   };
+  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const options = (root: StoreRoot, folder: string, over: Json = {}) => ({
-    root, settings: {}, folder, ref: "1", flags: { at: "2030-01-02 09:00" }, now: NOW, run: hc(), ...over,
+    root, settings: {}, folder, ref: "1", flags: { at: "2030-01-02 09:00" }, now: NOW, run: hc(),
+    templates: join(root.dir, "templates"), machine, ...over,
   });
   const stored = (root: StoreRoot, folder: string, id = 1): Json =>
     JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks.find((item: Json) => item.id === id);
@@ -603,6 +605,53 @@ describe("ported start: what a start decides before an agent exists", () => {
       seedStates(root, folder);
       await expect(startTask(options(root, folder, { flags: { at: "2020-01-02 09:00" } }))).rejects.toThrow(/has passed/);
       expect(stored(root, folder).scheduled_for).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a todo task started now launches its first agent", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ prompt: "Make it work" })] });
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+        if (args[0] === "get") return JSON.stringify({ state: "gone" });
+        if (args[0] === "run") return JSON.stringify({ address: "t1" });
+        return "{}";
+      };
+      const result = await startTask(options(root, folder, { flags: { now: true }, run }));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const launched = calls.find((call) => call[0] === "run")!;
+      // The task's key, its Space and its CLI are on the terminal; the agent runs in the person's shell.
+      expect(launched).toContain(`herdr.task=${slugOf(root, folder)}#1`);
+      expect(launched).toContain("herdr.task.space=alpha");
+      expect(launched).toContain("herdr.agent=claude");
+      expect(launched).toContain("--no-parent");
+      expect(launched.join(" ")).toContain("HERDR_BROWSER_TASK=");
+      const stored1 = stored(root, folder);
+      expect([stored1.state, stored1.agents.length, stored1.agents[0].address]).toEqual(["running", 1, "t1"]);
+      expect(stored1.agents[0].argv[0]).toBe("claude");
+      // The brief it started with names the task, and the role's template now exists.
+      expect(launched.at(-1)).toContain("Your task, FOLD-1:");
+      expect(existsSync(join(root.dir, "templates", "roles", "worker.md"))).toBe(true);
+      expect(result.started).toEqual({ terminal: "t1", space: "alpha", parent: null, resumed: false });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a launch that fails leaves the list as it was, and says why", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      const run: RuntimeRunner = async (_file, args) => {
+        if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+        if (args[0] === "get") return JSON.stringify({ state: "gone" });
+        if (args[0] === "run") throw new Error("hc run failed");
+        return "{}";
+      };
+      await expect(startTask(options(root, folder, { flags: { now: true }, run }))).rejects.toThrow("hc run failed");
+      expect(stored(root, folder).state).toBe("todo");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
