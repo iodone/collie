@@ -98,6 +98,11 @@ export default class InboxSettings extends View {
     this.machineMenuOpen = false;
     this.taskInputs = {};
     this.taskShown = {};
+    // Field states must exist before the first render: gpui refuses to create them while
+    // rendering, so every text row is built here, once.
+    for (const [key, , , kind] of TASK_ROWS) {
+      if (kind !== "number") this.taskInputs[key] = this.makeTaskInput(key, kind === "multiline");
+    }
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -237,20 +242,21 @@ export default class InboxSettings extends View {
     }
   }
 
-  /** One text field per key; leaving it writes what was typed, and an emptied field inherits again. */
-  taskInput(key, multiline) {
-    if (!this.taskInputs[key]) {
-      const state = multiline ? TextareaState.new({ placeholder: "", rows: 4 }) : InputState.new({ placeholder: "" });
-      // A field created after the values were read still starts at the value in force.
-      state.set_value(this.taskShown[key] ?? "");
-      state.on("blur", (_e, cx) => {
-        const text = state.content().text;
-        if (text === (this.taskShown[key] ?? "")) return;
-        // An emptied field deletes the key, so the field inherits again.
-        this.writeSetting({ key, value: text.trim() === "" ? null : text }, cx);
-      });
-      this.taskInputs[key] = state;
-    }
+  /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
+   * Built in init(): a state created while rendering is refused. */
+  makeTaskInput(key, multiline) {
+    const state = multiline ? TextareaState.new({ placeholder: "", rows: 4 }) : InputState.new({ placeholder: "" });
+    state.set_value(this.taskShown[key] ?? "");
+    state.on("blur", (_e, cx) => {
+      const text = state.content().text;
+      if (text === (this.taskShown[key] ?? "")) return;
+      // An emptied field deletes the key, so the field inherits again.
+      this.writeSetting({ key, value: text.trim() === "" ? null : text }, cx);
+    });
+    return state;
+  }
+
+  taskInput(key) {
     return this.taskInputs[key];
   }
 
@@ -662,8 +668,8 @@ export default class InboxSettings extends View {
         })
         : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
           .child(String(resolved?.value ?? "") || "—")
-        : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key, true)).w_full().text_size(TEXT.body))
-          : div().w(260).child(Input.new(this.taskInput(key, false)));
+        : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key)).w_full().text_size(TEXT.body))
+          : div().w(260).child(Input.new(this.taskInput(key)));
       return this.row(t, label, about, control, this.provenance(t, {
         id: `ws-${key}`, resolved, setWord, remote,
         onReset: (cx) => this.writeSetting({ key, value: null }, cx),

@@ -80,11 +80,17 @@ function element(tag) {
   });
   return api;
 }
+// gpui refuses a state created while rendering ("InputState.new(...) cannot run during render"),
+// which a mocked builder would happily allow: the factories here say so out loud.
+let rendering = false;
 const field = (value = "") => {
   let text = value;
   const listeners = {};
   return {
-    new: () => field(),
+    new: () => {
+      if (rendering) throw new Error("InputState.new(...) cannot run during render");
+      return field();
+    },
     set_value: (next) => { text = next; },
     value: () => text,
     content: () => ({ text }),
@@ -183,7 +189,14 @@ async function settle() {
   }
   throw new Error("the page never settled");
 }
-const tree = () => view.render(cx)[NODE];
+const tree = () => {
+  rendering = true;
+  try {
+    return view.render(cx)[NODE];
+  } finally {
+    rendering = false;
+  }
+};
 function walk(node, visit) {
   visit(node);
   for (const child of node.children ?? []) walk(child, visit);
