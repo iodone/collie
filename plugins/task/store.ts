@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { dlopen, FFIType } from "bun:ffi";
 
 export type Json = Record<string, any>;
 export type Loc = { folder: string; kind: "repo" | "folder"; name: string; common: string | null };
@@ -18,6 +19,20 @@ export type StoreData = Json & { tasks: Task[] };
 export type StoreRoot = { dir: string; home: string };
 
 const STATES = new Set(["todo", "running", "ready", "done"]);
+
+// The vendored store flocks its lock file. So does this, through libc: without it two writers
+// could each read a list and the second save would drop the first one's task.
+const LOCK_SH = 1;
+const LOCK_EX = 2;
+const LOCK_UN = 8;
+let flock: ((fd: number, operation: number) => number) | null = null;
+try {
+  flock = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  }).symbols.flock;
+} catch {
+  flock = null;
+}
 
 export function storeRoot(dir?: string): StoreRoot {
   const home = process.env.HOME || homedir();
@@ -118,17 +133,18 @@ export type Store = {
  * store does: the folder's own fields, the slug, the id counter and an id prefix unique in this
  * root. Nothing is written until close().
  *
- * The lock is the file the vendored store flocks; this process holds it open, not locked, so two
- * writers are still possible until the vendored commands stop writing (issue #74, Phase 3).
+ * The lock is the file the vendored store flocks, taken the same way (LOCK_EX to write, LOCK_SH to
+ * read), so a list is never read by one writer while another is saving it.
  */
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const { slug, path } = storePath(root, loc.folder);
   mkdirSync(root.dir, { recursive: true });
   const lock = openSync(join(root.dir, `.${basename(path)}.lock`), "a");
+  flock?.(lock, write ? LOCK_EX : LOCK_SH);
   let data: StoreData;
   if (existsSync(path)) {
     try { data = JSON.parse(readFileSync(path, "utf8")); }
-    catch { closeSync(lock); throw new Error(`${path} isn't valid JSON. Fix it first.`); }
+    catch { flock?.(lock, LOCK_UN); closeSync(lock); throw new Error(`${path} isn't valid JSON. Fix it first.`); }
   } else data = {} as StoreData;
   data.version ??= 1;
   data.folder = loc.folder;
@@ -141,6 +157,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   data.tasks ??= [];
   for (const task of data.tasks) {
     if (!STATES.has(task.state)) {
+      flock?.(lock, LOCK_UN);
       closeSync(lock);
       throw new Error(`${path} has a task with unsupported state ${JSON.stringify(task.state)}; expected todo, running, ready or done.`);
     }
@@ -168,6 +185,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
         writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`);
         renameSync(temporary, path);
       }
+      flock?.(lock, LOCK_UN);
       closeSync(lock);
     },
   };
