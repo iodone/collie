@@ -36,6 +36,7 @@ import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
 import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
+import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
 import { LABELS } from "../kernel/labels.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -781,6 +782,18 @@ export class CollieService {
         run: this.#run(),
       });
       if (ported.ok) return ported.view as Json;
+    }
+    if (command === "start" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await startTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: startFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return { ...ported.view, reason: ported.reason } as Json;
     }
     if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
       const done = argValue(rest, "--done");

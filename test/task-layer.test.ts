@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { progressClock, reportOf, viewTask } from "../kernel/task.ts";
+import { startsWords } from "../kernel/when.ts";
 import { parseLeft, fit, taskStatus, unportedReason } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
@@ -12,6 +13,7 @@ import { editTask } from "../service/flows/task-edit.ts";
 import { addTask } from "../service/flows/task-add.ts";
 import { readyTask } from "../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
+import { startTask } from "../service/flows/task-start.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -535,6 +537,93 @@ describe("ported release and completion", () => {
       await expect(completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", run }))
         .rejects.toThrow(/Can't inspect .* before completion/);
       expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].state).toBe("ready");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported start: what a start decides before an agent exists", () => {
+  const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
+  const seedStates = (root: StoreRoot, folder: string): void => {
+    seed(root, folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4,
+      tasks: [
+        task({ queued_at: 1_700_000_000_000, held: "why" }),
+        task({ id: 2, state: "done", done_at: 1_700_000_002_000, done_by: "human" }),
+        task({ id: 3, state: "running", started_at: 1_700_000_000_000 }),
+      ],
+    });
+  };
+  const options = (root: StoreRoot, folder: string, over: Json = {}) => ({
+    root, settings: {}, folder, ref: "1", flags: { at: "2030-01-02 09:00" }, now: NOW, run: hc(), ...over,
+  });
+  const stored = (root: StoreRoot, folder: string, id = 1): Json =>
+    JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks.find((item: Json) => item.id === id);
+
+  test("a scheduled start keeps the moment and the plan it will run", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const result = await startTask(options(root, folder));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const task1 = stored(root, folder);
+      expect(task1.scheduled_for).toBe(new Date(2030, 0, 2, 9, 0, 0, 0).getTime());
+      expect(task1.queue).toEqual({ argv: ["claude", "--settings", '{"fastMode": false}'], space: "alpha", parent: null });
+      // What a queue wrote before the schedule is dropped: it waits for the moment now.
+      expect([task1.queued_at, task1.held]).toEqual([undefined, undefined]);
+      expect(result.reason).toBe(startsWords(task1.scheduled_for, NOW));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the plan carries the task's own agent, and --here / --worktree its mode", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ agent: "codex" })] });
+      await startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", here: true } }));
+      expect([stored(root, folder).queue.argv, stored(root, folder).mode])
+        .toEqual([["codex", "--no-daemon", "-c", 'service_tier="default"'], "here"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task that cannot be scheduled is refused, and nothing changes", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      await expect(startTask(options(root, folder, { ref: "2" })))
+        .rejects.toThrow("FOLD-2 is done; only todo, running or ready tasks can start.");
+      await expect(startTask(options(root, folder, { ref: "3" })))
+        .rejects.toThrow("FOLD-3 has already started; only a todo task can be scheduled.");
+      expect([stored(root, folder, 2).state, stored(root, folder, 3).scheduled_for]).toEqual(["done", undefined]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a bad moment is refused before the list is touched", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      await expect(startTask(options(root, folder, { flags: { at: "2020-01-02 09:00" } }))).rejects.toThrow(/has passed/);
+      expect(stored(root, folder).scheduled_for).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("what this port does not answer goes back to the vendored command, with the list as it was", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const before = readFileSync(storePath(root, folder).path, "utf8");
+      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }, { at: "2030-01-02 09:00", branch: "ABC-1" },
+        { at: "2030-01-02 09:00", argv: '["claude"]' }]) {
+        const result = await startTask(options(root, folder, { flags }));
+        expect(result.ok).toBe(false);
+      }
+      // An agent at work, and a task with no Space to start in, are the vendored command's too.
+      const live = [{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude" } }];
+      expect((await startTask(options(root, folder, { run: hc(live) }))).ok).toBe(false);
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ space: null })] });
+      const noSpace = readFileSync(storePath(root, folder).path, "utf8");
+      expect((await startTask(options(root, folder))).ok).toBe(false);
+      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(noSpace);
+      expect(before).toContain('"queued_at":1700000000000');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
