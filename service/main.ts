@@ -947,7 +947,12 @@ export class CollieService {
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
+    if (["list", "show", "status", "edit"].includes(command)) {
+      // These answer from the stores too (a queued Task's reason is its store's max_running),
+      // so they get every store's resolved values, picked by the Task's own ids.
+      return run(args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
+        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
+    }
 
     if (command === "add") {
       // A human's add gets the same resolved values a spawn gets; the adapter resolves none of
@@ -1025,14 +1030,24 @@ export class CollieService {
     return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
   }
 
+  /** Every Space/Project this machine may touch, for a process that spans several stores. */
+  #taskStoreTargets(): { id: string; projects: string[] }[] {
+    const listed = new Map<string, Set<string>>();
+    for (const { id, projects } of knownSpaces(this.#taskSettings())) listed.set(id, new Set(projects));
+    for (const [id, workspace] of Object.entries(this.#options.workspaces ?? {})) {
+      const projects = listed.get(id) ?? new Set<string>();
+      for (const project of Object.keys(workspace.projects ?? {})) projects.add(project);
+      listed.set(id, projects);
+    }
+    return [...listed].map(([id, projects]) => ({ id, projects: [...projects] }));
+  }
+
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // A tick touches every store on this machine: it gets each space and space/project's
     // already-resolved task-store settings, picked by exact id, instead of reading a file.
     const settings = this.#taskSettings();
-    const targets = Object.entries(this.#options.workspaces ?? {}).map(([id, workspace]) => ({
-      id, projects: Object.keys(workspace.projects ?? {}),
-    }));
+    const targets = this.#taskStoreTargets();
     const store = taskStoreForProcess(settings, targets);
     const result = await run(["tick", "--json", "--task-store", JSON.stringify(store)]);
     const machines = new Set<string>();

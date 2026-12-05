@@ -247,6 +247,12 @@ describe("service-owned Task commands", () => {
     // The adopted Decision carries the Task's Project, so the store it hands the adapter is the
     // Project's, not the Space's.
     expect(JSON.parse(start[start.indexOf("--task-store") + 1]).max_running).toBe(5);
+
+    // A read command answers from the stores too: the long form names each Space/Project, so the
+    // adapter picks the Task's own by exact id instead of its default.
+    await service.taskCommand(["list", "--folder", "/repo/web", "--json"]);
+    const list = store.calls.at(-1)!;
+    expect(JSON.parse(list[list.indexOf("--task-store") + 1]).spaces["collie/web"].max_running).toBe(5);
   });
 
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {
@@ -255,7 +261,9 @@ describe("service-owned Task commands", () => {
     });
     const service = serviceFor(store);
     await service.taskCommand(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
-    expect(store.calls).toEqual([["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]]);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0].slice(0, 7)).toEqual(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
+    expect(store.calls[0][7]).toBe("--task-store");
     expect((await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"])).prompt).toBe("Ship it");
     expect(service.ledger.decisions).toHaveLength(0);
     expect(store.task.state).toBe("todo");

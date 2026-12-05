@@ -5,6 +5,7 @@ import { coordinatorPath, mergeCoordinator, mergeRole, taskSettingsPath } from "
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
+import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
 const sectionIcon = "mods/collie-chrome/network.svg";
@@ -123,6 +124,9 @@ export default class InboxSettings extends View {
 
   saveCoordinator(patch, cx) {
     this.queueSave("coordinator", async () => {
+      if (this.taskCfg?.pushed_from) {
+        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
       const next = mergeCoordinator(this.cfg, {
         effort: this.cfg.everywhere?.coordinator?.effort ?? "high",
         ...patch,
@@ -135,6 +139,9 @@ export default class InboxSettings extends View {
 
   saveRole(role, patch, cx) {
     this.queueSave("tasks", async () => {
+      if (this.taskCfg?.pushed_from) {
+        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
       const next = mergeRole(this.taskCfg, role, patch);
       await writeTextFile(taskSettingsPath(home()), JSON.stringify(next, null, 2) + "\n", this.taskRaw);
       this.taskCfg = next;
@@ -525,7 +532,7 @@ export default class InboxSettings extends View {
   }
 
   spacesSection(t) {
-    const list = spaces().filter((space) => !this.isWorktreePath?.(space.folder));
+    const list = spaces().filter((space) => !isWorktreePath(space.folder));
     if (!list.length) {
       return v_flex().child(this.heading(t, "Workspace", "Task and collaboration settings per Space."))
         .child(div().py(12).text_size(TEXT.label).text_color(t.dim).child("No live spaces."));

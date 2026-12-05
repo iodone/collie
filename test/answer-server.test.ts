@@ -157,7 +157,13 @@ describe("Service-owned Task command transport", () => {
     const response = await post(socket, { argv: ["list", "--all", "--json"] }, "/task");
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ tasks: [] });
-    expect(calls).toEqual([["list", "--all", "--json"]]);
+    // A read command is handed every store's resolved values too: the adapter answers from them.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(0, 3)).toEqual(["list", "--all", "--json"]);
+    expect(calls[0][3]).toBe("--task-store");
+    const store = JSON.parse(calls[0][4]);
+    expect(store.everywhere).toBeDefined();
+    expect(store.spaces).toBeDefined();
   });
 });
 
