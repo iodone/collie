@@ -81,6 +81,10 @@ export interface CollieServiceOptions {
   coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
+  /** Where the Settings page's snapshot and write queue live. The window reads the standard
+   * `~/.local/state/collie`, so a service started with another state dir must name that path here
+   * for the Settings window to find them. Defaults to the state dir. */
+  settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
 }
 
@@ -100,6 +104,9 @@ export class CollieService {
   readonly ingress: Ingress;
   readonly stateDir: string;
   readonly configDir: string;
+  readonly settingsFilesDir: string;
+  #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
+  #health: { at: number; value: Json | null } | null = null;
   readonly collaboration: CollaborationRegistry;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
@@ -108,6 +115,8 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
+    this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
+    mkdirSync(this.settingsFilesDir, { recursive: true });
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
@@ -133,36 +142,45 @@ export class CollieService {
       const workspace: Json = { everywhere: this.workspaceSettings() };
       for (const id of this.#taskStoreTargets()) workspace[id] = this.workspaceSettings({ space: id });
       const machines = await this.machineSettings({ health: withHealth });
-      const path = join(this.stateDir, "settings-snapshot.json");
+      const path = join(this.settingsFilesDir, "settings-snapshot.json");
       const temporary = `${path}.${process.pid}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify({ at: Date.now(), workspace, machines }, null, 2)}\n`, { mode: 0o600 });
+      writeFileSync(temporary, `${JSON.stringify({ at: Date.now(), workspace, machines, last_write: this.#lastWrite }, null, 2)}\n`, { mode: 0o600 });
       renameSync(temporary, path);
     } catch {
       // A snapshot that cannot be written leaves the last one in place.
     }
   }
 
-  /** Writes the page left for the service: one request or several, applied in order. A refused or
-   * malformed one is dropped; the page then shows the values that are still in force. */
+  /**
+   * Writes the page left for the service: one request or several, applied in order. What happened
+   * to them is kept as the snapshot's `last_write`, so a refused write is something the page can
+   * show instead of silently keeping the old value.
+   */
   async applyPendingSettingsWrite(): Promise<void> {
-    const path = join(this.stateDir, "settings-write.json");
+    const path = join(this.settingsFilesDir, "settings-write.json");
     if (!existsSync(path)) return;
     let queued: unknown;
     try {
       queued = JSON.parse(readFileSync(path, "utf8"));
     } catch {
       unlinkSync(path);
+      this.#lastWrite = { at: Date.now(), ok: false, keys: [], error: "the queued write was not JSON" };
       return;
     }
     unlinkSync(path);
+    const keys: string[] = [];
+    let error: string | undefined;
     for (const input of Array.isArray(queued) ? queued : [queued]) {
       if (!input || typeof input !== "object") continue;
+      const item = input as Json;
+      keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
       try {
-        await this.writeWorkspaceSetting(input as Json);
-      } catch {
-        // Refused: nothing is written for this one.
+        await this.writeWorkspaceSetting(item);
+      } catch (failure) {
+        error = error ?? String(failure instanceof Error ? failure.message : failure);
       }
     }
+    this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -495,7 +513,6 @@ export class CollieService {
       pushed_from: settings.pushed_from ?? null,
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
-      spaces: this.#taskStoreTargets(),
     };
   }
 
@@ -512,8 +529,6 @@ export class CollieService {
     return {
       scope: machine ? "machine" : "everywhere",
       machine,
-      here: machineKey(settings, null),
-      machines: [...new Set([...Object.keys(settings.machines && typeof settings.machines === "object" ? settings.machines : {}), machineKey(settings, null)])].sort(),
       limits: Object.fromEntries(MACHINE_KEYS.map((key) => [key, {
         ...limits[key],
         own: own[key] !== undefined && own[key] !== null,
@@ -526,6 +541,8 @@ export class CollieService {
   /** The vendored machine module reads this machine's CPU, memory and disks and prints them as
    * JSON; nothing here is stored. */
   async #machineHealth(): Promise<Json | null> {
+    const now = Date.now();
+    if (this.#health && now - this.#health.at < 30_000) return this.#health.value;
     const script = [
       resolve(new URL("../vendor/herdr-task/herdr_task/machine.py", import.meta.url).pathname),
       join(homedir(), ".local", "share", "collie", "vendor", "herdr-task", "herdr_task", "machine.py"),
@@ -538,25 +555,33 @@ export class CollieService {
       const parsed = JSON.parse((await run("python3", [script], {
         env: { PATH: `${process.env.PATH ?? ""}:/usr/sbin:/sbin` },
       })) || "{}");
-      return parsed.health ?? null;
+      this.#health = { at: now, value: parsed.health ?? null };
+      return this.#health.value;
     } catch {
+      this.#health = { at: now, value: null };
       return null;
     }
   }
 
-  /** Ingress sources and clients live in sources.json: the page sends the maps it changed and the
-   * service merges them into the file. */
-  writeIngressConfig(input: { sources?: Json; clients?: Json }): Json {
+  /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
+   * (null removes it) and the service merges just that entry, so a change made meanwhile is not
+   * overwritten by a map the page read earlier. */
+  writeIngressConfig(input: { source?: string; client?: string; value?: Json | null }): Json {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
       current = JSON.parse(readFileSync(path, "utf8"));
     } catch {
-      // No file yet, or one that is not JSON: the maps sent replace what is there.
+      // No file yet, or one that is not JSON: it starts empty.
     }
-    const next: Json = { ...current };
-    if (input.sources) next.sources = input.sources;
-    if (input.clients) next.clients = input.clients;
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+    const next: Json = { ...current, sources: { ...asMap(current.sources) }, clients: { ...asMap(current.clients) } };
+    const group = input.source !== undefined ? next.sources : input.client !== undefined ? next.clients : null;
+    const name = input.source ?? input.client;
+    if (group && name) {
+      if (input.value === null || input.value === undefined) delete group[name];
+      else group[name] = input.value;
+    }
     this.#writeJson(path, next);
     return next;
   }
@@ -569,10 +594,10 @@ export class CollieService {
   writeWorkspaceSetting(input: {
     file?: string; layer: string; space?: string; machine?: string;
     kind: string; role?: string; key?: string; value?: unknown;
-    sources?: Json; clients?: Json;
+    source?: string; client?: string;
   }): Json {
     // Ingress sources and clients are not layered: they are one file's two maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input);
+    if (input.kind === "ingress") return this.writeIngressConfig(input as { source?: string; client?: string; value?: Json | null });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };

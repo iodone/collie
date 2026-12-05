@@ -254,7 +254,7 @@ describe("Settings › Workspace", () => {
     expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
 
     await click("ws-max_running-inc");
-    expect(queued()).toEqual({ layer: "space", space: "alpha", kind: "task", key: "max_running", value: 3 });
+    expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "task", key: "max_running", value: 3 }]);
     // Nothing is in settings.json until the service has applied it.
     expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
     await tick();
@@ -274,7 +274,7 @@ describe("Settings › Workspace", () => {
     expect(byId("ws-notify-alerts")).not.toBeNull();
 
     await click("ws-notify-level-off");
-    expect(queued()).toEqual({ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" });
+    expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" }]);
     await tick();
     expect(settings().spaces.alpha.notify.level).toBe("off");
     expect(texts()).toContain("Set for this space ·");
@@ -284,14 +284,14 @@ describe("Settings › Workspace", () => {
     const before = readFileSync(settingsPath, "utf8");
     view.saveRole("reviewer", { model: "sonnet", effort: "high" }, cx);
     view.saveCoordinator({ effort: "xhigh" }, cx);
-    view.saveIngress({ sources: { gitlab: { adapter: "gitlab", space: "alpha" } } }, cx);
+    view.saveIngress({ source: "gitlab", value: { adapter: "gitlab", space: "alpha" } }, cx);
     await settle();
 
     expect(queued()).toEqual([
       { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
       { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
       { layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" },
-      { kind: "ingress", sources: { gitlab: { adapter: "gitlab", space: "alpha" } } },
+      { kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "alpha" } },
     ]);
     // The page wrote none of the three files: only the service does.
     expect(readFileSync(settingsPath, "utf8")).toBe(before);
@@ -339,7 +339,7 @@ describe("Settings › Workspace", () => {
     expect(byId("workspace-scope-alpha")).toBeNull();
 
     await click("ws-machine-start_memory-inc");
-    expect(queued()).toEqual({ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 });
+    expect(queued()).toEqual([{ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 }]);
     await tick();
     expect(settings().everywhere.machine.start_memory).toBe(85);
     // Another machine's own rows are left exactly as they were.

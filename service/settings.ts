@@ -32,8 +32,6 @@ export const TASK_STORE_DEFAULTS: Record<TaskStoreKey, unknown> = {
   finish_notes: "",
 };
 
-export const RUNNER_KEYS = ["agent", "cli", "model", "effort", "fast", "perm", "argv"] as const;
-
 /** What a Space's Coordinator pushes to the person, and whether this device shows it at all. */
 export const NOTIFY_KEYS = ["level", "alerts"] as const;
 export type NotifyKey = (typeof NOTIFY_KEYS)[number];
@@ -217,12 +215,17 @@ function pruneEmpty(settings: Json): Json {
 }
 
 /** Set or clear one key of one section at one layer. value null/undefined/"" deletes the key, so
- * the field inherits again: "" is no value, not an override of nothing. */
-function setSectionKey(settings: Json, where: Where, section: string, key: string, value: unknown): Json {
+ * the field inherits again: "" is no value, not an override of nothing. `known` names the keys the
+ * section still has; anything else in it is dropped, so a key that was removed from Collie does
+ * not linger in the file for ever. */
+function setSectionKey(settings: Json, where: Where, section: string, key: string, value: unknown, known?: readonly string[]): Json {
   const layer = { ...layerObject(settings, where) };
   const part = { ...object(layer[section]) };
   if (value === null || value === undefined || value === "") delete part[key];
   else part[key] = value;
+  for (const existing of Object.keys(part)) {
+    if (known && !known.includes(existing)) delete part[existing];
+  }
   if (Object.keys(part).length) layer[section] = part;
   else delete layer[section];
   return pruneEmpty(setLayer(settings, where, layer));
@@ -231,13 +234,13 @@ function setSectionKey(settings: Json, where: Where, section: string, key: strin
 /** Set or clear one task-store key at one layer. */
 export function setTaskStoreKey(settings: Json, where: Where, key: TaskStoreKey, value: unknown): Json {
   if (!TASK_STORE_KEYS.includes(key)) throw new Error(`unknown task setting: ${key}`);
-  return setSectionKey(settings, where, "tasks", key, value);
+  return setSectionKey(settings, where, "tasks", key, value, TASK_STORE_KEYS);
 }
 
 /** Set or clear one notification key at one layer. */
 export function setNotifyKey(settings: Json, where: Where, key: NotifyKey, value: unknown): Json {
   if (!NOTIFY_KEYS.includes(key)) throw new Error(`unknown notify setting: ${key}`);
-  return setSectionKey(settings, where, "notify", key, value);
+  return setSectionKey(settings, where, "notify", key, value, NOTIFY_KEYS);
 }
 
 /** Set or clear one machine row: Everywhere's `machine`, or one machine's own. A Space never
@@ -247,7 +250,7 @@ export function setMachineKey(settings: Json, where: Where, key: MachineKey, val
     throw new Error("a machine setting is set Everywhere or per machine");
   }
   if (!MACHINE_KEYS.includes(key)) throw new Error(`unknown machine setting: ${key}`);
-  return setSectionKey(settings, where, "machine", key, value);
+  return setSectionKey(settings, where, "machine", key, value, MACHINE_KEYS);
 }
 
 /** Set or clear one role's runner fields at one layer. A null value deletes that field. */

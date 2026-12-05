@@ -951,8 +951,8 @@ describe("Workspace settings surface", () => {
     expect(space.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: false });
     expect(space.tasks.base).toEqual({ value: "release", source: "space", own: true });
     expect(space.tasks.start_notes).toEqual({ value: "", source: "default", own: false });
-    // Every Space this machine may pick, from the settings file and the workspaces file.
-    expect(space.spaces).toEqual(["collie", "philip"]);
+    // The page picks Spaces from Herdr's live list, so the view carries none of its own.
+    expect(space.spaces).toBeUndefined();
 
     const everywhere = service.workspaceSettings();
     expect(everywhere.scope).toBe("everywhere");
@@ -1116,15 +1116,20 @@ describe("every configuration write goes through the service", () => {
       stateDir: dir, ruleset, configDir: dir, runtime: { run: async () => "{}" },
     });
     service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", sources: { gitlab: { adapter: "gitlab", space: "collie" } },
+      layer: "everywhere", kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "collie" },
     });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
-      .toEqual({ sources: { gitlab: { adapter: "gitlab", space: "collie" } } });
-    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", clients: { laptop: { space: "collie" } } });
+      .toEqual({ sources: { gitlab: { adapter: "gitlab", space: "collie" } }, clients: {} });
+    // One named entry at a time: a client added now does not replace the source added before.
+    service.writeWorkspaceSetting({
+      layer: "everywhere", kind: "ingress", client: "laptop", value: { space: "collie" },
+    });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"))).toEqual({
       sources: { gitlab: { adapter: "gitlab", space: "collie" } },
       clients: { laptop: { space: "collie" } },
     });
+    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "gitlab", value: null });
+    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
 
     writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
       { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
@@ -1138,5 +1143,36 @@ describe("every configuration write goes through the service", () => {
     expect(settings.everywhere.roles.reviewer).toEqual({ model: "opus", effort: "high" });
     expect(settings.everywhere.tasks.max_running).toBe(4);
     expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+  });
+});
+
+describe("a tick applies what the page queued", () => {
+  test("it writes what it can, refuses the rest, and says so in the snapshot", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, configDir: dir, settingsPath,
+      agent: { run: async () => ({}) },
+      runtime: { run: async () => "{}" },
+      workspaces: {},
+    });
+    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
+      { layer: "space", space: "alpha", kind: "task", key: "max_running", value: 4 },
+      { layer: "everywhere", kind: "task", key: "worktrees", value: false },
+    ]));
+    await service.tickTasks();
+
+    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(settings.spaces.alpha.tasks.max_running).toBe(4);
+    // The refused key never reaches the file.
+    expect(settings.everywhere.tasks.worktrees).toBeUndefined();
+
+    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
+    expect(snapshot.last_write.ok).toBe(false);
+    expect(snapshot.last_write.error).toContain("unknown task setting: worktrees");
+    expect(snapshot.last_write.keys).toEqual(["task.max_running", "task.worktrees"]);
+    expect(snapshot.workspace.alpha.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
   });
 });

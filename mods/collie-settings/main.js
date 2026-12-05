@@ -9,6 +9,11 @@ import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
 const sectionIcon = "mods/collie-chrome/network.svg";
+// The one place the page names the service's settings channel.
+const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
+const SNAPSHOT = () => channelFile("settings-snapshot.json");
+const WRITE_QUEUE = () => channelFile("settings-write.json");
+const PAGE_LOG = () => channelFile("settings-page.log");
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 // The Task settings group: exactly these four keys, in this order. kind is "number" (a stepper),
@@ -163,28 +168,56 @@ export default class InboxSettings extends View {
     try { this.taskCfg = JSON.parse(this.taskRaw ?? "{}"); } catch { this.taskCfg = {}; }
   }
 
-  /** The service applies a queued write on its next tick; the page re-reads the files then. */
-  reloadConfigSoon(cx) {
-    for (const ms of [2500, 17000]) {
-      cx?.timer?.after(ms, (after) => { this.loadConfigFiles().then(() => after?.notify?.()); });
-    }
+  /** Every read-append-write on a channel file goes through this one chain, so the queue and the
+   * log never lose each other's line. */
+  onChannel(step) {
+    this.channel = (this.channel ?? Promise.resolve()).then(step, step);
+    return this.channel;
+  }
+
+  /** One line to the page log, written with the file API rather than exec: a window whose exec
+   * never answers can still say how far it got. */
+  pageLog(line) {
+    const text = `${new Date().toISOString()} ${line}\n`;
+    return this.onChannel(async () => {
+      const previous = await readTextFile(PAGE_LOG()).catch(() => "");
+      await writeTextFile(PAGE_LOG(), `${previous ?? ""}${text}`);
+    }).catch(() => {});
   }
 
   /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
    * and sources.json. */
   queueWrites(payloads) {
-    // One file, so the read-append-write is serialized: two saves must never lose each other.
-    const path = `${home()}/.local/state/collie/settings-write.json`;
-    const append = async () => {
-      const previous = await readTextFile(path).catch(() => null);
+    return this.onChannel(async () => {
+      const previous = await readTextFile(WRITE_QUEUE()).catch(() => null);
       let queued = [];
       try { queued = JSON.parse(previous || "[]"); } catch { queued = []; }
       if (!Array.isArray(queued)) queued = [queued];
-      await writeTextFile(path, JSON.stringify([...queued, ...payloads]));
+      await writeTextFile(WRITE_QUEUE(), JSON.stringify([...queued, ...payloads]));
+      // Logged after this step, not awaited inside it: the log shares this chain.
       this.pageLog(`writes queued: ${payloads.map((item) => `${item.kind}${item.key ? `.${item.key}` : ""}`).join(", ")}`);
+    });
+  }
+
+  /** The one write path: queue the payloads, then re-read once the service has taken them. */
+  queueSetting(payloads, reload, cx) {
+    this.queueSave("settings", async () => {
+      await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, reload);
+    }, cx);
+  }
+
+  /** The service applies the queue on its next tick and takes the file away; re-read when it is
+   * gone rather than after a guessed delay. */
+  reloadWhenApplied(cx, reload, tries = 20) {
+    const step = () => {
+      readTextFile(WRITE_QUEUE()).then((pending) => {
+        if (pending === null || tries <= 0) { reload(); return; }
+        tries -= 1;
+        cx?.timer?.after(1000, step);
+      }).catch(() => reload());
     };
-    this.configWrites = (this.configWrites ?? Promise.resolve()).then(append, append);
-    return this.configWrites;
+    cx?.timer?.after(1000, step);
   }
 
   saveCoordinator(patch, cx) {
@@ -196,7 +229,7 @@ export default class InboxSettings extends View {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadConfigSoon(cx);
+      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
     }, cx);
   }
 
@@ -207,7 +240,7 @@ export default class InboxSettings extends View {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadConfigSoon(cx);
+      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
     }, cx);
   }
 
@@ -237,22 +270,10 @@ export default class InboxSettings extends View {
     cx?.notify?.();
   }
 
-  /** One line to ~/.local/state/collie/settings-page.log, written with the file API rather than
-   * exec, so a page whose exec never answers can still say how far it got. Writes are queued, so
-   * two lines never race each other away. */
-  pageLog(line) {
-    const path = `${home()}/.local/state/collie/settings-page.log`;
-    const text = `${new Date().toISOString()} ${line}\n`;
-    this.logQueue = (this.logQueue ?? Promise.resolve())
-      .then(() => readTextFile(path).catch(() => ""))
-      .then((previous) => writeTextFile(path, `${previous ?? ""}${text}`))
-      .catch(() => {});
-  }
-
   /** The service's snapshot of every scope, read with the file API. */
   async readSnapshot() {
     try {
-      return JSON.parse((await readTextFile(`${home()}/.local/state/collie/settings-snapshot.json`)) || "{}");
+      return JSON.parse((await readTextFile(SNAPSHOT())) || "{}");
     } catch {
       return null;
     }
@@ -271,13 +292,6 @@ export default class InboxSettings extends View {
       this.pageLog(`machines: no view (${this.machinesError})`);
     }
     cx?.notify?.();
-  }
-
-  /** One write, left in the service's queue file: it applies on the next tick and refreshes the
-   * snapshot, which the page re-reads. The page never writes settings.json itself. */
-  async postSetting(payload) {
-    await writeTextFile(`${home()}/.local/state/collie/settings-write.json`, JSON.stringify(payload));
-    this.pageLog(`write queued: ${payload.kind}.${payload.key}`);
   }
 
   /** The text fields show the value in force; the page never reads settings.json itself. */
@@ -326,22 +340,12 @@ export default class InboxSettings extends View {
       key,
       value,
     };
-    this.queueSave("workspace", async () => {
-      await this.postSetting(payload);
-      // The service applies the queued write on its next tick and refreshes what the page reads.
-      cx?.timer?.after(2500, () => this.loadWorkspace(cx));
-      cx?.timer?.after(17000, () => this.loadWorkspace(cx));
-    }, cx);
+    this.queueSetting([payload], () => this.loadWorkspace(cx), cx);
   }
 
   /** Write one machine row: these are the same for every Space and every machine. */
   writeMachineSetting({ key, value }, cx) {
-    const payload = { layer: "everywhere", kind: "machine", key, value };
-    this.queueSave("machines", async () => {
-      await this.postSetting(payload);
-      cx?.timer?.after(2500, () => this.loadMachines(cx));
-      cx?.timer?.after(17000, () => this.loadMachines(cx));
-    }, cx);
+    this.queueSetting([{ layer: "everywhere", kind: "machine", key, value }], () => this.loadMachines(cx), cx);
   }
 
   ensureIngressInputs() {
@@ -442,7 +446,7 @@ export default class InboxSettings extends View {
   saveIngress(patch, cx) {
     this.queueSave("ingress", async () => {
       await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadConfigSoon(cx);
+      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
     }, cx);
   }
 
@@ -765,7 +769,6 @@ export default class InboxSettings extends View {
   /** The Machines page: these rows are the same for every Space and every machine, so there is
    * nothing to pick. */
   machinesSection(t) {
-    this.pageLog(`machines render: data=${Boolean(this.machines)} error=${this.machinesError ?? ""}`);
     try {
       return this.machinesBody(t);
     } catch (error) {
