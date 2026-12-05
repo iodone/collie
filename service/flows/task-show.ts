@@ -8,9 +8,10 @@
 import { existsSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
 import { taskSettings } from "../../kernel/task-options.ts";
-import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
+
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
+import { liveProjection } from "./task-list.ts";
 
 export type ShowOptions = {
   root: StoreRoot;
@@ -25,7 +26,6 @@ export type ShowResult = { ok: true; view: Json } | { ok: false; reason: string 
 
 /** Why a task is not shown here yet, or null when it is. */
 function notPortedYet(task: Json): string | null {
-  if (task.state === "running" || task.state === "ready") return `${task.state} tasks are projected over their live agents`;
   if (task.state === "todo" && task.queued_at && !task.scheduled_for) return "a queued todo explains why it waits";
   return null;
 }
@@ -52,15 +52,12 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
     const task = store.find(options.ref);
     const reason = notPortedYet(task);
     if (reason) return { ok: false, reason };
-    const { agents } = await liveOfTask(options.run, store.key(task), task.created_at);
-    const detailed: Json[] = [];
-    for (const agent of agents) detailed.push(await detail(options.run, agent));
-    if (detailed.some((agent) => agent.foreground?.pid)) {
-      return { ok: false, reason: "a live agent's session is recorded from its process" };
-    }
+    const live = await liveProjection({ task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true });
+    if (live.reason) return { ok: false, reason: live.reason };
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, live: detailed.filter(agentRunning), now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
+      task, agents: live.agents, running: live.running, helpers: live.helpers, known: true,
+      now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
     });
     view.settings = taskSettings({ settings: options.settings, folder: store.loc.folder, task });
     committed = true;

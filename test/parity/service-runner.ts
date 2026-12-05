@@ -7,6 +7,7 @@ import { listTasks } from "../../service/flows/task-list.ts";
 import { showTask } from "../../service/flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "../../service/flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "../../service/flows/task-add.ts";
+import { statusTask } from "../../service/flows/task-status.ts";
 import type { StepRunner } from "./harness.ts";
 
 export const serviceRun: StepRunner = async (argv, box) => {
@@ -14,9 +15,9 @@ export const serviceRun: StepRunner = async (argv, box) => {
   const root = storeRoot(box.env.COLLIE_TASK_STORE);
   try {
     if (command === "list") {
-      const result = listTasks({
+      const result = await listTasks({
         root, folder: argValue(rest, "--folder"), all: rest.includes("--all"),
-        slim: rest.includes("--slim"), archived: rest.includes("--archived"),
+        slim: rest.includes("--slim"), archived: rest.includes("--archived"), run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(rest.includes("--all") ? result.groups : result.groups[0]) };
@@ -42,6 +43,20 @@ export const serviceRun: StepRunner = async (argv, box) => {
       const result = await addTask({
         root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"),
         title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "status") {
+      const done = argValue(rest, "--done");
+      const result = await statusTask({
+        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"), ref: rest[0],
+        flags: {
+          text: typeof rest[1] === "string" && !rest[1].startsWith("--") ? rest[1] : "",
+          ...(done === undefined ? {} : { done: Number(done) }),
+          ...(argValue(rest, "--left") === undefined ? {} : { left: argValue(rest, "--left") }),
+        },
+        run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };

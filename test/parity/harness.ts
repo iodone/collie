@@ -101,11 +101,37 @@ function sandbox(scenario: Scenario): Sandbox {
   return { root, folder, env, statePath, tracePath, runtime };
 }
 
+// A terminal's labels carry the list's key, whose slug is this sandbox's.
+function substitute(value: Json, sandbox: Sandbox): Json {
+  const slug = slugOf(storeRoot(join(sandbox.root, "tasks")), sandbox.folder);
+  if (typeof value === "string") return value.split("{{folder}}").join(sandbox.folder).split("{{slug}}").join(slug);
+  if (Array.isArray(value)) return value.map((item) => substitute(item, sandbox));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, Json>).map(([key, item]) => [key, substitute(item, sandbox)]));
+  }
+  return value;
+}
+
+// Reading the same thing twice is not an effect; killing or labelling twice is. Repeated identical
+// reads collapse to their first occurrence, every mutation keeps its place in the sequence.
+const READ_COMMANDS = new Set(["ls", "get", "read", "server", "machine", "file"]);
+function distinctReads(calls: string[][]): string[][] {
+  const seen = new Set<string>();
+  const out: string[][] = [];
+  for (const call of calls) {
+    const key = JSON.stringify(call);
+    if (READ_COMMANDS.has(call[0]) && seen.has(key)) continue;
+    seen.add(key);
+    out.push(call);
+  }
+  return out;
+}
+
 function mutate(sandbox: Sandbox, mutation: Record<string, Json> | undefined): void {
   if (!mutation) return;
   const state = JSON.parse(readFileSync(sandbox.statePath, "utf8"));
   for (const [address, patch] of Object.entries(mutation)) {
-    state.terminals[address] = { address, state: "live", labels: {}, ...state.terminals[address], ...(patch as object) };
+    state.terminals[address] = { address, state: "live", labels: {}, ...state.terminals[address], ...(substitute(patch, sandbox) as object) };
   }
   writeFileSync(sandbox.statePath, JSON.stringify(state, null, 2));
 }
@@ -239,7 +265,7 @@ export async function runScenario(scenario: Scenario, run: StepRunner): Promise<
         killed: cli.filter((call) => call.argv[0] === "kill").map((call) => call.argv[1] as string),
       },
       files: filesUnder(box.root, box.folder),
-      hc: cli.map((call) => normalize(call.argv, box.root, box.folder) as string[]),
+      hc: distinctReads(cli.map((call) => normalize(call.argv, box.root, box.folder) as string[])),
     };
   } finally {
     // A started task leaves a tracker polling the sandbox; it is not part of what we compare.

@@ -387,18 +387,6 @@
       "--label",
       "herdr.task=$FOLDER#1",
       "--json"
-    ],
-    [
-      "ls",
-      "--label",
-      "herdr.task=$FOLDER#1",
-      "--json"
-    ],
-    [
-      "ls",
-      "--label",
-      "herdr.task=$FOLDER#1",
-      "--json"
     ]
   ]
 }

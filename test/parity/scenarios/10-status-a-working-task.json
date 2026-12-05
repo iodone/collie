@@ -1,0 +1,77 @@
+{
+  "name": "status-a-task-whose-agent-works",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 3, \"tasks\": [{\"id\": 1, \"title\": \"Working\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 2, \"title\": \"Stopped\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t9\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1, \"ended\": 1700000000000}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "status",
+        "1",
+        "Building the harness",
+        "--folder",
+        "{{folder}}",
+        "--done",
+        "40",
+        "--left",
+        "5m"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "{{folder}}",
+        "--slim"
+      ]
+    },
+    {
+      "argv": [
+        "status",
+        "1",
+        "A status line far longer than the forty characters a line may take",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "status",
+        "1",
+        "",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}

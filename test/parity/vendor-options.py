@@ -10,6 +10,8 @@ import tempfile
 from types import SimpleNamespace
 
 sys.path.insert(0, sys.argv[1])
+from herdr_task import agents as A  # noqa: E402
+from herdr_task import commands as C  # noqa: E402
 from herdr_task import queues as Q  # noqa: E402
 from herdr_task import settings as S  # noqa: E402
 
@@ -41,6 +43,10 @@ class FakeList:
 
 def run(case):
     fn = case["fn"]
+    if fn == "fit":
+        return A.fit(case["text"], case.get("n", A.LINE_MAX))
+    if fn == "parse_left":
+        return C.parse_left(case["text"])
     if fn == "dependency_parts":
         return Q.dependency_parts(FakeList(case["prefix"], []), case["ref"])
     if fn == "parse_depends_on":
