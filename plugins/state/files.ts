@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Ingress } from "../../kernel/ingress.ts";
 
@@ -47,6 +48,17 @@ export function notify(stateDir: string, id: string, title: string, body: string
   const path = join(directory, `${id}.json`);
   if (existsSync(path)) return;
   writeJsonAtomic(path, { id, title, body });
+}
+
+/** Where the person's settings live: the vendored task CLI's own override, else Collie's. */
+export const settingsPath = (): string => process.env.COLLIE_TASK_SETTINGS || join(homedir(), ".config", "collie", "settings.json");
+
+/** The person's settings file as it is ({} when there is none or it cannot be read). */
+export function readSettings(path: string): Json {
+  try {
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
 }
 
 /** A Space's policy, or the one every Space shares, as the Coordinator reads it. */
