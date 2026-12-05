@@ -487,7 +487,11 @@ export class CollieService {
     if (!script) return null;
     const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
     try {
-      const parsed = JSON.parse((await run("python3", [script])) || "{}");
+      // The module reads memory with sysctl, which lives in /usr/sbin: a service PATH that stops
+      // at /usr/bin would report 0 bytes.
+      const parsed = JSON.parse((await run("python3", [script], {
+        env: { PATH: `${process.env.PATH ?? ""}:/usr/sbin:/sbin` },
+      })) || "{}");
       return parsed.health ?? null;
     } catch {
       return null;

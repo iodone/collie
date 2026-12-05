@@ -32,6 +32,9 @@ HELPERS = Path(".local/bin")
 SOURCE = Path(__file__).resolve().parent.parent
 # Herdr ships these; collie's layout may name them but must not install or doctor them.
 HERDR_MODS = {"pane", "spaces", "workspace-chrome", "workspace-status"}
+# Herdr writes these into every mod it loads and rewrites them while it runs: Collie neither
+# installs nor tracks them, so a window that touched them never fails `doctor`.
+HERDR_GENERATED = {"gpui-kit.d.ts", "jsconfig.json"}
 
 
 class InstallError(Exception):
@@ -124,7 +127,8 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
         if not base.is_dir():
             return
         for path in sorted(base.rglob("*")):
-            if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and ".last" not in path.parts and path.suffix != ".pyc":
+            if (path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and ".last" not in path.parts
+                    and path.suffix != ".pyc" and path.name not in HERDR_GENERATED):
                 rel = path.relative_to(base)
                 files[(destination / rel).as_posix()] = path
 
@@ -434,9 +438,12 @@ def install(args, source_override: Path | None = None) -> int:
         target = target_path(root, rel)
         action = item["action"]
         if action == "stale-modified":
-            manifest["files"][rel] = item["sha256"]
-            if rel in old.get("modes", {}):
-                manifest["modes"][rel] = old["modes"][rel]
+            # A file Collie no longer ships, whose copy on disk is not the one it installed: leave
+            # the file alone, stop tracking it, and drop any pending update beside it.
+            pending = target.with_name(target.name + ".new")
+            if pending.exists():
+                pending.unlink()
+            print(f"untrack         {target}")
             continue
         if action == "remove":
             backups.save(root, rel)

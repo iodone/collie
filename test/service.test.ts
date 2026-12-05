@@ -1029,15 +1029,22 @@ describe("Notify and Machines settings", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({ everywhere: { machine: { start_memory: 70 } } }));
+    const probes: { file: string; args: string[]; env?: Record<string, string> }[] = [];
     const service = new CollieService({
       stateDir: dir, ruleset, settingsPath,
-      runtime: { run: async () => JSON.stringify({ health: { at: 1, cores: 8, load: 3.4, cpu: 43, mem_total: 100, mem_used: 60, memory: 60, disk: 80, disks: [] } }) },
+      runtime: { run: async (file, args, options) => {
+        probes.push({ file, args, env: options?.env });
+        return JSON.stringify({ health: { at: 1, cores: 8, load: 3.4, cpu: 43, mem_total: 100, mem_used: 60, memory: 60, disk: 80, disks: [] } });
+      } },
     });
     const view = await service.machineSettings();
     expect(view.scope).toBe("everywhere");
     expect(view.limits.start_memory).toEqual({ value: 70, source: "everywhere", own: true });
     expect(view.limits.start_load).toEqual({ value: 1, source: "default", own: false });
     expect(view.health).toMatchObject({ cpu: 43, cores: 8 });
+    // The probe reads memory with sysctl, so it must be run with a PATH that has /usr/sbin.
+    expect(probes[0].file).toBe("python3");
+    expect(probes[0].env?.PATH).toContain("/usr/sbin");
 
     await service.writeWorkspaceSetting({ layer: "machine", machine: "local", kind: "machine", key: "start_memory", value: 50 });
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).machines.local.machine).toEqual({ start_memory: 50 });
