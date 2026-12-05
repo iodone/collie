@@ -211,7 +211,10 @@ describe("service-owned Task commands", () => {
       archive_after: 7, start_notes: "", finish_notes: "",
     };
     const add = store.calls.find((call) => call[0] === "add")!;
-    expect(JSON.parse(add[add.indexOf("--task-store") + 1])).toEqual(defaults);
+    const addStore = JSON.parse(add[add.indexOf("--task-store") + 1]);
+    // The long form names every Space (and Space/Project) the adapter may place the Task in.
+    expect(addStore.everywhere).toEqual(defaults);
+    expect(addStore.spaces.collie).toEqual(defaults);
 
     await service.taskCommand(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(store.task.state).toBe("running");
@@ -324,7 +327,13 @@ describe("service-owned Task commands", () => {
 
     const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });
     expect(switched.ref).toBe("TASK-1");
-    expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
+    const switchCall = store.calls.at(-1)!;
+    expect(switchCall.slice(0, 7)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
+    // switch re-arms from the store too: it is handed every Space/Project's values.
+    expect(JSON.parse(switchCall[switchCall.indexOf("--task-store") + 1]).everywhere).toEqual({
+      max_running: 10, worktrees: true, base: "", branch: "",
+      archive_after: 7, start_notes: "", finish_notes: "",
+    });
   });
 
   test("Artifact commands use private local and remote service adapters", async () => {

@@ -955,12 +955,11 @@ export class CollieService {
     }
 
     if (command === "add") {
-      // A human's add gets the same resolved values a spawn gets; the adapter resolves none of
-      // these keys itself.
-      const line = args.includes("--task-store") ? args : [...args, "--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
-        space: argValue(args, "--space"),
-        project: argValue(args, "--project"),
-      }))];
+      // A human's add gets the same resolved values a spawn gets. The long form names each
+      // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
+      // Space's layer. The adapter resolves none of these keys itself.
+      const line = args.includes("--task-store") ? args : [...args, "--task-store",
+        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
       const task = await run(line);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
@@ -1027,7 +1026,10 @@ export class CollieService {
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
+    // switch re-arms the agent from the Task's store (notes, branch pattern): hand it every
+    // store's resolved values, picked by the Task's own ids.
+    return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : []),
+      "--task-store", JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
   }
 
   /** Every Space/Project this machine may touch, for a process that spans several stores. */
