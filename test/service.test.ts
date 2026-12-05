@@ -1176,3 +1176,38 @@ describe("a tick applies what the page queued", () => {
     expect(snapshot.workspace.alpha.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
   });
 });
+
+describe("the snapshot carries what the Collaboration and Ingress tabs show", () => {
+  test("roles, Coordinator and ingress, each with the layer it came from", async () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    mkdirSync(configDir, { recursive: true });
+    const settingsPath = join(configDir, "settings.json");
+    const coordinatorPath = join(configDir, "coordinator.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { roles: { reviewer: { model: "sonnet" } } } }));
+    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "codex" } } }));
+    writeFileSync(join(configDir, "sources.json"), JSON.stringify({
+      sources: { gitlab: { adapter: "gitlab", enabled: true } },
+      clients: { native: { token_env: "COLLIE_TOKEN" } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+      agent: { run: async () => ({}) }, runtime: { run: async () => "{}" }, workspaces: {},
+    });
+    await service.refreshSettingsSnapshot();
+
+    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
+    const reviewer = snapshot.collaboration.roles.reviewer;
+    expect(reviewer.value).toEqual({ model: "sonnet" });
+    expect(reviewer.source).toBe("everywhere");
+    expect(reviewer.own).toBe(true);
+    // A role nobody set is still listed, so the tab can show the adapter's default.
+    expect(snapshot.collaboration.roles.driver).toEqual({ value: {}, source: "default", own: false });
+    expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
+    expect(snapshot.collaboration.pushed_from).toBeNull();
+    expect(snapshot.ingress).toEqual({
+      sources: { gitlab: { adapter: "gitlab", enabled: true } },
+      clients: { native: { token_env: "COLLIE_TOKEN" } },
+    });
+  });
+});

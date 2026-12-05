@@ -303,6 +303,12 @@ describe("Settings › Workspace", () => {
       .toEqual({ model: "sonnet", effort: "high" });
     expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator).toEqual({ effort: "xhigh" });
     expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources.gitlab.space).toBe("alpha");
+
+    // The tabs read the service's snapshot, not the files they used to open themselves.
+    expect(view.roleRunners.reviewer).toEqual({ value: { model: "sonnet", effort: "high" }, source: "everywhere", own: true });
+    expect(view.coordinatorRunner).toEqual({ value: { effort: "xhigh" }, source: "everywhere", own: true });
+    expect(view.ingress.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
+    expect(view.pushedFrom).toBeNull();
   });
 
   test("the Machines page has five rows and health, nothing to pick, and writes Everywhere", async () => {

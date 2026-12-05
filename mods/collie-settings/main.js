@@ -1,7 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { coordinatorPath, taskSettingsPath } from "./lib/inbox-settings.js";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -63,12 +62,11 @@ export default class InboxSettings extends View {
   init(_props, cx) {
     this.tab = "collaboration";
     this.section = "coordinator";
-    this.cfg = {};
-    this.raw = null;
-    this.ingressCfg = {};
-    this.ingressRaw = null;
-    this.taskCfg = {};
-    this.taskRaw = null;
+    // What the service's snapshot says about the Collaboration and Ingress tabs.
+    this.coordinatorRunner = { value: {}, source: "default", own: false };
+    this.roleRunners = {};
+    this.ingress = { sources: {}, clients: {} };
+    this.pushedFrom = null;
     this.roles = [];
     this.playbooks = [];
     this.picks = {};
@@ -115,7 +113,7 @@ export default class InboxSettings extends View {
   }
 
   async load() {
-    await this.loadConfigFiles();
+    await this.readSnapshotState();
     try {
       const result = await exec(`${appHome()}/bin/collie`, ["roles", "list"]);
       const catalog = JSON.parse(result.stdout || "{}");
@@ -130,7 +128,7 @@ export default class InboxSettings extends View {
     try {
       this.modelData = await loadChoices();
       this.modelError = null;
-      this.coordinatorCoord = this.makeCoord("coordinator", this.cfg.everywhere?.coordinator ?? {});
+      this.coordinatorCoord = this.makeCoord("coordinator", this.coordinatorRunner.value ?? {});
       this.runnerCoords = new Map();
     } catch (error) {
       this.modelError = String(error?.message ?? error);
@@ -155,17 +153,19 @@ export default class InboxSettings extends View {
     });
   }
 
-  /** The three config files the page shows. It reads them here; only the service writes them. */
-  async loadConfigFiles() {
-    this.raw = await readTextFile(coordinatorPath(home())).catch(() => null);
-    try { this.cfg = JSON.parse(this.raw ?? "{}"); } catch { this.cfg = {}; }
-
-    this.ingressRaw = await readTextFile(`${home()}/.config/collie/sources.json`).catch(() => null);
-    try { this.ingressCfg = JSON.parse(this.ingressRaw ?? "{}"); } catch { this.ingressCfg = {}; }
+  /** One read of the service's snapshot fills every page: the Workspace scopes, the machines, and
+   * what the Collaboration and Ingress tabs show. The page reads no configuration file itself. */
+  async readSnapshotState(cx) {
+    const snapshot = await this.readSnapshot();
+    const collaboration = snapshot?.collaboration ?? {};
+    this.pushedFrom = collaboration.pushed_from ?? null;
+    this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
+    this.roleRunners = collaboration.roles ?? {};
+    this.ingress = snapshot?.ingress ?? { sources: {}, clients: {} };
     this.ensureIngressInputs();
-
-    this.taskRaw = await readTextFile(taskSettingsPath(home())).catch(() => null);
-    try { this.taskCfg = JSON.parse(this.taskRaw ?? "{}"); } catch { this.taskCfg = {}; }
+    this.applyWorkspace(snapshot);
+    this.applyMachines(snapshot);
+    cx?.notify?.();
   }
 
   /** Every read-append-write on a channel file goes through this one chain, so the queue and the
@@ -225,22 +225,22 @@ export default class InboxSettings extends View {
       layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
     }));
     this.queueSave("coordinator", async () => {
-      if (this.taskCfg?.pushed_from) {
+      if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
     }, cx);
   }
 
   saveRole(role, patch, cx) {
     const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
     this.queueSave("tasks", async () => {
-      if (this.taskCfg?.pushed_from) {
+      if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
     }, cx);
   }
 
@@ -251,9 +251,12 @@ export default class InboxSettings extends View {
 
   /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
    * on every tick. The window cannot run the CLI, so this file is what the page reads. */
-  async loadWorkspace(cx) {
+  loadWorkspace(cx) {
+    return this.readSnapshotState(cx);
+  }
+
+  applyWorkspace(snapshot) {
     const scope = this.scope;
-    const snapshot = await this.readSnapshot();
     const view = scope ? snapshot?.workspace?.[scope] : snapshot?.workspace?.everywhere;
     if (view) {
       this.workspace = view;
@@ -267,7 +270,6 @@ export default class InboxSettings extends View {
         : "The service's settings snapshot is not there: is the Collie service running?";
       this.pageLog(`workspace: no view (${this.workspaceError})`);
     }
-    cx?.notify?.();
   }
 
   /** The service's snapshot of every scope, read with the file API. */
@@ -280,8 +282,11 @@ export default class InboxSettings extends View {
   }
 
   /** The Machines page reads the rows every machine shares and this computer's health. */
-  async loadMachines(cx) {
-    const snapshot = await this.readSnapshot();
+  loadMachines(cx) {
+    return this.readSnapshotState(cx);
+  }
+
+  applyMachines(snapshot) {
     if (snapshot?.machines) {
       this.machines = snapshot.machines;
       this.machinesError = null;
@@ -291,7 +296,6 @@ export default class InboxSettings extends View {
       this.machinesError = "The service's settings snapshot is not there: is the Collie service running?";
       this.pageLog(`machines: no view (${this.machinesError})`);
     }
-    cx?.notify?.();
   }
 
   /** The text fields show the value in force; the page never reads settings.json itself. */
@@ -360,7 +364,7 @@ export default class InboxSettings extends View {
       map.set_value(Object.entries(source.space_map ?? {}).map(([key, value]) => `${key}=${value}`).join(", "));
       return { adapter, space, secret, map };
     };
-    for (const [name, source] of Object.entries(this.ingressCfg.sources ?? {})) {
+    for (const [name, source] of Object.entries(this.ingress.sources ?? {})) {
       if (this.sourceInputs[name]) continue;
       const inputs = make(source);
       inputs.adapter.on("blur", (_e, cx) => this.saveSource(name, { adapter: inputs.adapter.content().text.trim() }, cx));
@@ -376,7 +380,7 @@ export default class InboxSettings extends View {
       });
       this.sourceInputs[name] = inputs;
     }
-    for (const [name, client] of Object.entries(this.ingressCfg.clients ?? {})) {
+    for (const [name, client] of Object.entries(this.ingress.clients ?? {})) {
       if (this.clientInputs[name]) continue;
       const token = InputState.new({ placeholder: "token env name" });
       const space = InputState.new({ placeholder: "space" });
@@ -389,26 +393,20 @@ export default class InboxSettings extends View {
   }
 
   saveSource(name, patch, cx) {
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    sources[name] = { ...(sources[name] ?? {}), ...patch };
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), ...patch } }, cx);
   }
 
   saveClient(name, patch, cx) {
-    const clients = { ...(this.ingressCfg.clients ?? {}) };
-    clients[name] = { ...(clients[name] ?? {}), ...patch };
-    this.saveIngress({ clients }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), ...patch } }, cx);
   }
 
   addSource(cx) {
     const name = this.newSource.content().text.trim();
-    if (!name) return;
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    if (sources[name]) return;
-    sources[name] = { adapter: name, enabled: true };
-    this.ingressCfg = { ...this.ingressCfg, sources };
+    if (!name || this.ingress.sources?.[name]) return;
+    const source = { adapter: name, enabled: true };
+    this.ingress = { ...this.ingress, sources: { ...(this.ingress.sources ?? {}), [name]: source } };
     this.ensureIngressInputs();
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: source }, cx);
     this.newSource.set_value("");
   }
 
@@ -446,20 +444,16 @@ export default class InboxSettings extends View {
   saveIngress(patch, cx) {
     this.queueSave("ingress", async () => {
       await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadWhenApplied(cx, () => this.loadConfigFiles().then(() => cx?.notify?.()));
+      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
     }, cx);
   }
 
   setSourceEnabled(name, enabled, cx) {
-    const sources = { ...(this.ingressCfg.sources ?? {}) };
-    sources[name] = { ...(sources[name] ?? {}), enabled };
-    this.saveIngress({ sources }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), enabled } }, cx);
   }
 
   setClientEnabled(name, enabled, cx) {
-    const clients = { ...(this.ingressCfg.clients ?? {}) };
-    clients[name] = { ...(clients[name] ?? {}), enabled };
-    this.saveIngress({ clients }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), enabled } }, cx);
   }
 
   close() { closeOverlay(props().overlay); }
@@ -516,7 +510,7 @@ export default class InboxSettings extends View {
 
   /** This page's Runner tab writes Everywhere's layer, so it reads that layer and no other. */
   everywhereRole(role) {
-    return this.taskCfg?.everywhere?.roles?.[role] ?? {};
+    return this.roleRunners?.[role]?.value ?? {};
   }
 
   modelControl(t, role, coord) {
@@ -562,7 +556,7 @@ export default class InboxSettings extends View {
   }
 
   coordinator(t) {
-    const current = this.cfg.everywhere?.coordinator ?? {};
+    const current = this.coordinatorRunner.value ?? {};
     const coord = this.coordinatorCoord;
     return v_flex()
       .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
@@ -882,8 +876,8 @@ export default class InboxSettings extends View {
   }
 
   ingress(t) {
-    const sources = Object.entries(this.ingressCfg.sources ?? {});
-    const clients = Object.entries(this.ingressCfg.clients ?? {});
+    const sources = Object.entries(this.ingress.sources ?? {});
+    const clients = Object.entries(this.ingress.clients ?? {});
     return v_flex()
       .child(this.heading(t, "Ingress", "Native Collie Event clients and vendor webhook adapters."))
       .child(this.row(t, "Native clients", "Clients that already speak the Collie Event contract; use /v1/ingress.",

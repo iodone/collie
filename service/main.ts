@@ -30,6 +30,7 @@ import {
   machineKey,
   resolveMachine,
   resolveNotify,
+  resolveCoordinator,
   resolveRoleRunner,
   resolveTaskStore,
   normalizeCoordinatorRunner,
@@ -93,6 +94,8 @@ const argValue = (args: string[], name: string): string | undefined => {
   return index >= 0 ? args[index + 1] : undefined;
 };
 
+const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+
 const isoMs = (value: unknown): string => {
   const time = typeof value === "number" ? value : Date.parse(String(value));
   if (!Number.isFinite(time)) throw new Error(`invalid timestamp: ${String(value)}`);
@@ -133,6 +136,37 @@ export class CollieService {
     void this.refreshSettingsSnapshot(false);
   }
 
+  /** Everywhere's Coordinator runner and role runners, each with its layer and whether Everywhere
+   * sets it: what the Settings page's Collaboration tab shows. */
+  collaborationView(): Json {
+    const settings = this.#taskSettings();
+    const coordinatorFile = this.#coordinatorSettings();
+    const ownCoordinator = asMap(asMap(coordinatorFile.everywhere).coordinator);
+    const ownRoles = asMap(asMap(settings.everywhere).roles);
+    const roles: Json = {};
+    for (const role of this.collaboration.roleCatalog().roles) {
+      roles[role.name] = {
+        ...resolveRoleRunner(settings, {}, role.name),
+        own: Object.keys(asMap(ownRoles[role.name])).length > 0,
+      };
+    }
+    return {
+      pushed_from: settings.pushed_from ?? null,
+      coordinator: { ...resolveCoordinator(coordinatorFile, null), own: Object.keys(ownCoordinator).length > 0 },
+      roles,
+    };
+  }
+
+  /** Ingress sources and clients as the page shows them. */
+  ingressView(): Json {
+    try {
+      const parsed = JSON.parse(readFileSync(join(this.configDir, "sources.json"), "utf8"));
+      return { sources: asMap(parsed.sources), clients: asMap(parsed.clients) };
+    } catch {
+      return { sources: {}, clients: {} };
+    }
+  }
+
   /**
    * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
    * still shows the values in force. Refreshed at boot, on every tick and after every write.
@@ -144,7 +178,9 @@ export class CollieService {
       const machines = await this.machineSettings({ health: withHealth });
       const path = join(this.settingsFilesDir, "settings-snapshot.json");
       const temporary = `${path}.${process.pid}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify({ at: Date.now(), workspace, machines, last_write: this.#lastWrite }, null, 2)}\n`, { mode: 0o600 });
+      writeFileSync(temporary, `${JSON.stringify({
+        at: Date.now(), workspace, machines, collaboration: this.collaborationView(), ingress: this.ingressView(), last_write: this.#lastWrite,
+      }, null, 2)}\n`, { mode: 0o600 });
       renameSync(temporary, path);
     } catch {
       // A snapshot that cannot be written leaves the last one in place.
