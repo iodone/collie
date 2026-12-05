@@ -1,0 +1,345 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "The harness records what a command does",
+        "--details",
+        "- Recorded the six effects\n- Checked them",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>"
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": "- Recorded the six effects\n- Checked them",
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": {
+          "id": "proof-1",
+          "title": "FOLD-1: delivery · Proof"
+        },
+        "ready_at": "<ts>",
+        "ready_turns": {
+          "t1": 4
+        },
+        "ref": "FOLD-1",
+        "report": null,
+        "space": "alpha",
+        "start": null,
+        "started_at": "<ts>",
+        "state": "ready",
+        "status": "ready",
+        "status_text": "Ready",
+        "subagents": [],
+        "summary": "The harness records what a command does",
+        "title": "Deliver",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>"
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": "- Recorded the six effects\n- Checked them",
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [
+          {
+            "address": "t1",
+            "role": "driver",
+            "status": "working",
+            "tab": null
+          }
+        ],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": {
+          "id": "proof-1",
+          "title": "FOLD-1: delivery · Proof"
+        },
+        "ready_at": "<ts>",
+        "ready_turns": {
+          "t1": 4
+        },
+        "ref": "FOLD-1",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": "<ts>",
+        "state": "ready",
+        "status": "ready",
+        "status_text": "Ready",
+        "subagents": [],
+        "summary": "The harness records what a command does",
+        "title": "Deliver",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "ready",
+        "2",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "Not yet",
+        "--details",
+        "- no",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-2 is todo; only a running task can become ready."
+      }
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "Again",
+        "--details",
+        "- no",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-1 is ready; only a running task can become ready."
+      }
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "",
+        "--details",
+        "- no",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "ready needs --summary: say what this delivery achieved."
+      }
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "No details",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "ready needs --details: record how the work was done and checked."
+      }
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--summary",
+        "Wrong proof",
+        "--details",
+        "- no",
+        "--proof",
+        "panel",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-1 is ready; only a running task can become ready."
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 3,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>"
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": "- Recorded the six effects\n- Checked them",
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": {
+            "id": "proof-1",
+            "title": "FOLD-1: delivery · Proof"
+          },
+          "ready_at": "<ts>",
+          "ready_turns": {
+            "t1": 4
+          },
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "ready",
+          "summary": "The harness records what a command does",
+          "title": "Deliver",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 2,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Not running",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {
+    "t1": {
+      "herdr.role": "driver",
+      "herdr.task": "$FOLDER#1"
+    }
+  },
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "artifacts/$FOLDER.json": "85ac7a3f92bfa7ec",
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "082eb627be242153"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "get",
+      "t1",
+      "--json"
+    ]
+  ]
+}

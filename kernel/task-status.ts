@@ -16,6 +16,7 @@ export const STARTING_MS = 90_000;
 export const GRACE_MS = 20_000;
 export const ON_IT_MS = 30 * 60_000;
 export const LINE_MAX = 40;
+export const SUMMARY_MAX = 160;
 
 export const statusWord = (agent: Json): string | null =>
   (agent.status && typeof agent.status === "object" ? agent.status.state ?? null : agent.status ?? null);

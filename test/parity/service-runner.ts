@@ -2,12 +2,14 @@
 
 import { argValue } from "../../kernel/args.ts";
 import { storeRoot } from "../../plugins/task/store.ts";
-import { readSettings, settingsPath } from "../../plugins/state/files.ts";
+import { readSettings } from "../../plugins/state/files.ts";
+import { artifactsDir } from "../../plugins/task/artifacts.ts";
 import { listTasks } from "../../service/flows/task-list.ts";
 import { showTask } from "../../service/flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "../../service/flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "../../service/flows/task-add.ts";
 import { statusTask } from "../../service/flows/task-status.ts";
+import { readyTask } from "../../service/flows/task-ready.ts";
 import type { StepRunner } from "./harness.ts";
 
 export const serviceRun: StepRunner = async (argv, box) => {
@@ -24,7 +26,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     }
     if (command === "show") {
       const result = await showTask({
-        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"),
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"),
         ref: rest[0], evidence: rest.includes("--evidence"), run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
@@ -32,7 +34,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     }
     if (command === "edit") {
       const result = await editTask({
-        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"), ref: rest[0],
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"), ref: rest[0],
         flags: editFlagsFromArgv(rest),
         run: box.runtime,
       });
@@ -41,7 +43,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     }
     if (command === "add") {
       const result = await addTask({
-        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"),
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"),
         title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
@@ -50,12 +52,25 @@ export const serviceRun: StepRunner = async (argv, box) => {
     if (command === "status") {
       const done = argValue(rest, "--done");
       const result = await statusTask({
-        root, settings: readSettings(settingsPath()), folder: argValue(rest, "--folder"), ref: rest[0],
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"), ref: rest[0],
         flags: {
           text: typeof rest[1] === "string" && !rest[1].startsWith("--") ? rest[1] : "",
           ...(done === undefined ? {} : { done: Number(done) }),
           ...(argValue(rest, "--left") === undefined ? {} : { left: argValue(rest, "--left") }),
         },
+        run: box.runtime,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "ready") {
+      const result = await readyTask({
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"), ref: rest[0],
+        flags: {
+          summary: argValue(rest, "--summary"), details: argValue(rest, "--details"),
+          proof: argValue(rest, "--proof"), agentsMd: argValue(rest, "--agents-md"),
+        },
+        artifactsDir: artifactsDir(box.env.COLLIE_ARTIFACTS_HOME),
         run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);

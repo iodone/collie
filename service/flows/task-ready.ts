@@ -1,0 +1,98 @@
+// `ready`: a running task's driver delivers its summary, details and proof.
+//
+// The delivery is written only after everything that could refuse it is checked: the words, the
+// task's state, its worktree, and its proof. A caller terminal's own session refresh is not
+// ported, so a ready sent from inside an agent's terminal steps aside.
+
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { viewTask } from "../../kernel/task.ts";
+import { findProof } from "../../kernel/task-proof.ts";
+import { readyTurns, SUMMARY_MAX } from "../../kernel/task-status.ts";
+import { artifactsOf } from "../../plugins/task/artifacts.ts";
+import { liveOfTask } from "../../plugins/herdr/agents.ts";
+import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
+import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
+import { resolveFolder } from "./task-show.ts";
+
+export type ReadyFlags = { summary?: string; details?: string; proof?: string; agentsMd?: string };
+export type ReadyOptions = {
+  root: StoreRoot; settings: Json; folder?: string; ref: string; flags: ReadyFlags;
+  artifactsDir?: string; now?: number; run: RuntimeRunner;
+};
+export type ReadyResult = { ok: true; view: Json } | { ok: false; reason: string };
+
+const git = (cwd: string, ...args: string[]): { ok: boolean; out: string } => {
+  try { return { ok: true, out: execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() }; }
+  catch { return { ok: false, out: "" }; }
+};
+
+export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
+  const { flags } = options;
+  // Refused before anything changes.
+  const said = String(flags.summary ?? "").split(/\s+/).filter(Boolean).join(" ");
+  if (said.length > SUMMARY_MAX) {
+    throw new Error(`That summary is ${said.length} characters: write a shorter one, ${SUMMARY_MAX} at most, in plain words on `
+      + "what the person now sees or can do (no file names, flags or jargon). Put the detail in --details \"…\" "
+      + "(a few short bullets in plain words, folded in the Accept card) or in your proof, then run ready again.");
+  }
+  if (!said) throw new Error("ready needs --summary: say what this delivery achieved.");
+  const details = String(flags.details ?? "").trim();
+  if (!details) throw new Error("ready needs --details: record how the work was done and checked.");
+
+  const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
+  const path = storePath(options.root, loc.folder).path;
+  const data = existsSync(path) ? readList(path) : null;
+  if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
+
+  const now = options.now ?? Date.now();
+  const store = openStore(options.root, loc);
+  let committed = false;
+  try {
+    const task = store.find(options.ref);
+    if (task.state !== "running") {
+      throw new Error(`${store.ref(task)} is ${task.state}; only a running task can become ready.`);
+    }
+    // A ready sent from inside one of its own agents' terminals refreshes that agent's session first.
+    const me = process.env.HC_TERMINAL_ID;
+    if (me && (task.agents ?? []).some((agent: Json) => agent.address === me)) {
+      return { ok: false, reason: "a ready sent from inside an agent's terminal refreshes that agent's session" };
+    }
+    const worktree = task.mode === "worktree" ? task.worktree : null;
+    if (worktree && existsSync(worktree)) {
+      if (git(worktree, "status", "--porcelain", "--untracked-files=no").out) {
+        throw new Error(`${worktree} has uncommitted changes. Commit them, then run ready again.`);
+      }
+    }
+    const proof = findProof(artifactsOf(options.root, store.loc.folder, options.artifactsDir), store.ref(task), flags.proof);
+    if (!proof) {
+      throw new Error("ready needs verifiable proof: publish a proof artifact, then pass --proof <its id>.");
+    }
+    // The turn each agent is on once the one it said ready in has ended.
+    const { agents } = await liveOfTask(options.run, store.key(task), task.created_at);
+
+    if (worktree && existsSync(worktree)) task.head = git(worktree, "rev-parse", "HEAD").out;
+    task.summary = said;
+    task.details = details || null;
+    task.proof = proof;
+    const note = String(flags.agentsMd ?? "").split(/\s+/).filter(Boolean).join(" ");
+    if (note) task.agents_md = note.slice(0, 300);
+    for (const key of ["attention", "retry", "back"]) delete task[key];
+    task.progress = null;
+    task.state = "ready";
+    task.ready_at = now;
+    task.done_at = null;
+    task.done_by = null;
+    task.ready_turns = readyTurns(agents);
+    store.dirty = true;
+
+    const view = viewTask({
+      identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
+      task, agents: [], running: [], known: false, now, mutable: false,
+    });
+    committed = true;
+    return { ok: true, view };
+  } finally {
+    store.close(committed);
+  }
+}
