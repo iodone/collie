@@ -19,6 +19,7 @@ import {
   props, run, theme, home, exec, hc, notify, nextCommand, shared, setShared,
   panes as livePanes, terminals as liveTerminals, spaces as liveSpaces,
 } from "herdr";
+import { statusState, STATUS_WORDS } from "./core/terminal-status.js";
 
 // The chat mod this header switches to.
 const CHAT = "collie-chat";
@@ -113,8 +114,8 @@ async function app(name, args) {
 function parked(terminal) {
   const k = terminals().find((x) => x.address === terminal);
   if (!k) return null;
-  const st = ["working", "blocked", "done", "idle"].includes(k.status) ? k.status : null;
-  return { program: k.program, status: st, cwd: k.foreground?.cwd ?? k.cwd ?? null, title: k.title ?? "" };
+  const st = statusState(k);
+  return { program: k.program, status: STATUS_WORDS.includes(st) ? st : null, cwd: k.foreground?.cwd ?? k.cwd ?? null, title: k.title ?? "" };
 }
 
 // The shared switch (collie's lib/ui.js segmented): values as wide as their words, the picked one raised.
