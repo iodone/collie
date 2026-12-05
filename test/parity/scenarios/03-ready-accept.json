@@ -1,0 +1,83 @@
+{
+  "name": "ready-accept",
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "steps": [
+    {
+      "argv": [
+        "add",
+        "Deliver and be accepted",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha",
+        "--here"
+      ]
+    },
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha",
+        "--now"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "The harness records what a command does",
+        "--details",
+        "- Recorded the six effects\n- Checked them against the vendor",
+        "--proof",
+        "proof-1"
+      ],
+      "artifacts": [
+        {
+          "id": "proof-1",
+          "title": "Harness · Proof",
+          "task": null,
+          "files": [
+            "recipe.json"
+          ],
+          "at": 9999999999999
+        }
+      ]
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "accept",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--done-by",
+        "human"
+      ]
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}
