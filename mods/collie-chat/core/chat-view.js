@@ -1,4 +1,5 @@
 import { roleName, taskRefFromName } from "./role-names.js";
+import { statusState } from "./terminal-status.js";
 // The chat's rows as the window's chat (mods/collie-chat) draws them and the web app's chat (web/plugins/chat) draws them
 // too: their words, a message's time, who sent a message, a launch brief's label, a task's news line, and
 // how images under a message are sized. Plain JS: no herdr, node or DOM.
@@ -359,7 +360,7 @@ export function subagentTitle(s) {
 // how it is: "working", "needs" (it asks in its terminal) or "done" (its turn over, or it ended)
 export function subagentStatus(k) {
   if (k?.state && k.state !== "live") return "done";
-  const st = typeof k?.status === "object" ? k.status?.state : k?.status;
+  const st = statusState(k);
   return st === "working" ? "working" : st === "blocked" ? "needs" : "done";
 }
 

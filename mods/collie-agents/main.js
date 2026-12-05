@@ -4,6 +4,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
+import { statusWord } from "./core/terminal-status.js";
+import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -43,8 +45,7 @@ function leadPanes(all) {
 
 // A live agent parked behind a Chat has no terminal pane, so native agents() omits it.
 // Reconstruct the same AgentInfo shape from its herdr.chat label and Chat pane.
-function chatAgents() {
-  const ps = panes(), ts = terminals(), ss = spaces();
+function chatAgents(ps, ts, ss) {
   const chats = new Map(ps.filter((p) => p.mod === "collie-chat").map((p) => [p.pane, p]));
   const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
   const where = new Map(ss.flatMap((s) => s.tabs.map((tab) => [tab.id, { s, tab }])));
@@ -56,7 +57,7 @@ function chatAgents() {
     const pane = label ? (machine ? `${machine}/${label}` : label) : null;
     const p = pane && chats.get(pane);
     if (!p || k.state !== "live" || own.has(k.address)) continue;
-    let status = ["working", "blocked", "done", "idle"].includes(k.status) ? k.status : "idle";
+    let status = statusWord(k);
     if (status === "done" && current === pane) status = "idle";
     const w = where.get(p.tab);
     out.push({ address: k.address, pane, space: w?.s.id ?? null, space_name: w?.s.name ?? "", tab: p.tab,
@@ -81,8 +82,8 @@ const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A kept sub-agent (one with a pane) is in agents() too: it keeps its own status, done included.
 const kidStatus = (k, listed) => {
   if (listed.has(k.address)) return listed.get(k.address);
-  const s = k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
+  const s = statusWord(k);
+  return s === "done" ? "idle" : s;
 };
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
@@ -250,15 +251,25 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    // Every host read copies the whole list into JS: take each snapshot once.
+    const all = withTaskParents(terminals());
+    const ps = panes();
+    const ss = spaces();
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
-    const parked = new Map(chatAgents().map((a) => [a.address, a]));
+    const parked = new Map(chatAgents(ps, all, ss).map((a) => [a.address, a]));
+    // A Task terminal whose launcher is gone has no pane and no tree parent left:
+    // withTaskParents hangs it under its Coordinator, and only one with no Coordinator
+    // left to hang under gets a row of its own.
+    const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
+    const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
+    const spaceNames = new Map(ss.map((s) => [s.id, s.name]));
+    for (const a of taskAgentRows(all, known, own, spaceNames, !collapsed)) parked.set(a.address, a);
     for (const a of parked.values()) {
       const at = list.findLastIndex((item) => item.space === a.space);
       list.splice(at < 0 ? list.length : at + 1, 0, a);
     }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -316,9 +327,8 @@ export default class Agents extends View {
     // A row reads "space \u00b7 detail": the detail is a tab someone named or the
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
-    // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    const leads = leadPanes(ps);
+    const tabs = new Map(ss.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const terminalsByAddress = new Map(all.map((terminal) => [terminal.address, terminal]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
@@ -353,7 +363,7 @@ export default class Agents extends View {
           .gap(4)
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => run("pane.focus", { pane: a.pane }))
+          .on_click(() => (a.pane ? run("pane.focus", { pane: a.pane }) : this.peek(a.address)))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }

@@ -888,28 +888,71 @@ export class CollieService {
     return run(args.includes("--json") ? args : [...args, "--json"]);
   }
 
+  // Live terminals with their labels: `hc ls` carries none, so each one is read.
+  async #liveTerminals(): Promise<Json[]> {
+    const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
+    const out: Json[] = [];
+    for (const terminal of listed?.terminals ?? []) {
+      const address = terminal?.address;
+      if (terminal?.state !== "live" || typeof address !== "string" || !address) continue;
+      // A terminal that ends between the list and the read is not ours to judge.
+      const full = await this.#runtimeJson("hc", ["get", address, "--json"]).catch(() => null);
+      if (full) out.push({ ...terminal, ...full });
+    }
+    return out;
+  }
+
+  // A live terminal whose Task no longer exists is a leak: a store deleted outside the service,
+  // or a release that failed after the Receipt (LIFE §7 lets it only log). What owns a terminal is
+  // the service's judgment; Herdr only kills what it is told to.
+  async reapOrphanTerminals(live?: Json[]): Promise<string[]> {
+    const terminals = live ?? await this.#liveTerminals();
+    // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
+    if (!terminals.some((terminal) => typeof terminal.labels?.["herdr.task"] === "string")) return [];
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const runtime = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const known = new Set<string>();
+    // An archived Task is hidden from the default list and still owns its terminals.
+    for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {
+      const groups = await run(args);
+      for (const group of Array.isArray(groups) ? groups : [groups]) {
+        for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
+      }
+    }
+    const reaped: string[] = [];
+    for (const terminal of terminals) {
+      const address = String(terminal.address ?? "");
+      // Another machine's service owns its terminals.
+      if (!address || address.includes("/")) continue;
+      const key = terminal.labels?.["herdr.task"];
+      if (typeof key !== "string" || known.has(key)) continue;
+      await runtime("hc", ["kill", address]);
+      reaped.push(address);
+    }
+    return reaped;
+  }
+
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const result = await run(["tick", "--json"]);
+    const live = await this.#liveTerminals().catch(() => []);
+    // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();
-    try {
-      for (const name of readdirSync(join(homedir(), ".local", "share", "collie", "tasks", ".remote"))) {
-        if (!name.endsWith(".secret")) machines.add(name);
+    for (const terminal of live) {
+      const labels = terminal.labels ?? {};
+      const address = String(terminal.address ?? "");
+      if (address.includes("/") && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
+        machines.add(address.split("/")[0]);
       }
-    } catch {}
-    try {
-      const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
-      for (const terminal of listed?.terminals ?? []) {
-        const labels = terminal.labels ?? {};
-        if (terminal.state === "live" && String(terminal.address).includes("/")
-          && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
-          machines.add(String(terminal.address).split("/")[0]);
-        }
-      }
-    } catch {}
+    }
     for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    // Reaping must never keep receipts from being reconciled.
+    const reaped = await this.reapOrphanTerminals(live).catch((error) => {
+      console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
+      return [] as string[];
+    });
     await this.reconcileReadyReceipts();
-    return result;
+    return { ...result, reaped };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
