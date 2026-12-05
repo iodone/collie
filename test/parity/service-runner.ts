@@ -10,6 +10,7 @@ import { editFlagsFromArgv, editTask } from "../../service/flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "../../service/flows/task-add.ts";
 import { statusTask } from "../../service/flows/task-status.ts";
 import { readyTask } from "../../service/flows/task-ready.ts";
+import { completeTask, releaseTask } from "../../service/flows/task-complete.ts";
 import type { StepRunner } from "./harness.ts";
 
 export const serviceRun: StepRunner = async (argv, box) => {
@@ -72,6 +73,17 @@ export const serviceRun: StepRunner = async (argv, box) => {
         },
         artifactsDir: artifactsDir(box.env.COLLIE_ARTIFACTS_HOME),
         run: box.runtime,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "release") {
+      return { status: 0, stdout: JSON.stringify(await releaseTask({ root, folder: argValue(rest, "--folder"), ref: rest[0], run: box.runtime })) };
+    }
+    if (command === "accept" || command === "done") {
+      const result = await completeTask({
+        root, folder: argValue(rest, "--folder"), ref: rest[0], kind: command,
+        doneBy: argValue(rest, "--done-by") ?? "human", run: box.runtime,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };

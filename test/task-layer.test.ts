@@ -11,6 +11,7 @@ import { showTask } from "../service/flows/task-show.ts";
 import { editTask } from "../service/flows/task-edit.ts";
 import { addTask } from "../service/flows/task-add.ts";
 import { readyTask } from "../service/flows/task-ready.ts";
+import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -454,6 +455,86 @@ describe("ported ready", () => {
         expect(JSON.parse(readFileSync(storePath(noProof.root, noProof.folder).path, "utf8")).tasks[0].state).toBe("running");
       } finally { rmSync(noProof.dir, { recursive: true, force: true }); }
       expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported release and completion", () => {
+  const seedStates = (root: StoreRoot, folder: string): void => {
+    seed(root, folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4,
+      tasks: [
+        task({ state: "ready", ready_at: 1_700_000_001_000, summary: "Delivered", details: "- checked", proof: { id: "p1", title: "P" }, ready_turns: { t1: 2 }, attention: "Look" }),
+        task({ id: 2, state: "running", started_at: 1_700_000_000_000 }),
+        task({ id: 3, state: "done", done_at: 1_700_000_002_000, done_by: "human" }),
+      ],
+    });
+  };
+  const terminalsFor = (root: StoreRoot, folder: string): Json[] => {
+    const key = `${slugOf(root, folder)}#1`;
+    return [
+      { address: "t1", state: "live", status: { state: "idle" }, foreground: { name: "claude" }, labels: { "herdr.task": key, "herdr.role": "driver" } },
+      { address: "t2", state: "live", parent: "t1", status: { state: "working" }, foreground: { name: "claude" }, labels: { "herdr.task": key, "herdr.role": "reviewer" } },
+    ];
+  };
+  const recording = (terminals: Json[]): { run: RuntimeRunner; calls: string[][] } => {
+    const calls: string[][] = [];
+    const run: RuntimeRunner = async (_file, args) => {
+      calls.push(args);
+      return args[0] === "ls" ? JSON.stringify({ terminals }) : "{}";
+    };
+    return { run, calls };
+  };
+
+  test("release closes the helper and the agent, helpers first, and changes no facts", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const { run, calls } = recording(terminalsFor(root, folder));
+      const result = await releaseTask({ root, folder, ref: "1", run });
+      expect(result).toEqual({ ref: "FOLD-1", released: ["t2", "t1"] });
+      expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t2"], ["kill", "t1"]]);
+      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored.state, stored.ready_turns]).toEqual(["ready", { t1: 2 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("accept finalizes a ready task: its agents are closed and its facts are settled", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const { run, calls } = recording(terminalsFor(root, folder));
+      const result = await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: 1_700_000_005_000, run });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([result.view.state, result.view.done_by, result.view.done_at]).toEqual(["done", "human", 1_700_000_005_000]);
+      expect([result.view.ready_turns, result.view.attention, result.view.progress]).toEqual([undefined, undefined, null]);
+      expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t2"], ["kill", "t1"]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a running task cannot be accepted, and a done one cannot be done again", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const { run } = recording([]);
+      await expect(completeTask({ root, folder, ref: "2", kind: "accept", doneBy: "human", run }))
+        .rejects.toThrow("FOLD-2 is running; only a ready task can be accepted.");
+      await expect(completeTask({ root, folder, ref: "3", kind: "done", doneBy: "human", run }))
+        .rejects.toThrow("FOLD-3 is already done.");
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[1].state).toBe("running");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a worktree that cannot be inspected stops the completion", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      mkdirSync(join(dir, "not-a-repo"), { recursive: true });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "ready", worktree: join(dir, "not-a-repo") })] });
+      const { run } = recording([]);
+      await expect(completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", run }))
+        .rejects.toThrow(/Can't inspect .* before completion/);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].state).toBe("ready");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
