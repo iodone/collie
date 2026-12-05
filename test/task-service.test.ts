@@ -92,6 +92,116 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
   });
 
+  test("a live terminal whose Task is gone is killed; one that still has a Task is not", async () => {
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      agent: {
+        run: async (args) => {
+          calls.push(args);
+          if (args[0] === "list") return [{ folder: "/repo", tasks: [{ id: 1, key: "store#1", ref: "COLL-1", state: "running" }] }];
+          return {};
+        },
+      },
+      runtime: {
+        run: async (file, args) => {
+          calls.push([file, ...args]);
+          if (args[0] === "ls") {
+            return JSON.stringify({ terminals: [
+              { address: "t1", state: "live" }, { address: "t2", state: "live" },
+              { address: "t3", state: "finished" }, { address: "vm/t4", state: "live" },
+            ] });
+          }
+          if (args[0] === "get") {
+            const labels: Record<string, Record<string, string>> = {
+              t1: { "herdr.task": "store#1" }, t2: { "herdr.task": "gone#9" }, "vm/t4": { "herdr.task": "gone#8" },
+            };
+            return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
+          }
+          return "{}";
+        },
+      },
+    });
+
+    expect(await service.reapOrphanTerminals()).toEqual(["t2"]);
+    expect(calls.filter((call) => call[0] === "hc" && call[1] === "kill")).toEqual([["hc", "kill", "t2"]]);
+    // An archived Task is hidden from the default list and still owns its terminals.
+    expect(calls.filter((call) => call[0] === "list").map((call) => call.at(-1))).toEqual(["--json", "--archived"]);
+  });
+
+  test("no live Task terminal means the reaper never asks the adapter", async () => {
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      agent: { run: async (args) => { calls.push(args); return {}; } },
+      runtime: {
+        run: async (_file, args) => {
+          if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "t1", state: "live" }] });
+          if (args[0] === "get") return JSON.stringify({ address: "t1", state: "live", labels: { "herdr.role": "coordinator" } });
+          return "{}";
+        },
+      },
+    });
+    expect(await service.reapOrphanTerminals()).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("tick reaps orphans and ticks a machine whose Coordinator is live here", async () => {
+    const calls: string[][] = [];
+    const service = new CollieService({
+      stateDir: scratch(), ruleset,
+      agent: {
+        run: async (args) => {
+          calls.push(args);
+          if (args[0] === "list") return [{ folder: "/repo", tasks: [{ id: 1, key: "store#1", ref: "COLL-1", state: "running" }] }];
+          return { started: [], done: [], attention: [], fired: [], retries: [] };
+        },
+      },
+      runtime: {
+        run: async (file, args) => {
+          calls.push([file, ...args]);
+          if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t9", state: "live" }, { address: "t2", state: "live" }] });
+          if (args[0] === "get") {
+            const labels: Record<string, Record<string, string>> = {
+              "vm/t9": { "herdr.role": "coordinator" }, t2: { "herdr.task": "gone#9" },
+            };
+            return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
+          }
+          return "{}";
+        },
+      },
+    });
+
+    const result = await service.tickTasks();
+    expect(result.reaped).toEqual(["t2"]);
+    // The other machine is handed values resolved for its own layer, so it reads no file itself.
+    const remote = calls.find((call) => call[0] === "--on")!;
+    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
+  });
+
+  test("every adapter call requests JSON exactly once", async () => {
+    const store = new TaskStore({
+      ref: "MIER-34", title: "Report progress", prompt: "Report", space: "collie", state: "running", folder: "/repo/collie", started_at: 1_763_664_030_000,
+    });
+    const service = serviceFor(store);
+    for (const args of [
+      ["list", "--folder", "/repo/collie"],
+      ["show", "MIER-34", "--folder", "/repo/collie"],
+      ["edit", "MIER-34", "--folder", "/repo/collie", "--prompt", "Updated"],
+      ["add", "A new task", "--folder", "/repo/collie"],
+      ["list", "--folder", "/repo/collie", "--json"],
+    ]) {
+      // add may fail on the fake store's shape; the forwarded args are what this checks.
+      await service.taskCommand(args).catch(() => null);
+      expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
+    }
+    await service.switchTask({ task: "MIER-34" });
+    const switched = store.calls.at(-1)!;
+    expect(switched.slice(0, 2)).toEqual(["switch", "MIER-34"]);
+    expect(switched).toContain("--task-store");
+    expect(switched.filter((arg) => arg === "--json")).toHaveLength(1);
+  });
+
   test("remote status also requests JSON exactly once", async () => {
     const calls: string[][] = [];
     const service = new CollieService({
@@ -150,7 +260,11 @@ describe("service-owned Task commands", () => {
     const store = new TaskStore({
       ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "running", folder: "/repo/miergo", started_at: 1_763_664_030_000,
     }, true);
-    const service = serviceFor(store);
+    const service = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run: store.run },
+      workspaces: { collie: { folder: "/repo" } },
+      runtime: { run: async () => JSON.stringify({ terminals: [] }) },
+    });
     await service.reconcileReadyReceipts();
     expect(service.ledger.receipts).toHaveLength(0);
 
@@ -360,7 +474,14 @@ describe("service-owned Task commands", () => {
     });
     const service = new CollieService({
       stateDir: scratch(), ruleset, agent: { run: store.run },
-      runtime: { run: async () => JSON.stringify({ terminals: [{ address: "vm/t1", state: "live", labels: { "herdr.role": "coordinator" } }] }) },
+      runtime: {
+        run: async (_file, args) => {
+          // `hc ls` carries no labels, so each live terminal is read.
+          if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t1", state: "live" }] });
+          if (args[0] === "get") return JSON.stringify({ address: args[1], state: "live", labels: { "herdr.role": "coordinator" } });
+          return "{}";
+        },
+      },
     });
     await service.tickTasks();
     // A tick works on every store here, so it is given each target's resolved settings.

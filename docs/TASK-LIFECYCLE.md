@@ -248,6 +248,15 @@ Dirty worktree 不得静默丢弃：
 
 Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制，并单独记录 Delivery 事实。
 
+### 8.1 无主终端回收
+
+ready / Accept / Archive 之外仍有终端活着，只有两种来源：store 在 service 之外被删掉，或 Receipt 落账后的 `release` 失败（§7 只记录错误）。两者都让 live 终端失去唯一的主人。
+
+- service 在 tick 里判定归属：live 终端的 `herdr.task`（`<store>#<id>`）在任何 store（含 archived）都找不到对应 Task，即为无主。
+- 无主终端直接 `hc kill`；判定归属是 service 的职责，Herdr 只执行。
+- 另一台机器的终端（`machine/t7`）由那台机器的 service 回收。
+- 回收失败只记录错误，不阻塞 Receipt 对账，也不回滚任何已落账事实。
+
 ## 9. Receipt / Proof 与历史
 
 每次真正推进到 ready 都产生新的 Receipt；Rework 不覆盖历史。

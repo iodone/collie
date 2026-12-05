@@ -1104,7 +1104,9 @@ export class CollieService {
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
-    const forwarded = ["status", "ready"].includes(command) && !args.includes("--json") ? [...args, "--json"] : args;
+    // Every adapter call is parsed as JSON, and the adapter prints text without --json:
+    // ask for JSON once, whatever the command, instead of keeping a list of the ones that need it.
+    const forwarded = args.includes("--json") ? args : [...args, "--json"];
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
@@ -1123,7 +1125,7 @@ export class CollieService {
       // A human's add gets the same resolved values a spawn gets. The long form names each
       // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
       // Space's layer. The adapter resolves none of these keys itself.
-      const line = args.includes("--task-store") ? args : [...args, "--task-store",
+      const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
         JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
       const task = await run(line);
       const decision = await this.#taskDecision(task);
@@ -1193,8 +1195,10 @@ export class CollieService {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // switch re-arms the agent from the Task's store (notes, branch pattern): hand it every
     // store's resolved values, picked by the Task's own ids.
-    return run(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : []),
-      "--task-store", JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
+    const args = ["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])];
+    const line = args.includes("--task-store") ? args : [...args, "--task-store",
+      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
+    return run(line.includes("--json") ? line : [...line, "--json"]);
   }
 
   /** Every Space this machine may touch: the ones the settings file knows and the ones the
@@ -1202,6 +1206,50 @@ export class CollieService {
   #taskStoreTargets(): string[] {
     const settings = this.#taskSettings();
     return [...new Set([...knownSpaces(settings), ...Object.keys(this.#options.workspaces ?? {})])].sort();
+  }
+
+  // Live terminals with their labels: `hc ls` carries none, so each one is read.
+  async #liveTerminals(): Promise<Json[]> {
+    const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
+    const out: Json[] = [];
+    for (const terminal of listed?.terminals ?? []) {
+      const address = terminal?.address;
+      if (terminal?.state !== "live" || typeof address !== "string" || !address) continue;
+      // A terminal that ends between the list and the read is not ours to judge.
+      const full = await this.#runtimeJson("hc", ["get", address, "--json"]).catch(() => null);
+      if (full) out.push({ ...terminal, ...full });
+    }
+    return out;
+  }
+
+  // A live terminal whose Task no longer exists is a leak: a store deleted outside the service,
+  // or a release that failed after the Receipt (LIFE §7 lets it only log). What owns a terminal is
+  // the service's judgment; Herdr only kills what it is told to.
+  async reapOrphanTerminals(live?: Json[]): Promise<string[]> {
+    const terminals = live ?? await this.#liveTerminals();
+    // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
+    if (!terminals.some((terminal) => typeof terminal.labels?.["herdr.task"] === "string")) return [];
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const runtime = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const known = new Set<string>();
+    // An archived Task is hidden from the default list and still owns its terminals.
+    for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {
+      const groups = await run(args);
+      for (const group of Array.isArray(groups) ? groups : [groups]) {
+        for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
+      }
+    }
+    const reaped: string[] = [];
+    for (const terminal of terminals) {
+      const address = String(terminal.address ?? "");
+      // Another machine's service owns its terminals.
+      if (!address || address.includes("/")) continue;
+      const key = terminal.labels?.["herdr.task"];
+      if (typeof key !== "string" || known.has(key)) continue;
+      await runtime("hc", ["kill", address]);
+      reaped.push(address);
+    }
+    return reaped;
   }
 
   async tickTasks(): Promise<Json> {
@@ -1212,32 +1260,31 @@ export class CollieService {
     const targets = this.#taskStoreTargets();
     const store = taskStoreForProcess(settings, targets);
     const result = await run(["tick", "--json", "--task-store", JSON.stringify(store)]);
+    const live = await this.#liveTerminals().catch(() => []);
+    // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();
-    try {
-      for (const name of readdirSync(join(homedir(), ".local", "share", "collie", "tasks", ".remote"))) {
-        if (!name.endsWith(".secret")) machines.add(name);
+    for (const terminal of live) {
+      const labels = terminal.labels ?? {};
+      const address = String(terminal.address ?? "");
+      if (address.includes("/") && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
+        machines.add(address.split("/")[0]);
       }
-    } catch {}
-    try {
-      const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
-      for (const terminal of listed?.terminals ?? []) {
-        const labels = terminal.labels ?? {};
-        if (terminal.state === "live" && String(terminal.address).includes("/")
-          && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
-          machines.add(String(terminal.address).split("/")[0]);
-        }
-      }
-    } catch {}
+    }
     for (const machine of machines) {
       // The other machine answers to its own layer (machines[machine]) in this file, not to
       // machines[here]: it is handed values resolved for it, and reads no file itself.
       const remoteStore = taskStoreForProcess(settings, targets, machine);
       await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(remoteStore)]);
     }
+    // Reaping must never keep receipts from being reconciled.
+    const reaped = await this.reapOrphanTerminals(live).catch((error) => {
+      console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
+      return [] as string[];
+    });
     await this.reconcileReadyReceipts();
     await this.applyPendingSettingsWrite();
     await this.refreshSettingsSnapshot();
-    return result;
+    return { ...result, reaped };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {

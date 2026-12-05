@@ -9,6 +9,8 @@
 // A card: { id, addr, cli, words, choices: [{ label, description? }], at (the cursor's choice), all (screenText),
 // seen (sameScreen), state: "open" | "answered" | "closed", how, opened, changed }.
 
+import { statusState } from "./terminal-status.js";
+
 // ---- reading a screen ------------------------------------------------------------------------
 
 const MARKER = /^(\s*[❯›▶►➤→>]\s+)(.*)$/u;
@@ -130,7 +132,7 @@ export function cliOf(k) {
 // Still before its session: live, no status reported, no turn taken. (hc ls's `status` is the report's state word,
 // or null.)
 export function starting(k) {
-  const st = typeof k?.status === "string" ? k.status : k?.status?.state ?? null;
+  const st = statusState(k);
   return Boolean(k) && k.state === "live" && !st && !(k.turn > 0) && Boolean(cliOf(k));
 }
 

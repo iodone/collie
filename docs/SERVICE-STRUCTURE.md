@@ -1,0 +1,136 @@
+# Collie · Service 内部结构
+
+**状态：** 目标设计，尚未实现。
+**核心：** CollieService 是 Task 事实与状态转移的唯一写入者；vendor 只剩执行原语，并逐步被 shim 取代。
+
+---
+
+## 0. 为什么要有这份文档
+
+`docs/ARCHITECTURE.md` §1.2.1 已经规定「CollieService 是运行状态的唯一写入者与查询协调者，adapter 只执行具体操作」。实现没有跟上：
+
+| 现状 | 证据 | 后果 |
+|---|---|---|
+| vendor 有 41 个子命令，service 契约只覆盖 9 个 | `protocol/task-commands.json` 对比 `vendor/herdr-task/herdr_task/cli.py` | 30+ 条路径绕过 service 写 store、标签和终端 |
+| vendor 自派生常驻进程，会自己起 agent、杀终端、写标签 | `launch.py:671` spawn `_track`；`automations.py:740` 的 `cmd_track` 调 `start_again`、`hc kill`、`hc label` | 「resume 还是换新 agent」这类判断发生在 service 之外 |
+| 一个 settings 文件、两套解释 | vendor `settings.py:17` 分层解析；`service/main.ts:377` 读根级键 | 同一份配置在两处含义不同 |
+| ledger 每次 append 整文件重写，投影全量扫描 | `kernel/ledger.ts:36`；`ledger.decisions` / `messages.filter(...)` | 写入 O(n)，每个投影 O(n) |
+| `service/main.ts` 1371 行承担装配、路由、状态、命令 | 单文件 | 移植进来的代码会直接落进 god object |
+
+体量：vendor 10,596 行 / 30 模块；service + kernel + plugins 3,180 行。
+
+本文件只定义**结构与验证方式**，不定义迁移步骤的细节（见 §6）。
+
+---
+
+## 1. 分层
+
+```text
+service/
+  main.ts                # 只做装配：state + adapters + flows + routes + timers
+  answer-server.ts       # HTTP 面，路由不变
+  kernel/                # 纯域：无 IO，bun test 直接跑
+    task.ts              # Task 状态机 todo / running / ready / done 与合法转移
+    ledger.ts            # 不可变事实（append-only）
+    receipt.ts           # Receipt / Proof 模型
+    settings.ts          # 唯一 settings 解析者
+    labels.ts            # herdr.* 标签 schema：写、校验、读
+    attention.ts         # Work / Attention 推导
+  adapters/              # 只做 IO，不做判断
+    herdr.ts             # hc: ls / get / kill / run / label / exec
+    worktree.ts          # git worktree 与 dirty 预检
+    store.ts             # task store 持久化（JSON，之后换 sqlite）
+    remote.ts            # --on <machine>
+    artifacts.ts
+  flows/                 # 一个公开命令一个文件：校验 → kernel 转移 → adapter 效果 → 落事实
+    task-add.ts   task-start.ts   task-switch.ts   task-status.ts   task-ready.ts
+    task-accept.ts   task-done.ts   task-release.ts   task-rm.ts   task-config.ts
+    tick.ts
+  launch/                # 自 vendor launch.py / revive.py / sessions.py 移植
+    argv.ts   resume.ts   revive.ts   brief.ts
+```
+
+| 层 | 允许做 | 禁止做 |
+|---|---|---|
+| kernel | 纯函数：状态转移、推导、schema 校验 | 任何 IO、任何时间/随机依赖（由参数传入） |
+| adapters | 调用 herdr / git / fs，返回事实 | 判断归属、去重、Receipt 时机、决定下一步 |
+| flows | 编排一次命令：校验、转移、效果、落账 | 越过 kernel 直接改状态；自己拼标签 |
+| main | 装配与生命周期 | 业务判断 |
+
+---
+
+## 2. 不变量
+
+Review 按这六条卡，违反即退回：
+
+1. **kernel 不 import 任何 adapter。** kernel 的每个转移都能在无 IO 的测试里跑。
+2. **adapter 不含判断。** 归属、去重、Receipt 时机只在 kernel / flows。
+3. **flows 是唯一写入口。** route、timer、CLI、shim 都只能调 flow。
+4. **除 service 外没有常驻进程。** 不再有自派生的 tracker / scheduler。
+5. **标签只经 `kernel/labels.ts` 写。** 读可以分散，写不行。
+6. **settings 只经 `kernel/settings.ts` 读。** vendor shim 只读。
+
+---
+
+## 3. 可观测契约
+
+「功能不变」的精确定义：同一输入序列在同一沙箱里，两个实现产生的**六类可观测效果**完全一致。
+
+| # | 效果 | 采集方式 |
+|---|---|---|
+| 1 | stdout JSON 与退出码 | 进程输出 |
+| 2 | task store 内容 | 规范化（排序、去掉时间戳噪声）后比对 |
+| 3 | `herdr.*` 标签的增删 | fake `hc` 记录 `label` 调用与终态 |
+| 4 | 终端的起与杀 | fake `hc` 记录 `run` / `kill` 的 argv、cwd、parent、labels |
+| 5 | 写出的文件 | brief、receipt、worktree 变更的路径与内容摘要 |
+| 6 | 对 `hc` 的调用序列 | 记录器按序落事件 |
+
+不在契约内：实现语言、进程数、内部日志、耗时。
+
+---
+
+## 4. 差分 harness
+
+- **沙箱**：临时 store、settings、templates、artifacts，以及 PATH 上的 **fake `hc`**。`test/vendor-task.test.py` 已有雏形，扩展成可复用的记录器。
+- **两个实现各跑一份独立沙箱副本**，同一 fixture、同一脚本化 herdr 状态，然后 diff 六类效果。差异要么是回归，要么进「有意差异清单」。
+- **场景夹具**优先于单元测试。一个场景 = 一串命令 + 脚本化的 herdr 状态：agent 正常退出、resume 失败、worktree dirty、`max_running` 满、依赖未满足、远端机器、driver 崩溃。
+- **vendor 是 oracle**：迁移期每个 PR 跑 parity 套件；vendor 删除前它就是真值。
+- **读路径 shadow**：`list` / `show` / `status` 与 `tick` 的判定可在真实数据上双跑，只记 diff、不采用新结果。写路径不做 shadow。
+- **覆盖率闸门**：先测 vendor 在场景套件下的行覆盖；未覆盖的模块不迁移——要么补场景，要么先测使用面再删。
+- **有意差异清单**：每条写清旧行为、新行为与理由（例如 `_track` 删除、`.remote/*.secret` 扫描删除、无主终端回收）。
+
+风险最高的是 `launch` / `resume` / `revive`（679 + 302 + 192 行，涉及 session 复用、`herdr.resume`、OSC 7577）；`agents.py`（705 行）只读，风险低。
+
+---
+
+## 5. vendor 处置
+
+| 类别 | 模块（行数） | 处置 |
+|---|---|---|
+| service 契约路径 | `commands` 706、`agents` 705、`launch` 679、`settings` 426、`tick` 376、`revive` 302、`store` 224、`sessions` 192、`when` 168、`proof` 118、`output` 115、`archive` 80 ≈ 4,300 | 移植进 service |
+| shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`star` 145、`browsers` 130、`reactions` 125 ≈ 6,300 | 先测使用面；无人调用就删，不移植 |
+
+`bin/collie-task` 最终是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch` 已存在），不含逻辑。远端可用：vendor 已要求远端 worker 必须有 `collie service` 在跑（`cli.py:43-56`）。过渡期 shim 按命令分流——已迁的走 service，未迁的仍走 vendor，同一个命令不会同时存在两份实现。
+
+---
+
+## 6. 分期
+
+| 期 | 内容 | 行为变化 |
+|---|---|---|
+| 0 | 本文件 + harness 骨架（记录器 + 首批场景） | 无 |
+| 1 | service 自身重构：拆 `main.ts` 为 kernel / adapters / flows，现有测试全绿 | 无 |
+| 2 | 逐条移植写路径：add / start / status / ready / accept / done / release / rm / config，每条带 parity | 无（有意差异除外） |
+| 3 | `tick` 收口、删除 `_track`（resume / fallback 进 service）、标签 schema 收口 | 有意差异 |
+| 4 | 删除 vendor 逻辑，`collie-task` 变纯转发 shim；外围模块按使用面删除 | 有意差异 |
+| 5 | 状态存储统一（sqlite）：ledger / queue / receipts → task store → settings | 无 |
+
+每期独立可合并、独立可回滚；`collie-task` shim 全程可用。
+
+---
+
+## 7. 非目标
+
+- 不做 in-process 的大爆炸替换；#41 的方向保留为「vendor 内部化 + shim 化」的子任务。
+- 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
+- 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。
