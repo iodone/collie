@@ -29,7 +29,8 @@ import { taskArtifacts } from "../core/task-artifacts.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
 import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
-import { taskAgentRows, statusWord, withTaskParents } from "../mods/collie-agents/core/task-agents.js";
+import { taskAgentRows, withTaskParents } from "../mods/collie-agents/core/task-agents.js";
+import { statusState, statusWord } from "../core/terminal-status.js";
 import { Conversation } from "../mods/collie-chat/core/chat-log.js";
 import { suggestionReply } from "../mods/collie-chat/core/decision-card.js";
 import { readyTaskRows, readyTasks } from "../core/attention.js";
@@ -598,6 +599,8 @@ describe("mods/collie-agents Task terminals that outlived their launcher", () =>
     expect(all.find((t) => t.address === "t182")!.parent).toBe("t183");
     // The Coordinator is listed, so the Driver nests under it instead of getting a row.
     expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map())).toHaveLength(0);
+    // A sidebar too narrow to draw a tree shows no subrows: then it needs a row of its own.
+    expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map(), false)).toHaveLength(1);
   });
 
   test("a live parent, a non-Task terminal and a missing Coordinator are left alone", () => {
@@ -621,6 +624,9 @@ describe("mods/collie-agents Task terminals that outlived their launcher", () =>
   });
 
   test("status survives the host's object form, and an error reads as blocked", () => {
+    expect(statusState({ status: { app: "codex", state: "working" } })).toBe("working");
+    expect(statusState({ status: "done" })).toBe("done");
+    expect(statusState({ status: null })).toBeNull();
     expect(statusWord({ status: { app: "codex", state: "working" } })).toBe("working");
     expect(statusWord({ status: "done" })).toBe("done");
     expect(statusWord({ status: { state: "error" } })).toBe("blocked");

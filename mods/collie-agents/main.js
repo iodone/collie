@@ -4,7 +4,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
-import { taskAgentRows, statusWord, withTaskParents } from "./core/task-agents.js";
+import { statusWord } from "./core/terminal-status.js";
+import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -263,7 +264,7 @@ export default class Agents extends View {
     const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
     const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
     const spaceNames = new Map(ss.map((s) => [s.id, s.name]));
-    for (const a of taskAgentRows(all, known, own, spaceNames)) parked.set(a.address, a);
+    for (const a of taskAgentRows(all, known, own, spaceNames, !collapsed)) parked.set(a.address, a);
     for (const a of parked.values()) {
       const at = list.findLastIndex((item) => item.space === a.space);
       list.splice(at < 0 ? list.length : at + 1, 0, a);

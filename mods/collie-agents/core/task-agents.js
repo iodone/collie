@@ -3,13 +3,9 @@
 // names the Coordinator tab it was started from, and that tab's Coordinator is the agent
 // it reports to. Only when no Coordinator is left to hang it under does it get a row of
 // its own, so a live Driver never disappears from the list.
-const WORD = ["working", "blocked", "done", "idle"];
+import { statusWord } from "./terminal-status.js";
 
-// The host hands status as a word or as { app, state }; an error needs a human.
-export const statusWord = (k) => {
-  const s = typeof k?.status === "string" ? k.status : k?.status?.state ?? null;
-  return s === "error" ? "blocked" : WORD.includes(s) ? s : "idle";
-};
+export { statusWord };
 
 // Re-parents a live Task terminal whose parent is gone onto its Coordinator, leaving every
 // other terminal — and every Task terminal that still has a live parent — untouched.
@@ -45,12 +41,14 @@ export function withTaskParents(all) {
 
 // Rows for the Task terminals that still have no listed parent after withTaskParents():
 // neither a pane agent, nor Chat-parked, nor pane-owned, nor a child of a listed agent.
-export function taskAgentRows(all, known, own, spaceNames = new Map()) {
+// `subrows` is false when the sidebar is too narrow to draw a tree at all: a Driver that
+// would hang under its Coordinator then needs a row of its own, or it would vanish.
+export function taskAgentRows(all, known, own, spaceNames = new Map(), subrows = true) {
   const out = [];
   for (const k of all) {
     if (k.state !== "live" || !k.labels?.["herdr.task"]) continue;
     if (known.has(k.address) || own.has(k.address)) continue;
-    if (k.parent && known.has(k.parent)) continue;
+    if (subrows && k.parent && known.has(k.parent)) continue;
     const space = k.labels["herdr.task.space"] ?? null;
     out.push({
       address: k.address, pane: null, space, space_name: spaceNames.get(space) ?? "",
