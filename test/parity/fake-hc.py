@@ -75,7 +75,11 @@ tail = rest[1:]
 if tail and tail[0] == "--":
     tail = tail[1:]
 
-if command == "run":
+if command == "run" and (flags.get("--name") == "herdr-automations" or (tail and tail[-1] == "scheduler")):
+    # The vendored command's own scheduler, not a terminal a task started: the ported layer never
+    # wakes it (the service is the scheduler), so it takes no address and leaves no terminal.
+    emit({"address": "herdr-automations"})
+elif command == "run":
     address = f"t{state.get('next', 1)}"
     state["next"] = state.get("next", 1) + 1
     # An agent in the foreground with no pid: the tracker sees it working and writes nothing.

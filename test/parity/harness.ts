@@ -184,7 +184,11 @@ function scrubbers(root: string, folder: string): [string, string][] {
 export function scrub(input: string, root: string, folder: string): string {
   let out = input;
   for (const [form, placeholder] of scrubbers(root, folder)) out = out.split(form).join(placeholder);
-  return out.replace(/1[6-9]\d{11}/g, "<ts>");
+  return out
+    .replace(/1[6-9]\d{11}/g, "<ts>")
+    // A starts phrase names a moment on the wall clock ("Starts Fri 9:00 (in 6h)"): its words move
+    // with the day, so only its shape is compared here; kernel/when.ts pins the words.
+    .replace(/Starts [^"]*?\(in [^)]*\)/g, "Starts <clock> (in <span>)");
 }
 
 export function normalize(value: Json, root: string, folder: string): Json {
@@ -261,11 +265,15 @@ export async function runScenario(scenario: Scenario, run: StepRunner): Promise<
       store,
       labels,
       terminals: {
-        started: cli.filter((call) => call.argv[0] === "run").map((call) => normalize({ argv: call.argv, cwd: call.cwd }, box.root, box.folder)),
-        killed: cli.filter((call) => call.argv[0] === "kill").map((call) => call.argv[1] as string),
+        // A start makes the vendored command wake its own scheduler; the ported layer does not,
+        // because the service is the scheduler. That one process is not a terminal a task started.
+        started: cli.filter((call) => call.argv[0] === "run" && !call.argv.includes("scheduler"))
+          .map((call) => normalize({ argv: call.argv, cwd: call.cwd }, box.root, box.folder)),
+        killed: cli.filter((call) => call.argv[0] === "kill" && call.argv[1] !== "herdr-automations").map((call) => call.argv[1] as string),
       },
       files: filesUnder(box.root, box.folder),
-      hc: distinctReads(cli.map((call) => normalize(call.argv, box.root, box.folder) as string[])),
+      hc: distinctReads(cli.filter((call) => !call.argv.includes("scheduler") && !call.argv.includes("herdr-automations"))
+        .map((call) => normalize(call.argv, box.root, box.folder) as string[])),
     };
   } finally {
     // A started task leaves a tracker polling the sandbox; it is not part of what we compare.
