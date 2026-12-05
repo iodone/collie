@@ -16,7 +16,7 @@ from .commands import (
 )
 from .tick import cmd_tick
 from .backups import cmd_backup, cmd_restore_spaces
-from .automations import auto_list, cmd_auto, cmd_scheduler, cmd_track, EVENTS, HOW
+from .automations import auto_list, cmd_auto, cmd_scheduler, EVENTS, HOW
 from .machines import cmd_assistants, cmd_machines, cmd_sync_auto, cmd_tell
 from .autopilot import cmd_autopilot, cmd_complete, cmd_progress
 from .home import cmd_home
@@ -388,11 +388,6 @@ def main():
     c.add_argument("to")
     c.add_argument("text")
     c.set_defaults(fn=lambda a: __import__("herdr_task.news", fromlist=["hold"]).hold(a.to, a.text, "news"), json=False)
-    c = sub.add_parser("_track")
-    c.add_argument("id")
-    c.add_argument("address")
-    c.add_argument("--folder")
-    c.set_defaults(fn=cmd_track, json=False)
 
     args = p.parse_args(argv)
     if not getattr(args, "fn", None):

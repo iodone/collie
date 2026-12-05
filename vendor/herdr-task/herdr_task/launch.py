@@ -609,7 +609,6 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None):
     # A tab from before tasks had none stays with its old agent, not the task.
     task["space"] = bare(space)
     task.pop("tab", None)
-    track(s, task, out["address"])
     return a
 
 
@@ -664,15 +663,6 @@ def agent_name(s, task, suffix=None):
         if not k or k.get("state") != "live":
             return name
     return f"{base[:24].rstrip('-')}-{secrets.token_hex(3)}"
-def track(s, task, address):
-    """Watches the agent in the background and records its session as it changes, so a stopped
-    task can be resumed later."""
-    me = ENTRY
-    subprocess.Popen([sys.executable, me, "_track", str(task["id"]), address, "--folder", s.loc["folder"]],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
-
-
 def live_parent(addr):
     """A coordinator to report to, if it's still there (one that restarted has a new address)."""
     k = hc_json("get", addr) if addr else None

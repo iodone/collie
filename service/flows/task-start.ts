@@ -6,18 +6,19 @@
 // create, a Space to work out, whether it has to wait — goes back to the vendored command, decided
 // before the list is opened for writing.
 
-import { brief, handoff } from "../../kernel/task-brief.ts";
+import { brief } from "../../kernel/task-brief.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { fit } from "../../kernel/task-status.ts";
 import { viewTask } from "../../kernel/task.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
-import { launchAgent, parentFor, roleInstructions, sessionArgv as resumeArgv, track, type LaunchMachine } from "../../plugins/herdr/launch.ts";
+import { launchAgent, parentFor, roleInstructions, type LaunchMachine } from "../../plugins/herdr/launch.ts";
 import { folderFor, git } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
+import { startAgain } from "./task-again.ts";
 import { waitReason } from "./task-wait.ts";
 
 export type StartFlags = {
@@ -164,49 +165,15 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     let resumed = false;
     let message: string | null;
     if (again) {
-      argv = flags.agent ? againArgv(current, flags.agent, layers) : argv;
-      if (current.archived !== undefined && current.archived !== null) {
-        delete current.archived;
-        current.unarchived = now;
-        store.dirty = true;
-      }
-      // A ready task goes back to work: its next delivery needs a new ready call.
-      if (current.state === "ready") {
-        current.state = "running";
-        current.started_at = now;
-        current.ready_at = null;
-        current.done_at = null;
-        current.done_by = null;
-        current.summary = null;
-        current.details = null;
-        current.proof = null;
-        delete current.ready_turns;
-        current.back = { at: now, why: "rework" };
-        current.progress = { text: fit("Working again"), at: now, set: now, by: "herdr" };
-        store.dirty = true;
-      }
-      const prev = current.agents?.length ? current.agents.at(-1) : null;
-      const keep = Boolean(prev?.argv) && (current.pick_at || 0) <= (prev?.at || 0);
-      if (!flags.agent && keep) argv = prev.argv;
-      const same = Boolean(prev) && argv[0].split("/").at(-1) === prev.agent && !prev.resume_failed;
-      const resume = same && prev.session ? resumeArgv(argv, prev.session) : null;
-      const handoffText = handoff({
-        settings: options.settings, folder: loc.folder, ref: store.ref(current), task: current, prev, argv,
-        instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
+      const started = await startAgain({
+        store, task: current, space, now, run: options.run, settings: options.settings,
+        machine: options.machine, templates: options.templates, worktreesRoot: options.worktreesRoot,
+        cwd, main: loc.folder, kind: loc.kind,
+        ...(flags.agent ? { agent: flags.agent } : {}), parent,
+        ...(options.browserLine ? { browserLine: options.browserLine } : {}),
       });
-      resumed = Boolean(resume);
-      message = resume ? null : handoffText;
-      const resolved = await parentFor(options.run, parent ?? prev?.parent, space);
-      try {
-        agent = await launchAgent({
-          run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
-          space, argv, cwd, message, parent: resolved, resume, now,
-        });
-      } catch (error) {
-        current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
-        store.dirty = true;
-        throw error;
-      }
+      agent = started.agent;
+      resumed = started.resumed;
     } else {
       const resolved = await parentFor(options.run, parent, space);
       current.state = "running";
@@ -232,11 +199,13 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
         throw error;
       }
     }
-    current.agents.push(agent);
-    current.space = bare(space);
-    delete current.tab;
-    store.dirty = true;
-    track({ python: options.machine.python, entry: options.machine.entry, id: current.id, address: agent.address, folder: loc.folder });
+    if (!again) {
+      // A first launch records its agent here; a start again recorded its own.
+      current.agents.push(agent);
+      current.space = bare(space);
+      delete current.tab;
+      store.dirty = true;
+    }
 
     // start answers with the task as it stands, not with a poll of the agent it just started: the
     // vendored command builds this view without its live terminals.

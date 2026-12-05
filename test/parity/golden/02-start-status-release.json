@@ -321,8 +321,7 @@
               "--settings",
               "{\"fastMode\": false}"
             ],
-            "at": "<ts>",
-            "ended": "<ts>"
+            "at": "<ts>"
           }
         ],
         "base": null,
@@ -337,14 +336,13 @@
         "key": "$FOLDER#1",
         "live": [],
         "mode": "here",
-        "needs": "stopped",
+        "needs": null,
         "own_work": false,
         "prefix": "FOLD",
         "progress": {
           "at": "<ts>",
           "done": 40,
           "left": 300000,
-          "paused_at": "<ts>",
           "set": "<ts>",
           "text": "Building the harness"
         },
@@ -356,7 +354,7 @@
         "report": {
           "done": 40,
           "left": 5,
-          "paused": true,
+          "paused": false,
           "text": "Building the harness"
         },
         "settings": [
@@ -381,12 +379,12 @@
         "start": null,
         "started_at": "<ts>",
         "state": "running",
-        "status": "needs",
-        "status_text": "Needs you",
+        "status": "working",
+        "status_text": "Working",
         "subagents": [],
         "summary": null,
         "title": "Start an agent and watch it work",
-        "why": "Agent stopped",
+        "why": null,
         "worktree": null
       }
     }
@@ -410,8 +408,7 @@
                 "--settings",
                 "{\"fastMode\": false}"
               ],
-              "at": "<ts>",
-              "ended": "<ts>"
+              "at": "<ts>"
             }
           ],
           "base": null,
@@ -427,7 +424,6 @@
             "at": "<ts>",
             "done": 40,
             "left": 300000,
-            "paused_at": "<ts>",
             "set": "<ts>",
             "text": "Building the harness"
           },
@@ -503,7 +499,7 @@
   "files": {
     "settings.json": "3d607306219b2698",
     "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
-    "tasks/$FOLDER.json": "b875b2eafd7cfe07",
+    "tasks/$FOLDER.json": "fd74fe1f2510e60a",
     "templates/roles/worker.md": "af71c4bb19ca3b83"
   },
   "hc": [

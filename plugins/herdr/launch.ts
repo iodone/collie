@@ -5,7 +5,6 @@
 // from the kernel: kernel/launch-argv.ts for how the terminal runs the agent, kernel/labels.ts for
 // what the terminal is called.
 
-import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LABELS } from "../../kernel/labels.ts";
@@ -129,15 +128,6 @@ export function roleInstructions(templates: string): string {
   renameSync(temporary, path);
   const front = /^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/.exec(WORKER_TEMPLATE);
   return (front ? WORKER_TEMPLATE.slice(front[0].length) : WORKER_TEMPLATE).trim();
-}
-
-/** Watches the agent in the background and records its session as it changes, so a stopped task
- *  can be resumed later. */
-export function track(input: { python: string; entry: string; id: number | string; address: string; folder: string }): void {
-  const child = spawn(input.python, [input.entry, "_track", String(input.id), input.address, "--folder", input.folder], {
-    stdio: "ignore", detached: true,
-  });
-  child.unref();
 }
 
 /** Starts one agent for the task with no tab or pane of its own. */
