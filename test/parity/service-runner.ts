@@ -12,7 +12,11 @@ import { statusTask } from "../../service/flows/task-status.ts";
 import { readyTask } from "../../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../../service/flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "../../service/flows/task-start.ts";
+import { machineOf } from "../../plugins/herdr/launch.ts";
 import type { StepRunner } from "./harness.ts";
+
+const PYTHON = "python3";
+const VENDOR_ENTRY = new URL("../../bin/collie-task", import.meta.url).pathname;
 
 export const serviceRun: StepRunner = async (argv, box) => {
   const [command, ...rest] = argv;
@@ -79,12 +83,24 @@ export const serviceRun: StepRunner = async (argv, box) => {
       return { status: 0, stdout: JSON.stringify(result.view) };
     }
     if (command === "start") {
+      const settings = readSettings(box.env.COLLIE_TASK_SETTINGS);
       const result = await startTask({
-        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"), ref: rest[0],
+        root, settings, folder: argValue(rest, "--folder"), ref: rest[0],
         flags: startFlagsFromArgv(rest), run: box.runtime,
+        templates: box.env.COLLIE_TASK_TEMPLATES,
+        // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
+        machine: { ...machineOf(settings, box.env), entry: box.env.COLLIE_TASK_ENTRY ?? VENDOR_ENTRY, python: PYTHON },
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
-      return { status: 0, stdout: JSON.stringify({ ...result.view, reason: result.reason }) };
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          ...result.view, ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.started
+            ? { terminal: result.started.terminal, space: result.started.space, parent: result.started.parent, resumed: result.started.resumed }
+            : {}),
+        }),
+      };
     }
     if (command === "release") {
       return { status: 0, stdout: JSON.stringify(await releaseTask({ root, folder: argValue(rest, "--folder"), ref: rest[0], run: box.runtime })) };
