@@ -12,6 +12,7 @@ import { taskSettings } from "../../kernel/task-options.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { liveProjection } from "./task-list.ts";
+import { explainsWait, waitReason } from "./task-wait.ts";
 
 export type ShowOptions = {
   root: StoreRoot;
@@ -26,7 +27,6 @@ export type ShowResult = { ok: true; view: Json } | { ok: false; reason: string 
 
 /** Why a task is not shown here yet, or null when it is. */
 function notPortedYet(task: Json): string | null {
-  if (task.state === "todo" && task.queued_at && !task.scheduled_for) return "a queued todo explains why it waits";
   return null;
 }
 
@@ -52,6 +52,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
     const task = store.find(options.ref);
     const reason = notPortedYet(task);
     if (reason) return { ok: false, reason };
+    const waiting = explainsWait(task);
     const live = await liveProjection({ task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true });
     if (live.reason) return { ok: false, reason: live.reason };
     const view = viewTask({
@@ -60,6 +61,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
       now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
     });
     view.settings = taskSettings({ settings: options.settings, folder: store.loc.folder, task });
+    if (waiting) view.reason = await waitReason({ root: options.root, settings: options.settings, store, task, now: options.now ?? Date.now(), run: options.run });
     committed = true;
     return { ok: true, view };
   } finally {

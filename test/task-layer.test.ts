@@ -245,8 +245,14 @@ describe("ported show", () => {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
       expect(await showTask({ ...options, ref: "1", run: hc(blocked) })).toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
-      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: 1_700_000_000_000 })] });
-      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
+      // A queued todo is shown with why it waits: nothing it depends on, and room in its list.
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ queued_at: 1_700_000_000_000, depends_on: ["FOLD-2"] }),
+        task({ id: 2, state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1_700_000_000_000 }] }),
+      ] });
+      const queued = await showTask({ ...options, ref: "1" });
+      expect(queued.ok).toBe(true);
+      if (queued.ok) expect(queued.view.reason).toBe("after FOLD-2");
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
       expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
@@ -743,6 +749,63 @@ describe("ported start: what a start decides before an agent exists", () => {
       const result = await startTask(options(root, folder, { flags: {}, run }));
       expect(result.ok).toBe(true);
       expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t1"]]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // herdr's list, by the label it is asked for: a terminal belongs to the task its label names.
+  const byLabel = (map: Record<string, Json[]>): RuntimeRunner => async (_file, args) => {
+    if (args[0] !== "ls") return "{}";
+    const index = args.indexOf("--label");
+    const label = index >= 0 ? args[index + 1] : null;
+    const key = label?.startsWith("herdr.task=") ? label.slice("herdr.task=".length) : null;
+    return JSON.stringify({ terminals: (key && map[key]) || [] });
+  };
+
+  test("a todo task that must wait is queued with the reason, and a start that could go is left to the vendored command", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#2`;
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4, tasks: [
+        task({ depends_on: ["FOLD-2"] }),
+        task({ id: 2, state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1_700_000_000_000 }] }),
+        task({ id: 3 }),
+      ] });
+      const working = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "claude" }, status: { state: "working" } }];
+      const run = byLabel({ [key]: working });
+      const settings = { everywhere: { tasks: { max_running: 1 } } };
+
+      const waiting = await startTask(options(root, folder, { flags: {}, run, settings }));
+      expect(waiting.ok).toBe(true);
+      if (waiting.ok) expect(waiting.reason).toBe("after FOLD-2");
+      expect(stored(root, folder).queued_at).toBe(NOW);
+      expect(stored(root, folder).queue).toEqual({ argv: ["claude", "--settings", '{"fastMode": false}'], space: "alpha", parent: null });
+
+      // The list's concurrency holds the third task too.
+      const third = await startTask(options(root, folder, { flags: {}, run, settings, ref: "3" }));
+      expect(third.ok).toBe(true);
+      if (third.ok) expect(third.reason).toBe("1 task is running here");
+
+      // With room in the list, nothing this layer sees holds it: the machine's own room is the
+      // vendored command's to judge, so the start goes back and the task stays as it was.
+      const queuedAt = stored(root, folder, 3).queued_at;
+      expect((await startTask(options(root, folder, { flags: {}, run, settings: {}, ref: "3" }))).ok).toBe(false);
+      expect(stored(root, folder, 3).queued_at).toBe(queuedAt);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a list at its concurrency limit says so", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#2`;
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task(),
+        task({ id: 2, state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1_700_000_000_000 }] }),
+      ] });
+      const working = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "claude" }, status: { state: "working" } }];
+      const run = byLabel({ [key]: working });
+      const result = await startTask(options(root, folder, { flags: {}, run, settings: { everywhere: { tasks: { max_running: 1 } } } }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.reason).toBe("1 task is running here");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

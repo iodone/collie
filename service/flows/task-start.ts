@@ -18,6 +18,7 @@ import { folderFor, git } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
+import { waitReason } from "./task-wait.ts";
 
 export type StartFlags = {
   at?: string; in?: string; here?: boolean; worktree?: boolean;
@@ -127,6 +128,28 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       });
       committed = true;
       return { ok: true, view, reason: startsWords(at!, now) };
+    }
+
+    // A todo task that did not say --now waits when something it depends on, or its list's
+    // concurrency, holds it; whether the machine itself has room is the vendored command's.
+    if (current.state === "todo" && !flags.now) {
+      let reason: string | null;
+      try {
+        reason = await waitReason({ root: options.root, settings: options.settings, store, task: current, now, run: options.run });
+      } catch (error) {
+        return decline(error instanceof Error ? error.message : String(error));
+      }
+      if (!reason) return decline("whether it can start now is the vendored command's");
+      current.queued_at = now;
+      delete current.scheduled_for;
+      current.queue = { argv, space, parent };
+      store.dirty = true;
+      const view = viewTask({
+        identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
+        task: current, agents: [], running: [], known: false, now, mutable: false,
+      });
+      committed = true;
+      return { ok: true, view, reason };
     }
 
     // A launch: a todo task that says --now, or one already running (or ready) that starts again.
