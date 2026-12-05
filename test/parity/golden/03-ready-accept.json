@@ -523,10 +523,10 @@
           "--name",
           "herdr-automations",
           "--cwd",
-          "/Users/mi",
+          "$HOME",
           "--",
-          "/opt/homebrew/opt/python@3.14/bin/python3.14",
-          "/Users/mi/work/system-weaver/tmp/collie-74-harness/vendor/herdr-task/herdr-task",
+          "$PYTHON",
+          "$REPO/vendor/herdr-task/herdr-task",
           "scheduler"
         ],
         "cwd": "$FOLDER"
@@ -625,10 +625,10 @@
       "--name",
       "herdr-automations",
       "--cwd",
-      "/Users/mi",
+      "$HOME",
       "--",
-      "/opt/homebrew/opt/python@3.14/bin/python3.14",
-      "/Users/mi/work/system-weaver/tmp/collie-74-harness/vendor/herdr-task/herdr-task",
+      "$PYTHON",
+      "$REPO/vendor/herdr-task/herdr-task",
       "scheduler"
     ],
     [
