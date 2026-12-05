@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { progressClock, reportOf, taskStatus, viewTask } from "../kernel/task.ts";
@@ -8,6 +8,7 @@ import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreR
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
 import { editTask } from "../service/flows/task-edit.ts";
+import { addTask } from "../service/flows/task-add.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -299,6 +300,51 @@ describe("ported edit", () => {
       await unchanged(async () => {
         expect(await editTask(options(root, folder))).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
       });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported add", () => {
+  const options = (root: StoreRoot, folder: string, title: string, flags: Json = {}) => ({
+    root, settings: {}, folder, title, flags: { here: true, ...flags }, now: 1_700_000_000_000, run: hc(),
+  });
+
+  test("a new task takes the next id, the list's prefix and the fields it was given", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const first = await addTask(options(root, folder, "  First task  ", { prompt: "Do it", space: "alpha", startNotes: "Read the brief" }));
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect([first.view.id, first.view.ref, first.view.title, first.view.prompt, first.view.mode]).toEqual([1, "FOLD-1", "First task", "Do it", "here"]);
+      expect([first.view.state, first.view.space, first.view.start_notes]).toEqual(["todo", "alpha", "Read the brief"]);
+      const second = await addTask(options(root, folder, "Second", { model: "opus", set: ["fast=true"] }));
+      expect(second.ok && [second.view.id, second.view.ref, second.view.model, second.view.fast]).toEqual([2, "FOLD-2", "opus", true]);
+      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      expect([stored.prefix, stored.next, stored.tasks.length]).toEqual(["FOLD", 3, 2]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a dependency is set, and an unknown one refuses without writing the task", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      await addTask(options(root, folder, "First"));
+      const dependent = await addTask(options(root, folder, "Second", { dependsOn: "1" }));
+      expect(dependent.ok && dependent.view.depends_on).toEqual(["FOLD-1"]);
+      const before = readFileSync(storePath(root, folder).path, "utf8");
+      await expect(addTask(options(root, folder, "Third", { dependsOn: "9" }))).rejects.toThrow("No task FOLD-9 here.");
+      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("what this port cannot add is declined, and no list is created", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      for (const flags of [{ base: "main" }, { branch: "ABC-1" }, { at: "2026-01-01" }, { in: "5m" }]) {
+        expect((await addTask(options(root, folder, "Declined", flags))).ok).toBe(false);
+      }
+      expect(existsSync(storePath(root, folder).path)).toBe(false);
+      await expect(addTask(options(root, folder, "In a worktree", { worktree: true }))).rejects.toThrow("Worktrees need a git repo; this folder isn't one.");
+      expect(existsSync(storePath(root, folder).path)).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

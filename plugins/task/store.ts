@@ -126,8 +126,12 @@ export type Store = {
   readonly prefix: string;
   ref: (task: Task) => string;
   find: (ref: string) => Task;
-  /** Writes the list when something changed, and lets go of the lock file. */
-  close: () => void;
+  /**
+   * Writes the list when something changed and the command completed, and lets go of the lock.
+   * A command that failed or stepped aside passes false: the vendored store saves only on a clean
+   * exit, so a failed command leaves the list as it was.
+   */
+  close: (commit?: boolean) => void;
 };
 
 /**
@@ -188,8 +192,8 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       if (!task) throw new Error(`No task ${prefixNow()}-${number} in ${loc.folder}.`);
       return task;
     },
-    close: () => {
-      if (write && dirty) {
+    close: (commit = true) => {
+      if (commit && write && dirty) {
         const temporary = `${path}.${process.pid}.tmp`;
         writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`);
         renameSync(temporary, path);

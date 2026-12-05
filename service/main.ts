@@ -31,6 +31,7 @@ import { storeRoot } from "../plugins/task/store.ts";
 import { listTasks } from "./flows/task-list.ts";
 import { showTask } from "./flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
+import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -776,6 +777,24 @@ export class CollieService {
       if (ported.ok) return ported.view as Json;
     }
     if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
+
+    if (command === "add" && this.#options.taskStore && typeof rest[0] === "string") {
+      const ported = await addTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        title: rest[0],
+        flags: addFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) {
+        const task = ported.view as Json;
+        const decision = await this.#taskDecision(task);
+        this.#notifyNewTask(decision);
+        return { ...task, decision_id: decision.id };
+      }
+    }
 
     if (command === "add") {
       const task = await run(forwarded);

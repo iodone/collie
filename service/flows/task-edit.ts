@@ -89,6 +89,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
   }
 
   const store = openStore(options.root, loc);
+  let committed = false;
   try {
     const task = store.find(options.ref);
     task.title = flags.title === undefined ? task.title : (flags.title.trim() || task.title);
@@ -122,8 +123,9 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
       task, live: [], now, mutable: false,
     });
     view.rename = [];
+    committed = true;
     return { ok: true, view };
   } finally {
-    store.close();
+    store.close(committed);
   }
 }
