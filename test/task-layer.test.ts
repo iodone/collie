@@ -10,6 +10,7 @@ import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
 import { editTask } from "../service/flows/task-edit.ts";
 import { addTask } from "../service/flows/task-add.ts";
+import { readyTask } from "../service/flows/task-ready.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -374,6 +375,85 @@ describe("ported add", () => {
       expect(existsSync(storePath(root, folder).path)).toBe(false);
       await expect(addTask(options(root, folder, "In a worktree", { worktree: true }))).rejects.toThrow("Worktrees need a git repo; this folder isn't one.");
       expect(existsSync(storePath(root, folder).path)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ported ready", () => {
+  const running = (over: Json = {}): Json => task({
+    state: "running", started_at: 1_700_000_000_000,
+    agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1_700_000_000_000 }],
+    progress: { text: "Working", at: 1_700_000_000_000, set: 1_700_000_000_000, done: 40, left: 300_000 },
+    attention: "Something to look at",
+    ...over,
+  });
+  const artifacts = (dir: string, folder: string, root: StoreRoot, items: Json[]): void => {
+    mkdirSync(join(dir, "artifacts"), { recursive: true });
+    writeFileSync(join(dir, "artifacts", `${slugOf(root, folder)}.json`), JSON.stringify({ folder, artifacts: items }));
+  };
+  const proof = { id: "proof-1", title: "FOLD-1: delivery · Proof", task: "FOLD-1", files: ["recipe.json"], at: 1_700_000_000_000 };
+  const options = (root: StoreRoot, folder: string, dir: string, flags: Json = {}) => ({
+    root, settings: {}, folder, ref: "1", flags: { summary: "The harness records what a command does", details: "- Recorded\n- Checked", ...flags },
+    artifactsDir: join(dir, "artifacts"), now: 1_700_000_000_000, run: hc(),
+  });
+
+  test("a running task becomes ready with its words, its proof and the turns its agents are on", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [running()] });
+      artifacts(dir, folder, root, [proof, { id: "unbound", title: "Unbound · Proof", task: null, files: ["recipe.json"], at: 9999999999999 }]);
+      const result = await readyTask(options(root, folder, dir));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([result.view.state, result.view.summary, result.view.details]).toEqual(["ready", "The harness records what a command does", "- Recorded\n- Checked"]);
+      expect(result.view.proof).toEqual({ id: "proof-1", title: "FOLD-1: delivery · Proof" });
+      expect(result.view.ready_turns).toEqual({});
+      expect([result.view.progress, result.view.attention, result.view.done_at, result.view.done_by]).toEqual([null, undefined, null, null]);
+      expect(result.view.ready_at).toBe(1_700_000_000_000);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the turn an agent is on is kept, so work after ready reads as new work", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [running()] });
+      artifacts(dir, folder, root, [proof]);
+      const key = `${slugOf(root, folder)}#1`;
+      const terminals = [{ address: "t1", state: "live", status: { state: "working" }, turn: 3, foreground: { name: "claude" }, labels: { "herdr.task": key } }];
+      const result = await readyTask({ ...options(root, folder, dir), run: hc(terminals) });
+      expect(result.ok && result.view.ready_turns).toEqual({ t1: 4 });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--proof selects one, and a panel or an unknown id is refused", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [running()] });
+      artifacts(dir, folder, root, [proof, { id: "panel", title: "FOLD-1: panel · Proof", task: "FOLD-1", files: ["main.js"], at: 2 }]);
+      await expect(readyTask(options(root, folder, dir, { proof: "panel" }))).rejects.toThrow(/custom panel/);
+      await expect(readyTask(options(root, folder, dir, { proof: "nope" }))).rejects.toThrow(/No artifact nope/);
+      const chosen = await readyTask(options(root, folder, dir, { proof: "proof-1" }));
+      expect(chosen.ok && chosen.view.proof.id).toBe("proof-1");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the words and the proof are refused before anything changes", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [running(), task({ id: 2 })] });
+      artifacts(dir, folder, root, [proof]);
+      const before = readFileSync(storePath(root, folder).path, "utf8");
+      await expect(readyTask(options(root, folder, dir, { summary: "" }))).rejects.toThrow(/ready needs --summary/);
+      await expect(readyTask(options(root, folder, dir, { details: "" }))).rejects.toThrow(/ready needs --details/);
+      await expect(readyTask(options(root, folder, dir, { summary: "x".repeat(161) }))).rejects.toThrow(/161 characters/);
+      await expect(readyTask({ ...options(root, folder, dir), ref: "2" })).rejects.toThrow(/FOLD-2 is todo; only a running task can become ready/);
+      const noProof = sandbox();
+      try {
+        seed(noProof.root, noProof.folder, { version: 1, folder: noProof.folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [running()] });
+        await expect(readyTask(options(noProof.root, noProof.folder, noProof.dir))).rejects.toThrow(/ready needs verifiable proof/);
+        expect(JSON.parse(readFileSync(storePath(noProof.root, noProof.folder).path, "utf8")).tasks[0].state).toBe("running");
+      } finally { rmSync(noProof.dir, { recursive: true, force: true }); }
+      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -28,11 +28,13 @@ import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSett
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { artifactsDir } from "../plugins/task/artifacts.ts";
 import { listTasks } from "./flows/task-list.ts";
 import { showTask } from "./flows/task-show.ts";
 import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
 import { statusTask } from "./flows/task-status.ts";
+import { readyTask } from "./flows/task-ready.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -843,7 +845,22 @@ export class CollieService {
       } else if (task.state !== "running") {
         throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
       } else {
-        await run(forwarded);
+        const ported = this.#options.taskStore
+          ? await readyTask({
+            root: storeRoot(this.#options.taskStore.dir),
+            settings: readSettings(settingsPath()),
+            folder,
+            ref,
+            flags: {
+              summary: argValue(rest, "--summary"), details: argValue(rest, "--details"),
+              proof: argValue(rest, "--proof"), agentsMd: argValue(rest, "--agents-md"),
+            },
+            artifactsDir: artifactsDir(),
+            ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+            run: this.#run(),
+          })
+          : null;
+        if (!ported?.ok) await run(forwarded);
       }
       const receipt = await waitForHerdrReceipt({
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
