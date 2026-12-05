@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
@@ -16,33 +16,19 @@ import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { isDeepStrictEqual } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
+import { argValue } from "../kernel/args.ts";
+import { isoMs } from "../kernel/time.ts";
+import { bindLane, originInfo, queueFacts } from "../kernel/projection.ts";
+import { roleProfile } from "../kernel/settings.ts";
+import { notify, projectIngress, projectQueue, readOutcome, readPolicy, writeOutcome } from "../plugins/state/files.ts";
+import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
+import { liveTerminals } from "../plugins/herdr/terminals.ts";
 
-const execFileAsync = promisify(execFile);
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
-type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
-const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
-  try {
-    const { stdout } = await execFileAsync(file, args, {
-      maxBuffer: 4 * 1024 * 1024,
-      ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
-    });
-    return stdout;
-  } catch (error) {
-    const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
-    const stderr = error && typeof error === "object" && "stderr" in error ? error.stderr : null;
-    const detail = [error instanceof Error ? error.message : String(error),
-      typeof stdout === "string" ? stdout.trim() : "", typeof stderr === "string" ? stderr.trim() : ""]
-      .filter(Boolean).join("\n");
-    throw new Error(detail);
-  }
-};
-
 type Json = Record<string, any>;
 
 export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
@@ -62,17 +48,6 @@ export interface CollieServiceOptions {
   settingsPath?: string;
   runtime?: { run?: RuntimeRunner };
 }
-
-const argValue = (args: string[], name: string): string | undefined => {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-};
-
-const isoMs = (value: unknown): string => {
-  const time = typeof value === "number" ? value : Date.parse(String(value));
-  if (!Number.isFinite(time)) throw new Error(`invalid timestamp: ${String(value)}`);
-  return new Date(time).toISOString();
-};
 
 export class CollieService {
   readonly ledger: Ledger;
@@ -106,66 +81,27 @@ export class CollieService {
   }
 
   #projectIngress(): void {
-    const path = join(this.stateDir, "ingress.json");
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.ingress.snapshot()), { mode: 0o600 });
-    renameSync(temporary, path);
+    projectIngress(this.stateDir, this.ingress);
   }
 
   #at(): string {
     return (this.#options.now ?? (() => new Date()))().toISOString();
   }
 
-  #outcomePath(kind: "reply" | "commit", turnId: string): string {
-    return join(this.stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
-  }
-
   #readOutcome(kind: "reply" | "commit", turnId: string): Json | null {
-    try { return JSON.parse(readFileSync(this.#outcomePath(kind, turnId), "utf8")); }
-    catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
-      throw error;
-    }
+    return readOutcome(this.stateDir, kind, turnId);
   }
 
   #writeOutcome(kind: "reply" | "commit", turnId: string, outcome: Json): void {
-    const path = this.#outcomePath(kind, turnId);
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(outcome), { mode: 0o600 });
-    renameSync(temporary, path);
+    writeOutcome(this.stateDir, kind, turnId, outcome);
   }
 
   #bindLane(decision: Json, fallback?: string): void {
-    let laneKey = decision.supersedes_ref ? this.ingress.laneForDecision(decision.supersedes_ref) : null;
-    if (!laneKey && decision.run?.task_ref) {
-      for (const candidate of [...this.ledger.decisions].reverse()) {
-        if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
-          laneKey = this.ingress.laneForDecision(candidate.id);
-          if (laneKey) break;
-        }
-      }
-    }
-    laneKey ??= fallback ?? null;
-    if (laneKey) {
-      try { this.ingress.bindDecision(laneKey, decision.id); }
-      catch (error) {
-        if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
-      }
-    }
+    bindLane({ ingress: this.ingress, ledger: this.ledger, decision, fallback });
   }
 
   #originInfo(fact: Json): Json | null {
-    const sourceCase = this.ledger.cases.find((item) => item.id === fact.case_ref);
-    const message = sourceCase?.message;
-    if (!message) return null;
-    return {
-      kind: sourceCase.origin ?? fact.origin ?? "event",
-      source: sourceCase.origin === "human" ? "chat" : message.source ?? "event",
-      title: message.title ?? null,
-      received_at: message.received_at ?? null,
-      occurrences: message.occurrences ?? 1,
-    };
+    return originInfo(this.ledger, fact);
   }
 
   #rememberTasks(groups: unknown): void {
@@ -178,36 +114,16 @@ export class CollieService {
   }
 
   #queueFacts(): Json {
-    const requests = this.ledger.pendingRequests(this.#at());
-    const superseded = new Set(this.ledger.decisions.map((decision) => decision.supersedes_ref).filter(Boolean));
-    const approvalDecisions = new Set(requests.map((request) => request.action_ref?.split(":")[0]).filter(Boolean));
-    const decisions = this.ledger.decisions
-      .filter((decision) => !superseded.has(decision.id) && (decision.run?.task_ref || approvalDecisions.has(decision.id))
-        && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")))
-      .map((decision) => ({ ...decision, origin_info: this.#originInfo(decision) }));
-    return {
-      tasks: [...this.#tasks.values()].map((task) => structuredClone(task)),
-      decisions,
-      requests: requests.map((request) => ({ ...request, origin_info: this.#originInfo(request) })),
-    };
+    return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
   #projectQueue(groups?: unknown): void {
     this.#rememberTasks(groups);
-    const path = join(this.stateDir, "queue.json");
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.#queueFacts()), { mode: 0o600 });
-    renameSync(temporary, path);
+    projectQueue(this.stateDir, this.#queueFacts());
   }
 
   #notify(id: string, title: string, body: string): void {
-    const directory = join(this.stateDir, "notifications");
-    mkdirSync(directory, { recursive: true });
-    const path = join(directory, `${id}.json`);
-    if (existsSync(path)) return;
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ id, title, body }), { mode: 0o600 });
-    renameSync(temporary, path);
+    notify(this.stateDir, id, title, body);
   }
 
   #notifyNewTask(decision: Json): void {
@@ -297,9 +213,12 @@ export class CollieService {
     return { ...this.ledger.receipts[index], number: index + 1 };
   }
 
+  #run(): RuntimeRunner {
+    return this.#options.runtime?.run ?? defaultRuntimeRunner;
+  }
+
   async #runtimeJson(file: string, args: string[]): Promise<Json> {
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
-    return JSON.parse(await run(file, args) || "{}");
+    return runtimeJson(this.#run(), file, args);
   }
 
   async status(): Promise<Json> {
@@ -344,7 +263,7 @@ export class CollieService {
     } else args.push("--argv", JSON.stringify(input.argv));
     if (input.chat) args.push("--chat", input.chat);
     if (input.resume) args.push("--resume");
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const run = this.#run();
     const terminal = (await run("python3", args)).trim();
     if (!terminal) throw new Error("the agent did not restart");
     return { terminal };
@@ -360,10 +279,7 @@ export class CollieService {
   }
 
   #policy(space: string): string {
-    for (const path of [join(this.stateDir, "policy", `${space}.md`), join(this.stateDir, "policy.md")]) {
-      try { return readFileSync(path, "utf8").slice(0, 2000); } catch {}
-    }
-    return "";
+    return readPolicy(this.stateDir, space);
   }
 
   #coordinatorSettings(): Json {
@@ -382,7 +298,7 @@ export class CollieService {
   }
 
   #roleProfile(role: string, settings = this.#taskSettings()): Json {
-    return settings?.[role] && typeof settings[role] === "object" ? settings[role] : {};
+    return roleProfile(role, settings);
   }
 
   #coordinatorPrompt(): string {
@@ -811,7 +727,7 @@ export class CollieService {
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
-      const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+      const run = this.#run();
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
@@ -866,7 +782,7 @@ export class CollieService {
 
   async artifactCommand(args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
     const machine = argValue(args, "--on");
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const run = this.#run();
     if (machine) {
       const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
       const environment = Object.entries(env).map(([key, value]) => `${key}=${value}`);
@@ -888,18 +804,8 @@ export class CollieService {
     return run(args.includes("--json") ? args : [...args, "--json"]);
   }
 
-  // Live terminals with their labels: `hc ls` carries none, so each one is read.
   async #liveTerminals(): Promise<Json[]> {
-    const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
-    const out: Json[] = [];
-    for (const terminal of listed?.terminals ?? []) {
-      const address = terminal?.address;
-      if (terminal?.state !== "live" || typeof address !== "string" || !address) continue;
-      // A terminal that ends between the list and the read is not ours to judge.
-      const full = await this.#runtimeJson("hc", ["get", address, "--json"]).catch(() => null);
-      if (full) out.push({ ...terminal, ...full });
-    }
-    return out;
+    return liveTerminals(this.#run());
   }
 
   // A live terminal whose Task no longer exists is a leak: a store deleted outside the service,
@@ -910,7 +816,7 @@ export class CollieService {
     // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
     if (!terminals.some((terminal) => typeof terminal.labels?.["herdr.task"] === "string")) return [];
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const runtime = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    const runtime = this.#run();
     const known = new Set<string>();
     // An archived Task is hidden from the default list and still owns its terminals.
     for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {

@@ -25,29 +25,31 @@
 
 ## 1. 分层
 
+目录沿用仓库已有的分工，不新造层级：`kernel/` 是纯域，`plugins/` 是 IO adapter，`service/` 是服务本身。
+
 ```text
+kernel/                  # 纯域：无 IO，bun test 直接跑
+  ledger.ts              # 不可变事实（append-only）
+  ingress.ts  coordinator.ts  brief.ts  message.ts
+  args.ts  time.ts       # CLI 参数与时间戳
+  settings.ts            # 唯一 settings 解析者
+  projection.ts          # queue 投影、lane 绑定、origin 推导
+  task.ts                # Task 状态机 todo / running / ready / done 与合法转移（随移植补齐）
+  receipt.ts             # Receipt / Proof 模型（随移植补齐）
+  labels.ts              # herdr.* 标签 schema：写、校验、读（随移植补齐）
+  attention.ts           # Work / Attention 推导（随移植补齐）
+plugins/                 # 只做 IO，不做判断
+  agent/herdr.ts         # task adapter：collie-task 调用与 Receipt 等待
+  agent/coordinator.ts   delivery/*
+  state/files.ts         # service 自己的状态文件：ingress / queue / outcomes / notifications / policy
+  runtime/runner.ts      # hc / herdr-app / python 的运行与 JSON 读取
+  herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
+  worktree.ts  store.ts  remote.ts  artifacts.ts   # 随移植补齐
 service/
-  main.ts                # 只做装配：state + adapters + flows + routes + timers
+  main.ts                # 装配 + 尚未迁移的编排
   answer-server.ts       # HTTP 面，路由不变
-  kernel/                # 纯域：无 IO，bun test 直接跑
-    task.ts              # Task 状态机 todo / running / ready / done 与合法转移
-    ledger.ts            # 不可变事实（append-only）
-    receipt.ts           # Receipt / Proof 模型
-    settings.ts          # 唯一 settings 解析者
-    labels.ts            # herdr.* 标签 schema：写、校验、读
-    attention.ts         # Work / Attention 推导
-  adapters/              # 只做 IO，不做判断
-    herdr.ts             # hc: ls / get / kill / run / label / exec
-    worktree.ts          # git worktree 与 dirty 预检
-    store.ts             # task store 持久化（JSON，之后换 sqlite）
-    remote.ts            # --on <machine>
-    artifacts.ts
-  flows/                 # 一个公开命令一个文件：校验 → kernel 转移 → adapter 效果 → 落事实
-    task-add.ts   task-start.ts   task-switch.ts   task-status.ts   task-ready.ts
-    task-accept.ts   task-done.ts   task-release.ts   task-rm.ts   task-config.ts
-    tick.ts
+  flows/                 # 一个公开命令一个文件：校验 → kernel 转移 → adapter 效果 → 落事实（随移植建立）
   launch/                # 自 vendor launch.py / revive.py / sessions.py 移植
-    argv.ts   resume.ts   revive.ts   brief.ts
 ```
 
 | 层 | 允许做 | 禁止做 |
@@ -119,8 +121,8 @@ Review 按这六条卡，违反即退回：
 | 期 | 内容 | 行为变化 |
 |---|---|---|
 | 0 | 本文件 + harness 骨架（记录器 + 首批场景） | 无 |
-| 1 | service 自身重构：拆 `main.ts` 为 kernel / adapters / flows，现有测试全绿 | 无 |
-| 2 | 逐条移植写路径：add / start / status / ready / accept / done / release / rm / config，每条带 parity | 无（有意差异除外） |
+| 1 | service 自身重构：把纯域搬进 `kernel/`、IO 搬进 `plugins/`，`main.ts` 只留装配与编排，现有测试全绿 | 无 |
+| 2 | 逐条移植写路径：add / start / status / ready / accept / done / release / rm / config；每条命令同时建立自己的 flow 与 parity 断言 | 无（有意差异除外） |
 | 3 | `tick` 收口、删除 `_track`（resume / fallback 进 service）、标签 schema 收口 | 有意差异 |
 | 4 | 删除 vendor 逻辑，`collie-task` 变纯转发 shim；外围模块按使用面删除 | 有意差异 |
 | 5 | 状态存储统一（sqlite）：ledger / queue / receipts → task store → settings | 无 |

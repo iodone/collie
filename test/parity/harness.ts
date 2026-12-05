@@ -29,6 +29,8 @@ const VENDOR = join(REPO, "bin/collie-task");
 const FAKE_HC = join(REPO, "test/parity/fake-hc.py");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
+// A launcher records the interpreter it really ran, which is not always the one on PATH.
+const PYTHON_REAL = spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || "";
 // The fake itself and the harness's own bookkeeping are not effects of a command.
 const NOT_EFFECTS = new Set(["bin/hc", "state.json", "trace.jsonl"]);
 
@@ -115,7 +117,14 @@ function scrubbers(root: string, folder: string): [string, string][] {
     return [path, relative, path.replace(/\//g, "-"), relative.replace(/\//g, "-"),
       path.replace(/[^A-Za-z0-9._-]+/g, "-"), relative.replace(/[^A-Za-z0-9._-]+/g, "-")];
   };
-  return [...forms(root).map((form) => [form, "$S"] as [string, string]), ...forms(folder).map((form) => [form, "$FOLDER"] as [string, string])]
+  // The checkout and the interpreter are this machine's too: a golden trace has to survive a move.
+  const machine: [string, string][] = [
+    ...forms(REPO).map((form) => [form, "$REPO"] as [string, string]),
+    ...(PYTHON.startsWith("/") ? [[PYTHON, "$PYTHON"] as [string, string]] : []),
+    ...(PYTHON_REAL.startsWith("/") ? [[PYTHON_REAL, "$PYTHON"] as [string, string]] : []),
+    ...forms(homedir()).map((form) => [form, "$HOME"] as [string, string]),
+  ];
+  return [...machine, ...forms(root).map((form) => [form, "$S"] as [string, string]), ...forms(folder).map((form) => [form, "$FOLDER"] as [string, string])]
     .filter(([form]) => form.length > 0)
     .sort((a, b) => b[0].length - a[0].length);
 }
