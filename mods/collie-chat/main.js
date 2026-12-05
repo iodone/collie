@@ -2293,8 +2293,9 @@ export default class Chat extends View {
         const on = k?.machine ?? this.machine;
         this.swapping = true;
         // Local Swaps go through the service, which hands the adapter the resolved task-store
-        // settings (notes and branch pattern included). A remote chat still runs collie-task on
-        // its own machine, where that service resolves for it.
+        // settings (notes and branch pattern included). A remote Swap still runs collie-task on
+        // its own machine, and that call does not carry the resolved store yet: its notes fall
+        // back to the adapter's defaults.
         const r = on
           ? await exec(`${appHome()}/bin/collie-task`, ["--on", on, "switch", ref, "--folder", folder,
             "--argv", JSON.stringify(built.base), "--json"])
