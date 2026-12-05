@@ -19,6 +19,7 @@ import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
+import { LABELS } from "./core/labels.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
@@ -100,7 +101,7 @@ const roleTabName = (agent, agents) => {
 function agentHistoryLog(agent) {
   if (agent?.log?.path && agent.log.kind) return agent.log;
   try {
-    const saved = JSON.parse(agent?.labels?.["herdr.resume"] ?? "null");
+    const saved = JSON.parse(agent?.labels?.[LABELS.resume] ?? "null");
     return saved?.log && saved?.kind ? { path: saved.log, kind: saved.kind } : null;
   } catch { return null; }
 }

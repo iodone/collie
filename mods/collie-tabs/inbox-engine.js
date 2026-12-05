@@ -23,6 +23,7 @@ import { exec, appHome, home, focused, shared, setShared, watchFolder, readTextF
 import { terminals, panes, spaces } from "./live.js";
 import { chatPane } from "./core/spaces.js";
 import { readyTaskRows, readyTasks } from "./core/attention.js";
+import { LABELS } from "./core/labels.js";
 
 const CLI = () => `${appHome()}/bin/collie`;
 const taskStore = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
@@ -137,7 +138,7 @@ async function alert(a) {
 // the agent (its chat, or its terminal when it has no pane). A task's agent, or an alert about a task
 // (--task), always reaches the person; an Assistant's follows its space's Notify (notify.js).
 // After a restart, only those from the last 15 seconds still show.
-const ALERT = "herdr.alert";
+const ALERT = LABELS.alert;
 const shownAlert = new Map(); // terminal -> the id of its alert last seen
 let alertsFrom = 0;
 const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text);
@@ -263,8 +264,8 @@ export function tabOf(item, depth = 0) {
   const pane = chatOf(item.terminal) ?? panes().find((p) => p.terminal === item.terminal)?.pane;
   const k = terminals().find((x) => x.address === item.terminal);
   const m = String(item.terminal).includes("/") ? item.terminal.split("/")[0] : null;
-  const space = k?.labels?.["herdr.task.space"];
-  return (pane && panes().find((p) => p.pane === pane)?.tab) || k?.labels?.["herdr.tab"]
+  const space = k?.labels?.[LABELS.taskSpace];
+  return (pane && panes().find((p) => p.pane === pane)?.tab) || k?.labels?.[LABELS.tab]
     || up(k?.parent) || up(space && coordinatorOf(m ? `${m}/${space}` : space)?.address) || null;
 }
 
@@ -272,9 +273,9 @@ export function tabOf(item, depth = 0) {
 function coordinatorOf(space) {
   if (!space) return null;
   const s = String(space), m = s.includes("/") ? s.split("/")[0] : null, id = m ? s.slice(m.length + 1) : s;
-  return terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "coordinator"
+  return terminals().find((k) => k.state === "live" && k.labels?.[LABELS.role] === "coordinator"
     && (k.address.includes("/") ? k.address.split("/")[0] : null) === m
-    && [k.labels?.["herdr.space"], k.labels?.["herdr.coordinator.space"]].includes(id)) ?? null;
+    && [k.labels?.[LABELS.space], k.labels?.[LABELS.coordinatorSpace]].includes(id)) ?? null;
 }
 
 // tab id -> how many items are in it.

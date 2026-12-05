@@ -1,5 +1,6 @@
 import { roleName, taskRefFromName } from "./role-names.js";
 import { statusState } from "./terminal-status.js";
+import { LABELS } from "./labels.js";
 // The chat's rows as the window's chat (mods/collie-chat) draws them and the web app's chat (web/plugins/chat) draws them
 // too: their words, a message's time, who sent a message, a launch brief's label, a task's news line, and
 // how images under a message are sized. Plain JS: no herdr, node or DOM.
@@ -182,7 +183,7 @@ export function senderName(from, text = null, { find = () => null, machine = nul
   const at = local ? null : full.includes("/") ? full.split("/")[0] : null;
   const away = at !== machine && (at ?? here) ? ` on ${machineName(at ?? here) || (at ?? here)}` : "";
   const task = taskOf(full) ?? (local ? taskOf(local) : null) ?? taskRefFromName(name);
-  const role = l["herdr.role"] ?? (/\breview/i.test(name) ? "reviewer" : /^(herdr-)?coordinator\b/.test(k?.template ?? "") || /^coord/i.test(name) ? "coordinator" : null);
+  const role = l[LABELS.role] ?? (/\breview/i.test(name) ? "reviewer" : /^(herdr-)?coordinator\b/.test(k?.template ?? "") || /^coord/i.test(name) ? "coordinator" : null);
   if (role === "coordinator") return `${roleName(role)}${away}`;
   if (role || task) return `${roleName(role ?? "driver", task)}${away}`;
   if (!name && signed && / on /.test(signed)) return signed;
@@ -231,7 +232,7 @@ export const firstUser = (items) => (items ?? []).findIndex((x) => x?.kind === "
 // data/chat-first/<name>.txt: the window's chat writes its slot's (else its origin's), the web app's its slot's (else
 // the agent's address). A chat opened again by the agent's address (after a reload) finds them by its labels (#592).
 export function firstKeys({ slot = null, labels = {}, origin = null, addr = null } = {}) {
-  return [...new Set([slot, labels?.["herdr.chat.slot"], labels?.["herdr.chat.origin"], origin, addr].filter(Boolean).map(String))];
+  return [...new Set([slot, labels?.[LABELS.chatSlot], labels?.[LABELS.chatOrigin], origin, addr].filter(Boolean).map(String))];
 }
 
 // What the person typed, as markdown that shows it as typed (#591): a "<" or an "&" they wrote is a character, not
@@ -330,7 +331,7 @@ export function bgGroups(items) {
   };
   return [...(sub.length ? [group("sub", sub)] : []), ...(proc.length ? [group("proc", proc)] : [])];
 }
-const roleOf = (k) => k?.labels?.["herdr.role"] ?? null;
+const roleOf = (k) => k?.labels?.[LABELS.role] ?? null;
 
 // k's parent, as an address comparable with `addr`: another machine's terminal names its parent on that machine ("t5"
 // for "vm/t5").
@@ -344,7 +345,7 @@ function parentAddr(k) {
 const AGENTS = { codex: "Codex", claude: "Claude Code", "claude-code": "Claude Code", pi: "Pi" };
 // its CLI: its herdr.agent label, else what hc says runs in it, else its command's name
 export function subagentCli(k) {
-  const a = k?.labels?.["herdr.agent"] ?? k?.agent ?? null;
+  const a = k?.labels?.[LABELS.agent] ?? k?.agent ?? null;
   if (a) return String(a).replace(/^claude-code$/, "claude");
   const argv = k?.foreground?.argv ?? k?.argv ?? [];
   const prog = argv.map((x) => String(x).split("/").pop()).find((x) => /^(claude|codex|pi)$/.test(x));

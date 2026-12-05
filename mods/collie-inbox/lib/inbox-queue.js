@@ -1,3 +1,4 @@
+import { LABELS } from "../core/labels.js";
 // Pure, read-only Work projections for mods/collie-inbox. No service imports or persisted view state.
 export { projectWork } from "../core/inbox-projection.js";
 const time = (value) => Date.parse(value ?? "") || 0;
@@ -52,16 +53,16 @@ export function liveRoles(target, terminals = []) {
   const key = target?.key;
   const label = key ? `${key.slug}#${key.id}` : null;
   const record = Array.isArray(target?.live) ? target.live : [];
-  const terms = label ? terminals.filter((k) => k.state === "live" && k.labels?.["herdr.task"] === label && currentTerminal(target, k)) : [];
+  const terms = label ? terminals.filter((k) => k.state === "live" && k.labels?.[LABELS.task] === label && currentTerminal(target, k)) : [];
   const active = (status) => status === "working" || status === "blocked";
   const has = (role) => record.some((a) => a.role === role && active(a.status))
-    || terms.some((k) => k.labels?.["herdr.role"] === role && active(k.status));
+    || terms.some((k) => k.labels?.[LABELS.role] === role && active(k.status));
   const helper = (role) => Boolean(role) && role !== "driver" && role !== "worker";
   const driver = record.some((a) => !helper(a.role) && active(a.status))
-    || terms.some((k) => !helper(k.labels?.["herdr.role"]) && active(k.status));
+    || terms.some((k) => !helper(k.labels?.[LABELS.role]) && active(k.status));
   const blocked = record.some((a) => a.status === "blocked") || terms.some((k) => k.status === "blocked");
   const other = record.some((a) => helper(a.role) && !["reviewer", "verifier"].includes(a.role) && active(a.status))
-    || terms.some((k) => helper(k.labels?.["herdr.role"]) && !["reviewer", "verifier"].includes(k.labels?.["herdr.role"]) && active(k.status));
+    || terms.some((k) => helper(k.labels?.[LABELS.role]) && !["reviewer", "verifier"].includes(k.labels?.[LABELS.role]) && active(k.status));
   return { driver, reviewer: has("reviewer"), verifier: has("verifier"), other, blocked };
 }
 
@@ -268,9 +269,9 @@ export function taskAgents(target, terms = []) {
     if (agent?.address) byAddress.set(agent.address, agent);
   }
   if (label) for (const term of terms) {
-    if (term.state !== "live" || term.labels?.["herdr.task"] !== label || !currentTerminal(target, term)) continue;
+    if (term.state !== "live" || term.labels?.[LABELS.task] !== label || !currentTerminal(target, term)) continue;
     const old = byAddress.get(term.address) ?? {};
-    byAddress.set(term.address, { ...old, address: term.address, role: old.role ?? term.labels?.["herdr.role"] ?? "worker", status: old.status ?? term.status });
+    byAddress.set(term.address, { ...old, address: term.address, role: old.role ?? term.labels?.[LABELS.role] ?? "worker", status: old.status ?? term.status });
   }
   return [...byAddress.values()].filter((agent) => agent.address && !driverRole(agent.role));
 }

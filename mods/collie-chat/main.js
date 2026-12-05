@@ -58,6 +58,7 @@ import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
+import { LABELS } from "./core/labels.js";
 
 const COLLIE = () => `${appHome()}/bin/collie`;
 
@@ -87,7 +88,7 @@ const coreName = () => {
 // that second so it sits after what was said in it.
 const askAt = (id) => { const p = String(id).split("."); const sec = Number(p[p.length - 2]); return Number.isFinite(sec) && sec > 1e9 ? sec * 1000 + 999 : Date.now(); };
 // A space's Assistant (its coordinator), whose alerts follow the space's Notify.
-const assistant = (k) => k?.labels?.["herdr.role"] === "coordinator";
+const assistant = (k) => k?.labels?.[LABELS.role] === "coordinator";
 // Why hc didn't do it: { kind, message } from its JSON error ("blocked": a dialog is open), else its words.
 // The composer's round buttons (Send and attach), and the height of its text row
 // (one line of the box).
@@ -440,8 +441,8 @@ export default class Chat extends View {
     // Drafts belong to the agent's first address (its origin), so they survive
     // Chat ⇄ Terminal, restarts from here, and app restarts.
     const labels = terminals().find((x) => x.address === this.addr)?.labels ?? {};
-    this.originKey = labels["herdr.chat.origin"] || (this.slot ? `slot:${this.slot}` : null) || this.addr || "none";
-    this.typing = labels["herdr.typing"] ? { addr: this.addr, at: Number(labels["herdr.typing"]) || 0 } : null;
+    this.originKey = labels[LABELS.chatOrigin] || (this.slot ? `slot:${this.slot}` : null) || this.addr || "none";
+    this.typing = labels[LABELS.typing] ? { addr: this.addr, at: Number(labels[LABELS.typing]) || 0 } : null;
     this.draftFile = `${appHome()}/data/chat-drafts/${safe(this.originKey)}.json`;
     if (!this.addr && this.role) this.phase = "fresh";
     if (this.phase === "fresh") this.loadChoice(cx);
@@ -678,7 +679,7 @@ export default class Chat extends View {
     if (how) this.askEnded(ask, how);
     cx.notify();
     // A task worker's ask may show in its Assistant's chat too: that copy reads how it went.
-    cx.spawn(async () => answerAsk(this.askDir, ask.id, text, howAnswered(ask, text, this.thread || this.t?.labels?.["herdr.task"] ? "in the task's chat" : "in its chat")));
+    cx.spawn(async () => answerAsk(this.askDir, ask.id, text, howAnswered(ask, text, this.thread || this.t?.labels?.[LABELS.task] ? "in the task's chat" : "in its chat")));
   }
 
   // ---- a task worker's asks (an Assistant's chat) ---------------------------------------------
@@ -941,7 +942,7 @@ export default class Chat extends View {
   async lostSession(t, kind, fresh, cx) {
     // A task's worker: its task's id (collie-task names its agents hat-4-fix-login).
     const named = /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/.exec(t.name ?? "");
-    const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.["herdr.task"] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
+    const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.[LABELS.task] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
     // An Assistant's role is in its first message (its template): it gets that again.
     const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.config/herdr-core/templates/coordinator.md`).catch(() => null) : null;
     const msg = lostMessage({ ref, template });
@@ -956,7 +957,7 @@ export default class Chat extends View {
         const pane = this.myPane();
         if (!mine || !pane) return;
         // collie-task would resume the same gone session again: its task starts it anew.
-        if (t.labels?.["herdr.task"]) throw new Error("ask the Coordinator to resume its task.");
+        if (t.labels?.[LABELS.task]) throw new Error("ask the Coordinator to resume its task.");
         this.swapping = true;
         const next = await agent.restart(t, { argv: [...fresh, msg], resume: true, base: fresh }, pane);
         this.follow_to(next);
@@ -986,7 +987,7 @@ export default class Chat extends View {
     if (!gone && (!t || t.error)) return;
     if (gone || t?.state !== "live") {
       // Restarted from here (perhaps before Herdr restarted): the new agent carries the origin.
-      const next = terminals().find((x) => x.state === "live" && x.address !== this.addr && x.labels?.["herdr.chat.origin"] === this.originKey);
+      const next = terminals().find((x) => x.state === "live" && x.address !== this.addr && x.labels?.[LABELS.chatOrigin] === this.originKey);
       if (next) { this.follow_to(next.address); return; }
       // It ended because the session it resumed is gone: a new one starts by itself.
       if (!gone && t && !this.thread && await this.checkLost(this.addr, cx, t)) return;
@@ -1006,12 +1007,12 @@ export default class Chat extends View {
     // Parked behind this chat, the terminal lost core keep (terminal.park turns it off): turn it
     // back on, so the agent survives a lost core like any pane's terminal.
     // A thread only shows a task worker, which has no pane by design: its keep is Herdr's.
-    if (!this.thread && t.keep === false && !t.labels?.["herdr.tab"] && !panes().some((p) => p.terminal === this.addr)) await hc(["keep", this.addr]);
+    if (!this.thread && t.keep === false && !t.labels?.[LABELS.tab] && !panes().some((p) => p.terminal === this.addr)) await hc(["keep", this.addr]);
     // The agent lost its link to this chat (herdr.chat) while it has no pane of its own: link it
     // again, or the header, the agents list and the sweep take it for an agent without a chat.
     // Only to the pane this chat last knew as its own, while that is still a chat pane.
     const pane = this.lastPane ?? (this.slot && this.slotRec()?.pane) ?? null;
-    if (!this.thread && !this.swapping && !t.labels?.["herdr.chat"] && pane && !panes().some((p) => p.terminal === this.addr)
+    if (!this.thread && !this.swapping && !t.labels?.[LABELS.chat] && pane && !panes().some((p) => p.terminal === this.addr)
       && panes().some((p) => p.pane === pane && p.mod === "collie-chat")) await hc(["label", this.addr, `herdr.chat=${pane}`]);
     const kind = KINDS[t.status?.app] ?? KINDS[t.foreground?.name];
     // Back at its shell because the session it resumed is gone: a new agent starts there.
@@ -1522,7 +1523,7 @@ export default class Chat extends View {
 
   // This slot's live agent, if one was started.
   slotAgent() {
-    return terminals().find((x) => x.state === "live" && x.labels?.["herdr.chat.slot"] === this.slot)?.address ?? null;
+    return terminals().find((x) => x.state === "live" && x.labels?.[LABELS.chatSlot] === this.slot)?.address ?? null;
   }
 
   // An empty slot chat whose agent is running after all: follow it, as if found at the start.
@@ -1556,7 +1557,7 @@ export default class Chat extends View {
   slotPane() {
     const rec = this.slotRec();
     if (rec?.pane && panes().some((p) => p.pane === rec.pane)) return rec.pane;
-    const taken = new Set(terminals().filter((k) => k.state === "live").map((k) => k.labels?.["herdr.chat"]).filter(Boolean));
+    const taken = new Set(terminals().filter((k) => k.state === "live").map((k) => k.labels?.[LABELS.chat]).filter(Boolean));
     const tab = rec?.tab ?? focused()?.tab;
     const free = panes().filter((p) => p.mod === "collie-chat" && p.tab === tab && !taken.has(p.pane));
     return free.length === 1 ? free[0].pane : null;
@@ -1894,8 +1895,8 @@ export default class Chat extends View {
   // thread or any other agent shows no task rows.
   assistant() {
     const l = this.t?.labels ?? {};
-    if (this.thread || (l["herdr.role"] !== "coordinator" && this.role !== "coordinator")) return null;
-    return l["herdr.coordinator.space"] ?? l["herdr.space"] ?? this.slotRec()?.space ?? null;
+    if (this.thread || (l[LABELS.role] !== "coordinator" && this.role !== "coordinator")) return null;
+    return l[LABELS.coordinatorSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
   }
 
   // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
@@ -2286,7 +2287,7 @@ export default class Chat extends View {
       try {
         const t = JSON.parse((await hc(["get", this.addr, "--json"])).stdout);
         const k = this.taskKey;
-        const ref = k?.id != null ? String(k.id) : t.labels?.["herdr.task"];
+        const ref = k?.id != null ? String(k.id) : t.labels?.[LABELS.task];
         const folder = k?.folder ?? t.foreground?.cwd ?? t.cwd;
         if (!ref || !folder) throw new Error("This chat's task wasn't found.");
         const built = agent.argvFor(pick, { agent: this.kind, argv: t.foreground?.argv ?? [] });
@@ -2632,7 +2633,7 @@ export default class Chat extends View {
   brief(x, i, first = 0) {
     // core/chat-view.js: the web app's chat labels them the same way. first: where the session's
     // first message is (firstUser()).
-    return briefLabel(x, i, { first, start: this.start, template: this.t?.template ?? null, task: Boolean(this.t?.labels?.["herdr.task"]), sender: (f, t) => this.sender(f, t), ...this.names() });
+    return briefLabel(x, i, { first, start: this.start, template: this.t?.template ?? null, task: Boolean(this.t?.labels?.[LABELS.task]), sender: (f, t) => this.sender(f, t), ...this.names() });
   }
 
   // What a row's height depends on: measured once per key and width.
@@ -3633,7 +3634,7 @@ export default class Chat extends View {
     if (!this.addr && this.role) return this.slotPane();
     // A thread's pane is the one its opener recorded for this agent.
     if (this.thread) return threadOf(this.addr);
-    const c = terminals().find((x) => x.address === this.addr)?.labels?.["herdr.chat"] ?? null;
+    const c = terminals().find((x) => x.address === this.addr)?.labels?.[LABELS.chat] ?? null;
     if (c && panes().some((p) => p.pane === c && p.mod === "collie-chat")) this.lastPane = c;
     return c || (this.swapping ? this.lastPane : null);
   }
@@ -3702,7 +3703,7 @@ export default class Chat extends View {
       // A worker runs as its coordinator's hc child, with no space of its own: its parent's chat
       // takes it; one whose parent shows no chat goes to the coordinator of the space asked.
       const parent = terminals().find((k) => k.address === tq.terminal)?.parent ?? null;
-      const pc = parent && terminals().find((k) => k.address === parent)?.labels?.["herdr.chat"];
+      const pc = parent && terminals().find((k) => k.address === parent)?.labels?.[LABELS.chat];
       const parentChat = Boolean(pc) && panes().some((p) => p.pane === pc && p.mod === "collie-chat");
       if (parent === this.addr || (!parentChat && (!tq.space || tq.space === space))) {
         this.threadReqAt = tq.at;

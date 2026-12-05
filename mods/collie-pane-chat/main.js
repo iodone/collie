@@ -20,11 +20,12 @@ import {
   panes as livePanes, terminals as liveTerminals, spaces as liveSpaces,
 } from "herdr";
 import { statusState, STATUS_WORDS } from "./core/terminal-status.js";
+import { LABELS } from "./core/labels.js";
 
 // The chat mod this header switches to.
 const CHAT = "collie-chat";
 // Where an agent remembers the chat pane it is parked behind (core/spaces.js CHAT).
-const LABEL = "herdr.chat";
+const LABEL = LABELS.chat;
 const COMPACT_BELOW = 480;
 const TEXT = { id: 11, label: 12 };
 const RADIUS = { control: 6 };
@@ -274,7 +275,7 @@ export default class Pane extends View {
     const lazy = chatMode && !entry && lazySlot(self.pane);
     const prog = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "Shell";
     // A Coordinator reads as its space, never its role or what it runs: the space's name, then its folder, quieter.
-    const isAssistant = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.["herdr.role"] === "coordinator";
+    const isAssistant = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.[LABELS.role] === "coordinator";
     const space = isAssistant ? spaces().find((s) => s.tabs?.some((x) => x.id === self.tab)) : null;
     const name = isAssistant ? spaceName(space, home()) : chatMode && p === self ? "Chat" : prog;
     const pic = icon(p.program, 14, t.dim);

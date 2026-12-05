@@ -7,6 +7,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { settings, theme, notify, spaces } from "herdr";
 import { H, TEXT, RADIUS, STATUS } from "./tokens.js";
+import { LABELS } from "../core/labels.js";
 export { H, TEXT, RADIUS } from "./tokens.js";
 
 // Status colors -----------------------------------------------------------
@@ -189,13 +190,13 @@ export function toast(n) {
 export function toastWho(k, task = null) {
   const l = k?.labels ?? {};
   const m = String(k?.address ?? "").includes("/") ? k.address.split("/")[0] : null;
-  const ref = task ?? (l["herdr.task"] ? (/^(?:[a-z]+-)?([a-z][a-z0-9]*)-(\d+)/.exec(k?.name ?? "")?.slice(1, 3).join("-") ?? "").toUpperCase() : "");
+  const ref = task ?? (l[LABELS.task] ? (/^(?:[a-z]+-)?([a-z][a-z0-9]*)-(\d+)/.exec(k?.name ?? "")?.slice(1, 3).join("-") ?? "").toUpperCase() : "");
   if (ref) {
-    const role = l["herdr.role"] === "reviewer" || l["herdr.role"] === "verifier" ? `${l["herdr.role"][0].toUpperCase()}${l["herdr.role"].slice(1)}` : l["herdr.role"] === "helper" ? "Worker" : "Driver";
+    const role = l[LABELS.role] === "reviewer" || l[LABELS.role] === "verifier" ? `${l[LABELS.role][0].toUpperCase()}${l[LABELS.role].slice(1)}` : l[LABELS.role] === "helper" ? "Worker" : "Driver";
     return `${role}@${ref}${m ? ` on ${m}` : ""}`;
   }
-  if (l["herdr.role"] === "coordinator") {
-    const id = l["herdr.coordinator.space"] ?? l["herdr.space"];
+  if (l[LABELS.role] === "coordinator") {
+    const id = l[LABELS.coordinatorSpace] ?? l[LABELS.space];
     const name = id && spaces().find((s) => s.id === (m ? `${m}/${id}` : id))?.name;
     return name ? `${name} Coordinator` : "Coordinator";
   }
