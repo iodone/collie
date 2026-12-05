@@ -10,6 +10,7 @@ import tempfile
 from types import SimpleNamespace
 
 sys.path.insert(0, sys.argv[1])
+from herdr_task import queues as Q  # noqa: E402
 from herdr_task import settings as S  # noqa: E402
 
 
@@ -28,8 +29,27 @@ def with_settings(case, body):
         os.unlink(path)
 
 
+class FakeList:
+    """Enough of a Store for the dependency rules: its prefix, its tasks, and a ref."""
+
+    def __init__(self, prefix, tasks):
+        self.prefix, self.data, self.dirty = prefix, {"tasks": tasks}, False
+
+    def ref(self, task):
+        return f"{self.prefix}-{task['id']}"
+
+
 def run(case):
     fn = case["fn"]
+    if fn == "dependency_parts":
+        return Q.dependency_parts(FakeList(case["prefix"], []), case["ref"])
+    if fn == "parse_depends_on":
+        return Q.parse_depends_on(FakeList(case["prefix"], []), case["text"])
+    if fn == "set_depends_on":
+        tasks = [dict(t) for t in case["tasks"]]
+        task = next(t for t in tasks if t["id"] == case["task_id"])
+        Q.set_depends_on(FakeList(case["prefix"], tasks), task, case["refs"])
+        return {"task": task, "dirty": True}
     if fn == "argv_for":
         return S.argv_for(case["pick"])
     if fn == "argv_model":

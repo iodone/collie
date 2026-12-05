@@ -30,6 +30,7 @@ import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import { listTasks } from "./flows/task-list.ts";
 import { showTask } from "./flows/task-show.ts";
+import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -757,6 +758,18 @@ export class CollieService {
         folder: argValue(rest, "--folder"),
         ref: rest[0],
         evidence: rest.includes("--evidence"),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "edit" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await editTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: editFlagsFromArgv(rest),
         ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
         run: this.#run(),
       });
