@@ -136,38 +136,6 @@ def autopilot_layers(d, space=None):
     return part(d.get("everywhere")), part((d.get("spaces") or {}).get(space) if space else None)
 
 
-def write_autopilot(space, values):
-    """Sets Autopilot fields at one level of the settings file (space None: Everywhere's); a value
-    None unsets it there, so it follows the level above again. Refused on a copy the window
-    pushed here: the window's machine holds the truth and would put its own back."""
-    d = read_settings()
-    if d.get("pushed_from"):
-        raise Fail("This machine's Shepherdr settings are a copy from the machine whose window sets them: change Autopilot in Settings there.")
-    if space:
-        layer = (d.setdefault("spaces", {})).setdefault(space, {})
-    else:
-        layer = d.setdefault("everywhere", {})
-    a = dict(layer.get("autopilot") or {})
-    for k, v in values.items():
-        if v is None:
-            a.pop(k, None)
-        else:
-            a[k] = v
-    if a:
-        layer["autopilot"] = a
-    else:
-        layer.pop("autopilot", None)
-    if space and not layer:
-        d["spaces"].pop(space, None)
-    d["version"] = 1
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    tmp = f"{SETTINGS}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, SETTINGS)
-
-
 def reactions_on(space=None, d=None):
     """Settings › Agents › Reactions in a space, for every agent there (reactions.py): the space's
     own, else Everywhere's, else on. A layer's agents.reactions, else what SHEP-42 kept as
