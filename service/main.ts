@@ -35,6 +35,7 @@ import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
 import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
 import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
+import { completeTask, releaseTask } from "./flows/task-complete.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -1004,6 +1005,18 @@ export class CollieService {
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     try {
+      if (command !== "start" && this.#options.taskStore) {
+        const ported = await completeTask({
+          root: storeRoot(this.#options.taskStore.dir),
+          folder,
+          ref: taskRef,
+          kind: command,
+          doneBy: doneBy ?? "human",
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(),
+        });
+        if (ported.ok) return ported.view as Json;
+      }
       return await run(args);
     } catch (error) {
       if (command === "start") throw error;
@@ -1281,7 +1294,11 @@ export class CollieService {
       if (receipt.task?.id) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);
-          await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
+          if (this.#options.taskStore) {
+            await releaseTask({ root: storeRoot(this.#options.taskStore.dir), folder: releaseFolder, ref: receipt.task.id, run: this.#run() });
+          } else {
+            await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
+          }
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
         }

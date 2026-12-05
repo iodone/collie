@@ -1,0 +1,184 @@
+{
+  "name": "release-and-accept",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 4, \"tasks\": [{\"id\": 1, \"title\": \"Ready\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"ready\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": 1700000001000, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000}], \"progress\": null, \"summary\": \"Delivered\", \"details\": \"- checked\", \"proof\": {\"id\": \"p1\", \"title\": \"P\"}, \"depends_on\": [], \"ready_turns\": {\"t1\": 2}}, {\"id\": 2, \"title\": \"Running\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 3, \"title\": \"Done\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"done\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": 1700000002000, \"done_by\": \"human\", \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "accept",
+        "2",
+        "--folder",
+        "{{folder}}",
+        "--done-by",
+        "human"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "idle"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        },
+        "t2": {
+          "state": "live",
+          "parent": "t1",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "reviewer"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "done",
+        "3",
+        "--folder",
+        "{{folder}}",
+        "--done-by",
+        "coordinator"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "idle"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        },
+        "t2": {
+          "state": "live",
+          "parent": "t1",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "reviewer"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "release",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "idle"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        },
+        "t2": {
+          "state": "live",
+          "parent": "t1",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "reviewer"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "accept",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--done-by",
+        "human"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "idle"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        },
+        "t2": {
+          "state": "live",
+          "parent": "t1",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "reviewer"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}
