@@ -53,7 +53,10 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
     const reason = notPortedYet(task);
     if (reason) return { ok: false, reason };
     const waiting = explainsWait(task);
-    const live = await liveProjection({ task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true });
+    const live = await liveProjection({
+      task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true,
+      store, home: options.home ?? process.env.HOME ?? "",
+    });
     if (live.reason) return { ok: false, reason: live.reason };
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },

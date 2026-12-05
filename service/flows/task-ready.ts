@@ -1,12 +1,14 @@
 // `ready`: a running task's driver delivers its summary, details and proof.
 //
 // The delivery is written only after everything that could refuse it is checked: the words, the
-// task's state, its worktree, and its proof. A caller terminal's own session refresh is not
-// ported, so a ready sent from inside an agent's terminal steps aside.
+// task's state, its worktree, and its proof. A ready sent from inside one of the task's own agent
+// terminals refreshes that agent's session first, so the delivery is recorded against it.
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
+import { liveOfTask } from "../../plugins/herdr/agents.ts";
+import { refreshSessions } from "../../plugins/herdr/sessions.ts";
 import { findProof } from "../../kernel/task-proof.ts";
 import { readyTurns, SUMMARY_MAX } from "../../kernel/task-status.ts";
 import { artifactsOf } from "../../plugins/task/artifacts.ts";
@@ -17,6 +19,8 @@ import { resolveFolder } from "./task-show.ts";
 
 export type ReadyFlags = { summary?: string; details?: string; proof?: string; agentsMd?: string };
 export type ReadyOptions = {
+  /** The terminal that sent this, and the home whose session files are read. */
+  me?: string; home?: string;
   root: StoreRoot; settings: Json; folder?: string; ref: string; flags: ReadyFlags;
   artifactsDir?: string; now?: number; run: RuntimeRunner;
 };
@@ -54,9 +58,13 @@ export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
       throw new Error(`${store.ref(task)} is ${task.state}; only a running task can become ready.`);
     }
     // A ready sent from inside one of its own agents' terminals refreshes that agent's session first.
-    const me = process.env.HC_TERMINAL_ID;
+    const me = options.me ?? process.env.HC_TERMINAL_ID;
     if (me && (task.agents ?? []).some((agent: Json) => agent.address === me)) {
-      return { ok: false, reason: "a ready sent from inside an agent's terminal refreshes that agent's session" };
+      const { agents } = await liveOfTask(options.run, store.key(task), task.created_at);
+      await refreshSessions({
+        store, task, run: options.run, home: options.home ?? process.env.HOME ?? "",
+        live: agents.filter((agent: Json) => agent.address === me),
+      });
     }
     const worktree = task.mode === "worktree" ? task.worktree : null;
     if (worktree && existsSync(worktree)) {
