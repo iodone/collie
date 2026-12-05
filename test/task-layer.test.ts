@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { progressClock, reportOf, taskStatus, viewTask } from "../kernel/task.ts";
 import { locate, openStore, parseRef, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
+import { showTask } from "../service/flows/task-show.ts";
+import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
 // view, made here against the port. test/parity-ported.test.ts compares whole runs; this pins the
@@ -146,6 +148,75 @@ describe("ported view", () => {
     expect(reportOf(running, "working", 61_000)).toEqual({ text: "Working", done: 40, left: 4, paused: false });
     expect(reportOf(running, "needs", 61_000)?.paused).toBe(true);
     expect(reportOf(task({ state: "todo" }), "todo", 61_000)).toBeNull();
+  });
+});
+
+// A task's agents as herdr would answer: no terminals unless a case says so.
+const hc = (terminals: Json[] = []): RuntimeRunner => async (_file, args) =>
+  (args[0] === "ls" ? JSON.stringify({ terminals }) : "{}");
+
+describe("ported show", () => {
+  const seedTwo = (root: StoreRoot, folder: string, over: Json = {}): void => {
+    seed(root, folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3,
+      tasks: [task({ prompt: "Do it once" }), task({ id: 2, state: "done", done_at: 1_700_000_004_000, done_by: "human" })],
+      ...over,
+    });
+  };
+
+  test("a task reads with its ref, state, prompt and the Settings block a brief ends with", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedTwo(root, folder);
+      const result = await showTask({ root, settings: {}, folder, ref: "1", now: 1_700_000_000_000, run: hc() });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([result.view.ref, result.view.state, result.view.prompt]).toEqual(["FOLD-1", "todo", "Do it once"]);
+      expect(result.view.settings.map((row: Json) => row.label)).toEqual(["Agent", "Proof"]);
+      expect(result.view.settings[0].value).toEqual({ agent: "claude", model: null, effort: null });
+      expect(result.view.live).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task is found by its ref and by its label key, and the list by its prefix", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedTwo(root, folder);
+      const byRef = await showTask({ root, settings: {}, folder, ref: "FOLD-2", run: hc() });
+      expect(byRef.ok && byRef.view.state).toBe("done");
+      const byKey = await showTask({ root, settings: {}, folder, ref: `${slugOf(root, folder)}#2`, run: hc() });
+      expect(byKey.ok && byKey.view.ref).toBe("FOLD-2");
+      const byPrefix = await showTask({ root, settings: {}, ref: "FOLD-1", run: hc() });
+      expect(byPrefix.ok && byPrefix.view.folder).toBe(folder);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task that is not there is refused the way the vendored command refuses it", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedTwo(root, folder);
+      await expect(showTask({ root, settings: {}, folder, ref: "9", run: hc() })).rejects.toThrow(`No task FOLD-9 in ${folder}.`);
+      await expect(showTask({ root, settings: {}, folder, ref: "OTHER-1", run: hc() })).rejects.toThrow(`OTHER-1 isn't a task in ${folder} (its tasks are FOLD-n).`);
+      await expect(showTask({ root, settings: {}, folder, ref: "nope", run: hc() })).rejects.toThrow(`'nope' isn't a task id; use one like HAT-4 or 4.`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("what this port cannot show yet is declined", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedTwo(root, folder);
+      const options = { root, settings: {}, folder, run: hc() };
+      expect(await showTask({ ...options, ref: "1", evidence: true })).toEqual({ ok: false, reason: "--evidence reads commits, changed files and checks" });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running" })] });
+      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "running tasks are projected over their live agents" });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: 1_700_000_000_000 })] });
+      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
+      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+      seedTwo(root, folder);
+      const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
+      expect(await showTask({ ...options, ref: "1", run: withProcess })).toEqual({ ok: false, reason: "a live agent's session is recorded from its process" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

@@ -14,8 +14,8 @@ const scenarios = readdirSync(join(DIR, "scenarios")).filter((name) => name.ends
 describe("task layer parity baseline (vendor)", () => {
   for (const file of scenarios) {
     const scenario = loadScenario(join(DIR, "scenarios", file));
-    test(scenario.name, () => {
-      const trace = runVendor(scenario);
+    test(scenario.name, async () => {
+      const trace = await runVendor(scenario);
       const golden = join(DIR, "golden", file);
       if (UPDATE) {
         writeFileSync(golden, `${JSON.stringify(trace, null, 2)}\n`);

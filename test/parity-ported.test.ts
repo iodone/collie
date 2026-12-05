@@ -11,8 +11,8 @@ const ported = readdirSync(DIR).filter((name) => name.endsWith(".json")).sort()
 
 describe("ported task layer", () => {
   for (const scenario of ported) {
-    test(`${scenario.name} answers exactly what the vendored command answers`, () => {
-      expect(runScenario(scenario, serviceRun)).toEqual(runScenario(scenario, vendorRun));
+    test(`${scenario.name} answers exactly what the vendored command answers`, async () => {
+      expect(await runScenario(scenario, serviceRun)).toEqual(await runScenario(scenario, vendorRun));
     });
   }
 });
