@@ -245,6 +245,7 @@ def main():
     c = cmd("config", cmd_config, "this folder's settings", id=False)
     c.add_argument("--prefix", help="task ids' prefix, 2 to 5 letters (HAT -> HAT-4); unique on this machine")
     c = cmd("tick", cmd_tick, "start runnable todo tasks and recover live agents (Herdr runs this)", id=False)
+    c.add_argument("--no-store", action="store_true", help=argparse.SUPPRESS)  # the service runs that pass itself
     c.add_argument("--machine", help=argparse.SUPPRESS)  # this machine's name, from Herdr's window (HERD-40)
     c.add_argument("--hold", help=argparse.SUPPRESS)  # its start limits as JSON, from Settings > Machines
     c = cmd("scheduler", cmd_scheduler, "run automations and the queue (herdr-core keeps one as herdr-automations)", id=False)

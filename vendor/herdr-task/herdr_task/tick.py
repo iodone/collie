@@ -347,15 +347,17 @@ def cmd_tick(args):
         archive_pass(report, args.folder)
     except Exception as e:  # never stops the queue
         report["archive_error"] = str(e)
-    for p in store_files(args.folder):
-        d = read_list(p)
-        tasks = (d or {}).get("tasks") or []
-        if not d or not os.path.isdir(d.get("folder") or "") or not any(
-                t.get("state") == "ready" or (t.get("state") == "todo" and (t.get("scheduled_for") or t.get("queued_at")))
-                for t in tasks):
-            continue
-        with Store(locate(d["folder"])) as s:
-            tick_store(s, report)
+    # --no-store: the service runs this pass itself (it answers the queue and starts what fits).
+    if not getattr(args, "no_store", False):
+        for p in store_files(args.folder):
+            d = read_list(p)
+            tasks = (d or {}).get("tasks") or []
+            if not d or not os.path.isdir(d.get("folder") or "") or not any(
+                    t.get("state") == "ready" or (t.get("state") == "todo" and (t.get("scheduled_for") or t.get("queued_at")))
+                    for t in tasks):
+                continue
+            with Store(locate(d["folder"])) as s:
+                tick_store(s, report)
     try:
         news_pass(report, args.folder)
     except Exception as e:  # never stops the queue
