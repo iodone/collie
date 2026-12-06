@@ -18,6 +18,9 @@ import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
 import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
+import { tickRunnable } from "../service/flows/task-tick.ts";
+import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
+import { sampleMachine } from "../plugins/machine/sample.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The ported task layer's own net: the assertions the vendored tests make about a list and a task
@@ -1051,6 +1054,142 @@ describe("the service's agent watch", () => {
       await watchAgents(options);
       expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents[0].session).toBe("sess-9");
     } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
+describe("the tick's own pass", () => {
+  const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
+  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const tick = (root: StoreRoot, folder: string, over: Json = {}) => {
+    const calls: string[][] = [];
+    const run: RuntimeRunner = async (_file, args) => {
+      calls.push(args);
+      if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+      if (args[0] === "get") return JSON.stringify({ state: "gone" });
+      if (args[0] === "run") return JSON.stringify({ address: `t${calls.filter((call) => call[0] === "run").length}` });
+      return "{}";
+    };
+    return {
+      calls,
+      options: {
+        root, settings: {}, now: NOW, run, home: join(root.dir, "home"), machine,
+        templates: join(root.dir, "templates"), worktreesRoot: join(root.dir, "worktrees"),
+        folders: [folder], machineHold: () => null, ...over,
+      },
+    };
+  };
+
+  test("a scheduled task that is due joins the queue", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      // It waits on a task that is still running, so joining the queue is all this pass does.
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ scheduled_for: NOW - 1000, depends_on: ["FOLD-2"], queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 2, state: "running", started_at: 1 }),
+      ] });
+      const { options } = tick(root, folder);
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.due).toEqual(["FOLD-1"]);
+      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored1.queued_at, stored1.scheduled_for]).toEqual([NOW - 1000, undefined]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a queued task starts while its list has room, and the machine's hold is recorded", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } })] });
+      const { calls, options } = tick(root, folder);
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.started).toEqual([{ folder, id: 1, ref: "FOLD-1", terminal: "t1" }]);
+      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored1.state, stored1.agents.length, stored1.held]).toEqual(["running", 1, undefined]);
+      expect(calls.some((call) => call[0] === "run")).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a machine with no room holds the task, and says why", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } })] });
+      const { calls, options } = tick(root, folder, { machineHold: () => "This computer's memory is 92% full" });
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored1.state, stored1.held]).toEqual(["todo", "This computer's memory is 92% full"]);
+      expect(calls.some((call) => call[0] === "run")).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a list at its limit, or a dependency that waits, leaves the task queued", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ queued_at: NOW - 5000, held: "old", queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 2, state: "running", started_at: 1, agents: [{ address: "t9", agent: "claude", argv: ["claude"], at: NOW - 1000 }] }),
+      ] });
+      const { options } = tick(root, folder, { settings: { everywhere: { tasks: { max_running: 1 } } } });
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.started).toEqual([]);
+      // A hold from an earlier pass is no longer true: nothing says why it waits now.
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].held).toBeUndefined();
+
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ queued_at: NOW - 5000, depends_on: ["FOLD-2"], queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 2, state: "running", started_at: 1 }),
+      ] });
+      const waiting = await tickRunnable(tick(root, folder).options);
+      expect(waiting.ok).toBe(true);
+      if (waiting.ok) expect(waiting.report.started).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("what it cannot answer goes back to the vendored tick", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } })] });
+      // No machine answer at all.
+      expect((await tickRunnable(tick(root, folder, { machineHold: null }).options)).ok).toBe(false);
+      // A dependency on another machine.
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, depends_on: ["vm:ABC-1"], queue: { argv: ["claude"], space: "alpha", parent: null } })] });
+      const foreign = await tickRunnable(tick(root, folder).options);
+      expect(foreign.ok).toBe(false);
+      if (!foreign.ok) expect(foreign.reason).toContain("vm");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("whether this machine has room", () => {
+  const sample = (over: Json = {}): Json => ({ cores: 8, load: 1, cpu: 12.5, memory: 40, disk: 30, ...over });
+
+  test("the limits are Settings' for this machine over the defaults", () => {
+    expect(holdLimits()).toEqual({ start_load: 1.0, start_memory: 80, start_disk: 90 });
+    expect(holdLimits({ start_memory: null, start_disk: 70 })).toEqual({ start_load: 1.0, start_memory: null, start_disk: 70 });
+    expect(machineLimits({ everywhere: { machine: { start_memory: 70 } }, machines: { local: { machine: { start_memory: 60 } } } })).toEqual({ start_memory: 60 });
+  });
+
+  test("a machine with room says nothing; one without says why", () => {
+    expect(holdReason(sample())).toBeNull();
+    expect(holdReason(sample({ memory: 92 }))).toBe("memory is 92% full");
+    expect(holdReason(sample({ load: 12, cpu: 150 }))).toBe("CPU is 150% busy");
+    expect(holdReason(sample({ disk: 95 }))).toBe("disk is 95% full");
+    // A limit turned off never holds.
+    expect(holdReason(sample({ memory: 92 }), { start_memory: null })).toBeNull();
+  });
+
+  test("this machine can be sampled", () => {
+    const now = sampleMachine(process.env.HOME ?? "/tmp", 1_700_000_000_000);
+    expect(now.cores).toBeGreaterThan(0);
+    expect(now.memory).toBeGreaterThanOrEqual(0);
+    expect(now.memory).toBeLessThanOrEqual(100);
+    expect(now.disk).toBeGreaterThanOrEqual(0);
+    expect(Array.isArray(now.disks)).toBe(true);
   });
 });
 

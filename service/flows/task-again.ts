@@ -3,7 +3,7 @@
 // Shared by `start` (a person or a Decision starting a running or ready task again) and by the
 // service's own watch, which starts a fresh agent when a resume never attached.
 
-import { handoff } from "../../kernel/task-brief.ts";
+import { brief, handoff } from "../../kernel/task-brief.ts";
 import { fit } from "../../kernel/task-status.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
@@ -82,6 +82,53 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
   delete task.tab;
   store.dirty = true;
   return { agent, resumed: Boolean(resume) };
+}
+
+export type BeginOptions = {
+  store: Store; task: Json; space: string; argv: string[]; now: number; run: RuntimeRunner;
+  settings: Json; machine: LaunchMachine; templates: string; worktreesRoot: string;
+  cwd?: string; main: string; kind: "repo" | "folder"; parent?: string | null; browserLine?: string;
+};
+
+/** Starts a task's first agent and records its running execution facts. */
+export async function beginTask(options: BeginOptions): Promise<AgentRecord> {
+  const { store, task, now, run } = options;
+  const cwd = options.cwd ?? folderFor({
+    run: git, task, main: options.main, kind: options.kind, ref: store.ref(task),
+    settings: options.settings, space: options.space, worktreesRoot: options.worktreesRoot,
+  });
+  task.state = "running";
+  task.started_at = now;
+  task.ready_at = null;
+  task.done_at = null;
+  task.done_by = null;
+  for (const field of ["queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"]) delete task[field];
+  if (task.mode === "worktree" && !task.worktree
+    && !worktreesOn({ settings: options.settings, folder: options.main, space: options.space, kind: options.kind })) {
+    task.mode = "here";
+  }
+  const message = brief({
+    settings: options.settings, folder: options.main, space: options.space, ref: store.ref(task), task, argv: options.argv,
+    instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
+  });
+  const parent = await parentFor(run, options.parent ?? null, options.space);
+  let agent: AgentRecord;
+  try {
+    agent = await launchAgent({
+      run, machine: options.machine, key: store.key(task), ref: store.ref(task),
+      space: options.space, argv: options.argv, cwd, message, parent, now,
+    });
+  } catch (error) {
+    // The vendored command says so and re-raises; nothing is written on the way out.
+    task.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
+    store.dirty = true;
+    throw error;
+  }
+  task.agents.push(agent);
+  task.space = bare(options.space);
+  delete task.tab;
+  store.dirty = true;
+  return agent;
 }
 
 /** Whether the folder's tasks get a worktree each. */

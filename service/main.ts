@@ -38,6 +38,8 @@ import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
+import { tickRunnable } from "./flows/task-tick.ts";
+import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 
@@ -982,7 +984,27 @@ export class CollieService {
 
   async tickTasks(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const result = await run(["tick", "--json"]);
+    // The queue is the service's own: a due task joins it and a queued one starts while there is
+    // room. What it cannot answer (a dependency on another machine, no machine limits) is the
+    // vendored tick's, which then runs that pass too.
+    let ownsQueue = false;
+    if (this.#options.taskStore) {
+      const settings = readSettings(settingsPath());
+      const home = process.env.HOME ?? "";
+      const ported = await tickRunnable({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings,
+        now: Date.now(),
+        run: this.#run(),
+        home,
+        machine: machineOf(settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+        machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
+      }).catch((error) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
+      ownsQueue = ported.ok;
+    }
+    const result = await run(["tick", "--json", ...(ownsQueue ? ["--no-store"] : [])]);
     const live = await this.#liveTerminals().catch(() => []);
     // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();

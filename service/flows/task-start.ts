@@ -18,7 +18,7 @@ import { folderFor, git } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
-import { startAgain } from "./task-again.ts";
+import { beginTask, startAgain } from "./task-again.ts";
 import { waitReason } from "./task-wait.ts";
 
 export type StartFlags = {
@@ -175,36 +175,12 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       agent = started.agent;
       resumed = started.resumed;
     } else {
-      const resolved = await parentFor(options.run, parent, space);
-      current.state = "running";
-      current.started_at = now;
-      current.ready_at = null;
-      current.done_at = null;
-      current.done_by = null;
-      for (const field of ["queue", "queued_at", "attention", "held", "scheduled_for", "ready_turns"]) delete current[field];
-      if (current.mode === "worktree" && !current.worktree && !worktrees) current.mode = "here";
-      message = brief({
-        settings: options.settings, folder: loc.folder, space, ref: store.ref(current), task: current, argv,
-        instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
+      agent = await beginTask({
+        store, task: current, space, argv, now, run: options.run, settings: options.settings,
+        machine: options.machine, templates: options.templates, worktreesRoot: options.worktreesRoot,
+        cwd, main: loc.folder, kind: loc.kind, parent,
+        ...(options.browserLine ? { browserLine: options.browserLine } : {}),
       });
-      try {
-        agent = await launchAgent({
-          run: options.run, machine: options.machine, key: store.key(current), ref: store.ref(current),
-          space, argv, cwd, message, parent: resolved, now,
-        });
-      } catch (error) {
-        // The vendored command says so and re-raises; nothing is written on the way out.
-        current.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
-        store.dirty = true;
-        throw error;
-      }
-    }
-    if (!again) {
-      // A first launch records its agent here; a start again recorded its own.
-      current.agents.push(agent);
-      current.space = bare(space);
-      delete current.tab;
-      store.dirty = true;
     }
 
     // start answers with the task as it stands, not with a poll of the agent it just started: the
