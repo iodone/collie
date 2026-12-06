@@ -283,6 +283,41 @@ describe("service-owned Task commands", () => {
     expect(accept[accept.indexOf("--folder") + 1]).toBe(project);
   });
 
+  test("a ready Receipt releases the Task's agents in the store that owns it", async () => {
+    const root = join(scratch(), "space");
+    const project = join(root, "projects", "collie");
+    mkdirSync(project, { recursive: true });
+    const calls: string[][] = [];
+    const run = async (args: string[]) => {
+      calls.push(args);
+      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      if (["show", "release"].includes(args[0])) {
+        if (folder !== project) throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
+        return { ref: "COLL2-1", id: 1, state: "ready", folder, space: "sp1", released: ["t1"] };
+      }
+      return {};
+    };
+    const service = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run },
+      workspaces: { sp1: { folder: root, projects: { collie: project } } },
+      runtime: { run: async () => "{}" },
+    });
+    // The Decision a ready Receipt follows names the Space and no project, and the receipt path
+    // is entered without a folder: the release has to find the store itself.
+    const adopted = await service.adoptTicket({ space: "sp1", task_ref: "COLL2-1", title: "Settings", kind: "build" });
+    await service.acceptReceipt(adopted.decision_id, {
+      id: "rc_1", decision_ref: adopted.decision_id, received_at: new Date().toISOString(), origin: "herdr-task ready",
+      summary: "ready", details: "", progress: { basis: "task_state_advance", advanced: true, verdict: "advanced" },
+      task: {
+        id: "COLL2-1", space: "sp1", state: "ready", previous_state: "running",
+        state_changed_at: new Date().toISOString(), started_at: new Date().toISOString(),
+      },
+    });
+
+    const release = calls.find((call) => call[0] === "release")!;
+    expect(release[release.indexOf("--folder") + 1]).toBe(project);
+  });
+
   test("reconcileReadyReceipts recovers a ready Task once after restart", async () => {
     const store = new TaskStore({
       ref: "MIER-14", title: "Review MR", prompt: "Review", space: "collie", state: "ready", folder: "/repo/miergo",
