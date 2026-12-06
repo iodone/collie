@@ -1313,21 +1313,43 @@ export class CollieService {
 
   async #taskFolder(decision: Json): Promise<string> {
     const taskRef = decision.run?.task_ref;
+    const hasRef = typeof taskRef === "string" && taskRef !== "";
     // A Task's identity is its store: one created in a Project folder keeps that store even when
-    // the Decision that finalizes it names no project. What the adapter already reported wins.
-    const known = typeof taskRef === "string" && taskRef ? this.#tasks.get(taskRef)?.folder : undefined;
+    // the Decision that starts or finalizes it names no project. What the adapter already
+    // reported for it wins.
+    const known = hasRef ? this.#tasks.get(taskRef as string)?.folder : undefined;
     if (typeof known === "string" && known) return known;
+    let direct: string;
     try {
-      return this.#projectFolder(decision.space, decision.project);
+      direct = this.#projectFolder(decision.space, decision.project);
     } catch (error) {
-      const taskRef = decision.run?.task_ref;
-      if (typeof taskRef !== "string" || !taskRef) throw error;
-      const cachedFolder = this.#tasks.get(taskRef)?.folder;
-      if (typeof cachedFolder === "string" && cachedFolder) return cachedFolder;
-      const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef, "--json"]);
+      if (!hasRef) throw error;
+      const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef as string, "--json"]);
       if (typeof view.folder !== "string" || !view.folder) throw error;
       return view.folder;
     }
+    if (!hasRef) return direct;
+    // The Space's folder is only a guess: confirm which of this Space's folders owns the ref, so
+    // start, release and recovery all reach the Task where it really lives.
+    return await this.#folderOwning(taskRef as string, [direct, ...this.#spaceFolders(decision.space)]) ?? direct;
+  }
+
+  /** This Space's folder and its configured project folders. */
+  #spaceFolders(space: string): string[] {
+    const workspace = this.#options.workspaces?.[space];
+    return [...new Set([workspace?.folder, ...Object.values(workspace?.projects ?? {})]
+      .filter((folder): folder is string => typeof folder === "string" && folder !== ""))];
+  }
+
+  /** Which of these folders owns the ref, or null when none of them does. A `show` that does not
+   * find the Task changes nothing: the adapter writes no store for a ref it refuses. */
+  async #folderOwning(taskRef: string, candidates: string[]): Promise<string | null> {
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    for (const folder of [...new Set(candidates)]) {
+      const view = await run(["show", taskRef, "--folder", folder, "--json"]).catch(() => null);
+      if (view && typeof view === "object" && typeof view.folder === "string" && view.folder) return view.folder;
+    }
+    return null;
   }
 
   async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human", folderOverride?: string): Promise<Json> {
@@ -1360,21 +1382,10 @@ export class CollieService {
       }
       // The folder came from the Space, but the Task lives in the store that owns its ref. When
       // this folder does not own it, finalize it in the Project folder that does.
-      const owner = await this.#folderOwning(taskRef, decision.space, folder);
+      const owner = await this.#folderOwning(taskRef, this.#spaceFolders(decision.space).filter((candidate) => candidate !== folder));
       if (!owner) throw error;
       return run(args.map((arg, index) => (index === args.indexOf("--folder") + 1 ? owner : arg)));
     }
-  }
-
-  /** Which of this Space's folders really owns the ref, or null when none of them does. */
-  async #folderOwning(taskRef: string, space: string, skip: string): Promise<string | null> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const projects = Object.values(this.#options.workspaces?.[space]?.projects ?? {});
-    for (const folder of [...new Set(projects)].filter((candidate) => candidate !== skip)) {
-      const view = await run(["show", taskRef, "--folder", folder, "--json"]).catch(() => null);
-      if (view && typeof view === "object" && typeof view.folder === "string" && view.folder) return view.folder;
-    }
-    return null;
   }
 
   async reply(input: {

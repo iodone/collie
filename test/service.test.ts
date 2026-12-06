@@ -247,6 +247,52 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.receipts[0].decision_ref).not.toBe(pending.decision!.id);
   });
 
+  test("a Coordinator start runs a Task in the Project store that owns it, not the Space root", async () => {
+    const dir = scratch();
+    const root = join(dir, "space");
+    const project = join(root, "projects", "collie");
+    mkdirSync(project, { recursive: true });
+    const calls: string[][] = [];
+    const task = { ref: "COLL2-1", id: 1, title: "Settings", space: "collie", folder: project, state: "running", started_at: 1 };
+    // The adapter answers like the real one: a folder's store knows only its own prefix.
+    const run = async (args: string[]) => {
+      calls.push([...args]);
+      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      // Nothing has listed this Task yet, so the service's own cache is cold for it.
+      if (args[0] === "list") return [{ folder: project, tasks: [] }];
+      if (["show", "start", "release"].includes(args[0])) {
+        if (folder !== project) throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
+        if (args[0] === "show") {
+          return { ...task, state: "ready", ready_at: 2, evidence: {
+            summary: "ready", details: "tested", commits: { list: [["abc1234", "work"]] }, proof: { id: "proof-1", title: "tests passed" },
+          } };
+        }
+        if (args[0] === "start") return { ...task, state: "running" };
+        return { ref: task.ref, released: ["t1"] };
+      }
+      return {};
+    };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run },
+      workspaces: { collie: { folder: root, projects: { collie: project } } },
+      runtime: { run: async () => "{}" },
+      // A Decision that names the Space and no project, and no action of its own: the service
+      // starts the Task the Decision already points at.
+      decide: () => ({
+        decision: { why: "Start the adopted task", actions: [], run: { kind: "build", task_ref: "COLL2-1" } },
+        request: null, message: null,
+      }),
+    });
+
+    await service.process(event);
+
+    const start = calls.find((call) => call[0] === "start")!;
+    expect(start[start.indexOf("--folder") + 1]).toBe(project);
+    // The ready Receipt that follows releases the Task's agents in the same store.
+    const release = calls.find((call) => call[0] === "release")!;
+    expect(release[release.indexOf("--folder") + 1]).toBe(project);
+  });
+
   test("noop supersession remains history and never restarts its Task", async () => {
     const dir = scratch();
     const calls: string[][] = [];
@@ -577,13 +623,14 @@ describe("service review regressions", () => {
     expect(adds).toBe(1);
     expect(completed.decision?.run.task_ref).toBe("RETRY-2");
     expect(starts).toBe(1);
-    expect(shows).toBe(3);
+    // One more show than before: a folder is confirmed against the store that owns the ref.
+    expect(shows).toBe(4);
     expect(restarted.ledger.receipts).toHaveLength(1);
     const afterRestart = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     expect(await afterRestart.commitCoordinatorResult(input)).toEqual(completed);
     expect(adds).toBe(1);
     expect(starts).toBe(1);
-    expect(shows).toBe(3);
+    expect(shows).toBe(4);
     await expect(afterRestart.commitCoordinatorResult({ ...input, space: "other" })).rejects.toThrow("different space");
     await expect(afterRestart.commitCoordinatorResult({
       ...input, result: { ...input.result, decision: { ...input.result.decision, why: "Different payload" } },
