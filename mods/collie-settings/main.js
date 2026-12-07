@@ -453,11 +453,12 @@ export default class InboxSettings extends View {
   /** A key the page mints: the service keeps only its hash, and this is the one time it is shown. */
   mintAppKey() {
     const bytes = new Uint8Array(24);
-    if (typeof crypto === "undefined" || !crypto.getRandomValues || typeof Buffer === "undefined") {
+    if (typeof crypto === "undefined" || !crypto.getRandomValues) {
       throw new Error("this window cannot mint a key; run: collie app create <name> --space <id>");
     }
     crypto.getRandomValues(bytes);
-    return `collie_sk_${Buffer.from(bytes).toString("base64url")}`;
+    // Hex, not base64url: the window's Buffer does not know that encoding.
+    return `collie_sk_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   }
 
   createApp(cx) {
@@ -582,16 +583,16 @@ export default class InboxSettings extends View {
     const recent = record
       ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "nothing sent yet";
-    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
+    return v_flex().w_full().py(8).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
         .child(button(`app-rotate-${name}`, "Rotate", { kind: "secondary", onClick: (_e, cx) => this.rotateApp(name, cx) }))
         .child(button(`app-remove-${name}`, "Remove", { kind: "danger", onClick: (_e, cx) => { this.confirmAppRemove = name; cx.notify(); } }))
         .child(segmented(`app-${name}`, [["off", "Off"], ["on", "On"]], app.enabled === false ? "off" : "on",
           (v, _e, cx) => this.saveIngress({ app: name, value: { enabled: v === "on" } }, cx))))
-      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(`Space: ${app.space ?? "—"} · key ${app.key_prefix ?? "—"}…`))
-      .child(div().pb(4).text_size(TEXT.label).text_color(t.dim).child(recent))
-      .when(Boolean(record?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${record.last_error}`)))
+      .child(div().pt(2).text_size(TEXT.label).text_color(t.dim).truncate()
+        .child(`Space ${app.space ?? "—"} · key ${app.key_prefix ?? "—"}… · ${recent}`))
+      .when(Boolean(record?.last_error), (el) => el.child(div().pt(2).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${record.last_error}`)))
       .when(this.confirmAppRemove === name, (el) => el.child(this.appRemoveConfirm(t, name)));
   }
 
@@ -629,8 +630,8 @@ export default class InboxSettings extends View {
   /** A code box holding the real request for what is picked above; Copy puts it on the clipboard. */
   exampleBox(t, id, state, text, note) {
     if (state.content().text !== text) state.set_value(text);
-    return v_flex().pt(18).gap(8)
-      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Example request"))
+    return v_flex().gap(8)
+      .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Example request"))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(note))
       .child(div().w_full().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
         .child(Textarea.new(state).w_full().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground)))
@@ -638,23 +639,27 @@ export default class InboxSettings extends View {
         .child(button(`${id}-copy`, "Copy", { kind: "secondary", onClick: (_e, cx) => { cx.write_to_clipboard(text); cx.notify(); } })));
   }
 
-  /** The Space a page filters by, named and copyable: everything below is about this Space. */
-  spaceIdRow(t, picked, prefix) {
-    return this.row(t, "Space id", picked?.folder ?? "no Space",
-      picked
-        ? h_flex().gap(8).items_center()
-            .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(picked.id))
-            .child(button(`${prefix}-space-copy`, "Copy", { kind: "plain", onClick: (_e, cx) => { cx.write_to_clipboard(picked.id); cx.notify(); } }))
-        : div());
+  /** The Space a page filters by, and its id: one group, one rule under it. */
+  scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
+    return v_flex().border_b(1).border_color(t.border)
+      .child(h_flex().w_full().gap(8).pt(10).pb(6).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.spaceMenu(t, { prefix: `${prefix}-scope`, list, picked, open, onToggle, onPick })))
+      .child(h_flex().w_full().gap(16).py(8).items_center()
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Space id"))
+          .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(picked?.folder ?? "no Space")))
+        .child(h_flex().gap(8).items_center()
+          .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(picked?.id ?? "—"))
+          .when(Boolean(picked), (el) => el.child(button(`${prefix}-space-copy`, "Copy", { kind: "secondary",
+            onClick: (_e, cx) => { cx.write_to_clipboard(picked.id); cx.notify(); } })))));
   }
 
-  /** One Space dropdown row, the same control on both pages. */
-  scopeRow(t, prefix, list, picked, open, onToggle, onPick) {
-    return v_flex()
-      .child(h_flex().w_full().gap(8).py(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
-        .child(this.spaceMenu(t, { prefix, list, picked, open, onToggle, onPick })))
-      .child(v_flex().pb(10).border_b(1).border_color(t.border));
+  /** The tabs and the code box, under one rule: what follows is an example, not more settings. */
+  exampleSection(t, tabs, box) {
+    return v_flex().mt(16).pt(16).border_t(1).border_color(t.border)
+      .child(h_flex().gap(4).pb(8).children(tabs))
+      .child(box);
   }
 
   /** CLI and HTTP, the two ways an app sends an event: the same recipe, one tab each. */
@@ -665,12 +670,10 @@ export default class InboxSettings extends View {
     const text = this.exampleTab === "http"
       ? [`export COLLIE_INGRESS_KEY=${key}`, `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`, ``, `# event.json`, envelope].join("\n")
       : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, ``, `# event.json`, envelope].join("\n");
-    return v_flex()
-      .child(h_flex().pt(18).gap(4).children([
-        this.editorTab(t, "cli", "CLI", this.exampleTab === "cli", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
-        this.editorTab(t, "http", "HTTP", this.exampleTab === "http", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
-      ]))
-      .child(this.exampleBox(t, "push-example", this.exampleState, text,
+    return this.exampleSection(t, [
+      this.editorTab(t, "cli", "CLI", this.exampleTab === "cli", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
+      this.editorTab(t, "http", "HTTP", this.exampleTab === "http", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
+    ], this.exampleBox(t, "push-example", this.exampleState, text,
         app ? "按这个 app 的 key 前缀与这个 Space 填好;完整 key 只在创建时给过一次。" : "还没有 app:这是模板,创建后会把 key 前缀与 Space 填进来。"));
   }
 
@@ -704,12 +707,10 @@ export default class InboxSettings extends View {
       `}`,
     ].join("\n");
     const text = this.pullExampleTab === "event" ? event : request;
-    return v_flex()
-      .child(h_flex().pt(18).gap(4).children([
-        this.editorTab(t, "request", "Request", this.pullExampleTab === "request", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
-        this.editorTab(t, "event", "Event", this.pullExampleTab === "event", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
-      ]))
-      .child(this.exampleBox(t, "pull-example", this.pullExampleState, text,
+    return this.exampleSection(t, [
+      this.editorTab(t, "request", "Request", this.pullExampleTab === "request", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
+      this.editorTab(t, "event", "Event", this.pullExampleTab === "event", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
+    ], this.exampleBox(t, "pull-example", this.pullExampleState, text,
         source ? "这是 service 下一轮真会发的请求(窗口 = 两倍间隔,不低于五分钟);Event 是它读回来后落进这个 Space 的样子。"
           : "这个 Space 还没有 source:这是模板,加了 source 后会填进真实仓库、连接与 Space。"));
   }
@@ -1164,28 +1165,29 @@ export default class InboxSettings extends View {
     const unmapped = this.unmappedRepos(sources);
     return v_flex()
       .child(this.heading(t, "Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
-      .child(this.scopeRow(t, "pull-scope", list, picked, this.pullScopeOpen,
+      .child(this.scopeGroup(t, "pull", list, picked, this.pullScopeOpen,
         () => { this.pullScopeOpen = !this.pullScopeOpen; },
         (id, cx) => { this.pullSpace = id; this.pullScopeOpen = false; cx.notify(); }))
-      .child(this.spaceIdRow(t, picked, "pull"))
       .child(this.row(t, "Connections", "所有 Space 共用:外部系统在哪、用哪把 vault token 打开。",
         div().text_size(TEXT.label).text_color(t.dim).child(connections.length ? `${connections.length} configured` : "none yet")))
       .when(!connections.length, (el) => el.child(this.connectionGuide(t)))
       .when(Boolean(connections.length), (el) => el.child(v_flex().py(4).children(connections.map(([name, connection]) => this.connectionCard(t, name, connection)))))
-      .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().w(180).child(Input.new(this.newConnection)))
-        .child(button("ingress-add-connection", "Add connection", { kind: "secondary", onClick: (_e, cx) => this.addConnection(cx) })))
-      .child(this.row(t, picked ? `Sources in ${picked.name ?? picked.id}` : "Sources", "读什么、多久读、每个仓库归哪个 Space。",
-        div().text_size(TEXT.label).text_color(t.dim).child(shown.length ? `${shown.length} here` : "none here")))
-      .when(!shown.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
-        .child(picked ? "No source reads into this Space yet." : "No Space yet.")))
-      .when(Boolean(shown.length), (el) => el.child(v_flex().py(4)
+      .child(this.row(t, "New connection", "adapter + API base URL + vault 里的 token 名。",
+        h_flex().gap(8).items_center()
+          .child(div().w(180).child(Input.new(this.newConnection)))
+          .child(button("ingress-add-connection", "Add connection", { kind: "secondary", onClick: (_e, cx) => this.addConnection(cx) }))))
+      .child(this.row(t, picked ? `Sources in ${picked.name ?? picked.id}` : "Sources", shown.length
+        ? "读什么、多久读、每个仓库归哪个 Space。"
+        : "这个 Space 还没有 source。加一条 source,Collie 才会去读。",
+        div().text_size(TEXT.label).text_color(t.dim).child(shown.length ? `${shown.length} here` : "none")))
+      .when(Boolean(shown.length), (el) => el.child(v_flex()
         .children(shown.map(([name, source]) => this.sourceCard(t, name, source, picked?.id ?? null, activity[name] ?? null)))))
       .when(Boolean(unmapped.length), (el) => el.child(this.row(t, "Unmapped repositories",
         `${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`, div())))
-      .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().w(180).child(Input.new(this.newSource)))
-        .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })))
+      .child(this.row(t, "New source", "仓库 + 读什么 + 间隔;Space 就是上面选中的这个。",
+        h_flex().gap(8).items_center()
+          .child(div().w(180).child(Input.new(this.newSource)))
+          .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) }))))
       .child(this.pullExamples(t, shown[0]?.[1] ?? null,
         connections.find(([name]) => name === shown[0]?.[1]?.connection)?.[1] ?? null, picked?.id ?? "<space>"));
   }
@@ -1201,22 +1203,21 @@ export default class InboxSettings extends View {
     const legacy = this.ingressState.legacy_clients ?? [];
     return v_flex()
       .child(this.heading(t, "Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
-      .child(this.scopeRow(t, "push-scope", list, picked, this.pushScopeOpen,
+      .child(this.scopeGroup(t, "push", list, picked, this.pushScopeOpen,
         () => { this.pushScopeOpen = !this.pushScopeOpen; },
         (id, cx) => { this.pushSpace = id; this.pushScopeOpen = false; cx.notify(); }))
-      .child(this.spaceIdRow(t, picked, "push"))
       .when(Boolean(legacy.length), (el) => el.child(this.row(t, "Legacy clients",
         `${legacy.join(", ")} — 旧 client 的 token 已无法校验。用 app 重建,然后删掉 sources.json 里的 clients 段。`, div())))
-      .child(this.row(t, "Apps", "每个 app 只能把事件投进它自己的 Space。",
-        div().text_size(TEXT.label).text_color(t.dim).child(apps.length ? `${apps.length} in this Space` : "none in this Space")))
-      .when(!apps.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
-        .child("这个 Space 还没有 app。创建一个 app 拿到 key,再把 key 交给要发事件的程序。")))
-      .when(Boolean(apps.length), (el) => el.child(v_flex().py(4)
-        .children(apps.map(([name, app]) => this.appCard(t, name, app, activity[name] ?? null)))))
-      .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().w(180).child(Input.new(this.newApp)))
-        .child(button("ingress-add-app", "Create app", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) })))
-      .when(Boolean(this.appError), (el) => el.child(div().pt(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
+      .child(this.row(t, "Apps", apps.length
+        ? "每个 app 只能把事件投进它自己的 Space。"
+        : "这个 Space 还没有 app。创建一个 app 拿到 key,再把 key 交给要发事件的程序。",
+        div().text_size(TEXT.label).text_color(t.dim).child(apps.length ? `${apps.length} in this Space` : "none")))
+      .when(Boolean(apps.length), (el) => el.child(v_flex().children(apps.map(([name, app]) => this.appCard(t, name, app, activity[name] ?? null)))))
+      .child(this.row(t, "New app", "名字 + 当前 Space;创建后一次性显示 key。",
+        h_flex().gap(8).items_center()
+          .child(div().w(180).child(Input.new(this.newApp)))
+          .child(button("ingress-add-app", "Create app", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) }))))
+      .when(Boolean(this.appError), (el) => el.child(div().py(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"))
       .when(Boolean(this.appKey), (el) => el.child(this.appKeyDialog(t)));
   }
@@ -1319,7 +1320,7 @@ export default class InboxSettings extends View {
 
   editorTab(t, id, label, on, cx, { prefix = "definition-tab", onPick = null } = {}) {
     return h_flex().id(`${prefix}-${id}`).h(30).px(12).gap(6).items_center().rounded(RADIUS.card).cursor_pointer()
-      .text_size(TEXT.body).when(on, (el) => el.bg(t.raised).text_color(t.foreground).font_medium())
+      .text_size(TEXT.body).when(on, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .on_click((e, c) => { c.stop_propagation(); if (onPick) onPick(id, c); else this.viewTab = id; c.notify(); })
       .child(label);

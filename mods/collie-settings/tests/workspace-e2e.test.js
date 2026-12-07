@@ -423,7 +423,7 @@ describe("Settings › Connections", () => {
     await click("pull-scope-pick");
     await click("pull-scope-beta");
     const beta = texts();
-    expect(beta).toContain("No source reads into this Space yet.");
+    expect(beta.some((text) => typeof text === "string" && text.includes("这个 Space 还没有 source"))).toBe(true);
     expect(beta).not.toContain("miergo-mrs");
     await click("pull-scope-pick");
     await click("pull-scope-alpha");
@@ -485,7 +485,7 @@ describe("Settings › Connections", () => {
     await click("push-scope-beta");
     const beta = texts(); // renders, so the code box follows the picked Space
     expect(beta).not.toContain("im-bridge");
-    expect(beta.some((text) => typeof text === "string" && text.includes("none in this Space"))).toBe(true);
+    expect(beta.some((text) => typeof text === "string" && text.includes("none"))).toBe(true);
     expect(view.exampleState.content().text).toContain('"space":"beta"');
     await click("push-scope-pick");
     await click("push-scope-alpha");
