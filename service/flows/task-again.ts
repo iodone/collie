@@ -17,8 +17,10 @@ export type AgainOptions = {
   settings: Json; machine: LaunchMachine; templates: string; worktreesRoot: string;
   /** Where it works; made when it is not given. */
   cwd?: string; main: string; kind: "repo" | "folder";
-  /** start --agent, when one was given. */
-  agent?: string; parent?: string | null; browserLine?: string;
+  /** start --agent, when one was given; or the command line itself, when one was. */
+  agent?: string; argv?: string[]; parent?: string | null; browserLine?: string;
+  /** Why a ready task goes back to work. */
+  why?: string;
 };
 export type AgainResult = { agent: AgentRecord; resumed: boolean };
 
@@ -47,7 +49,7 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
     task.details = null;
     task.proof = null;
     delete task.ready_turns;
-    task.back = { at: now, why: "rework" };
+    task.back = { at: now, why: options.why ?? "rework" };
     task.progress = { text: fit("Working again"), at: now, set: now, by: "herdr" };
     store.dirty = true;
   }
@@ -55,9 +57,8 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
   const prev = task.agents?.length ? task.agents.at(-1) : null;
   // The last agent's argv again, unless the task's agent, model or effort changed since (edit).
   const keep = Boolean(prev?.argv) && (task.pick_at || 0) <= (prev?.at || 0);
-  const argv = options.agent
-    ? workerArgv({ ...layers, task, agent: options.agent })
-    : (keep ? prev.argv : workerArgv({ ...layers, task }));
+  const argv = options.argv
+    ?? (options.agent ? workerArgv({ ...layers, task, agent: options.agent }) : (keep ? prev.argv : workerArgv({ ...layers, task })));
   const same = Boolean(prev) && argv[0].split("/").at(-1) === prev.agent && !prev.resume_failed;
   const resume = same && prev.session ? resumeArgv(argv, prev.session) : null;
   const message = resume ? null : handoff({

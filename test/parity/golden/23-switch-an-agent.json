@@ -1,0 +1,392 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "switch",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>",
+            "session": "sess-1"
+          },
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>",
+            "resume": true
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "ended": [
+          "t1"
+        ],
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "parent": null,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "resumed": true,
+        "space": "alpha",
+        "start": null,
+        "started_at": "<ts>",
+        "state": "running",
+        "status": "working",
+        "status_text": "Working",
+        "subagents": [],
+        "summary": null,
+        "terminal": "t1",
+        "title": "Fix the login",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>",
+            "session": "sess-1"
+          },
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>",
+            "resume": true
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [
+          {
+            "address": "t1",
+            "role": "worker",
+            "status": "working",
+            "tab": "tab-7"
+          }
+        ],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": "<ts>",
+        "state": "running",
+        "status": "working",
+        "status_text": "Working",
+        "subagents": [],
+        "summary": null,
+        "title": "Fix the login",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "switch",
+        "2",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-2 is todo; only running or ready tasks can switch agents."
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 3,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>",
+              "session": "sess-1"
+            },
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>",
+              "resume": true
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "running",
+          "summary": null,
+          "title": "Fix the login",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 2,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Not started",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {
+    "t1": {
+      "herdr.tab": "tab-7",
+      "herdr.task": "$FOLDER#1",
+      "herdr.task.space": "alpha"
+    }
+  },
+  "terminals": {
+    "started": [
+      {
+        "argv": [
+          "run",
+          "--bg",
+          "--json",
+          "--keep",
+          "--cwd",
+          "$FOLDER",
+          "--name",
+          "driver-fold-1",
+          "--label",
+          "herdr.task=$FOLDER#1",
+          "--label",
+          "herdr.task.space=alpha",
+          "--label",
+          "herdr.agent=claude",
+          "--no-parent",
+          "--",
+          "sh",
+          "-c",
+          "echo 500 > /proc/self/oom_score_adj 2>/dev/null; command -v ionice >/dev/null 2>&1 && ionice -c2 -n7 -p $$ >/dev/null 2>&1; command -v taskpolicy >/dev/null 2>&1 && exec nice -n 10 taskpolicy -c utility \"$@\"; exec nice -n 10 \"$@\"",
+          "herdr-low",
+          "sh",
+          "-c",
+          "for v in $(env | sed -nE 's/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_[A-Za-z0-9_]+)=.*/\\1/p' | grep -vE '^CLAUDE_CODE_(USE|SKIP|DISABLE|ENABLE|MAX|OAUTH|CLIENT|API)_'); do unset \"$v\"; done; exec \"$@\"",
+          "herdr-clean",
+          "env",
+          "HERDR_BROWSER_TASK=$FOLDER#1",
+          "/bin/sh",
+          "-lic",
+          "\"$@\"; exec \"$0\" -i",
+          "/bin/sh",
+          "claude",
+          "--settings",
+          "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+          "--resume",
+          "sess-1"
+        ],
+        "cwd": "$FOLDER"
+      }
+    ],
+    "killed": [
+      "t1"
+    ]
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "0b224c4bf2756d59"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "get",
+      "t1",
+      "--json"
+    ],
+    [
+      "ls",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.role=coordinator",
+      "--json"
+    ],
+    [
+      "get",
+      "driver-fold-1",
+      "--json"
+    ],
+    [
+      "run",
+      "--bg",
+      "--json",
+      "--keep",
+      "--cwd",
+      "$FOLDER",
+      "--name",
+      "driver-fold-1",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--label",
+      "herdr.task.space=alpha",
+      "--label",
+      "herdr.agent=claude",
+      "--no-parent",
+      "--",
+      "sh",
+      "-c",
+      "echo 500 > /proc/self/oom_score_adj 2>/dev/null; command -v ionice >/dev/null 2>&1 && ionice -c2 -n7 -p $$ >/dev/null 2>&1; command -v taskpolicy >/dev/null 2>&1 && exec nice -n 10 taskpolicy -c utility \"$@\"; exec nice -n 10 \"$@\"",
+      "herdr-low",
+      "sh",
+      "-c",
+      "for v in $(env | sed -nE 's/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_[A-Za-z0-9_]+)=.*/\\1/p' | grep -vE '^CLAUDE_CODE_(USE|SKIP|DISABLE|ENABLE|MAX|OAUTH|CLIENT|API)_'); do unset \"$v\"; done; exec \"$@\"",
+      "herdr-clean",
+      "env",
+      "HERDR_BROWSER_TASK=$FOLDER#1",
+      "/bin/sh",
+      "-lic",
+      "\"$@\"; exec \"$0\" -i",
+      "/bin/sh",
+      "claude",
+      "--settings",
+      "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+      "--resume",
+      "sess-1"
+    ],
+    [
+      "kill",
+      "t1"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#2",
+      "--json"
+    ]
+  ]
+}

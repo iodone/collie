@@ -1,0 +1,248 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "config",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "folder": "$FOLDER",
+        "max_running": 10,
+        "prefix": "FOLD",
+        "rename": [],
+        "settings": {
+          "agents": {
+            "feedback": true,
+            "feedback_repo": "iodone/collie",
+            "reactions": true
+          },
+          "automations": {
+            "enabled": true
+          },
+          "backup": {},
+          "coordinator": {},
+          "driver": {},
+          "tasks": {
+            "archive_after": 7,
+            "base": "",
+            "branch": "",
+            "finish_notes": "",
+            "max_running": 10,
+            "start_notes": "",
+            "worktrees": true
+          },
+          "worker": {}
+        },
+        "worktrees": false
+      }
+    },
+    {
+      "argv": [
+        "config",
+        "--folder",
+        "$FOLDER",
+        "--prefix",
+        "hat",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "folder": "$FOLDER",
+        "max_running": 10,
+        "prefix": "HAT",
+        "rename": [
+          {
+            "name": "Driver@HAT-1 Fix the login",
+            "tab": "tab-7"
+          }
+        ],
+        "settings": {
+          "agents": {
+            "feedback": true,
+            "feedback_repo": "iodone/collie",
+            "reactions": true
+          },
+          "automations": {
+            "enabled": true
+          },
+          "backup": {},
+          "coordinator": {},
+          "driver": {},
+          "tasks": {
+            "archive_after": 7,
+            "base": "",
+            "branch": "",
+            "finish_notes": "",
+            "max_running": 10,
+            "start_notes": "",
+            "worktrees": true
+          },
+          "worker": {}
+        },
+        "worktrees": false
+      }
+    },
+    {
+      "argv": [
+        "config",
+        "--folder",
+        "$FOLDER",
+        "--prefix",
+        "TOOLONG",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "A prefix is 2 to 5 letters, like HAT."
+      }
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "archived": 0,
+        "folder": "$FOLDER",
+        "kind": "folder",
+        "name": "folder",
+        "tasks": [
+          {
+            "agents": [
+              {
+                "address": "t1",
+                "agent": "claude",
+                "argv": [
+                  "claude"
+                ],
+                "at": "<ts>"
+              }
+            ],
+            "base": null,
+            "branch": null,
+            "created_at": "<ts>",
+            "depends_on": [],
+            "details": null,
+            "done_at": null,
+            "done_by": null,
+            "folder": "$FOLDER",
+            "id": 1,
+            "key": "$FOLDER#1",
+            "live": [
+              {
+                "address": "t1",
+                "role": "worker",
+                "status": "working",
+                "tab": "tab-7"
+              }
+            ],
+            "mode": "here",
+            "needs": null,
+            "own_work": false,
+            "prefix": "HAT",
+            "progress": null,
+            "project": null,
+            "prompt": "Make it work",
+            "proof": null,
+            "ready_at": null,
+            "ref": "HAT-1",
+            "report": null,
+            "space": "alpha",
+            "start": null,
+            "started_at": "<ts>",
+            "state": "running",
+            "status": "working",
+            "status_text": "Working",
+            "subagents": [],
+            "summary": null,
+            "title": "Fix the login",
+            "why": null,
+            "worktree": null
+          }
+        ]
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "config": {},
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 2,
+      "prefix": "HAT",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>"
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "running",
+          "summary": null,
+          "title": "Fix the login",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {
+    "t1": {
+      "herdr.tab": "tab-7",
+      "herdr.task": "$FOLDER#1",
+      "herdr.task.space": "alpha"
+    }
+  },
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "12179141f34bc46c"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "get",
+      "t1",
+      "--json"
+    ]
+  ]
+}

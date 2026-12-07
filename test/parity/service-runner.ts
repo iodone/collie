@@ -16,6 +16,9 @@ import { startFlagsFromArgv, startTask } from "../../service/flows/task-start.ts
 import { machineOf } from "../../plugins/herdr/launch.ts";
 import { machineHold } from "../../plugins/machine/sample.ts";
 import { noWindow } from "../../plugins/herdr/tabs.ts";
+import { rmTask } from "../../service/flows/task-rm.ts";
+import { configTask } from "../../service/flows/task-config.ts";
+import { switchFlagsFromArgv, switchTask } from "../../service/flows/task-switch.ts";
 import type { StepRunner } from "./harness.ts";
 
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
@@ -108,6 +111,37 @@ export const serviceRun: StepRunner = async (argv, box) => {
           ...(result.started
             ? { terminal: result.started.terminal, space: result.started.space, parent: result.started.parent, resumed: result.started.resumed }
             : {}),
+        }),
+      };
+    }
+    if (command === "rm") {
+      const result = await rmTask({ root, folder: argValue(rest, "--folder"), ref: rest[0], run: box.runtime });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "config") {
+      const prefix = argValue(rest, "--prefix");
+      const result = await configTask({
+        root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"),
+        ...(prefix === undefined ? {} : { prefix }), run: box.runtime, window: noWindow,
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return { status: 0, stdout: JSON.stringify(result.view) };
+    }
+    if (command === "switch") {
+      const settings = readSettings(box.env.COLLIE_TASK_SETTINGS);
+      const result = await switchTask({
+        root, settings, folder: argValue(rest, "--folder"), ref: rest[0], run: box.runtime,
+        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
+        templates: box.env.COLLIE_TASK_TEMPLATES, worktreesRoot: box.env.COLLIE_WORKTREES,
+        home: box.env.HOME ?? "", ...switchFlagsFromArgv(rest),
+      });
+      if (!result.ok) throw new Error(`declined: ${result.reason}`);
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          ...result.view, terminal: result.started.terminal, space: result.started.space,
+          parent: result.started.parent, resumed: result.started.resumed, ended: result.ended,
         }),
       };
     }

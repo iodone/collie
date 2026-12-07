@@ -20,6 +20,9 @@ import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
 import { noWindow, retagTabs } from "../plugins/herdr/tabs.ts";
 import { tickRunnable } from "../service/flows/task-tick.ts";
+import { rmTask } from "../service/flows/task-rm.ts";
+import { configTask } from "../service/flows/task-config.ts";
+import { switchTask } from "../service/flows/task-switch.ts";
 import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -1387,6 +1390,87 @@ describe("what an Accept card shows", () => {
       expect(shown.ok).toBe(true);
       if (!shown.ok) return;
       expect(shown.view.evidence.scope).toBe("committed here while it worked");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("the commands a person runs on a list", () => {
+  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+
+  test("rm takes a task out of its list, and nothing waits for it any more", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ worktree: join(dir, "gone") }),
+        task({ id: 2, depends_on: ["FOLD-1", "FOLD-3"] }),
+      ] });
+      const result = await rmTask({ root, folder, ref: "1", run: hc() });
+      expect(result.ok).toBe(true);
+      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      expect(stored.tasks.map((item: Json) => item.id)).toEqual([2]);
+      expect(stored.tasks[0].depends_on).toEqual(["FOLD-3"]);
+      // Its worktree is left where it is; the note says so.
+      if (result.ok) expect(result.note).toBe("");
+      await expect(rmTask({ root, folder, ref: "9", run: hc() })).rejects.toThrow(/No task FOLD-9/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("config says what a list is, and --prefix renames it when the name is free", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      const read = await configTask({ root, settings: {}, folder, run: hc() });
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.view).toMatchObject({ prefix: "FOLD", max_running: 10, worktrees: false, rename: [] });
+
+      const renamed = await configTask({ root, settings: {}, folder, prefix: "hat", run: hc(), window: noWindow });
+      expect(renamed.ok).toBe(true);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("HAT");
+      await expect(configTask({ root, settings: {}, folder, prefix: "TOOLONG", run: hc() }))
+        .rejects.toThrow("A prefix is 2 to 5 letters, like HAT.");
+      // A prefix another list already has is refused.
+      writeFileSync(join(root.dir, "other.json"), JSON.stringify({ folder: "/elsewhere", prefix: "HAT", tasks: [] }));
+      await expect(configTask({ root, settings: {}, folder, prefix: "HAT", run: hc() }))
+        .rejects.toThrow("HAT is taken by /elsewhere.");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("switch gives a running task another agent and ends the one at work", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, session: "sess-1" }],
+      })] });
+      const live = [{ address: "t1", state: "live", labels: { "herdr.task": key, "herdr.task.space": "alpha" }, foreground: { name: "claude" }, status: { state: "working" } }];
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: live });
+        if (args[0] === "get") return args[1] === "t1" ? JSON.stringify(live[0]) : JSON.stringify({ state: "gone" });
+        if (args[0] === "run") return JSON.stringify({ address: "t2" });
+        return "{}";
+      };
+      const result = await switchTask({
+        root, settings: {}, folder, ref: "1", run, machine, templates: join(root.dir, "templates"),
+        worktreesRoot: join(root.dir, "worktrees"), home: join(root.dir, "home"),
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // The same agent with its session: it resumes, and the old terminal ends.
+      expect(result.started).toMatchObject({ terminal: "t2", space: "alpha", resumed: true });
+      expect(result.ended).toEqual(["t1"]);
+      expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t1"]]);
+      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect(stored1.agents).toHaveLength(2);
+      expect(stored1.agents[1].resume).toBe(true);
+
+      // A todo task cannot switch agents.
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      await expect(switchTask({
+        root, settings: {}, folder, ref: "1", run, machine, templates: join(root.dir, "templates"),
+        worktreesRoot: join(root.dir, "worktrees"), home: join(root.dir, "home"),
+      })).rejects.toThrow("FOLD-1 is todo; only running or ready tasks can switch agents.");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
