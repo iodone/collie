@@ -40,9 +40,23 @@ writeFileSync(settingsPath, JSON.stringify({
   machines: { vm: { machine: { start_memory: 50 } } },
 }, null, 2));
 
+const POLL_ITEM = {
+  iid: 187, title: "fix(dt): 工具结果带当前空间", state: "opened",
+  web_url: "https://git.example.test/olap/miergo/-/merge_requests/187",
+  created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
+};
 const service = new CollieService({
   stateDir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
   agent: { run: async () => [] },
+  // The Connections page's Poll now reads a source; here it reads a known object instead of the network.
+  poll: { fetchItems: async () => [POLL_ITEM] },
+  // A polled Event goes to a judgment; this page test is about the page, so the judgment is a stub
+  // that asks a question instead of needing a configured Coordinator runner.
+  decide: async () => ({
+    decision: null,
+    request: { kind: "question", prompt: "这条事件需要怎么处理？", context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null },
+    message: null,
+  }),
   workspaces: Object.fromEntries(SPACES.map((space) => [space.id, { folder: space.folder }])),
   // The health probe is the vendored machine module; here it answers with a known reading.
   runtime: { run: async () => JSON.stringify({ health: HEALTH }) },
@@ -307,7 +321,7 @@ describe("Settings › Workspace", () => {
     // The tabs read the service's snapshot, not the files they used to open themselves.
     expect(view.roleRunners.reviewer).toEqual({ value: { model: "sonnet", effort: "high" }, source: "everywhere", own: true });
     expect(view.coordinatorRunner).toEqual({ value: { effort: "xhigh" }, source: "everywhere", own: true });
-    expect(view.ingress.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
+    expect(view.ingressState.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
     expect(view.pushedFrom).toBeNull();
   });
 
@@ -352,5 +366,57 @@ describe("Settings › Workspace", () => {
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
     expect(existsSync(queuePath)).toBe(false);
+  });
+});
+
+describe("Settings › Connections", () => {
+  test("the page renders connections and sources with their poll state, and Poll now reaches the service", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
+      sources: { "miergo-mrs": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"], states: ["opened"], every: "60s", space_map: { "olap/miergo": "alpha" } } },
+      clients: {},
+    }, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    // This tab used to throw "not a function": the page's data field shadowed its own render method.
+    await click("collie-settings-tab-connections");
+    const shown = texts();
+    expect(shown).toContain("gitlab-internal");
+    expect(shown).toContain("miergo-mrs");
+    expect(shown).toContain("Poll now");
+    expect(shown).toContain("not polled yet");
+    expect(shown).toContain("Token ref (vault)");
+    expect(shown).toContain("known Spaces: alpha, beta");
+    expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
+    expect(byId("ingress-add-connection")).not.toBeNull();
+
+    await click("ingress-poll-miergo-mrs");
+    expect(queued()).toEqual([{ kind: "ingress", poll: "miergo-mrs" }]);
+    await tick();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    const state = JSON.parse(readFileSync(join(stateDir, "poll.json"), "utf8"));
+    expect(state.sources["miergo-mrs"].counts.accepted).toBe(1);
+    expect(state.sources["miergo-mrs"].last_error).toBeNull();
+    const after = texts();
+    const status = after.find((text) => typeof text === "string" && text.startsWith("last poll "));
+    expect(status).toBeDefined();
+    expect(status).toContain("accepted 1");
+    expect(status).toContain("duplicate 0");
+  });
+
+  test("with no connection the page says how to connect one", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({ connections: {}, sources: {}, clients: {} }, null, 2));
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-connections");
+    const shown = texts();
+    expect(shown).toContain("How to connect a GitLab instance");
+    expect(shown.some((text) => typeof text === "string" && text.includes("collie secret set"))).toBe(true);
   });
 });

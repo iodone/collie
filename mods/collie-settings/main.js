@@ -65,7 +65,7 @@ export default class InboxSettings extends View {
     // What the service's snapshot says about the Collaboration and Ingress tabs.
     this.coordinatorRunner = { value: {}, source: "default", own: false };
     this.roleRunners = {};
-    this.ingress = { connections: {}, sources: {}, clients: {}, poll: {} };
+    this.ingressState = { connections: {}, sources: {}, clients: {}, poll: {} };
     this.pushedFrom = null;
     this.roles = [];
     this.playbooks = [];
@@ -163,7 +163,7 @@ export default class InboxSettings extends View {
     this.pushedFrom = collaboration.pushed_from ?? null;
     this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
     this.roleRunners = collaboration.roles ?? {};
-    this.ingress = snapshot?.ingress ?? { connections: {}, sources: {}, clients: {}, poll: {} };
+    this.ingressState = snapshot?.ingress ?? { connections: {}, sources: {}, clients: {}, poll: {} };
     this.ensureIngressInputs();
     this.applyWorkspace(snapshot);
     this.applyMachines(snapshot);
@@ -356,7 +356,7 @@ export default class InboxSettings extends View {
 
   ensureIngressInputs() {
     const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
-    for (const [name, connection] of Object.entries(this.ingress.connections ?? {})) {
+    for (const [name, connection] of Object.entries(this.ingressState.connections ?? {})) {
       if (this.connectionInputs[name]) continue;
       const provider = InputState.new({ placeholder: "gitlab" });
       const apiBase = InputState.new({ placeholder: "https://host/api/v4" });
@@ -369,7 +369,7 @@ export default class InboxSettings extends View {
       token.on("blur", (_e, cx) => this.saveConnection(name, { token_ref: token.content().text.trim() }, cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
-    for (const [name, source] of Object.entries(this.ingress.sources ?? {})) {
+    for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
       if (this.sourceInputs[name]) continue;
       const connection = InputState.new({ placeholder: "connection name" });
       const kinds = InputState.new({ placeholder: "merge_request, issue" });
@@ -401,7 +401,7 @@ export default class InboxSettings extends View {
       });
       this.sourceInputs[name] = { connection, kinds, repos, states, every, space, map };
     }
-    for (const [name, client] of Object.entries(this.ingress.clients ?? {})) {
+    for (const [name, client] of Object.entries(this.ingressState.clients ?? {})) {
       if (this.clientInputs[name]) continue;
       const token = InputState.new({ placeholder: "vault token name" });
       const space = InputState.new({ placeholder: "space" });
@@ -414,22 +414,22 @@ export default class InboxSettings extends View {
   }
 
   saveConnection(name, patch, cx) {
-    this.saveIngress({ connection: name, value: { ...(this.ingress.connections?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), ...patch } }, cx);
   }
 
   saveSource(name, patch, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
   }
 
   saveClient(name, patch, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingressState.clients?.[name] ?? {}), ...patch } }, cx);
   }
 
   addConnection(cx) {
     const name = this.newConnection.content().text.trim();
-    if (!name || this.ingress.connections?.[name]) return;
+    if (!name || this.ingressState.connections?.[name]) return;
     const connection = { provider: "gitlab", enabled: true };
-    this.ingress = { ...this.ingress, connections: { ...(this.ingress.connections ?? {}), [name]: connection } };
+    this.ingressState = { ...this.ingressState, connections: { ...(this.ingressState.connections ?? {}), [name]: connection } };
     this.ensureIngressInputs();
     this.saveIngress({ connection: name, value: connection }, cx);
     this.newConnection.set_value("");
@@ -437,9 +437,9 @@ export default class InboxSettings extends View {
 
   addSource(cx) {
     const name = this.newSource.content().text.trim();
-    if (!name || this.ingress.sources?.[name]) return;
-    const source = { connection: Object.keys(this.ingress.connections ?? {})[0] ?? "", kinds: ["merge_request"], states: ["opened"], every: "60s", enabled: true };
-    this.ingress = { ...this.ingress, sources: { ...(this.ingress.sources ?? {}), [name]: source } };
+    if (!name || this.ingressState.sources?.[name]) return;
+    const source = { connection: Object.keys(this.ingressState.connections ?? {})[0] ?? "", kinds: ["merge_request"], states: ["opened"], every: "60s", enabled: true };
+    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: source } };
     this.ensureIngressInputs();
     this.saveIngress({ source: name, value: source }, cx);
     this.newSource.set_value("");
@@ -450,9 +450,24 @@ export default class InboxSettings extends View {
     this.saveIngress({ poll: name }, cx);
   }
 
-  field(t, label, state) {
+  field(t, label, state, hint = null) {
     return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(label))
-      .child(div().w(320).child(Input.new(state)));
+      .child(div().w(320).child(Input.new(state)))
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(hint)));
+  }
+
+  /** What a person has to do outside Collie before a connection can read anything. */
+  connectionGuide(t) {
+    return v_flex().w_full().gap(6).py(10)
+      .child(div().text_size(TEXT.body).text_color(t.foreground).child("How to connect a GitLab instance"))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child("1. In GitLab, create a read-only token with the read_api scope."))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child("2. Put it in Collie's vault: collie secret set <name>. The page shows names, never values; collie secret list shows what exists."))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child("3. Add the connection below (API base URL + that name), then a source (repositories, kinds, interval, Space mapping) and press Poll now."));
+  }
+
+  spaceHint() {
+    const ids = (spaces() ?? []).map((space) => space.id).filter(Boolean);
+    return ids.length ? `known Spaces: ${ids.join(", ")}` : null;
   }
 
   connectionCard(t, name, connection) {
@@ -463,14 +478,14 @@ export default class InboxSettings extends View {
         .child(segmented(`ingress-connection-${name}`, [["off", "Off"], ["on", "On"]], connection.enabled === false ? "off" : "on",
           (v, _e, cx) => this.setConnectionEnabled(name, v === "on", cx))))
       .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Provider", inputs.provider))
-        .child(this.field(t, "API base URL", inputs.apiBase))
-        .child(this.field(t, "Token ref (vault)", inputs.token)));
+        .child(this.field(t, "Provider", inputs.provider, "gitlab for now; GitHub comes next"))
+        .child(this.field(t, "API base URL", inputs.apiBase, "for example https://git.n.xiaomi.com/api/v4"))
+        .child(this.field(t, "Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>")));
   }
 
   sourceCard(t, name, source) {
     const inputs = this.sourceInputs[name];
-    const record = this.ingress.poll?.[name] ?? null;
+    const record = this.ingressState.poll?.[name] ?? null;
     const counts = record?.counts ?? {};
     const seen = record
       ? `last poll ${record.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
@@ -484,13 +499,13 @@ export default class InboxSettings extends View {
       .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(seen))
       .when(Boolean(record?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(record.last_error)))
       .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Connection", inputs.connection))
-        .child(this.field(t, "Kinds", inputs.kinds))
-        .child(this.field(t, "Repositories", inputs.repos))
-        .child(this.field(t, "States", inputs.states))
-        .child(this.field(t, "Every", inputs.every))
-        .child(this.field(t, "Default space", inputs.space))
-        .child(this.field(t, "Space map", inputs.map)));
+        .child(this.field(t, "Connection", inputs.connection, "the name of a connection above"))
+        .child(this.field(t, "Kinds", inputs.kinds, "merge_request, issue"))
+        .child(this.field(t, "Repositories", inputs.repos, "group/project, group/other"))
+        .child(this.field(t, "States", inputs.states, "opened, closed, all"))
+        .child(this.field(t, "Every", inputs.every, "60s, 2m — the read window is two intervals, never under five minutes"))
+        .child(this.field(t, "Default space", inputs.space, this.spaceHint()))
+        .child(this.field(t, "Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
   }
 
   clientCard(t, name, client) {
@@ -514,15 +529,15 @@ export default class InboxSettings extends View {
   }
 
   setConnectionEnabled(name, enabled, cx) {
-    this.saveIngress({ connection: name, value: { ...(this.ingress.connections?.[name] ?? {}), enabled } }, cx);
+    this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), enabled } }, cx);
   }
 
   setSourceEnabled(name, enabled, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), enabled } }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), enabled } }, cx);
   }
 
   setClientEnabled(name, enabled, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), enabled } }, cx);
+    this.saveIngress({ client: name, value: { ...(this.ingressState.clients?.[name] ?? {}), enabled } }, cx);
   }
 
   close() { closeOverlay(props().overlay); }
@@ -945,9 +960,9 @@ export default class InboxSettings extends View {
   }
 
   ingress(t) {
-    const connections = Object.entries(this.ingress.connections ?? {});
-    const sources = Object.entries(this.ingress.sources ?? {});
-    const clients = Object.entries(this.ingress.clients ?? {});
+    const connections = Object.entries(this.ingressState.connections ?? {});
+    const sources = Object.entries(this.ingressState.sources ?? {});
+    const clients = Object.entries(this.ingressState.clients ?? {});
     return v_flex()
       .child(this.heading(t, "Ingress", "Native Collie Event clients, and the external systems Collie reads events from."))
       .child(this.row(t, "Native clients", "Clients that already speak the Collie Event contract; use /v1/ingress.",
@@ -955,6 +970,7 @@ export default class InboxSettings extends View {
       .when(Boolean(clients.length), (el) => el.child(v_flex().py(4).children(clients.map(([name, client]) => this.clientCard(t, name, client)))))
       .child(this.row(t, "Connections", "Where an external system is, and which vault token opens it. The token itself is never shown here.",
         div().text_size(TEXT.label).text_color(t.dim).child("provider + API base URL + token ref")))
+      .when(!connections.length, (el) => el.child(this.connectionGuide(t)))
       .when(Boolean(connections.length), (el) => el.child(v_flex().py(4).children(connections.map(([name, connection]) => this.connectionCard(t, name, connection)))))
       .child(h_flex().pt(12).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newConnection)))
