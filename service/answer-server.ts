@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -111,6 +111,8 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.tickTasks()
         : url === "/task/switch"
           ? await service.switchTask(input)
+        : url === "/auto"
+          ? await service.autoCommand(input.argv)
         : url === "/alert"
           ? await service.alert(input)
         : url === "/assistants"
