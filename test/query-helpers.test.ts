@@ -15,6 +15,8 @@ const socket = join(state, "service.sock");
 let server: Server;
 
 beforeAll(async () => {
+  // The service's fallback runs its CLI where an install puts it; here that is this checkout's.
+  process.env.COLLIE_CLI = join(REPO, "bin", "collie");
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
   const service = new CollieService({ stateDir: state, ruleset, configDir: join(state, "config"), workspaces: {} });
   server = startAnswerServer(service, socket);
@@ -22,6 +24,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  delete process.env.COLLIE_CLI;
   server?.close();
   rmSync(state, { recursive: true, force: true });
 });

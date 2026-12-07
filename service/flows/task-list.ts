@@ -1,8 +1,8 @@
 // `list`: every folder's tasks, or one folder's, as the documents a reader gets.
 //
-// A running or ready task is projected over its live agents. What this port cannot answer yet —
-// a queued todo's reason, a live agent's session, a status that reads an agent's log, a list
-// without an id prefix — is declined, and nothing is written.
+// A running or ready task is projected over its live agents, and a queued todo says why it waits.
+// What this port cannot answer yet — a live agent's session, a status that reads an agent's log, a
+// list without an id prefix — is declined, and nothing is written.
 
 import { existsSync, statSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
@@ -12,6 +12,7 @@ import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/he
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type StoreRoot, type Task } from "../../plugins/task/store.ts";
 import { refreshSessions } from "../../plugins/herdr/sessions.ts";
+import { waitReason } from "./task-wait.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 const SLIM = [
@@ -22,12 +23,14 @@ const SLIM = [
 
 export type ListOptions = {
   /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
-  window?: Window; root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number; run: RuntimeRunner };
+  window?: Window; root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number; run: RuntimeRunner;
+  /** The person's settings, and whether this machine has room: what a queued todo's reason needs. */
+  settings?: Json; machineHold?: (() => string | null) | null;
+};
 export type ListResult = { ok: true; groups: Json[] } | { ok: false; reason: string };
 
 /** What this port cannot answer about a task before it looks at herdr, or null when it can. */
-function notPortedYet(task: Task): string | null {
-  if (task.state === "todo" && task.queued_at && !task.scheduled_for) return "a queued todo explains why it waits";
+function notPortedYet(_task: Task): string | null {
   return null;
 }
 
@@ -104,6 +107,16 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
           task, running: live.running, helpers: live.helpers, read: live.read, known: true, now,
           onChange: () => { store.dirty = true; },
         });
+        // A queued todo says why it waits: what its list holds it for, else whether the machine does.
+        if (task.state === "todo" && task.queued_at && !task.scheduled_for) {
+          let reason: string | null;
+          try {
+            reason = await waitReason({ root: options.root, settings: options.settings ?? {}, store, task, now, run: options.run });
+          } catch (error) {
+            return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+          }
+          view.reason = reason ?? (options.machineHold ? options.machineHold() : null);
+        }
         if (options.slim) view = Object.fromEntries(SLIM.filter((field) => field in view).map((field) => [field, view[field]]));
         tasks.push(view);
       }
