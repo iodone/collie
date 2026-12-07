@@ -70,7 +70,7 @@ export function ownRules(browserPath?: string | null): string[] {
 
 /** An agent's argv with its own herdr-task commands allowed (Claude Code and Codex). */
 export function ownArgv(argv: string[], input: {
-  python: string; entry: string; browserPath?: string | null;
+  entry: string; browserPath?: string | null;
   /** The settings file `--settings` may name instead of inline JSON, read by the caller. */
   readSettings?: (path: string) => unknown;
 }): string[] {
@@ -96,7 +96,8 @@ export function ownArgv(argv: string[], input: {
     return [...out.slice(0, 1), "--settings", pyJson({ permissions: { allow: rules } }), ...out.slice(1)];
   }
   if (key === "codex") {
-    const hook = `${shellQuote(input.python)} ${shellQuote(input.entry)} _allow --command ${shellQuote(input.entry)}`;
+    // The entry is a program (it answers from the service): the hook runs it, not an interpreter.
+    const hook = `${shellQuote(input.entry)} _allow --command ${shellQuote(input.entry)}`;
     // Codex runs a new hook only once trusted. This one hook's trust comes with it, for this launch
     // only: Codex's own key and hash for a -c hook, so no other hook is trusted by it.
     const identity = {
