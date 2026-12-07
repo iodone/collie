@@ -2,9 +2,14 @@
 // are kept, and what a read of them returns. IO only; the words are the kernel's.
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { ArtifactError, pyRepr, slugOf, type Json } from "../../kernel/artifacts.ts";
+import { copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { dlopen, FFIType } from "bun:ffi";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import {
+  ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, pyRepr, RECIPE_MAIN, SKIP,
+  slugOf, STARTER, versionMod, WRAPPER, type Json,
+} from "../../kernel/artifacts.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
 export type ArtifactsHome = {
@@ -12,6 +17,8 @@ export type ArtifactsHome = {
   /** The store this CLI reads and writes: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
   store: string;
   files: string;
+  /** The Herdr app's own folder: $HERDR_APP_HOME, else ~/.config/herdr-app. */
+  app: string;
   /** The mod folder's own files (its guide, its Mark up, its recipe view). */
   modDir: string;
 };
@@ -19,7 +26,8 @@ export type ArtifactsHome = {
 export function artifactsHome(input: { env: Record<string, string | undefined>; home: string; modDir: string }): ArtifactsHome {
   const env = input.env.COLLIE_ARTIFACTS_HOME;
   const store = env ? resolve(expandUser(env, input.home)) : join(input.home, ".local", "share", "collie", "artifacts");
-  return { home: input.home, store, files: join(store, "files"), modDir: input.modDir };
+  const app = input.env.HERDR_APP_HOME || join(input.home, ".config", "herdr-app");
+  return { home: input.home, store, files: join(store, "files"), app, modDir: input.modDir };
 }
 
 export function expandUser(path: string, home: string): string {
@@ -50,6 +58,15 @@ export async function locate(input: { path?: string | null; cwd: string; home: s
 
 const isDir = (path: string): boolean => {
   try { return statSync(path).isDirectory(); } catch { return false; }
+};
+
+const isFile = (path: string): boolean => {
+  try { return statSync(path).isFile(); } catch { return false; }
+};
+
+/** A path with its symlinks resolved, as the vendored command's realpath() gave it. */
+const real = (path: string): string => {
+  try { return realpathSync(path); } catch { return resolve(path); }
 };
 
 /** The folder-list files in a store (~/.…/artifacts/<slug>.json). */
@@ -151,3 +168,232 @@ export function guide(modDir: string): string {
   try { return readFileSync(path, "utf8"); } catch { throw new ArtifactError(`${path} isn't there: the artifact mod isn't installed.`); }
 }
 
+// ---- writing the store ------------------------------------------------------------------------
+
+// The store is flocked while a list is read and written, as the vendored command did: without it
+// two writers could each read a list and the second save would drop the first one's artifact.
+const LOCK_EX = 2;
+const LOCK_UN = 8;
+let flock: ((fd: number, operation: number) => number) | null = null;
+try {
+  flock = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  }).symbols.flock;
+} catch {
+  flock = null;
+}
+
+/** One folder's artifacts under their lock; `body` marks the list dirty by calling `touch()`. */
+export function writeStore<T>(input: { store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T): T {
+  mkdirSync(input.store, { recursive: true });
+  const slug = input.loc.slug ?? storePath(input.store, input.loc.folder, input.home).slug;
+  const path = join(input.store, `${slug}.json`);
+  const handle = openSync(join(input.store, `.${slug}.lock`), "a");
+  flock?.(handle, LOCK_EX);
+  try {
+    let data: Json;
+    try {
+      data = JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") data = {};
+      else throw new ArtifactError(`${path} isn't valid JSON. Fix it first.`);
+    }
+    data.version = 1;
+    data.folder = input.loc.folder;
+    data.kind = input.loc.kind;
+    data.name = input.loc.name;
+    data.slug = slug;
+    if (!("artifacts" in data)) data.artifacts = [];
+    let dirty = false;
+    const result = body({ path, slug, data }, () => { dirty = true; });
+    if (dirty) {
+      const temporary = join(input.store, `.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+      writeFileSync(temporary, `${JSON.stringify(data, null, 1)}\n`);
+      renameSync(temporary, path);
+    }
+    return result;
+  } finally {
+    flock?.(handle, LOCK_UN);
+    closeSync(handle);
+  }
+}
+
+/** A kept version's kind from its files: "recipe" or "custom" (null when they're gone). */
+export function versionKind(files: string, id: string, version: number): string | null {
+  const dir = versionDir(files, id, version);
+  if (!dir) return null;
+  return existsSync(join(dir, "recipe.json")) && !existsSync(join(dir, "main.js")) ? "recipe" : "custom";
+}
+
+/** Removes installed older versions no longer kept (the last KEEP are). */
+export function pruneVersions(app: string, art: Json, base?: string): void {
+  const mods = join(app, "mods");
+  const prefix = `${base ?? `art-${art.id}`}--v`;
+  const kept = new Set((art.versions ?? []).map((version: Json) => String(version.v)));
+  let names: string[];
+  try { names = readdirSync(mods); } catch { return; }
+  for (const name of names) {
+    if (name.startsWith(prefix) && !kept.has(name.slice(prefix.length))) rmSync(join(mods, name), { recursive: true, force: true });
+  }
+}
+
+/** An artifact and its installed mod, gone. */
+export function removeArtifact(input: { files: string; app: string; id: string }): void {
+  rmSync(join(input.files, input.id), { recursive: true, force: true });
+  rmSync(join(input.app, "mods", `art-${input.id}`), { recursive: true, force: true });
+  pruneVersions(input.app, { id: input.id, versions: [] });
+}
+
+// ---- the files of a mod folder ----------------------------------------------------------------
+
+/** The files of a mod folder to keep, relative paths. Fails on anything a mod can't hold. */
+export function gather(source: string, home: string): { src: string; files: string[] } {
+  let src = real(expandUser(source, home));
+  if (isFile(src) && basename(src) === "main.js") src = dirname(src);
+  if (!isFile(join(src, "main.js")) && !isFile(join(src, "recipe.json"))) {
+    throw new ArtifactError(`${src} has no recipe.json (or main.js). An artifact is a folder with a recipe.json (\`collie artifact new <dir>\` makes one).`);
+  }
+  const out: string[] = [];
+  let size = 0;
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith(".") && entry.name !== "node_modules") walk(full);
+        continue;
+      }
+      const name = entry.name;
+      if (name.startsWith(".") || SKIP.has(name) || name.endsWith(".error")) continue;
+      if (!ALLOWED.has(extname(name).toLowerCase())) {
+        throw new ArtifactError(`${relative(src, full)}: an artifact holds only .js, .json, .svg, pictures, fonts and text.`);
+      }
+      size += statSync(full).size;
+      out.push(relative(src, full));
+    }
+  };
+  walk(src);
+  if (out.length > MAX_FILES || size > MAX_BYTES) {
+    throw new ArtifactError(`Too big: ${out.length} files, ${Math.floor(size / 1024)} KB (at most ${MAX_FILES} files, ${MAX_BYTES / 1048576} MB).`);
+  }
+  return { src, files: out.sort() };
+}
+
+export function copyFiles(src: string, files: string[], dst: string): void {
+  for (const rel of files) {
+    mkdirSync(dirname(join(dst, rel)), { recursive: true });
+    copyFileSync(join(src, rel), join(dst, rel));
+  }
+}
+
+/** The shared recipe view in an installed (or checked) recipe artifact: main.js draws recipe.json natively. */
+export function recipeParts(dst: string, modDir: string): void {
+  copyFileSync(join(modDir, "recipe-view.js"), join(dst, "recipe-view.js"));
+  copyFileSync(join(modDir, "core", "recipe.js"), join(dst, "recipe.js"));
+  // the recipe as a module the view imports at once (a check then draws every block, not an empty panel)
+  const data = readFileSync(join(dst, "recipe.json"), "utf8");
+  writeFileSync(join(dst, "recipe-data.js"), `// Written by collie-artifact from recipe.json.\nexport default ${data.trim()};\n`);
+  writeFileSync(join(dst, "main.js"), RECIPE_MAIN);
+}
+
+/** Lays Mark up over an installed artifact: its main.js becomes artifact-main.js under a
+ *  wrapper. Without the markup template (an old copy on another machine) it stays as it is. */
+export function wrapMarkup(dst: string, modDir: string): void {
+  const markup = join(modDir, "markup.js");
+  if (!isFile(markup)) return;
+  renameSync(join(dst, "main.js"), join(dst, "artifact-main.js"));
+  copyFileSync(markup, join(dst, "artifact-markup.js"));
+  writeFileSync(join(dst, "main.js"), WRAPPER);
+}
+
+/** Which Mark up this app carries: a newer one reinstalls an artifact on the next open. */
+export function markupHash(modDir: string): string {
+  try {
+    return createHash("sha1").update(readFileSync(join(modDir, "markup.js"))).digest("hex").slice(0, 12);
+  } catch {
+    return "";
+  }
+}
+
+/** Whether the installed mod is this version with this app's Mark up. */
+export function current(input: { app: string; modDir: string; mod: string; version: number }): boolean {
+  let got: string[];
+  try {
+    got = readFileSync(join(input.app, "mods", input.mod, ".version"), "utf8").split(/\s+/).filter(Boolean);
+  } catch {
+    return false;
+  }
+  const hash = markupHash(input.modDir);
+  const wanted = String(input.version);
+  return hash ? (got.length === 2 && got[0] === wanted && got[1] === hash) : got[0] === wanted;
+}
+
+/** Installs files as the Herdr app's mod `mod`, replacing the old one in one move. */
+export function writeMod(input: {
+  src: string; files: string[]; art: Json; mod: string; agent?: string | null; machine?: string | null;
+  app: string; modDir: string;
+}): string | null {
+  const mods = join(input.app, "mods");
+  if (!isDir(mods)) return null;
+  const temporary = join(mods, `.${input.mod}.new-${randomBytes(3).toString("hex")}`);
+  copyFiles(input.src, input.files, temporary);
+  if (isRecipe(input.files)) recipeParts(temporary, input.modDir);
+  wrapMarkup(temporary, input.modDir);
+  let meta: Json = {};
+  try { meta = JSON.parse(readFileSync(join(temporary, "mod.json"), "utf8")); } catch { meta = {}; }
+  meta.place = "none";
+  writeFileSync(join(temporary, "mod.json"), JSON.stringify(meta, null, 2));
+  writeFileSync(join(temporary, "artifact.js"), helperJs({
+    art: input.art, mod: input.mod, agent: input.agent ?? null, machine: input.machine ?? null, custom: !isRecipe(input.files),
+  }));
+  const hash = isFile(join(temporary, "artifact-markup.js")) ? markupHash(input.modDir) : "";
+  writeFileSync(join(temporary, ".version"), `${`${input.art.version} ${hash}`.trim()}\n`);
+  const dst = join(mods, input.mod);
+  let old: string | null = null;
+  if (existsSync(dst)) {
+    old = join(mods, `.${input.mod}.old-${randomBytes(3).toString("hex")}`);
+    renameSync(dst, old);
+  }
+  renameSync(temporary, dst);
+  if (old) rmSync(old, { recursive: true, force: true });
+  return dst;
+}
+
+/** This machine's artifact as this app's mod art-<id> (an older version as art-<id>--v<n>),
+ *  written if it isn't there yet (or was installed before this app's Mark up). */
+export function localMod(input: { root: ArtifactsHome; id: string; version?: number | null }): string {
+  const loc = findAnywhere(input.root.store, input.id);
+  const store = readStore({ store: input.root.store, loc, home: input.root.home });
+  const art = asVersion(findArtifact(store, input.id), input.version ?? null, versionKept(input.root.files));
+  const mod = art.version === art.latest ? `art-${input.id}` : versionMod(`art-${input.id}`, art.version);
+  if (!current({ app: input.root.app, modDir: input.root.modDir, mod, version: art.version })) {
+    const dir = versionDir(input.root.files, art.id, art.version);
+    if (!dir) throw new ArtifactError(`The files of ${art.id} v${art.version} are gone.`);
+    const files = (art.files as string[] | null) ?? gather(dir, input.root.home).files;
+    writeMod({
+      src: dir, files, art, mod, agent: art.publisher ?? null, app: input.root.app, modDir: input.root.modDir,
+    });
+  }
+  return mod;
+}
+
+/** What `new` writes into a folder: a starting recipe.json, or a custom panel and its jsconfig. */
+export function newArtifact(input: { dir: string; home: string; app: string; custom: boolean }): string {
+  const dir = real(expandUser(input.dir, input.home));
+  const name = input.custom ? "main.js" : "recipe.json";
+  if (existsSync(join(dir, name))) throw new ArtifactError(`${dir}/${name} exists already.`);
+  mkdirSync(dir, { recursive: true });
+  if (!input.custom) {
+    writeFileSync(join(dir, name), `${JSON.stringify(STARTER, null, 1)}\n`);
+    return `Wrote ${dir}/recipe.json. Put your blocks (and pictures beside it) in, then: collie artifact publish ${input.dir} --title "..."`;
+  }
+  writeFileSync(join(dir, name), EXAMPLE);
+  // So editors know the herdr and gpui-kit modules while the agent writes it.
+  writeFileSync(join(dir, "jsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      checkJs: true,
+      paths: { "gpui-kit": [join(input.app, "gpui-kit.d.ts")], herdr: [join(input.app, "herdr.d.ts")] },
+    },
+  }, null, 2));
+  return `Wrote ${dir}/main.js, a custom panel only the window runs (the web shows a picture of it). Edit it, then: `
+    + `collie artifact publish ${input.dir} --title "..." --custom`;
+}

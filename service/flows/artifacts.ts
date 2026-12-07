@@ -4,17 +4,26 @@
 // still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
 
 import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pyJson } from "../../kernel/launch-argv.ts";
-import { ArtifactError, asVersion, pad, publicOf, pyText, stamp, type Json } from "../../kernel/artifacts.ts";
+import { ArtifactError, asVersion, NO_LINK, pad, publicOf, pyText, SHOW, stamp, type Json } from "../../kernel/artifacts.ts";
 import {
-  artifactsHome, exportVersion, findAnywhere, findArtifact, guide, listFiles, locate, readStore,
-  storePath, versionKept,
+  artifactsHome, exportVersion, findAnywhere, findArtifact, guide, listFiles, localMod, locate, newArtifact,
+  readStore, removeArtifact, storePath, versionKept, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
-/** The commands the service answers itself. */
-export const READ_COMMANDS = new Set(["list", "where", "show", "export", "guide", "--version"]);
+/** The commands the service answers itself: what only reads the store, and the writes that need no
+ *  check by the Herdr app and no picture. */
+const COMMANDS = new Set(["list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open"]);
+
+/** Whether the service answers this command line; `open --from` is another machine's, so it isn't. */
+export function serviceAnswers(args: string[]): boolean {
+  const command = args[0] ?? "";
+  if (!COMMANDS.has(command)) return false;
+  return !(command === "open" && args.includes("--from"));
+}
 
 export type ArtifactOptions = {
   args: string[]; cwd: string; home: string; modDir: string;
@@ -23,7 +32,7 @@ export type ArtifactOptions = {
 
 type Parsed = { command: string; words: string[]; flags: Record<string, string | true> };
 
-const VALUE_FLAGS = new Set(["--folder", "--version", "--out"]);
+const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction"]);
 
 /** The command line as its command, its flags and its own words. */
 export function parseArtifactArgs(args: string[]): Parsed {
@@ -116,7 +125,92 @@ async function answer(command: string, words: string[], flags: Record<string, st
     return out(path);
   }
 
+  if (command === "rm") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    const loc = findAnywhere(root.store, ref);
+    writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+      const art = findArtifact(store, ref);
+      store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      touch();
+    });
+    removeArtifact({ files: root.files, app: root.app, id: ref });
+    return json ? out(pyJson({ removed: ref })) : out(`Removed ${ref}.`);
+  }
+
+  if (command === "new") {
+    const dir = words[0];
+    if (!dir) throw new ArtifactError("a folder is needed");
+    return out(newArtifact({ dir, home: input.home, app: root.app, custom: flags.custom === true }));
+  }
+
+  if (command === "link") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    // Known here, unless --from says the artifact is on another machine (that machine decides).
+    if (typeof flags.from !== "string") findAnywhere(root.store, ref);
+    // Collie has no web app of its own: there is never a link to give, and that is not a failure.
+    if (json) return out(pyJson({ id: ref, link: null, note: NO_LINK }));
+    return out(NO_LINK);
+  }
+
+  if (command === "open") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    findAnywhere(root.store, ref);
+    const screen = await askScreen(ref, input);
+    let window: string | null = null;
+    let why: string | null = null;
+    try {
+      window = await openWindow(ref, flags, root, input);
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+    }
+    if (json) {
+      return out(pyJson({ id: ref, link: null, screen, window, ...(why ? { error: why } : {}) }));
+    }
+    const lines: string[] = [];
+    if (screen) lines.push("Asked the person's screen to show it: the web app opens it on the page they use, if one is open.");
+    if (window) lines.push(`Opened ${window} in the window here.`);
+    else if (why) lines.push(`The window here couldn't open it: ${why}`);
+    lines.push(NO_LINK);
+    return `${lines.join("\n")}\n`;
+  }
+
   throw new ArtifactError(`unknown command: ${command}`);
+}
+
+/** Asks the web app's page the person uses to open it: the label herdr.show on this agent's own
+ *  terminal. True once asked (whether a page is on screen to show it, only the serving machine knows). */
+async function askScreen(id: string, input: ArtifactOptions): Promise<boolean> {
+  const me = process.env.HC_TERMINAL_ID;
+  if (!me || !Bun.which("hc")) return false;
+  const ask = { id: randomBytes(4).toString("hex"), at: Date.now(), artifact: id };
+  try {
+    await input.run("hc", ["label", me, `${SHOW}=${pyJson(ask, { compact: true })}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens it in the Herdr window here, beside a pane or in a new tab: the mod's name, or null (no
+ *  window here). Fails when the window refuses it. */
+async function openWindow(
+  ref: string, flags: Record<string, string | true>, root: ReturnType<typeof artifactsHome>, input: ArtifactOptions,
+): Promise<string | null> {
+  if (!Bun.which("herdr-app")) return null;
+  const mod = localMod({ root, id: ref, version: null });
+  const args = flags.tab === true
+    ? ["do", "tab.new", "--mod", mod]
+    : ["do", "pane.split", "--direction", typeof flags.direction === "string" ? flags.direction : "right", "--mod", mod,
+      ...(typeof flags.beside === "string" ? ["--pane", flags.beside] : [])];
+  try {
+    await input.run("herdr-app", args);
+  } catch (error) {
+    throw new ArtifactError(error instanceof Error ? error.message : String(error));
+  }
+  return mod;
 }
 
 const listText = (artifacts: Json[]): string => {

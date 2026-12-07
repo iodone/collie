@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { asVersion, publicOf, pyRepr, slugOf, stamp } from "../kernel/artifacts.ts";
@@ -17,7 +17,7 @@ const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const MOD = resolve(import.meta.dir, "../mods/collie-artifacts");
 const ADAPTER = join(MOD, "runtime", "artifact_adapter.py");
 
-type Sandbox = { base: string; store: string; files: string; folder: string };
+type Sandbox = { base: string; store: string; files: string; folder: string; app: string; bin: string };
 
 /** A store with one folder's list and one artifact kept in two versions. */
 function sandbox(): Sandbox {
@@ -25,7 +25,16 @@ function sandbox(): Sandbox {
   const store = join(base, "store");
   const files = join(store, "files");
   const folder = join(base, "project");
+  const app = join(base, "app");
+  const bin = join(base, "bin");
   mkdirSync(folder, { recursive: true });
+  mkdirSync(join(app, "mods"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  // A window and a core that answer: the test must never open a real pane.
+  for (const name of ["herdr-app", "hc"]) {
+    writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, name), 0o755);
+  }
   for (const version of [1, 2]) {
     mkdirSync(join(files, "art-1", `v${version}`), { recursive: true });
     writeFileSync(join(files, "art-1", `v${version}`, "recipe.json"), `{"v":${version}}`);
@@ -40,19 +49,30 @@ function sandbox(): Sandbox {
       versions: [{ v: 1, at: 1_763_664_000_000, note: "first" }, { v: 2, at: 1_763_664_030_000 }],
     }],
   }));
-  return { base, store, files, folder };
+  return { base, store, files, folder, app, bin };
 }
 
 const mine = async (args: string[], s: Sandbox) => (await artifactRead({
   args, cwd: s.folder, home: s.base, modDir: MOD,
-  env: { COLLIE_ARTIFACTS_HOME: s.store }, run: defaultRuntimeRunner,
+  env: { COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app, HC_TERMINAL_ID: "t1" }, run: defaultRuntimeRunner,
 })).text;
+
+/** The vendored command's own words: stdout, or what it wrote to stderr when it said nothing on stdout. */
+function theirsBoth(args: string[], s: Sandbox): { out: string; err: string } {
+  const result = Bun.spawnSync(["python3", ADAPTER, ...args], {
+    cwd: s.folder, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, HOME: s.base, COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app,
+      HC_TERMINAL_ID: "t1", PATH: `${s.bin}:${process.env.PATH ?? ""}`, TZ: ZONE },
+  });
+  return { out: result.stdout.toString(), err: result.stderr.toString() };
+}
 
 function theirs(args: string[], s: Sandbox): string {
   try {
     return execFileSync("python3", [ADAPTER, ...args], {
       cwd: s.folder, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, HOME: s.base, COLLIE_ARTIFACTS_HOME: s.store, TZ: ZONE },
+      env: { ...process.env, HOME: s.base, COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app,
+        HC_TERMINAL_ID: "t1", PATH: `${s.bin}:${process.env.PATH ?? ""}`, TZ: ZONE },
     });
   } catch (error) {
     // The vendored command fails on stderr, or on stdout when it was asked for JSON.
@@ -167,5 +187,70 @@ describe("the kernel's words", () => {
     expect(pyRepr("nope")).toBe("'nope'");
     expect(pyRepr("it's")).toBe('"it\'s"');
     expect(stamp(1_763_664_030_000)).toBe(vendorStamp(1_763_664_030_000));
+  });
+});
+
+describe("collie artifact's write commands", () => {
+  test("rm takes the artifact out of the list and off the disk", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    expect(await mine(["rm", "art-1", "--json"], mineBox)).toBe(theirs(["rm", "art-1", "--json"], theirsBox));
+    for (const box of [mineBox, theirsBox]) {
+      expect(JSON.parse(readFileSync(join(box.store, "project.json"), "utf8")).artifacts).toEqual([]);
+      expect(existsSync(join(box.files, "art-1"))).toBe(false);
+    }
+    expect(await mine(["rm", "art-1"], mineBox).catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["rm", "art-1"], theirsBox));
+  });
+
+  test("new writes the starting recipe, and refuses to overwrite one", async () => {
+    const s = sandbox();
+    const mineDir = join(s.base, "new-mine");
+    const theirsDir = join(s.base, "new-theirs");
+    const mineOut = await mine(["new", mineDir], s);
+    const theirsOut = theirs(["new", theirsDir], s);
+    expect(mineOut.replaceAll(mineDir, "DIR")).toBe(theirsOut.replaceAll(theirsDir, "DIR"));
+    expect(readFileSync(join(mineDir, "recipe.json"), "utf8")).toBe(readFileSync(join(theirsDir, "recipe.json"), "utf8"));
+    expect((await mine(["new", mineDir], s).catch((error) => `error: ${error.message}`)).replaceAll(mineDir, "DIR"))
+      .toBe(theirs(["new", theirsDir], s).replaceAll(theirsDir, "DIR"));
+  });
+
+  test("new --custom writes a panel and its jsconfig", async () => {
+    const s = sandbox();
+    const mineDir = join(s.base, "custom-mine");
+    const theirsDir = join(s.base, "custom-theirs");
+    const mineOut = await mine(["new", "--custom", mineDir], s);
+    expect(mineOut.replaceAll(mineDir, "DIR")).toBe(theirs(["new", "--custom", theirsDir], s).replaceAll(theirsDir, "DIR"));
+    expect(readFileSync(join(mineDir, "main.js"), "utf8")).toBe(readFileSync(join(theirsDir, "main.js"), "utf8"));
+    expect(JSON.parse(readFileSync(join(mineDir, "jsconfig.json"), "utf8")))
+      .toEqual(JSON.parse(readFileSync(join(theirsDir, "jsconfig.json"), "utf8")));
+  });
+
+  test("link has no web app to point at, and says so", async () => {
+    const s = sandbox();
+    // The vendored command writes that note to stderr; the service's answer is one text, so it is stdout.
+    expect(await mine(["link", "art-1"], s)).toBe(theirsBoth(["link", "art-1"], s).err);
+    expect(JSON.parse(await mine(["link", "art-1", "--json"], s))).toEqual(JSON.parse(theirs(["link", "art-1", "--json"], s)));
+  });
+
+  test("open installs the mod and asks the window", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    const before = process.env.PATH;
+    process.env.PATH = `${mineBox.bin}:${before ?? ""}`;
+    try {
+      const mineOut = await mine(["open", "art-1", "--json"], mineBox);
+      process.env.PATH = `${theirsBox.bin}:${before ?? ""}`;
+      const theirsOut = theirs(["open", "art-1", "--json"], theirsBox);
+      expect(JSON.parse(mineOut)).toEqual(JSON.parse(theirsOut));
+      expect(JSON.parse(mineOut)).toMatchObject({ id: "art-1", link: null, window: "art-art-1" });
+    } finally {
+      process.env.PATH = before;
+    }
+    // The installed mod is the vendored one's, file for file (the two sandboxes differ only in their folder).
+    for (const name of ["artifact.js", "main.js", "recipe-data.js", "recipe-view.js", "recipe.js", "mod.json", ".version"]) {
+      expect(readFileSync(join(mineBox.app, "mods", "art-art-1", name), "utf8").replaceAll(mineBox.folder, "FOLDER"))
+        .toBe(readFileSync(join(theirsBox.app, "mods", "art-art-1", name), "utf8").replaceAll(theirsBox.folder, "FOLDER"));
+    }
   });
 });

@@ -45,7 +45,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
-import { artifactRead, READ_COMMANDS } from "./flows/artifacts.ts";
+import { artifactRead, serviceAnswers } from "./flows/artifacts.ts";
 import { feedbackCommand } from "./flows/feedback.ts";
 import { homeCommand, homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
@@ -1162,7 +1162,7 @@ export class CollieService {
       join(homedir(), ".config", "herdr-app", "mods", "collie-artifacts"),
     ].find((path) => existsSync(path));
     // What only reads the store, the service answers itself; what writes it is still the mod's adapter.
-    if (modDir && READ_COMMANDS.has(args[0] ?? "")) {
+    if (modDir && serviceAnswers(args)) {
       return artifactRead({ args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run });
     }
     const script = modDir ? join(modDir, "runtime", "artifact_adapter.py") : "";
