@@ -30,7 +30,7 @@ describe("herdr label schema", () => {
     for (const dir of SOURCES) {
       for (const path of sourcesUnder(join(REPO, dir))) {
         if (path.endsWith("kernel/labels.ts") || path.includes("/tests/") || path.endsWith(".test.ts") || path.endsWith(".test.js")) continue;
-        for (const [literal] of readFileSync(path, "utf8").matchAll(/"(herdr\.[a-z.]+)"/g)) {
+        for (const [, literal] of readFileSync(path, "utf8").matchAll(/"(herdr\.[a-z.]+)"/g)) {
           if (!DECLARED.has(literal)) undeclared.push(`${path.replace(REPO, "")}: ${literal}`);
         }
       }
@@ -53,7 +53,7 @@ describe("herdr label schema", () => {
       for (const path of sourcesUnder(join(REPO, dir))) {
         const name = path.replace(REPO, "");
         if (name.endsWith("labels.js") || name.includes("/tests/") || name.endsWith(".test.js") || name.includes("/.last/")) continue;
-        for (const [literal] of readFileSync(path, "utf8").matchAll(/"(herdr\.[a-z.]+)"/g)) {
+        for (const [, literal] of readFileSync(path, "utf8").matchAll(/"(herdr\.[a-z.]+)"/g)) {
           if (!DECLARED.has(literal) && !NOT_LABELS.has(literal)) undeclared.push(`${name}: ${literal}`);
         }
       }

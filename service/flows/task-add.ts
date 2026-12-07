@@ -12,6 +12,7 @@ import { setOpts } from "../../kernel/task-options.ts";
 import { runtimeJson, type RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { LABELS } from "../../kernel/labels.ts";
+import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 export type AddFlags = {
   prompt?: string; promptFile?: string; space?: string;
@@ -19,7 +20,9 @@ export type AddFlags = {
   startNotes?: string; finishNotes?: string; dependsOn?: string;
   here?: boolean; worktree?: boolean; base?: string; branch?: string; at?: string; in?: string;
 };
-export type AddOptions = { root: StoreRoot; settings: Json; folder?: string; title: string; flags: AddFlags; now?: number; run: RuntimeRunner };
+export type AddOptions = {
+  /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
+  window?: Window; root: StoreRoot; settings: Json; folder?: string; title: string; flags: AddFlags; now?: number; run: RuntimeRunner };
 export type AddResult = { ok: true; view: Json } | { ok: false; reason: string };
 
 const NOT_PORTED: [keyof AddFlags, string][] = [
@@ -63,7 +66,6 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
   if (flags.worktree && loc.kind !== "repo") throw new Error("Worktrees need a git repo; this folder isn't one.");
   const path = storePath(options.root, loc.folder).path;
   const data = existsSync(path) ? readList(path) : null;
-  if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
 
   const now = options.now ?? Date.now();
   const space = flags.space ? bare(flags.space) : await callerSpace(options.run);
@@ -105,5 +107,7 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
     return { ok: true, view };
   } finally {
     store.close(committed);
+    // A list that just got its prefix says so on its running tasks' tabs.
+    if (committed && store.newPrefix) await retagTabs({ store, run: options.run, ...(options.window ? { window: options.window } : {}) });
   }
 }

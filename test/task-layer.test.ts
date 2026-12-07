@@ -18,6 +18,7 @@ import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
 import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
+import { noWindow, retagTabs } from "../plugins/herdr/tabs.ts";
 import { tickRunnable } from "../service/flows/task-tick.ts";
 import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
@@ -259,8 +260,11 @@ describe("ported show", () => {
       const queued = await showTask({ ...options, ref: "1" });
       expect(queued.ok).toBe(true);
       if (queued.ok) expect(queued.view.reason).toBe("after FOLD-2");
+      // A list without a prefix takes one, and its running tasks' tabs are renamed to say so.
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
-      expect(await showTask({ ...options, ref: "1" })).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+      const renamed = await showTask({ ...options, ref: "1", window: noWindow });
+      expect(renamed.ok).toBe(true);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("FOLD");
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       // A live agent with a process: its session is looked for, and the task is shown either way.
       const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
@@ -865,15 +869,48 @@ describe("ported start: what a start decides before an agent exists", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("--branch names a worktree task's branch, and refuses one that is taken", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const repo = mkdtempSync(join(tmpdir(), "collie-branch-"));
+      const env = { ...process.env, GIT_AUTHOR_NAME: "C", GIT_AUTHOR_EMAIL: "c@example.com", GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "C", GIT_COMMITTER_EMAIL: "c@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00" };
+      Bun.spawnSync(["git", "init", "-q", "-b", "main", repo], { env });
+      writeFileSync(join(repo, "README.md"), "x\n");
+      Bun.spawnSync(["git", "-C", repo, "add", "README.md"], { env });
+      Bun.spawnSync(["git", "-C", repo, "commit", "-q", "-m", "first"], { env });
+      seed(root, repo, { version: 1, folder: repo, kind: "repo", name: "repo", prefix: "FOLD", next: 3, tasks: [
+        task({ mode: "worktree" }),
+        task({ id: 2, mode: "worktree", branch: "ABC-2" }),
+      ] });
+      const result = await startTask(options(root, repo, { flags: { at: "2030-01-02 09:00", branch: "ABC-1" } }));
+      expect(result.ok).toBe(true);
+      expect(stored(root, repo).branch).toBe("ABC-1");
+      // Another task's branch, and one the repo already has, are refused as they are.
+      await expect(startTask(options(root, repo, { flags: { at: "2030-01-02 09:00", branch: "ABC-2" } })))
+        .rejects.toThrow("Branch ABC-2: FOLD-2 already uses it. Pick another name.");
+      await expect(startTask(options(root, repo, { flags: { at: "2030-01-02 09:00", branch: "main" } })))
+        .rejects.toThrow("Branch main: a branch by that name is already here. Pick another name.");
+      // A task that already has its worktree keeps the branch it is on.
+      const made = task({ mode: "worktree", worktree: join(dir, "wt"), branch: "task/1-x" });
+      seed(root, repo, { version: 1, folder: repo, kind: "repo", name: "repo", prefix: "FOLD", next: 2, tasks: [made] });
+      await expect(startTask(options(root, repo, { flags: { at: "2030-01-02 09:00", branch: "ABC-9" } })))
+        .rejects.toThrow("FOLD-1 already has its worktree on task/1-x; its branch can't change now.");
+      rmSync(repo, { recursive: true, force: true });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("what this port does not answer goes back to the vendored command, with the list as it was", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seedStates(root, folder);
       const before = readFileSync(storePath(root, folder).path, "utf8");
-      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }, { at: "2030-01-02 09:00", branch: "ABC-1" }]) {
+      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }]) {
         const result = await startTask(options(root, folder, { flags }));
         expect(result.ok).toBe(false);
       }
+      // --branch is answered: a task that works in the folder itself cannot have one.
+      await expect(startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", branch: "ABC-1" } })))
+        .rejects.toThrow("--branch is for tasks in a worktree; this one works in the folder itself.");
       // An agent at work, and a task with no Space to start in, are the vendored command's too.
       // An agent at work on it is refused, not handed back.
       const live = [{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude" } }];
@@ -1239,6 +1276,31 @@ describe("whether this machine has room", () => {
   });
 });
 
+describe("a list that just got its prefix", () => {
+  test("its running tasks' tabs are renamed, keeping a name someone gave", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      const live = [{ address: "t1", state: "live", labels: { "herdr.task": key, "herdr.tab": "tab-7" }, foreground: { name: "claude" } }];
+      const run: RuntimeRunner = async (_file, args) => (args[0] === "ls" ? JSON.stringify({ terminals: live }) : args[0] === "get" ? JSON.stringify(live[0]) : "{}");
+      const renamed: [string, string][] = [];
+      const window = {
+        has: () => true,
+        tabs: () => new Map([["tab-7", "HAT-4 Fix the login"]]),
+        rename: (tab: string, name: string) => { renamed.push([tab, name]); return true; },
+      };
+      const result = await showTask({ root, settings: {}, folder, ref: "1", run, window });
+      expect(result.ok).toBe(true);
+      // The tab kept its own words; only the old id in front was swapped for the new one.
+      expect(renamed).toEqual([["tab-7", "Driver@FOLD-1 Fix the login"]]);
+      // Without a window nothing is renamed, and the pairs are left for the machine that has one.
+      const left = await retagTabs({ store: openStore(root, locate(root, folder), false), run, window: noWindow });
+      expect(left).toEqual([{ tab: "tab-7", name: "Driver@FOLD-1 First" }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("ported list", () => {
   const list = (root: StoreRoot, folder: string, over: Json = {}) =>
     listTasks({ root, folder, now: 1_700_000_000_000, run: hc(), ...over });
@@ -1310,7 +1372,9 @@ describe("ported list", () => {
       seed(root, folder, { ...base, tasks: [task({ queued_at: 1_700_000_000_000 })] });
       expect(await list(root, folder)).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
       seed(root, folder, { ...base, prefix: undefined, tasks: [task()] });
-      expect(await list(root, folder)).toEqual({ ok: false, reason: "a list without an id prefix renames its tabs" });
+      const fresh = await list(root, folder);
+      expect(fresh.ok).toBe(true);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("FOLD");
       seed(root, folder, { ...base, tasks: [task({ state: "running", started_at: 1 })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
       expect(await listTasks({ root, folder, now: 1_700_000_000_000, run: hc(blocked) }))

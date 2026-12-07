@@ -11,6 +11,7 @@ import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/he
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type StoreRoot, type Task } from "../../plugins/task/store.ts";
 import { refreshSessions } from "../../plugins/herdr/sessions.ts";
+import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 const SLIM = [
   "id", "key", "ref", "title", "state", "status", "needs", "why", "created_at", "started_at", "ready_at", "done_at", "done_by",
@@ -18,7 +19,9 @@ const SLIM = [
   "progress", "summary", "details", "proof", "space", "project",
 ];
 
-export type ListOptions = { root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number; run: RuntimeRunner };
+export type ListOptions = {
+  /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
+  window?: Window; root: StoreRoot; folder?: string; all?: boolean; slim?: boolean; archived?: boolean; now?: number; run: RuntimeRunner };
 export type ListResult = { ok: true; groups: Json[] } | { ok: false; reason: string };
 
 /** What this port cannot answer about a task before it looks at herdr, or null when it can. */
@@ -73,7 +76,6 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
     const data = readList(path);
     // An unreadable list is the vendored command's error to raise, not a reason to step aside.
     if (!data) continue;
-    if (!data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
     for (const task of data.tasks ?? []) {
       const reason = notPortedYet(task);
       if (reason) return { ok: false, reason };
@@ -110,6 +112,8 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
       committed = true;
     } finally {
       store.close(committed);
+      // A list that just got its prefix says so on its running tasks' tabs.
+      if (committed && store.newPrefix) await retagTabs({ store, run: options.run, ...(options.window ? { window: options.window } : {}) });
     }
   }
   return { ok: true, groups };

@@ -11,9 +11,12 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { liveProjection } from "./task-list.ts";
 import { resolveFolder } from "./task-show.ts";
+import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 export type StatusFlags = { text: string; done?: number; left?: string };
-export type StatusOptions = { root: StoreRoot; settings: Json; folder?: string; ref: string; flags: StatusFlags; now?: number; run: RuntimeRunner };
+export type StatusOptions = {
+  /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
+  window?: Window; root: StoreRoot; settings: Json; folder?: string; ref: string; flags: StatusFlags; now?: number; run: RuntimeRunner };
 export type StatusResult = { ok: true; view: Json } | { ok: false; reason: string };
 
 export async function statusTask(options: StatusOptions): Promise<StatusResult> {
@@ -28,7 +31,6 @@ export async function statusTask(options: StatusOptions): Promise<StatusResult> 
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   const path = storePath(options.root, loc.folder).path;
   const data = existsSync(path) ? readList(path) : null;
-  if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
 
   const now = options.now ?? Date.now();
   const store = openStore(options.root, loc);
@@ -59,5 +61,7 @@ export async function statusTask(options: StatusOptions): Promise<StatusResult> 
     return { ok: true, view };
   } finally {
     store.close(committed);
+    // A list that just got its prefix says so on its running tasks' tabs.
+    if (committed && store.newPrefix) await retagTabs({ store, run: options.run, ...(options.window ? { window: options.window } : {}) });
   }
 }
