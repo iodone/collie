@@ -6,7 +6,7 @@ mock.module("herdr", () => ({
   appHome: () => "/app", closeOverlay: noop, exec: async () => ({ code: 0, stdout: "" }), home: () => "/home",
   props: () => ({}), readTextFile: async (path) => reads.get(path)?.promise ?? null,
   spaces: () => [], theme: () => ({}), writeTextFile: async () => {},
-  knownAgents: async () => [], openOverlay: noop, shared: () => null,
+  knownAgents: async () => [], openOverlay: noop, shared: () => null, setShared: noop,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
   settings: () => ({}), notify: noop,
 }));

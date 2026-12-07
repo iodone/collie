@@ -121,12 +121,18 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
+// The window's overlays: openOverlay puts a surface up, props() says what it draws, and a
+// popup that picks something hands it over through shared state.
+let overlay = null;
+const sharedState = {};
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
   home: () => appHomePath,
-  closeOverlay: noop,
-  openOverlay: noop,
-  props: () => ({}),
+  closeOverlay: () => { overlay = null; return null; },
+  openOverlay: (spec) => { overlay = spec; return "overlay-1"; },
+  props: () => overlay?.props ?? {},
+  shared: (key) => sharedState[key],
+  setShared: (key, value) => { sharedState[key] = value; return null; },
   // The window's exec never answers for this page; the page must not depend on it.
   exec: async (command, args = []) => {
     execCalls.push([command, ...args]);
@@ -149,7 +155,6 @@ mock.module("herdr", () => ({
   settings: () => ({ dark: true }),
   notify: noop,
   knownAgents: async () => [],
-  shared: () => null,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
 }));
 mock.module("gpui-kit", () => ({
@@ -230,6 +235,10 @@ async function click(id) {
   const node = byId(id);
   if (!node) throw new Error(`no element #${id}`);
   await node.props.on_click({}, cx);
+  await settle();
+  // A popup's pick reaches the page on its next render, and that render starts the reload:
+  // draw once more and let it finish before the test looks.
+  tree();
   await settle();
 }
 
