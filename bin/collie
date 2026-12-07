@@ -414,7 +414,31 @@ async function statusCommand(root: string, args: string[]): Promise<number> {
   return 0;
 }
 
-const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator} ...
+/** What the service answers for the verbs the task entry carried: the same routes and payloads. */
+function serviceVerb(command: string, rest: string[]): { route: string; payload: Record<string, unknown> } | null {
+  const flag = (name: string): Record<string, string> => {
+    const at = rest.indexOf(`--${name}`);
+    return at >= 0 && rest[at + 1] !== undefined ? { [name]: rest[at + 1] } : {};
+  };
+  switch (command) {
+    case "_allow": return { route: "/allow", payload: { raw: "", command: rest[rest.indexOf("--command") + 1] ?? "" } };
+    case "_session-note": return { route: "/task", payload: { argv: ["_session-note", rest[0] ?? ""] } };
+    case "_probe": return { route: "/reach/probe", payload: JSON.parse(rest[rest.indexOf("--json") + 1] ?? "{}") };
+    case "auto": return { route: "/auto", payload: { argv: rest } };
+    case "alert":
+      return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder") } };
+    case "feedback": return { route: "/feedback", payload: { argv: rest } };
+    case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
+    case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).join(" ") } };
+    case "reach": return { route: "/reach", payload: rest.includes("--refresh") ? { refresh: true } : {} };
+    case "home": return { route: "/home", payload: { argv: rest } };
+    case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] ? { backup: rest[0] } : {} };
+    case "autopilot": return ["progress", "complete", "check"].includes(rest[0]) ? { route: "/autopilot", payload: { argv: rest } } : null;
+    default: return null;
+  }
+}
+
+const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,reach,home,assistants,tell-assistant,restore-spaces,autopilot} ...
 
 Offline, manifest-driven installer for the collie add-on.`;
 
@@ -427,6 +451,23 @@ async function main(argv: string[]): Promise<number> {
   const rest = argv.slice(1);
   if (INSTALLER.has(command)) return spawn("python3", [installerPath(resolve(expandUser(homedir()))), ...argv]);
 
+  const plan = serviceVerb(command, rest);
+  if (plan) {
+    // The hook's payload comes on stdin.
+    if (command === "_allow") plan.payload.raw = await Bun.stdin.text();
+    const data = await post(resolve(expandUser(homedir())), plan.route, plan.payload);
+    if (command === "_allow") {
+      if (data.out) console.log(data.out);
+    } else if (command === "_session-note" || command === "_probe") {
+      process.stdout.write(typeof data === "string" ? data : JSON.stringify(data));
+    } else if (rest.includes("--json") || data?.text === undefined) {
+      console.log(JSON.stringify(data));
+    } else {
+      console.log(data.text);
+    }
+    return 0;
+  }
+
   switch (command) {
     case "task": {
       const { flags, rest: words } = leading(rest, ["--root", "--state-dir"]);
@@ -436,9 +477,10 @@ async function main(argv: string[]): Promise<number> {
       const { flags, rest: words } = leading(rest, ["--root", "--state-dir", "--version"]);
       return artifactCommand(rootOf(flags), text(flags, "state-dir"), flags, words);
     }
-    case "alert": return adapterCommand("alert", ["alert"], rest);
-    case "feedback": return adapterCommand("feedback", ["feedback"], rest);
     case "secret": return secretCommand(rest);
+    // The vendored tick (the passes the service does not answer) is not a public task verb: it runs
+    // through the task entry, which falls back to the vendored command.
+    case "tick": return spawn(taskAdapter(homedir()), ["tick", ...rest]);
     case "roles": return rolesCommand(homedir(), undefined, rest);
     case "ticket": return ticketCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);

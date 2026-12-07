@@ -17,7 +17,7 @@ export const REACH_EVERY_MS = 5 * 60_000; // the loop refreshes the reach map th
 export const REACH_DEPTH = 3; // hops the map follows past this machine
 const SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "StrictHostKeyChecking=yes", "-o", "LogLevel=ERROR"];
 /** How the probe runs on another machine: the same command it is here. */
-const PROBE = ["collie-task", "_probe", "--json"];
+const PROBE = ["collie", "_probe", "--json"];
 
 /** A command's result, as the vendored probe reads it: never throws. */
 export type Sh = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; out: string; err: string; timedOut?: boolean }>;

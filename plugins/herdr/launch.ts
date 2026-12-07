@@ -101,7 +101,7 @@ export function machineOption(settings: Json, name: string, fallback?: unknown):
   return out;
 }
 
-/** What this machine says about a launch: its python, the task CLI, its shell, its browser. */
+/** What this machine says about a launch: its CLI, its shell, its browser. */
 export function machineOf(settings: Json, env: Record<string, string | undefined>): LaunchMachine {
   const which = (name: string): string | null => {
     for (const dir of (env.PATH ?? "").split(":")) {
@@ -113,7 +113,7 @@ export function machineOf(settings: Json, env: Record<string, string | undefined
   const low = machineOption(settings, "low_priority", true);
   const cap = machineOption(settings, "worker_memory");
   return {
-    entry: env.COLLIE_TASK_ENTRY ?? "collie-task",
+    entry: env.COLLIE_ENTRY ?? "collie",
     browserPath: which("herdr-browser"),
     shell: env.SHELL || "/bin/sh",
     platform: process.platform === "darwin" ? "darwin" : process.platform,

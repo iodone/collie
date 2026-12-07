@@ -82,7 +82,7 @@ export async function feed(input: { root: StoreRoot; folder: string; run: Runtim
 export async function fetchFeed(input: { source: Json; root: StoreRoot; run: RuntimeRunner; now: number; home: string }): Promise<Json> {
   if (!input.source.machine) return feed({ ...input, folder: input.source.folder });
   const out = await input.run("hc", ["exec", "--on", input.source.machine, "--timeout", String(FEED_TIMEOUT_S + 20), "--",
-    "collie-task", "auto", "feed", "--folder", input.source.folder, "--json"]).catch(() => "");
+    "collie", "auto", "feed", "--folder", input.source.folder, "--json"]).catch(() => "");
   const line = out.split("\n").reverse().find((x) => x.startsWith("{"));
   let parsed: Json | null = null;
   try { parsed = line ? JSON.parse(line) : null; } catch { parsed = null; }
