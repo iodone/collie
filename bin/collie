@@ -190,10 +190,16 @@ async function artifactCommand(root: string, state: string | undefined, flags: R
   const argv = flags.version === true ? ["--version", ...rest] : [...rest];
   if (!argv.length) throw new InstallError("collie artifact requires a subcommand");
   const env: Record<string, string> = {};
-  for (const key of ["HC_TERMINAL_ID", "HERDR_BROWSER_TASK", "HC_LIVE", "HC_CAPTURE", "COLLIE_TASK_STORE", "COLLIE_ARTIFACTS_HOME", "PATH"]) {
+  for (const key of ["HC_TERMINAL_ID", "HERDR_BROWSER_TASK", "HC_LIVE", "HC_CAPTURE", "COLLIE_TASK_STORE", "COLLIE_ARTIFACTS_HOME",
+    "HERDR_APP_HOME", "PATH"]) {
     if (process.env[key] !== undefined) env[key] = process.env[key] as string;
   }
   const result = await post(root, "/artifact", { argv, cwd: process.cwd(), env }, state);
+  // pack writes a tar: the service hands it over base64, and this writes the bytes it stands for.
+  if (typeof result.tar === "string") {
+    process.stdout.write(Buffer.from(result.tar, "base64"));
+    return 0;
+  }
   say(String(result.text ?? ""));
   return 0;
 }
