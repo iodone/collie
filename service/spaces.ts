@@ -43,17 +43,6 @@ export function loadSpaceRegistry(configDir: string, overlay?: Record<string, Js
   return registry;
 }
 
-/** Which Spaces claim a project, by configuration or by folder name. Empty means nobody does. */
-export function spacesForProject(registry: SpaceRegistry, project: string): string[] {
-  if (!ID.test(project)) return [];
-  const out = new Set<string>();
-  for (const entry of registry.values()) {
-    if (entry.projects[project]) out.add(entry.id);
-    else if (entry.folder.split("/").filter(Boolean).pop() === project) out.add(entry.id);
-  }
-  return [...out];
-}
-
 export function spaceList(registry: SpaceRegistry): SpaceEntry[] {
   return [...registry.values()].sort((a, b) => a.id.localeCompare(b.id));
 }

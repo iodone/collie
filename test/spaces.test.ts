@@ -25,22 +25,17 @@ describe("Space registry", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("two Spaces may share one folder, and a project resolves to the Space that claims it", () => {
+  test("two Spaces may share one folder, and nothing infers a Space from a project", () => {
     const dir = scratch();
     try {
       writeFileSync(join(dir, "spaces.json"), JSON.stringify({
         spf57: { name: "system-weaver", folder: "/w" },
         sp273: { name: "doris", folder: "/w" },
       }));
-      writeFileSync(join(dir, "workspaces.json"), JSON.stringify({
-        sp273: { folder: "/w", projects: { "doris-cli": "/w/projects/doris-cli" } },
-        spf57: { folder: "/w", projects: { miergo: "/w/projects/miergo" } },
-      }));
       const registry = loadSpaceRegistry(dir);
-      expect(spacesForProject(registry, "doris-cli")).toEqual(["sp273"]);
-      expect(spacesForProject(registry, "miergo")).toEqual(["spf57"]);
-      // A project no Space claims belongs to nobody: the caller has to say which Space it is for.
-      expect(spacesForProject(registry, "kyuubi")).toEqual([]);
+      // Same folder, two Spaces: the registry keeps both, keyed by id.
+      expect([...registry.values()].map((entry) => entry.folder)).toEqual(["/w", "/w"]);
+      expect(registry.get("sp273")?.name).toBe("doris");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

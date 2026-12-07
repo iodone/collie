@@ -14,7 +14,7 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
-import { loadSpaceRegistry, spacesForProject, spaceList, type SpaceRegistry } from "./spaces.ts";
+import { loadSpaceRegistry, spaceList, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
@@ -372,9 +372,22 @@ export class CollieService {
     return spaceList(this.spaces);
   }
 
-  /** The generic intake, with Spaces resolved from the project when the envelope names none. */
+  /** The generic intake. A Space is required: an event that names none is refused, and the
+   * person is told which event it was, because nothing may be filed under a Space by default. */
   intake(input: Json): Json {
-    return intakeEvent(input, this.stateDir, { spacesForProject: (project) => spacesForProject(this.spaces, project) });
+    try {
+      return intakeEvent(input, this.stateDir);
+    } catch (error) {
+      if (String(error instanceof Error ? error.message : error).includes("requires space")) this.#notifyUnattributed(input);
+      throw error;
+    }
+  }
+
+  #notifyUnattributed(input: Json): void {
+    const source = String(input.source ?? "external");
+    const key = String(input.native_id ?? input.key ?? input.subject ?? "unknown");
+    const id = `unattributed-${createHash("sha256").update(`${source}:${key}`).digest("hex").slice(0, 16)}`;
+    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
   }
 
   /** The one event boundary: validate, dedupe, merge, dispatch, and project. */

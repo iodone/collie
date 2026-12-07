@@ -209,6 +209,27 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.requests).toHaveLength(1);
   });
 
+  test("an event with no Space is refused, and the person is told which event it was", () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+
+    const files = notifications(dir);
+    expect(files).toHaveLength(1);
+    const note = JSON.parse(readFileSync(join(dir, "notifications", files[0]), "utf8"));
+    expect(note.title).toBe("事件没有 space 归属");
+    expect(note.body).toContain("olap/materialize!113");
+
+    // The same event again says nothing new; an event that names its Space needs no notice.
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+    expect(notifications(dir)).toHaveLength(1);
+  });
+
   test("guarded spawn waits for current Approval then executes only that original action", async () => {
     const dir = scratch();
     const agent = worker();
