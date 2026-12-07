@@ -2,7 +2,7 @@
 // service's snapshot file and leaves its writes in the service's queue file. It never runs the
 // CLI — in a Herdr window `exec` never answers — so this test does not give it one either.
 import { afterAll, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../../../service/main.ts";
@@ -219,8 +219,9 @@ async function click(id) {
   await settle();
 }
 
-const queuePath = join(stateDir, "settings-write.json");
-const queued = () => JSON.parse(readFileSync(queuePath, "utf8"));
+const queueDir = join(stateDir, "settings-write");
+const queued = () => (existsSync(queueDir) ? readdirSync(queueDir).filter((name) => name.endsWith(".json")).sort()
+  .flatMap((name) => JSON.parse(readFileSync(join(queueDir, name), "utf8"))) : []);
 const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 /** What the service does on its tick: apply the queued write, refresh the snapshot; the page
  * then re-reads it. */
@@ -367,7 +368,7 @@ describe("Settings › Workspace", () => {
     // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
-    expect(existsSync(queuePath)).toBe(false);
+    expect(queued()).toEqual([]);
   });
 });
 

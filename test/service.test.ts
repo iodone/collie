@@ -1147,11 +1147,12 @@ describe("the settings snapshot and queued writes", () => {
     expect(snapshot.machines.limits.start_memory).toEqual({ value: 80, source: "default", own: false });
 
     // A page that could not run the CLI leaves the write for the service.
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify({
+    mkdirSync(join(dir, "settings-write"), { recursive: true });
+    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify({
       layer: "space", space: "collie", kind: "task", key: "max_running", value: 4,
     }));
     await service.applyPendingSettingsWrite();
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(4);
     await service.refreshSettingsSnapshot();
     const next = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
@@ -1210,7 +1211,8 @@ describe("every configuration write goes through the service", () => {
     service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "miergo-mrs", value: null });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
 
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
+    mkdirSync(join(dir, "settings-write"), { recursive: true });
+    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify([
       { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
       { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
       { layer: "everywhere", kind: "task", key: "max_running", value: 4 },
@@ -1221,7 +1223,7 @@ describe("every configuration write goes through the service", () => {
     // In order: the last write for a key wins.
     expect(settings.everywhere.roles.reviewer).toEqual({ model: "opus", effort: "high" });
     expect(settings.everywhere.tasks.max_running).toBe(4);
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
   });
 });
 
@@ -1236,13 +1238,14 @@ describe("a tick applies what the page queued", () => {
       runtime: { run: async () => "{}" },
       workspaces: {},
     });
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
+    mkdirSync(join(dir, "settings-write"), { recursive: true });
+    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify([
       { layer: "space", space: "alpha", kind: "task", key: "max_running", value: 4 },
       { layer: "everywhere", kind: "task", key: "worktrees", value: false },
     ]));
     await service.tickTasks();
 
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
+    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
     const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
     expect(settings.spaces.alpha.tasks.max_running).toBe(4);
     // The refused key never reaches the file.

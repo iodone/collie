@@ -47,6 +47,7 @@ export function apiHandler(service: CollieService) {
       if (request.method === "GET" && url === "/v1/collaboration") return send(response, 200, service.collaboration.snapshot());
       if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
       if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
+      if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
       }

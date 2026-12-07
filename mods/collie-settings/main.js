@@ -11,7 +11,7 @@ const sectionIcon = "mods/collie-chrome/network.svg";
 // The one place the page names the service's settings channel.
 const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
 const SNAPSHOT = () => channelFile("settings-snapshot.json");
-const WRITE_QUEUE = () => channelFile("settings-write.json");
+const WRITE_DIR = () => channelFile("settings-write");
 const PAGE_LOG = () => channelFile("settings-page.log");
 const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
@@ -206,32 +206,33 @@ export default class InboxSettings extends View {
 
   /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
    * and sources.json. */
+  /** One file per request: nothing the page wrote can be overwritten under it, and the service
+   * takes each file away once it has applied it. Returns the path to wait on. */
   queueWrites(payloads) {
     return this.onChannel(async () => {
-      const previous = await readTextFile(WRITE_QUEUE()).catch(() => null);
-      let queued = [];
-      try { queued = JSON.parse(previous || "[]"); } catch { queued = []; }
-      if (!Array.isArray(queued)) queued = [queued];
-      await writeTextFile(WRITE_QUEUE(), JSON.stringify([...queued, ...payloads]));
+      this.writeSeq = (this.writeSeq ?? 0) + 1;
+      const path = `${WRITE_DIR()}/${String(Date.now()).padStart(13, "0")}-${String(this.writeSeq).padStart(4, "0")}.json`;
+      await writeTextFile(path, JSON.stringify(payloads));
       // Logged after this step, not awaited inside it: the log shares this chain.
       this.pageLog(`writes queued: ${payloads.map((item) => `${item.kind}${item.key ? `.${item.key}` : ""}`).join(", ")}`);
+      return path;
     });
   }
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
   queueSetting(payloads, reload, cx) {
     this.queueSave("settings", async () => {
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, reload);
+      const path = await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, reload, 20, path);
     }, cx);
   }
 
   /** The service applies the queue on its next tick and takes the file away; re-read when it is
    * gone rather than after a guessed delay. */
-  reloadWhenApplied(cx, reload, tries = 20) {
+  reloadWhenApplied(cx, reload, tries = 20, path = null) {
     // Every tick gets the cx its own timer callback hands it; a captured one expires.
     const step = (cx) => {
-      readTextFile(WRITE_QUEUE()).then((pending) => {
+      readTextFile(path).then((pending) => {
         if (pending === null || tries <= 0) { reload(cx); return; }
         tries -= 1;
         cx?.timer?.after(1000, step);
@@ -248,8 +249,8 @@ export default class InboxSettings extends View {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
+      const path = await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
     }, cx);
   }
 
@@ -259,8 +260,8 @@ export default class InboxSettings extends View {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
+      const path = await this.queueWrites(payloads);
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
     }, cx);
   }
 
@@ -713,8 +714,8 @@ export default class InboxSettings extends View {
 
   saveIngress(patch, cx) {
     this.queueSave("ingress", async () => {
-      await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
+      const path = await this.queueWrites([{ kind: "ingress", ...patch }]);
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
     }, cx);
   }
 
@@ -1210,10 +1211,11 @@ export default class InboxSettings extends View {
       .child(this.sectionLabel(t, "Apps"))
       .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child("这个 Space 还没有 app。")))
       .children(apps.map(([name, app]) => this.appRow(t, name, app, activity[name] ?? null)))
-      .child(h_flex().pt(8).items_center().gap(8)
-        .child(div().w(180).child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
-        .child(button("ingress-add-app", "New", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) }))
-        .when(Boolean(this.appError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`))))
+      .child(h_flex().w_full().gap(8).py(8).items_center()
+        .child(div().flex_1().min_w(0).bg(t.input).rounded(RADIUS.control).px(6)
+          .child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
+        .child(this.iconButton(t, "ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => this.createApp(cx))))
+      .when(Boolean(this.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
   }
 

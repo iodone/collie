@@ -214,28 +214,34 @@ export class CollieService {
    * show instead of silently keeping the old value.
    */
   async applyPendingSettingsWrite(): Promise<void> {
-    const path = join(this.settingsFilesDir, "settings-write.json");
-    if (!existsSync(path)) return;
-    let queued: unknown;
-    try {
-      queued = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      unlinkSync(path);
-      this.#lastWrite = { at: Date.now(), ok: false, keys: [], error: "the queued write was not JSON" };
-      return;
-    }
-    unlinkSync(path);
+    // The page queues one file per request, so nothing it wrote can be overwritten under it.
+    const directory = join(this.settingsFilesDir, "settings-write");
+    if (!existsSync(directory)) return;
+    const files = readdirSync(directory).filter((name) => name.endsWith(".json")).sort();
+    if (!files.length) return;
     const keys: string[] = [];
     let error: string | undefined;
-    for (const input of Array.isArray(queued) ? queued : [queued]) {
-      if (!input || typeof input !== "object") continue;
-      const item = input as Json;
-      keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
+    for (const name of files) {
+      const path = join(directory, name);
+      let queued: unknown;
       try {
-        if (item.kind === "ingress" && typeof item.poll === "string") await this.pollSources(item.poll);
-        else await this.writeWorkspaceSetting(item);
-      } catch (failure) {
-        error = error ?? String(failure instanceof Error ? failure.message : failure);
+        queued = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        unlinkSync(path);
+        error = error ?? "a queued write was not JSON";
+        continue;
+      }
+      unlinkSync(path);
+      for (const input of Array.isArray(queued) ? queued : [queued]) {
+        if (!input || typeof input !== "object") continue;
+        const item = input as Json;
+        keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
+        try {
+          if (item.kind === "ingress" && typeof item.poll === "string") await this.pollSources(item.poll);
+          else await this.writeWorkspaceSetting(item);
+        } catch (failure) {
+          error = error ?? String(failure instanceof Error ? failure.message : failure);
+        }
       }
     }
     this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
