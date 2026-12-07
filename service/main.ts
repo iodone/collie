@@ -47,6 +47,8 @@ import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
+import { directory, tell } from "../plugins/machines/assistants.ts";
+import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
@@ -789,6 +791,42 @@ export class CollieService {
       ...(input.task !== undefined ? { task: input.task } : {}),
       ...(input.folder !== undefined ? { folder: input.folder } : {}),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+    });
+  }
+
+  /** Every live Assistant on every machine reachable from here (`collie-task assistants`). */
+  async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
+    const { rows } = await directory({
+      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
+    });
+    return rows;
+  }
+
+  /** A message to another Assistant, here or on a machine reachable from here
+   *  (`collie-task tell-assistant <target> <text>`). */
+  async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
+    return tell({
+      target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir), run: this.#run(),
+      home: process.env.HOME ?? "", now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      ...(input.sender !== undefined ? { sender: input.sender } : {}),
+    });
+  }
+
+  /** The reach map from here (`collie-task reach`): what this machine reaches, and through what. */
+  async reach(input: { refresh?: boolean } = {}): Promise<Json> {
+    return reachView(await reach({
+      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
+    }));
+  }
+
+  /** This machine's own node of the reach map, checked now (`collie-task _probe`): what another
+   *  machine's probe asks for through a link. */
+  async reachProbe(input: { depth?: number; seen?: string[]; timeout?: number } = {}): Promise<Json> {
+    return probeNode({
+      run: this.#run(), home: process.env.HOME ?? "", ...(input.depth !== undefined ? { depth: input.depth } : {}),
+      ...(input.seen ? { seen: input.seen } : {}), ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
     });
   }
 

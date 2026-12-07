@@ -14,7 +14,7 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** A value the way the vendored command writes it in a refusal: '9x', or "it's" when it holds a quote. */
-const repr = (value: string): string => {
+export const repr = (value: string): string => {
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
   const body = value.replace(/\\/g, "\\\\").replaceAll(quote, `\\${quote}`);
   return `${quote}${body}${quote}`;
