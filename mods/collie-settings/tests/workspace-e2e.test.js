@@ -121,15 +121,12 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
-const sharedState = {};
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
   home: () => appHomePath,
   closeOverlay: noop,
   openOverlay: noop,
   props: () => ({}),
-  shared: (key) => sharedState[key],
-  setShared: (key, value) => { sharedState[key] = value; return null; },
   // The window's exec never answers for this page; the page must not depend on it.
   exec: async (command, args = []) => {
     execCalls.push([command, ...args]);

@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, TextView, Editor, EditorState } from "gpui-base";
-import { appHome, closeOverlay, exec, home, props, readTextFile, setShared, shared, spaces, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -71,6 +71,7 @@ const copyable = (value, { size = TEXT.label, color = null, mono = false } = {})
 
 export default class InboxSettings extends View {
   init(_props, cx) {
+    this.appKeys = {};
     this.tab = "collaboration";
     this.section = "coordinator";
     // What the service's snapshot says about the Collaboration and Ingress tabs.
@@ -498,7 +499,7 @@ export default class InboxSettings extends View {
       name = "app_1";
       for (let n = 1; apps[name]; n += 1) name = `app_${n + 1}`;
     }
-    this.rememberKey(name, key);
+    this.appKeys[name] = key;
     this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
     this.saveIngress({ app: name, value: { key, space } }, cx);
     this.newApp.set_value("");
@@ -508,7 +509,7 @@ export default class InboxSettings extends View {
   removeApp(name, cx) {
     const apps = { ...(this.ingressState.apps ?? {}) };
     delete apps[name];
-    this.forgetKey(name);
+    delete this.appKeys[name];
     this.ingressState = { ...this.ingressState, apps };
     this.saveIngress({ app: name, value: null }, cx);
     cx.notify();
@@ -533,22 +534,6 @@ export default class InboxSettings extends View {
     const done = this.copied === id;
     return this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
       (cx) => this.copy(text, id, cx));
-  }
-
-  /** Keys this page minted, in the window's shared state: recreating the view must not lose them. */
-  appKeys() {
-    const all = shared("settings.appKeys");
-    return all && typeof all === "object" ? all : {};
-  }
-
-  rememberKey(name, key) {
-    setShared("settings.appKeys", { ...this.appKeys(), [name]: key });
-  }
-
-  forgetKey(name) {
-    const next = { ...this.appKeys() };
-    delete next[name];
-    setShared("settings.appKeys", next);
   }
 
   /** One icon action in a row: no label, no dialog. */
@@ -647,7 +632,7 @@ export default class InboxSettings extends View {
   }
 
   appRow(t, name, app, record = null) {
-    const key = this.appKeys()[name] ?? null;
+    const key = this.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
     const rest = record
       ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
@@ -968,20 +953,20 @@ export default class InboxSettings extends View {
       .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(this.roleSummary(t, "coordinator"))
       .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
-        segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => {
+        segmented("coordinator-agent", AGENTS, coord?.sel.agent ?? current.cli ?? "claude", (cli, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent: cli };
           this.modelMenu = null;
           this.saveCoordinator({ cli }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        this.modelControl(t, "coordinator", coord), this.saved()))
+        this.modelControl(t, "coordinator", coord)))
       .child(this.row(t, "思考强度", "每次判断时投入多少思考。",
-        segmented("coordinator-effort", EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
+        segmented("coordinator-effort", EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, effort };
           this.saveCoordinator({ effort }, cx);
         }, { size: "lg" })))
       .child(this.row(t, "权限", "Coordinator 默认可以做什么。",
-        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], current.perm ?? "auto",
+        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], coord?.sel.perm ?? current.perm ?? "auto",
           (perm, _e, cx) => {
             if (coord) coord.sel = { ...coord.sel, perm };
             this.saveCoordinator({ perm }, cx);
@@ -998,15 +983,15 @@ export default class InboxSettings extends View {
     const coord = this.roleCoord(role);
     return v_flex()
       .child(this.row(t, "工具", "执行这个角色时使用的工具。",
-        segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => {
+        segmented(`${role}-agent`, AGENTS, coord?.sel.agent ?? current.agent ?? "claude", (agent, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent };
           this.modelMenu = null;
           this.saveRole(role, { agent }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        this.modelControl(t, role, coord), this.saved()))
+        this.modelControl(t, role, coord)))
       .child(this.row(t, "思考强度", "执行这个角色时投入多少思考。",
-        segmented(`${role}-effort`, EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
+        segmented(`${role}-effort`, EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, effort };
           this.saveRole(role, { effort }, cx);
         }, { size: "lg" })));
