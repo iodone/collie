@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -360,48 +360,76 @@ describe("service-owned Task commands", () => {
     expect(store.task.state).toBe("todo");
   });
 
-  test("status is aggregated by service and restart uses the private runtime adapter", async () => {
+  test("status is aggregated by service and restart runs in the service", async () => {
     const runtimeCalls: { file: string; args: string[] }[] = [];
-    const service = new CollieService({
-      stateDir: scratch(), ruleset,
-      runtime: { run: async (file, args) => {
-        runtimeCalls.push({ file, args });
-        if (file === "python3") return "t-new\n";
-        if (args[0] === "server") return JSON.stringify({ ok: true });
-        if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
-        return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
-      } },
-    });
-    const status = await service.status();
-    expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
-    const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
-    expect(restarted.terminal).toBe("t-new");
-    const restart = runtimeCalls.find((call) => call.file === "python3");
-    expect(restart?.args[0]).toEndWith("service/coordinator_runtime.py");
-    expect(restart?.args.slice(1)).toEqual(["t-old", "--argv", "[\"claude\"]", "--resume"]);
+    const home = scratch();
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    mkdirSync(join(home, ".config", "herdr-core", "templates"), { recursive: true });
+    try {
+      const service = new CollieService({
+        stateDir: scratch(), ruleset,
+        runtime: { run: async (file, args) => {
+          runtimeCalls.push({ file, args });
+          if (args[0] === "server") return JSON.stringify({ ok: true });
+          if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
+          if (file === "hc" && args[0] === "get") {
+            return JSON.stringify({ address: args[1], state: "live", cwd: "/repo", labels: { "herdr.role": "coordinator", "herdr.space": "collie", "herdr.tab": "tab1" } });
+          }
+          if (file === "hc" && args[0] === "run") return JSON.stringify({ address: "t-new" });
+          if (file === "hc" && args[0] === "read") return "";
+          return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
+        } },
+      });
+      const status = await service.status();
+      expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
+      const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
+      expect(restarted.terminal).toBe("t-new");
+      // The restart is the service's own: no Python, and the resumed argv goes in as it is.
+      expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
+      const started = runtimeCalls.find((call) => call.args[0] === "run")!;
+      expect(started.args.join(" ")).toContain("-- sh -c");
+      expect(started.args.at(-1)).toBe("claude");
+      expect(runtimeCalls.some((call) => call.args[0] === "kill" && call.args[1] === "t-old")).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
   });
 
   test("ordinary Coordinator restart builds argv from saved model settings", async () => {
     const runtimeCalls: { file: string; args: string[] }[] = [];
-    const service = new CollieService({
-      stateDir: scratch(), ruleset,
-      coordinator: { settings: { everywhere: { coordinator: {
-        cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
-      } } } },
-      runtime: { run: async (file, args) => {
-        runtimeCalls.push({ file, args });
-        if (file === "hc") return JSON.stringify({ labels: { "herdr.space": "collie" } });
-        if (file === "python3") return "t-new\n";
-        return "{}";
-      } },
-    });
-    await service.restartCoordinator({ terminal: "t-old" });
-    const restart = runtimeCalls.find((call) => call.file === "python3")!;
-    const argv = JSON.parse(restart.args[restart.args.indexOf("--argv") + 1]);
-    expect(argv).toEqual([
-      "codex", "--no-daemon", "-m", "gpt-5", "-c", 'model_reasoning_effort="xhigh"',
-      "-c", 'service_tier="fast"', "--dangerously-bypass-approvals-and-sandbox",
-    ]);
+    const home = scratch();
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    mkdirSync(join(home, ".config", "herdr-core", "templates"), { recursive: true });
+    let written = "";
+    try {
+      const service = new CollieService({
+        stateDir: scratch(), ruleset,
+        coordinator: { settings: { everywhere: { coordinator: {
+          cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
+        } } } },
+        runtime: { run: async (file, args) => {
+          runtimeCalls.push({ file, args });
+          if (file === "hc" && args[0] === "get") return JSON.stringify({ labels: { "herdr.space": "collie", "herdr.tab": "tab1" }, cwd: "/repo" });
+          if (file === "hc" && args[0] === "run") {
+            written = readFileSync(join(home, ".config", "herdr-core", "templates", `${args.at(-1)}.md`), "utf8");
+            return JSON.stringify({ address: "t-new" });
+          }
+          if (file === "hc" && args[0] === "ls") return JSON.stringify({ terminals: [] });
+          return "{}";
+        } },
+      });
+      await service.restartCoordinator({ terminal: "t-old" });
+      // The one-off template's command is the saved settings' argv, as a shell line.
+      expect(written).toContain("codex --no-daemon -m gpt-5");
+      expect(written).toContain('model_reasoning_effort="xhigh"');
+      expect(written).toContain('service_tier="fast"');
+      expect(written).toContain("--dangerously-bypass-approvals-and-sandbox");
+      expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
   });
 
   test("adopt reads Task facts through service and switch uses the private adapter", async () => {

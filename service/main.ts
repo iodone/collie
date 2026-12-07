@@ -53,6 +53,7 @@ import { sessionNote } from "../plugins/agent/assistant-settings.ts";
 import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { askCard } from "../plugins/herdr/ask.ts";
+import { restartCoordinator } from "../plugins/herdr/restart.ts";
 import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
@@ -284,9 +285,9 @@ export class CollieService {
     if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
       throw new Error("local coordinator restart requires a local terminal address");
     }
-    const script = resolve(new URL("./coordinator_runtime.py", import.meta.url).pathname);
-    const args = [script, input.terminal];
-    if (!input.argv) {
+    const args: string[] = [];
+    let argv = input.argv;
+    if (!argv) {
       const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
       const labels = current.labels ?? {};
       const space = labels[LABELS.coordinatorSpace] ?? labels[LABELS.space];
@@ -298,13 +299,15 @@ export class CollieService {
         effort: config.effort ?? null,
         fast: Boolean(config.fast), perm: config.perm ?? "auto",
       }, { agent: config.cli, argv: [], session: null });
-      args.push("--argv", JSON.stringify(built.argv));
-    } else args.push("--argv", JSON.stringify(input.argv));
-    if (input.chat) args.push("--chat", input.chat);
-    if (input.resume) args.push("--resume");
-    const run = this.#run();
-    const terminal = (await run("python3", args)).trim();
-    if (!terminal) throw new Error("the agent did not restart");
+      argv = built.argv;
+    }
+    const home = process.env.HOME ?? "";
+    const terminal = await restartCoordinator({
+      terminal: input.terminal, argv: argv ?? [],
+      ...(input.chat ? { chat: input.chat } : {}), ...(input.resume ? { resume: true } : {}),
+      run: this.#run(), home, appHome: process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+    });
     return { terminal };
   }
 
