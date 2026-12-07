@@ -1,0 +1,356 @@
+#!/usr/bin/env bun
+// The desktop's own file picker (xdg-desktop-portal FileChooser), several files at once, for the
+// chat's attach button: prints each chosen path on its own line; nothing when cancelled.
+// Herdr's mods have a folder picker only (pickFolder), so the chat runs this.
+//
+// It speaks D-Bus itself rather than shelling out: the answer is a Response signal on a request
+// object the portal derives from a token we send, so the subscription has to exist before the
+// call, and no desktop tool does both halves in one shot.
+
+import { randomInt } from "node:crypto";
+import { connect } from "node:net";
+
+const title = process.argv[2] ?? "Attach files";
+const BUS = "org.freedesktop.DBus";
+const BUS_PATH = "/org/freedesktop/DBus";
+const PORTAL = "org.freedesktop.portal.Desktop";
+const DESKTOP_PATH = "/org/freedesktop/portal/desktop";
+const FILE_CHOOSER = "org.freedesktop.portal.FileChooser";
+const REQUEST_INTERFACE = "org.freedesktop.portal.Request";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+// ---- the wire format ------------------------------------------------------------------------
+
+/** Alignment of each type, relative to the start of the message. */
+const ALIGN = { y: 1, b: 4, n: 2, q: 2, i: 4, u: 4, x: 8, t: 8, d: 8, s: 4, o: 4, g: 1, a: 4, v: 1, "(": 8, "{": 8 };
+
+/** The complete type signatures inside a struct or dict entry, in order. */
+function fieldsOf(signature) {
+  const out = [];
+  let i = 0;
+  while (i < signature.length) {
+    let j = i;
+    while (signature[j] === "a") j++;
+    if (signature[j] === "(" || signature[j] === "{") {
+      let depth = 0;
+      for (; j < signature.length; j++) {
+        if (signature[j] === "(" || signature[j] === "{") depth++;
+        else if (signature[j] === ")" || signature[j] === "}") { if (--depth === 0) { j++; break; } }
+      }
+    } else j++;
+    out.push(signature.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+
+class Out {
+  #buf = new Uint8Array(512);
+  #len = 0;
+  #view() { return new DataView(this.#buf.buffer, this.#buf.byteOffset, this.#buf.byteLength); }
+  get length() { return this.#len; }
+  #room(n) {
+    if (this.#len + n <= this.#buf.length) return;
+    const next = new Uint8Array(Math.max(this.#buf.length * 2, this.#len + n));
+    next.set(this.#buf.subarray(0, this.#len));
+    this.#buf = next;
+  }
+  byte(v) { this.#room(1); this.#buf[this.#len++] = v; }
+  align(n) { while (this.#len % n) this.byte(0); }
+  u32(v) { this.align(4); this.#room(4); this.#view().setUint32(this.#len, v, true); this.#len += 4; }
+  put32(at, v) { this.#view().setUint32(at, v, true); }
+  raw(bytes) { this.#room(bytes.length); this.#buf.set(bytes, this.#len); this.#len += bytes.length; }
+  string(s) { const b = enc.encode(s); this.u32(b.length); this.raw(b); this.byte(0); }
+  signature(s) { const b = enc.encode(s); this.byte(b.length); this.raw(b); this.byte(0); }
+  bytes() { return this.#buf.slice(0, this.#len); }
+}
+
+class In {
+  constructor(buf, pos = 0, little = true) {
+    this.buf = buf;
+    this.pos = pos;
+    this.little = little;
+    this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  align(n) { this.pos += (n - (this.pos % n)) % n; }
+  byte() { return this.buf[this.pos++]; }
+  u32() { this.align(4); const v = this.view.getUint32(this.pos, this.little); this.pos += 4; return v; }
+  string() { const n = this.u32(); const s = this.buf.toString("utf8", this.pos, this.pos + n); this.pos += n + 1; return s; }
+  signature() { const n = this.byte(); const s = this.buf.toString("utf8", this.pos, this.pos + n); this.pos += n + 1; return s; }
+}
+
+/** A variant is written as { sig, value } and read back as its bare value. */
+function writeValue(out, signature, value) {
+  const type = signature[0];
+  if (type === "u") out.u32(value);
+  else if (type === "b") out.u32(value ? 1 : 0);
+  else if (type === "y") out.byte(value);
+  else if (type === "s" || type === "o") out.string(value);
+  else if (type === "g") out.signature(value);
+  else if (type === "v") { out.signature(value.sig); writeValue(out, value.sig, value.value); }
+  else if (type === "a") {
+    const element = signature.slice(1);
+    out.u32(0);
+    const lengthAt = out.length - 4;
+    out.align(ALIGN[element[0]]);
+    const start = out.length;
+    for (const item of value) writeValue(out, element, item);
+    out.put32(lengthAt, out.length - start);
+  } else if (type === "(" || type === "{") {
+    out.align(8);
+    fieldsOf(signature.slice(1, -1)).forEach((part, index) => writeValue(out, part, value[index]));
+  } else throw new Error(`cannot write a ${signature}`);
+}
+
+function readValue(input, signature) {
+  const type = signature[0];
+  if (type === "u") return input.u32();
+  if (type === "b") return input.u32() !== 0;
+  if (type === "y") return input.byte();
+  if (type === "s" || type === "o") return input.string();
+  if (type === "g") return input.signature();
+  if (type === "v") return readValue(input, input.signature());
+  if (type === "a") {
+    const length = input.u32();
+    const element = signature.slice(1);
+    input.align(ALIGN[element[0]]);
+    const end = input.pos + length;
+    const items = [];
+    while (input.pos < end) items.push(readValue(input, element));
+    return items;
+  }
+  if (type === "(" || type === "{") {
+    input.align(8);
+    return fieldsOf(signature.slice(1, -1)).map((part) => readValue(input, part));
+  }
+  throw new Error(`cannot read a ${signature}`);
+}
+
+const METHOD_CALL = 1, METHOD_RETURN = 2, ERROR = 3, SIGNAL = 4;
+const FIELD = { path: 1, interface: 2, member: 3, errorName: 4, replySerial: 5, destination: 6, sender: 7, signature: 8 };
+
+/** One message, little-endian, header fields in code order. */
+function frame({ type, serial, fields, body }) {
+  const head = new Out();
+  head.byte(0x6c);
+  head.byte(type);
+  head.byte(0);
+  head.byte(1);
+  head.u32(body?.length ?? 0);
+  head.u32(serial);
+  head.u32(0);
+  const lengthAt = head.length - 4;
+  head.align(8);
+  const start = head.length;
+  for (const [code, sig, value] of [...fields].sort((a, b) => a[0] - b[0])) {
+    head.align(8);
+    head.byte(code);
+    head.signature(sig);
+    writeValue(head, sig, value);
+  }
+  head.put32(lengthAt, head.length - start);
+  head.align(8);
+  return Buffer.concat([Buffer.from(head.bytes()), Buffer.from(body ?? [])]);
+}
+
+function bodyOf(signature, value) {
+  const out = new Out();
+  writeValue(out, signature, value);
+  return out.bytes();
+}
+
+const isLittle = (buf) => buf[0] === 0x6c;
+
+function messageSize(buf) {
+  const input = new In(buf, 4, isLittle(buf));
+  const bodyLength = input.u32();
+  const fieldsLength = new In(buf, 12, isLittle(buf)).u32();
+  const headerEnd = 16 + fieldsLength;
+  return headerEnd + ((8 - (headerEnd % 8)) % 8) + bodyLength;
+}
+
+function parseMessage(buf) {
+  const little = isLittle(buf);
+  const fieldsLength = new In(buf, 12, little).u32();
+  const headerEnd = 16 + fieldsLength;
+  const bodyStart = headerEnd + ((8 - (headerEnd % 8)) % 8);
+  const input = new In(buf, 16, little);
+  const header = {};
+  while (input.pos < headerEnd) {
+    input.align(8);
+    if (input.pos >= headerEnd) break;
+    const code = input.byte();
+    header[code] = readValue(input, input.signature());
+  }
+  const signature = header[FIELD.signature];
+  return {
+    type: buf[1],
+    serial: new In(buf, 8, little).u32(),
+    header,
+    body: signature ? readValue(new In(buf, bodyStart, little), `(${signature})`) : [],
+  };
+}
+
+// ---- the session bus ------------------------------------------------------------------------
+
+function socketPath() {
+  for (const candidate of (process.env.DBUS_SESSION_BUS_ADDRESS ?? "").split(";")) {
+    const [transport, rest] = candidate.split(/:(.*)/s);
+    if (transport !== "unix") continue;
+    for (const part of (rest ?? "").split(",")) {
+      const [key, value] = part.split(/=(.*)/s);
+      if (key === "path") return value;
+      if (key === "abstract") return `\0${value}`;
+    }
+  }
+  throw new Error("no unix D-Bus session bus address");
+}
+
+const queue = [];
+let wake = null;
+let buf = Buffer.alloc(0);
+
+function pump() {
+  while (buf.length >= 16 && buf.length >= messageSize(buf)) {
+    const size = messageSize(buf);
+    queue.push(parseMessage(buf.subarray(0, size)));
+    buf = buf.subarray(size);
+  }
+  if (queue.length && wake) { const resolve = wake; wake = null; resolve(); }
+}
+
+async function next() {
+  while (!queue.length) await new Promise((resolve) => { wake = resolve; });
+  return queue.shift();
+}
+
+/** The first queued message that matches; the others stay queued in order. */
+async function waitFor(predicate) {
+  for (;;) {
+    const index = queue.findIndex(predicate);
+    if (index >= 0) return queue.splice(index, 1)[0];
+    queue.push(await next());
+  }
+}
+
+let serial = 0;
+const socket = connect({ path: socketPath() });
+const closed = new Promise((_, reject) => {
+  socket.on("close", () => reject(new Error("the session bus closed")));
+  socket.on("error", reject);
+});
+closed.catch(() => {}); // whoever is waiting on the bus sees it; nothing else has to
+
+// SASL: a NUL, then the credentials we already have on this socket.
+const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+let handshake = Buffer.alloc(0);
+let authenticated;
+const authed = new Promise((resolve) => { authenticated = resolve; });
+let triedAnonymous = false;
+socket.write(Buffer.concat([Buffer.from([0]), Buffer.from(`AUTH EXTERNAL ${Buffer.from(String(uid)).toString("hex").toUpperCase()}\r\n`)]));
+socket.on("data", (chunk) => {
+  if (!authenticated.done) handshake = Buffer.concat([handshake, chunk]);
+  else { buf = Buffer.concat([buf, chunk]); pump(); return; }
+  for (;;) {
+    const end = handshake.indexOf("\r\n");
+    if (end < 0) return;
+    const line = handshake.toString("latin1", 0, end);
+    handshake = handshake.subarray(end + 2);
+    if (line.startsWith("OK ")) {
+      authenticated.done = true;
+      socket.write("BEGIN\r\n");
+      // anything the bus sent after BEGIN is already message bytes
+      buf = Buffer.concat([buf, handshake]);
+      pump();
+      authenticated();
+      return;
+    }
+    if (line.startsWith("REJECTED") && !triedAnonymous) {
+      triedAnonymous = true;
+      socket.write(`AUTH ANONYMOUS ${Buffer.from(randomInt(1, 2 ** 31).toString()).toString("hex")}\r\n`);
+      continue;
+    }
+    throw new Error(`the session bus refused the connection: ${line}`);
+  }
+});
+
+async function call(fields, body) {
+  const own = ++serial;
+  socket.write(frame({ type: METHOD_CALL, serial: own, fields, body }));
+  const reply = await Promise.race([
+    waitFor((message) => (message.type === METHOD_RETURN || message.type === ERROR) && message.header[FIELD.replySerial] === own),
+    closed,
+  ]);
+  if (reply.type === ERROR) throw new Error(`${reply.header[FIELD.errorName]}: ${reply.body[0] ?? ""}`);
+  return reply;
+}
+
+// Nothing may be written before BEGIN: the bus reads everything after it as messages.
+await authed;
+
+const name = (await Promise.race([call([
+  [FIELD.path, "o", BUS_PATH],
+  [FIELD.interface, "s", BUS],
+  [FIELD.member, "s", "Hello"],
+  [FIELD.destination, "s", BUS],
+], null), closed])).body[0];
+const sender = name.replace(/^:/, "").replace(/\./g, "_");
+const token = `herdr_chat_${randomInt(1, 2 ** 31 - 1)}`;
+const requestPath = `/org/freedesktop/portal/desktop/request/${sender}/${token}`;
+
+// Listen before asking, so the answer can't come first.
+const rule = `type='signal',sender='${PORTAL}',interface='${REQUEST_INTERFACE}',member='Response',path='${requestPath}'`;
+await Promise.race([call([
+  [FIELD.path, "o", BUS_PATH],
+  [FIELD.interface, "s", BUS],
+  [FIELD.member, "s", "AddMatch"],
+  [FIELD.destination, "s", BUS],
+  [FIELD.signature, "g", "s"],
+], bodyOf("s", rule)), closed]);
+
+const open = call([
+  [FIELD.path, "o", DESKTOP_PATH],
+  [FIELD.interface, "s", FILE_CHOOSER],
+  [FIELD.member, "s", "OpenFile"],
+  [FIELD.destination, "s", PORTAL],
+  [FIELD.signature, "g", "(ssa{sv})"],
+], bodyOf("(ssa{sv})", [
+  "",
+  title,
+  [
+    ["handle_token", { sig: "s", value: token }],
+    ["multiple", { sig: "b", value: true }],
+    ["accept_label", { sig: "s", value: "Attach" }],
+  ],
+])).catch((error) => { console.error(String(error.message ?? error)); process.exit(1); });
+await Promise.race([open, closed]);
+
+const response = await Promise.race([
+  waitFor((message) => message.type === SIGNAL && message.header[FIELD.member] === "Response" && message.header[FIELD.path] === requestPath),
+  closed,
+]);
+const [code, results] = response.body[0];
+const uris = results.find(([key]) => key === "uris")?.[1] ?? [];
+
+/** Percent-decoding into bytes, then UTF-8: what the desktop's own tools do to a file URI. */
+function unquote(path) {
+  const bytes = [];
+  for (let i = 0; i < path.length; i++) {
+    const pair = path.slice(i + 1, i + 3);
+    if (path[i] === "%" && /^[0-9a-fA-F]{2}$/.test(pair)) { bytes.push(parseInt(pair, 16)); i += 2; }
+    else bytes.push(path.charCodeAt(i));
+  }
+  return dec.decode(Uint8Array.from(bytes));
+}
+
+const chosen = [];
+if (code === 0) {
+  for (const uri of uris) {
+    const parsed = new URL(uri);
+    if (parsed.protocol === "file:") chosen.push(unquote(parsed.pathname));
+  }
+}
+socket.end();
+if (chosen.length) console.log(chosen.join("\n"));

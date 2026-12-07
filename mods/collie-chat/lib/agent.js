@@ -10,68 +10,15 @@
 import { exec, hc, appHome } from "herdr";
 // The rules (names, menus, argv) are core/agents.js, shared with the web app.
 import { DEFAULTS, parseDefaults } from "../core/agents.js";
+import { MODEL_DISCOVERY } from "./model-discovery.js";
+export { MODEL_DISCOVERY };
 export * from "../core/agents.js";
 
-export const MODEL_DISCOVERY = String.raw`
-import json, subprocess, selectors, sys, time
-import { LABELS } from "../core/labels.js";
-kind = sys.argv[1]
-if kind == "codex":
-    command = ["codex", "app-server"]
-    messages = [
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"collie","version":"0.1.0"}}},
-        {"jsonrpc":"2.0","method":"initialized","params":{}},
-        {"jsonrpc":"2.0","id":2,"method":"model/list","params":{"includeHidden":False,"limit":100}},
-    ]
-else:
-    command = ["claude", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "-p", ""]
-    messages = [{"type":"control_request","request_id":"1","request":{"subtype":"list_models"}}]
-process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-models = []
-try:
-    for message in messages:
-        process.stdin.write(json.dumps(message) + "\n")
-    process.stdin.flush()
-    deadline = time.monotonic() + 20
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    while time.monotonic() < deadline:
-        if not selector.select(max(0, deadline - time.monotonic())):
-            break
-        line = process.stdout.readline()
-        if not line:
-            break
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if kind == "codex" and event.get("id") == 2 and "result" in event:
-            models = event["result"].get("data") or []
-            break
-        if kind == "claude" and event.get("type") == "control_response":
-            models = event["response"]["response"].get("models") or []
-            break
-finally:
-    process.kill()
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
-if kind == "codex":
-    out = [{"id": m["id"], "label": m.get("displayName") or m["id"],
-            "efforts": [e["reasoningEffort"] for e in m.get("supportedReasoningEfforts", [])],
-            "defaultEffort": m.get("defaultReasoningEffort"),
-            "fast": bool(m.get("additionalSpeedTiers") or m.get("serviceTiers"))} for m in models]
-else:
-    out = [{"id": m["value"], "label": m.get("displayName") or m["value"],
-            "efforts": m.get("supportedEffortLevels", []), "defaultEffort": None, "fast": False} for m in models]
-print(json.dumps(out, ensure_ascii=False))
-`;
 
 export async function defaults(kind, machine) {
   const [config, discovered] = await Promise.all([
     exec("sh", ["-c", DEFAULTS, "defaults", kind], { on: machine }).catch(() => null),
-    exec("python3", ["-c", MODEL_DISCOVERY, kind], { on: machine }).catch(() => null),
+    exec("bun", ["-e", MODEL_DISCOVERY, kind], { on: machine }).catch(() => null),
   ]);
   const base = parseDefaults(kind, config?.stdout ?? "");
   try {
