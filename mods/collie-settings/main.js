@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, TextView, Editor, EditorState } from "gpui-base";
-import { appHome, closeOverlay, exec, home, openOverlay, props, readTextFile, setShared, shared, spaces, theme, writeTextFile } from "herdr";
+import { appHome, closeOverlay, exec, home, props, readTextFile, setShared, shared, spaces, theme, writeTextFile } from "herdr";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -71,7 +71,6 @@ const copyable = (value, { size = TEXT.label, color = null, mono = false } = {})
 
 export default class InboxSettings extends View {
   init(_props, cx) {
-    if (props()?.menu) return;
     this.tab = "collaboration";
     this.section = "coordinator";
     // What the service's snapshot says about the Collaboration and Ingress tabs.
@@ -82,6 +81,8 @@ export default class InboxSettings extends View {
     this.roles = [];
     this.playbooks = [];
     this.picks = {};
+    this.menu = null;
+    this.modelMenu = null;
     this.savedAt = 0;
     this.doc = null;
     this.definitionError = null;
@@ -105,17 +106,22 @@ export default class InboxSettings extends View {
     this.copied = null;
     // Push filters by Space too, and both pages end in a code box holding the real request.
     this.pushSpace = null;
+    this.pushScopeOpen = false;
     this.exampleTab = "cli";
     this.pullExampleTab = "request";
     // The example is code: a read-only editor, so it can be read and copied but not edited.
     this.exampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
     this.pullExampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
     // An app files into one Space; its key is minted here and shown once.
+    this.appSpace = null;
+    this.appScopeOpen = false;
     this.exampleTab = "cli";
     // Pull is grouped by the Space a source reads into; null is "the first live Space".
     this.pullSpace = null;
+    this.pullScopeOpen = false;
     // The Workspace page's "Applies to" scope: null is Everywhere, anything else a Space id.
     this.scope = null;
+    this.scopeMenuOpen = false;
     this.workspace = null;
     this.workspaceError = null;
     // The Machines page's "Applies to" scope: null is Everywhere, anything else a machine name.
@@ -529,6 +535,22 @@ export default class InboxSettings extends View {
       (cx) => this.copy(text, id, cx));
   }
 
+  /** Keys this page minted, in the window's shared state: recreating the view must not lose them. */
+  appKeys() {
+    const all = shared("settings.appKeys");
+    return all && typeof all === "object" ? all : {};
+  }
+
+  rememberKey(name, key) {
+    setShared("settings.appKeys", { ...this.appKeys(), [name]: key });
+  }
+
+  forgetKey(name) {
+    const next = { ...this.appKeys() };
+    delete next[name];
+    setShared("settings.appKeys", next);
+  }
+
   /** One icon action in a row: no label, no dialog. */
   iconButton(t, id, icon, act) {
     return div().id(id).size(H.sm).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
@@ -739,12 +761,13 @@ export default class InboxSettings extends View {
   }
 
   /** The Space a page filters by, and its id: the control in its row, the list under it, one rule below. */
-  scopeGroup(t, prefix, list, picked, target) {
+  scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
     const copy = this.copyButton(t, `${prefix}-space-copy`, picked?.id ?? "");
     return v_flex().gap(6).pb(8).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).pt(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
-        .child(this.spaceControl(t, { prefix: `${prefix}-scope`, picked, withEverywhere: false, target, list })))
+        .child(this.spaceControl(t, `${prefix}-scope`, picked, open, false, onToggle)))
+      .when(open, (el) => el.child(this.spaceList(t, `${prefix}-scope`, list, picked, false, onPick)))
       .child(h_flex().w_full().gap(16).py(4).items_center()
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Space id", { size: TEXT.body, color: t.foreground })))
@@ -902,20 +925,29 @@ export default class InboxSettings extends View {
     const agent = coord.sel.agent;
     const menu = coord.data.menus[agent] ?? { models: [] };
     const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
-    return h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-      .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.openMenu({
-          kind: "model", role, empty: "No models.",
-          picked: coord.sel.model ? `model-${role}-${coord.sel.model}` : null,
-          rows: menu.models.map((item) => ({ id: `model-${role}-${item.id}`, label: item.name, value: item.id })),
-        });
-        cx.notify();
-      })
-      .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
-        .child(current?.name ?? coord.sel.model ?? "CLI default"))
-      .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim));
+    const open = this.modelMenu === role;
+    return v_flex().gap(6)
+      .child(h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          this.modelMenu = open ? null : role;
+          cx.notify();
+        })
+        .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
+          .child(current?.name ?? coord.sel.model ?? "CLI default"))
+        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
+        .border_1().border_color(t.border).bg(t.popover)
+        .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
+        .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
+          check: item.id === coord.sel.model,
+          onClick: (_e, cx) => {
+            coord.sel = { ...coord.sel, model: item.id };
+            this.modelMenu = null;
+            cx.notify();
+          },
+        })))));
   }
 
   syncModelChoices(cx) {
@@ -938,6 +970,7 @@ export default class InboxSettings extends View {
       .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
         segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent: cli };
+          this.modelMenu = null;
           this.saveCoordinator({ cli }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
@@ -957,6 +990,7 @@ export default class InboxSettings extends View {
 
   syncRunner(roleId) {
     this.runnerRole = roleId;
+    this.modelMenu = null;
   }
 
   runnerRows(t, role) {
@@ -966,6 +1000,7 @@ export default class InboxSettings extends View {
       .child(this.row(t, "工具", "执行这个角色时使用的工具。",
         segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent };
+          this.modelMenu = null;
           this.saveRole(role, { agent }, cx);
         })))
       .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
@@ -1020,9 +1055,12 @@ export default class InboxSettings extends View {
     return v_flex()
       .child(h_flex().w_full().gap(8).pt(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
-        .child(this.spaceControl(t, { prefix: "workspace-scope", picked, withEverywhere: true, target: "workspace", list }))
+        .child(this.spaceControl(t, "workspace-scope", picked, this.scopeMenuOpen, true,
+          () => { this.scopeMenuOpen = !this.scopeMenuOpen; }))
         .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
           .text_size(TEXT.id).text_color(t.dim).child(copyable(`${machine} · read-only`, { size: TEXT.id, color: t.dim })))))
+      .when(this.scopeMenuOpen, (el) => el.child(this.spaceList(t, "workspace-scope", list, picked, true,
+        (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); })))
       .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
@@ -1032,78 +1070,34 @@ export default class InboxSettings extends View {
   }
 
   /** The closed Space control, as the file picker draws its own. */
-  spaceControl(t, { prefix, picked, withEverywhere, target, list }) {
-    const rows = withEverywhere ? [{ id: `${prefix}-everywhere`, label: "Everywhere", value: null }] : [];
-    for (const space of list) rows.push({ id: `${prefix}-${space.id}`, label: space.name ?? space.id, hint: space.machine ?? null, value: space.id });
-    const checked = withEverywhere && !picked ? `${prefix}-everywhere` : picked ? `${prefix}-${picked.id}` : null;
+  spaceControl(t, prefix, picked, open, withEverywhere, onToggle) {
     return h_flex().id(`${prefix}-pick`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
       .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.openMenu({ kind: "space", target, picked: checked, rows });
-        cx.notify();
-      })
+      .on_click((_e, cx) => { cx.stop_propagation(); onToggle(); cx.notify(); })
       .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim)
         .child(copyable(picked ? picked.name ?? picked.id : withEverywhere ? "Everywhere" : "Pick a Space", { color: picked ? t.foreground : t.dim })))
       .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim));
   }
 
-  /** Keys this page minted, in the window's shared state: opening a popup must not lose them. */
-  appKeys() {
-    const all = shared("settings.appKeys");
-    return all && typeof all === "object" ? all : {};
-  }
-
-  rememberKey(name, key) {
-    setShared("settings.appKeys", { ...this.appKeys(), [name]: key });
-  }
-
-  forgetKey(name) {
-    const next = { ...this.appKeys() };
-    delete next[name];
-    setShared("settings.appKeys", next);
-  }
-
-  /** A dropdown is a popup: it covers the page instead of living in it. */
-  openMenu(spec) {
-    openOverlay({
-      mod: "collie-settings", kind: "popup", frame: "none", at: "pointer",
-      width: 260, height: Math.min(340, spec.rows.length * 32 + 8), props: { menu: spec },
-    });
-  }
-
-  /** The popup says what was picked through shared state; the page applies it on its next render. */
-  pickMenu(pick) {
-    setShared("settings.pick", { at: Date.now(), ...pick });
-    closeOverlay(props().overlay);
-  }
-
-  /** The popup surface: one row per choice, the picked one checked. */
-  menuOverlay(t) {
-    const spec = props().menu;
-    return v_flex().size_full().p(4).bg(t.background)
-      .when(!spec.rows.length, (el) => el.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(spec.empty ?? "没有可显示的项。", { color: t.dim }))))
-      .children(spec.rows.map((row) => menuRow(row.id, row.label, {
-        hint: row.hint ?? null, check: row.id === spec.picked,
-        onClick: () => this.pickMenu({ kind: spec.kind, target: spec.target, role: spec.role, value: row.value }),
+  /** The expanded list: one row per Space, the picked one checked. */
+  spaceList(t, prefix, list, picked, withEverywhere, onPick) {
+    return v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+      .when(withEverywhere, (rows) => rows.child(menuRow(`${prefix}-everywhere`, "Everywhere", {
+        check: !picked, onClick: (_e, cx) => onPick(null, cx),
+      })))
+      .children(list.map((space) => menuRow(`${prefix}-${space.id}`, space.name ?? space.id, {
+        hint: space.machine ?? null, check: space.id === picked?.id, onClick: (_e, cx) => onPick(space.id, cx),
       })));
   }
 
-  applyPick(cx) {
-    const pick = shared("settings.pick");
-    if (!pick || typeof pick !== "object") return;
-    setShared("settings.pick", null);
-    if (pick.kind === "space") {
-      if (pick.target === "workspace") { this.scope = pick.value; cx.spawn(async (cx) => this.loadWorkspace(cx)); }
-      else if (pick.target === "push") this.pushSpace = pick.value;
-      else if (pick.target === "pull") this.pullSpace = pick.value;
-    } else if (pick.kind === "model") {
-      const coord = pick.role === "coordinator" ? this.coordinatorCoord : this.runnerCoords.get(pick.role);
-      if (coord) coord.sel = { ...coord.sel, model: pick.value };
-    } else if (pick.kind === "file") {
-      cx.spawn(async (cx) => this.openDefinition(pick.target, pick.value, cx));
-    }
+  /** The Workspace page's "Applies to": the control in its row, the list under it. */
+  scopeMenu(t, list, picked) {
+    const open = this.scopeMenuOpen;
+    const onToggle = () => { this.scopeMenuOpen = !open; };
+    const onPick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
+    return v_flex().gap(6)
+      .child(this.spaceControl(t, "workspace-scope", picked, open, true, onToggle))
+      .when(open, (el) => el.child(this.spaceList(t, "workspace-scope", list, picked, true, onPick)));
   }
 
   /** The four Task fields, each with the value in force and the layer that holds it. */
@@ -1310,7 +1304,9 @@ export default class InboxSettings extends View {
     const unmapped = this.unmappedRepos(sources);
     return v_flex()
       .child(this.heading(t, "Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
-      .child(this.scopeGroup(t, "pull", list, picked, "pull"))
+      .child(this.scopeGroup(t, "pull", list, picked, this.pullScopeOpen,
+        () => { this.pullScopeOpen = !this.pullScopeOpen; },
+        (id, cx) => { this.pullSpace = id; this.pullScopeOpen = false; cx.notify(); }))
       .child(this.sectionLabel(t, "Connections", "所有 Space 共用"))
       .when(!connections.length, (el) => el.child(this.connectionGuide(t)))
       .children(connections.map(([name, connection]) => this.connectionCard(t, name, connection)))
@@ -1339,7 +1335,9 @@ export default class InboxSettings extends View {
     const legacy = this.ingressState.legacy_clients ?? [];
     return v_flex()
       .child(this.heading(t, "Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
-      .child(this.scopeGroup(t, "push", list, picked, "push"))
+      .child(this.scopeGroup(t, "push", list, picked, this.pushScopeOpen,
+        () => { this.pushScopeOpen = !this.pushScopeOpen; },
+        (id, cx) => { this.pushSpace = id; this.pushScopeOpen = false; cx.notify(); }))
       .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(this.sectionLabel(t, "Apps"))
@@ -1399,6 +1397,7 @@ export default class InboxSettings extends View {
     const generation = (this.definitionGeneration ?? 0) + 1;
     this.definitionGeneration = generation;
     this.picks[kind] = file;
+    this.menu = null;
     this.doc = null;
     this.definitionError = null;
     cx.spawn(async (cx) => {
@@ -1491,7 +1490,7 @@ export default class InboxSettings extends View {
     const noun = doc.kind === "roles" ? "role" : "playbook";
     return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
       .on_click((_e, c) => { c.stop_propagation(); this.confirmDelete = false; c.notify(); })
-      .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.background).p(18).gap(8)
+      .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
         .on_click((_e, c) => c.stop_propagation())
         .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Delete ${noun}?`))
         .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
@@ -1575,23 +1574,21 @@ export default class InboxSettings extends View {
     const key = kind;
     const picked = this.picks[key];
     const title = kind === "roles" ? "Roles" : "Playbooks";
+    const open = this.menu === key;
     return v_flex().gap(6).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
-        .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(copyable(this.definitionDirectory(kind), { color: t.dim })))
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
+        .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(this.definitionDirectory(kind)))
         .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).on_click((_e, c) => {
-            c.stop_propagation();
-            this.openMenu({
-              kind: "file", target: kind, empty: "没有可显示的文件。",
-              picked: picked ? `pick-${key}-${picked}` : null,
-              rows: files.map((file) => ({ id: `pick-${key}-${file}`, label: this.fileName(file), value: file })),
-            });
-            c.notify();
-          })
-          .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(copyable(picked ? this.fileName(picked) : "Select file", { color: picked ? t.foreground : t.dim })))
+          .hover((s) => s.bg(t.hover)).on_click((_e, c) => { c.stop_propagation(); this.menu = open ? null : key; c.notify(); })
+          .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-        .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })));
+        .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
+        .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
+          this.openDefinition(kind, file, c); c.notify();
+        } })))));
   }
 
   definitionPage(t, kind, cx) {
@@ -1638,11 +1635,9 @@ export default class InboxSettings extends View {
   }
 
   render(_cx) {
-    const t = theme();
-    if (props()?.menu) return this.menuOverlay(t);
     this._cx = _cx;
-    this.applyPick(_cx);
     this.syncModelChoices(_cx);
+    const t = theme();
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Collie"))
