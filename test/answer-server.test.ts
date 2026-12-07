@@ -122,24 +122,44 @@ describe("Coordinator invocation errors", () => {
   });
 });
 
-describe("TCP ingress surface", () => {
-  test("TCP listener exposes only /v1/ingress and /health", async () => {
+/** The ingress API over HTTP, the way an app calls it. */
+async function ingress(service: CollieService) {
+  const server = startIngressServer(service, 0, "127.0.0.1");
+  servers.push(server);
+  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  return {
+    base,
+    post: async (body: unknown, headers: Record<string, string> = {}) => {
+      const response = await fetch(`${base}/v1/ingress`, {
+        method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+    get: async (path: string) => {
+      const response = await fetch(`${base}${path}`);
+      return { status: response.status, body: await response.json() };
+    },
+  };
+}
+
+describe("Ingress API surface", () => {
+  test("events go over HTTP with an app key; the Unix socket does not take them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
     paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const server = startIngressServer(service, 0, "127.0.0.1");
-    servers.push(server);
-    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-    const port = (server.address() as any).port;
-    const post = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    });
-    expect((await post("/ticket")).status).toBe(404);
-    expect((await post("/coordinator/result")).status).toBe(404);
-    // There is no vendor webhook surface: external events are read, not pushed.
-    expect((await post("/v1/in/gitlab")).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
-    expect((await post("/v1/ingress")).status).toBe(401);
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const socket = join(dir, "service.sock");
+    const local = startAnswerServer(service, socket);
+    servers.push(local);
+    if (!local.listening) await once(local, "listening");
+    expect((await post(socket, event, "/v1/ingress")).status).toBe(404);
+
+    const api = await ingress(service);
+    expect((await api.get("/health")).status).toBe(200);
+    expect((await fetch(`${api.base}/ticket`, { method: "POST", body: "{}" })).status).toBe(404);
+    // No key, no event: nothing is trusted for being local.
+    expect((await api.post(event)).status).toBe(401);
+    expect((await api.post(event, { authorization: "Bearer nope" })).status).toBe(401);
   });
 });
 
@@ -178,22 +198,20 @@ describe("Native event ingress", () => {
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
-    for (const path of ["/message", "/request", "/v1/in/gitlab"]) {
+    for (const path of ["/message", "/request", "/v1/in/gitlab", "/v1/ingress"]) {
       const response = await post(socket, { space: "collie", goal: "status?" }, path);
       expect(response.status).toBe(404);
     }
   });
 
-  test("POST /v1/ingress accepts and dispatches a Collie Event", async () => {
+  test("POST /v1/ingress accepts and dispatches a Collie Event for an app", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
     paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
-    servers.push(server);
-    if (!server.listening) await once(server, "listening");
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const api = await ingress(service);
 
-    const response = await post(socket, event, "/v1/ingress");
+    const response = await api.post(event, { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
     expect(response.body.event.source).toBe(event.source);
@@ -222,33 +240,23 @@ describe("HTTP delivery and authenticated client space", () => {
     expect(delivered).toEqual({ status: 200, body: { delivered: "dc_authorized" } });
   });
 
-  test("authenticated client space defaults only Events without an explicit space", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-client-space-"));
+  test("an app files into its own Space, and only there", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-app-space-"));
     paths.push(dir);
-    const vault = mkdtempSync(join(tmpdir(), "collie-client-vault-"));
-    paths.push(vault);
-    writeFileSync(join(vault, "vault.json"), JSON.stringify({ version: 1, secrets: { "ingress-token": "secret" } }));
-    writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      clients: { automation: { token_ref: "ingress-token", space: "configured" } },
-    }));
-    const previousVault = process.env.COLLIE_SECRETS_HOME;
-    process.env.COLLIE_SECRETS_HOME = vault;
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
-    servers.push(server);
-    if (!server.listening) await once(server, "listening");
+    const app = service.createApp({ name: "automation", space: "configured" });
+    const api = await ingress(service);
+
     const withoutSpace = structuredClone(event);
     delete withoutSpace.space_candidates;
-    const response = await post(socket, withoutSpace, "/v1/ingress", { authorization: "Bearer secret" });
+    const response = await api.post(withoutSpace, { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
     const explicit = { ...structuredClone(event), id: "ev_explicits01", key: "explicit-space", space_candidates: ["explicit"] };
-    const preserved = await post(socket, explicit, "/v1/ingress", { authorization: "Bearer secret" });
-    expect(preserved.status).toBe(200);
-    expect(preserved.body.event.space_candidates).toEqual(["explicit"]);
-    if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
+    const refused = await api.post(explicit, { authorization: `Bearer ${app.key}` });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain("may only file into configured");
   });
 });
 
@@ -285,38 +293,30 @@ describe("Pull source ingress", () => {
     if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
   });
 
-  test("what a native client sent is recorded for the Push page", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-client-activity-"));
+  test("what an app sent is recorded for the Push page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-app-activity-"));
     paths.push(dir);
-    writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      clients: { automation: { token_env: "COLLIE_TEST_INGRESS_TOKEN", space: "configured" } },
-    }));
-    const previous = process.env.COLLIE_TEST_INGRESS_TOKEN;
-    process.env.COLLIE_TEST_INGRESS_TOKEN = "secret";
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
-    servers.push(server);
-    if (!server.listening) await once(server, "listening");
-    const response = await post(socket, event, "/v1/ingress", { authorization: "Bearer secret" });
+    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const api = await ingress(service);
+    const response = await api.post(event, { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     const activity = JSON.parse(readFileSync(join(dir, "ingress-activity.json"), "utf8"));
     expect(activity.clients.automation.counts.accepted).toBe(1);
     expect(activity.clients.automation.last_event_at).toBeTruthy();
     expect(activity.clients.automation.last_error).toBeNull();
-    if (previous === undefined) delete process.env.COLLIE_TEST_INGRESS_TOKEN; else process.env.COLLIE_TEST_INGRESS_TOKEN = previous;
+    // The key itself is nowhere in the state: only its hash and prefix live in the config.
+    expect(readFileSync(join(dir, "sources.json"), "utf8")).not.toContain(app.key);
   });
 
   test("GET /v1/events/:id returns event and Decision history", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
-    servers.push(server);
-    if (!server.listening) await once(server, "listening");
-    const accepted = await post(socket, event, "/v1/ingress");
-    const response = await get(socket, `/v1/events/${accepted.body.event.id}`);
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const api = await ingress(service);
+    const accepted = await api.post(event, { authorization: `Bearer ${app.key}` });
+    const response = await api.get(`/v1/events/${accepted.body.event.id}`);
     expect(response.status).toBe(200);
     expect(response.body.event.id).toBe(accepted.body.event.id);
     expect(Array.isArray(response.body.decisions)).toBe(true);

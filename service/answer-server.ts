@@ -1,11 +1,10 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CollieService } from "./main.ts";
-import { clientAuth, loadIngressConfig } from "./ingress-config.ts";
-import { intakeEvent } from "./intake.ts";
+import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll"];
+const localRoutes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll", "/app", "/app/rotate", "/app/remove"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -26,94 +25,57 @@ function readBody(request: IncomingMessage): Promise<string> {
   });
 }
 
-/** One HTTP surface for the Unix socket and the optional ingress listener. */
-export function serviceHandler(service: CollieService, { requireClientAuth = false, ingressOnly = false }: { requireClientAuth?: boolean; ingressOnly?: boolean } = {}) {
+function health(service: CollieService, startedAt: number): Json {
+  return {
+    ok: true, service: "collie", pid: process.pid,
+    uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
+    decisions: service.ledger.decisions.length,
+  };
+}
+
+type Json = Record<string, any>;
+
+/** The local surface: the CLI's command routes on the Unix socket. Events never arrive here. */
+export function serviceHandler(service: CollieService) {
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
-    // The TCP ingress listener exposes only the native Event contract. Local command routes
-    // (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
-    if (ingressOnly && url !== "/v1/ingress" && url !== "/health") {
-      return send(response, 404, { error: "not found" });
-    }
     let input: Record<string, any> = {};
     try {
-      if (request.method === "GET" && url === "/health") {
-        send(response, 200, {
-          ok: true, service: "collie", pid: process.pid,
-          uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
-          decisions: service.ledger.decisions.length,
-        });
-        return;
-      }
-      if (request.method === "GET" && url === "/v1/collaboration") {
-        return send(response, 200, service.collaboration.snapshot());
-      }
-      if (request.method === "GET" && url === "/spaces") {
-        return send(response, 200, { spaces: service.spaceList() });
-      }
+      if (request.method === "GET" && url === "/health") return send(response, 200, health(service, startedAt));
+      if (request.method === "GET" && url === "/v1/collaboration") return send(response, 200, service.collaboration.snapshot());
+      if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
+      if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
       }
-      if (request.method === "GET" && url === "/inbox") {
-        return send(response, 200, await service.inboxSnapshot());
-      }
-      if (request.method === "GET" && url === "/receipts") {
-        return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
-      }
+      if (request.method === "GET" && url === "/inbox") return send(response, 200, await service.inboxSnapshot());
+      if (request.method === "GET" && url === "/receipts") return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
       if (request.method === "GET" && url.startsWith("/receipts/")) {
         return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
       }
-      if (request.method === "GET" && url === "/status") {
-        return send(response, 200, await service.status());
-      }
+      if (request.method === "GET" && url === "/status") return send(response, 200, await service.status());
       if (request.method === "GET" && url === "/settings/workspace") {
-        return send(response, 200, service.workspaceSettings({
-          space: query.get("space") ?? undefined,
-          machine: query.get("machine") ?? undefined,
-        }));
+        return send(response, 200, service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined }));
       }
       if (request.method === "GET" && url === "/settings/machines") {
         return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
       }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
-        const id = decodeURIComponent(url.slice("/v1/events/".length));
-        const status = service.eventStatus(id);
-        if (!status) return send(response, 404, { error: "event not found" });
-        send(response, 200, status);
-        return;
+        const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
+        return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });
       }
       if (request.method !== "POST") return send(response, 404, { error: "not found" });
 
       const body = await readBody(request);
       input = JSON.parse(body || "{}");
+      if (!localRoutes.includes(url)) return send(response, 404, { error: "not found" });
 
-      if (!routes.includes(url)) return send(response, 404, { error: "not found" });
-      if (url === "/source/poll") {
-        return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
-      }
-
-      if (url === "/v1/ingress") {
-        const config = loadIngressConfig(service.configDir);
-        // A local socket with no configured clients is trusted; any remote listener must configure a client token.
-        const auth = clientAuth(config, request.headers.authorization);
-        if ((requireClientAuth || Object.keys(config.clients ?? {}).length) && !auth.ok) {
-          return send(response, 401, { error: "bad ingress token" });
-        }
-        const clientSpace = auth.ok && auth.client ? config.clients?.[auth.client]?.space : undefined;
-        const hasSpace = Boolean(input.space) || (Array.isArray(input.space_candidates) && input.space_candidates.length > 0);
-        const eventInput = clientSpace && !hasSpace ? { ...input, space_candidates: [clientSpace] } : input;
-        // What this client did is what the Push page shows: counts, the last event, the last refusal.
-        try {
-          const result = await service.handleEvent(service.intake(eventInput));
-          if (auth.client) service.recordClientActivity(auth.client, result.status);
-          return send(response, 200, result);
-        } catch (error) {
-          if (auth.client) service.recordClientActivity(auth.client, "refused", String(error instanceof Error ? error.message : error));
-          throw error;
-        }
-      }
+      if (url === "/source/poll") return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
+      if (url === "/app") return send(response, 200, service.createApp({ name: input.name, space: input.space }));
+      if (url === "/app/rotate") return send(response, 200, service.rotateApp(input.name));
+      if (url === "/app/remove") return send(response, 200, service.removeApp(input.name));
 
       const result = url === "/v1/collaboration/reload"
         ? service.reloadCollaboration()
@@ -145,11 +107,51 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
   };
 }
 
+/**
+ * The ingress surface, over HTTP only: an app key is required, and an app may only file into its
+ * own Space. There is no local-socket path for events — a caller is a caller.
+ */
+export function ingressHandler(service: CollieService) {
+  const startedAt = Date.now();
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const url = (request.url ?? "").split("?")[0];
+    try {
+      if (request.method === "GET" && url === "/health") return send(response, 200, health(service, startedAt));
+      if (request.method === "GET" && url.startsWith("/v1/events/")) {
+        const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
+        return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });
+      }
+      if (request.method !== "POST" || url !== "/v1/ingress") return send(response, 404, { error: "not found" });
+
+      const config = loadIngressConfig(service.configDir);
+      const auth = appAuth(config, request.headers.authorization);
+      if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
+      const app = config.apps[auth.app];
+      const input = JSON.parse((await readBody(request)) || "{}");
+      const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
+      const foreign = named.filter((space: string) => space !== app.space);
+      try {
+        if (!app.space) throw new Error(`app ${auth.app} has no Space to file into`);
+        if (foreign.length) throw new Error(`app ${auth.app} may only file into ${app.space}, not ${foreign.join(", ")}`);
+        const eventInput = named.length ? input : { ...input, space_candidates: [app.space] };
+        const result = await service.handleEvent(service.intake(eventInput));
+        service.recordAppActivity(auth.app, result.status);
+        return send(response, 200, result);
+      } catch (error) {
+        service.recordAppActivity(auth.app, "refused", String(error instanceof Error ? error.message : error));
+        throw error;
+      }
+    } catch (error) {
+      send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+}
+
 export function startAnswerServer(service: CollieService, socketPath: string) {
   return createServer(serviceHandler(service)).listen(socketPath);
 }
 
-/** Optional TCP ingress; intended for clients that cannot reach the local Unix socket. */
+/** The ingress API: HTTP, always on. Clients call this; nothing posts events to the Unix socket. */
 export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  return createServer(serviceHandler(service, { requireClientAuth: true, ingressOnly: true })).listen(port, host);
+  return createServer(ingressHandler(service)).listen(port, host);
 }

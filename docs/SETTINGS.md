@@ -280,13 +280,15 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 「连接」下有两个列表项：**Push** 与 **Pull**（侧栏列表，不是 tab；两者读同一份快照，切换不重新加载）。外部事件只由 service **拉取**：没有 webhook 入站面，也没有需要公网可达的端点。
 
 ### Push
+已经说 Collie Event 契约的客户端（IM bridge、cron runner、自己的脚本）。**任何 `POST /v1/ingress` 都要带 app key，没有 key 一律 401；事件只走 HTTP，Unix socket 不收事件。**
 
-已经说 Collie Event 契约的客户端（IM bridge、cron runner、自己的脚本）。
-
-- **Clients**：每张卡是名称 + On/Off，字段 **Token ref (vault)** 与 **Default space**（事件自带 `space_candidates` 时以它为准）。配了 `token_env` 的 client 显示只读行 `token from env NAME`。
-- **How to send an event**：三条可直接复制的配方 —— `collie intake event --file event.json --space <space>`、TCP 监听打开时的 `curl … /v1/ingress`、以及最小 envelope `{"source","event","native_id","space"}`。正文由 Collie 落成 `data_ref`，客户端不用写文件。
-- **Recent**：该 client 的 `last event` 与 accepted / merged / duplicate / refused 计数，以及最近一次拒绝的原因。
-- 页面写明：一旦有 client，本机 Unix socket 也要带它的 token；没有 client 时本机可信。
+- **Apps**：每张卡是名称 + `Rotate` + `Remove`（danger，带确认弹窗）+ On/Off，下面一行 `Space: <space> · key <prefix>…`、一行 Recent（`last event` 与 accepted / merged / duplicate / refused 计数）、出错时红字 `error: …`。每个 app 只能把事件投进它自己的 Space。
+- **Create app**：名字 + Space 下拉（同一个 `spaceMenu`）。页面自己生成 key（`collie_sk_…`），通过 `settings-write.json` 交给 service，**只保存哈希与前缀**；创建后弹窗一次性显示明文 key 并给 `Copy`，关掉就只剩掩码，丢了就 `Rotate`。
+- **How to send an event**：两个 tab（`CLI` / `HTTP`），内容随选中的 app 填好：
+  - CLI：`export COLLIE_INGRESS_KEY=<key>` → `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`
+  - HTTP：`curl -X POST http://<host>:<port>/v1/ingress -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`
+  - 两个 tab 都给出最小 envelope `{"source","event","native_id","subject","space"}`；正文由 Collie 落成 `data_ref`，发送方不用写文件。
+- 旧配置里的 `clients` 段不再校验，页面会列出它们并要求用 app 重建。
 
 ### Pull
 

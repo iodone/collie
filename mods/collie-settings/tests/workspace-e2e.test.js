@@ -435,12 +435,12 @@ describe("Settings › Connections", () => {
     expect(status).toContain("duplicate 0");
   });
 
-  test("Push shows a client's recipe and what it has sent", async () => {
+  test("Push shows each app, the CLI and HTTP recipes, and mints, rotates and removes keys", async () => {
     writeFileSync(sourcesPath, JSON.stringify({
       ...pullConfig,
-      clients: { "im-bridge": { token_ref: "ingress-token", space: "alpha", enabled: true } },
+      apps: { "im-bridge": { key_sha256: "0".repeat(64), key_prefix: "collie_sk_abc", space: "alpha", enabled: true } },
     }, null, 2));
-    service.recordClientActivity("im-bridge", "accepted");
+    service.recordAppActivity("im-bridge", "accepted");
     await service.refreshSettingsSnapshot();
     await view.readSnapshotState(cx);
     await settle();
@@ -449,12 +449,48 @@ describe("Settings › Connections", () => {
     const shown = texts();
     expect(shown).toContain("Push");
     expect(shown).toContain("im-bridge");
-    expect(shown).toContain("How to send an event");
-    expect(shown.some((text) => typeof text === "string" && text.includes("collie intake event --file event.json --space alpha"))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes('"native_id":"om_1"'))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes("一旦有 client"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("key collie_sk_abc…"))).toBe(true);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
-    expect(byId("ingress-add-client")).not.toBeNull();
+    expect(shown.some((text) => typeof text === "string" && text.includes("collie intake event --file event.json --token-env"))).toBe(true);
+    expect(byId("ingress-add-app")).not.toBeNull();
+
+    // The two recipes are one tab each; switching shows the other and changes nothing else.
+    await click("example-tab-http");
+    const http = texts();
+    expect(http.some((text) => typeof text === "string" && text.includes("curl -X POST http://127.0.0.1:8787/v1/ingress"))).toBe(true);
+    expect(http.some((text) => typeof text === "string" && text.includes('"native_id":"om_1"'))).toBe(true);
+    await click("example-tab-cli");
+
+    // Creating an app mints a key here and shows it once; the service is handed the key, not the page's copy.
+    view.newApp.set_value("im-bridge-2");
+    await click("ingress-add-app");
+    expect(byId("app-key-dialog")).not.toBeNull();
+    const created = queued().at(-1);
+    expect(created.kind).toBe("ingress");
+    expect(created.app).toBe("im-bridge-2");
+    expect(created.value.space).toBe("alpha");
+    expect(created.value.key).toMatch(/^collie_sk_[A-Za-z0-9_-]{16,}$/);
+    expect(texts().some((text) => text === created.value.key)).toBe(true);
+    await click("dialog-cancel");
+    expect(byId("app-key-dialog")).toBeNull();
+
+    await click("app-rotate-im-bridge");
+    const rotated = queued().at(-1);
+    expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
+    expect(rotated.value.key).toMatch(/^collie_sk_/);
+    await click("dialog-cancel");
+
+    await click("app-remove-im-bridge");
+    expect(byId("app-remove-confirm")).not.toBeNull();
+    await click("app-remove-yes");
+    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "im-bridge", value: null });
+
+    // The service keeps a hash and a prefix, never the key.
+    await tick();
+    const stored = JSON.parse(readFileSync(sourcesPath, "utf8"));
+    expect(stored.apps["im-bridge"]).toBeUndefined();
+    expect(stored.apps["im-bridge-2"].key_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(stored)).not.toContain(created.value.key);
   });
 
   test("with no connection the Pull page says how to connect one, and Push its empty state", async () => {
@@ -470,7 +506,7 @@ describe("Settings › Connections", () => {
 
     await click("collie-settings-push");
     const push = texts();
-    expect(push.some((text) => typeof text === "string" && text.includes("No client yet."))).toBe(true);
-    expect(push.some((text) => typeof text === "string" && text.includes("本机 Unix socket"))).toBe(true);
+    expect(push.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
+    expect(push.some((text) => typeof text === "string" && text.includes("没有 key 一律 401"))).toBe(true);
   });
 });

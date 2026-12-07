@@ -13,13 +13,13 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
-import { credentialOf, loadIngressConfig } from "./ingress-config.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
@@ -176,11 +176,15 @@ export class CollieService {
     try {
       const config = loadIngressConfig(this.configDir);
       return {
-        connections: config.connections, sources: config.sources, clients: config.clients,
+        connections: config.connections, sources: config.sources, apps: config.apps,
+        legacy_clients: config.legacyClients,
         activity: readActivity(this.stateDir), listener: this.listener,
       };
     } catch {
-      return { connections: {}, sources: {}, clients: {}, activity: { sources: {}, clients: {} }, listener: null };
+      return {
+        connections: {}, sources: {}, apps: {}, legacy_clients: [],
+        activity: { sources: {}, clients: {} }, listener: null,
+      };
     }
   }
 
@@ -634,7 +638,7 @@ export class CollieService {
   /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
    * (null removes it) and the service merges just that entry, so a change made meanwhile is not
    * overwritten by a map the page read earlier. */
-  writeIngressConfig(input: { connection?: string; source?: string; client?: string; value?: Json | null }): Json {
+  writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null }): Json {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
@@ -646,16 +650,29 @@ export class CollieService {
       ...current,
       connections: { ...asMap(current.connections) },
       sources: { ...asMap(current.sources) },
-      clients: { ...asMap(current.clients) },
+      apps: { ...asMap(current.apps) },
     };
-    const group = input.connection !== undefined ? next.connections
-      : input.source !== undefined ? next.sources
-      : input.client !== undefined ? next.clients
-      : null;
-    const name = input.connection ?? input.source ?? input.client;
-    if (group && name) {
-      if (input.value === null || input.value === undefined) delete group[name];
-      else group[name] = input.value;
+    if (input.app !== undefined) {
+      // An app's key is hashed on the way in: the file keeps a hash and a prefix, never the key.
+      const name = input.app;
+      if (input.value === null || input.value === undefined) delete next.apps[name];
+      else {
+        const { key, ...rest } = input.value as Json;
+        const value: Json = { ...(next.apps[name] ?? {}), ...rest };
+        if (typeof key === "string" && key) {
+          if (!APP_KEY_PATTERN.test(key)) throw new Error("invalid app key");
+          value.key_sha256 = keyHash(key);
+          value.key_prefix = key.slice(0, 16);
+        }
+        next.apps[name] = value;
+      }
+    } else {
+      const group = input.connection !== undefined ? next.connections : input.source !== undefined ? next.sources : null;
+      const name = input.connection ?? input.source;
+      if (group && name) {
+        if (input.value === null || input.value === undefined) delete group[name];
+        else group[name] = input.value;
+      }
     }
     this.#writeJson(path, next);
     return next;
@@ -714,7 +731,7 @@ export class CollieService {
   }
 
   /** What one native client did, for the Push page: counts, the last event and the last refusal. */
-  recordClientActivity(name: string, status: string, error: string | null = null): void {
+  recordAppActivity(name: string, status: string, error: string | null = null): void {
     const activity = readActivity(this.stateDir);
     const record = activity.clients[name] ?? emptyClientActivity();
     countActivity(record, status);
@@ -722,6 +739,46 @@ export class CollieService {
     record.last_error = error;
     activity.clients[name] = record;
     writeActivity(this.stateDir, activity);
+  }
+
+  /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
+  createApp(input: { name?: string; space?: string; key?: string }): Json {
+    const name = String(input.name ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
+    const space = String(input.space ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
+    if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
+    const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
+    this.writeIngressConfig({ app: name, value: { key, space } });
+    return { app: name, space, key, key_prefix: key.slice(0, 16) };
+  }
+
+  rotateApp(name: unknown): Json {
+    const app = String(name ?? "").trim();
+    const config = loadIngressConfig(this.configDir);
+    if (!config.apps[app]) throw new Error(`unknown app ${app}`);
+    const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
+    this.writeIngressConfig({ app, value: { key } });
+    return { app, key, key_prefix: key.slice(0, 16) };
+  }
+
+  removeApp(name: unknown): Json {
+    const app = String(name ?? "").trim();
+    if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
+    this.writeIngressConfig({ app, value: null });
+    return { app, removed: true };
+  }
+
+  appList(): Json {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.stateDir).clients;
+    return {
+      apps: Object.entries(config.apps).map(([name, app]) => ({
+        name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
+        activity: activity[name] ?? null,
+      })),
+      legacy_clients: config.legacyClients,
+    };
   }
 
   /**
@@ -735,7 +792,7 @@ export class CollieService {
     source?: string; client?: string;
   }): Json {
     // Ingress connections, sources and clients are not layered: they are one file's three maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; client?: string; value?: Json | null });
+    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
@@ -1834,13 +1891,14 @@ if (import.meta.main) {
   const socketPath = join(stateDir, "service.sock");
   if (existsSync(socketPath)) unlinkSync(socketPath);
   startAnswerServer(service, socketPath);
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
-  if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    const ingressHost = process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1";
-    startIngressServer(service, ingressPort, ingressHost);
-    service.listener = { host: ingressHost, port: ingressPort };
-    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
-  }
+  // Ingress is HTTP, always on: an app key is required, so nothing is trusted for being local.
+  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 8787);
+  const ingressHost = process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1";
+  const ingress = startIngressServer(service, ingressPort, ingressHost);
+  ingress.on("error", (error: Error) => console.error(`collie ingress could not listen on ${ingressHost}:${ingressPort}: ${error.message}`));
+  service.listener = { host: ingressHost, port: ingressPort };
+  writeFileSync(join(stateDir, "ingress-listener.json"), `${JSON.stringify({ host: ingressHost, port: ingressPort, at: Date.now() })}\n`, { mode: 0o600 });
+  console.error(`collie ingress listening on http://${ingressHost}:${ingressPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {

@@ -258,10 +258,11 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
+| **Event**         | `POST /v1/ingress`（HTTP，app key），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
-- `/v1/ingress` 是唯一的对外 ingress contract；human Message 不走它。
+- `/v1/ingress` 是唯一的对外 ingress contract，而且只走 HTTP：Unix socket 只有本地命令路由，不收事件。human Message 不走它。
+- 每次调用都要 `Authorization: Bearer <app key>`；app 只能把事件投进它自己的 Space，事件里写了别的 Space 就拒绝。
 - 外部系统的事件由 service **拉取**，没有 vendor webhook 入站面：轮询按 source 的 `every` 触发，读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即 `duplicate`，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 写独立的 Question Request 让人确认，不静默选边，也不伪造 Decision。
 - Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie coordinator commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
@@ -851,7 +852,7 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
 | 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
-`collie ticket create` / `collie coordinator commit` 不是 ingress；它们只从本地 Unix socket 调用 service。TCP ingress 只暴露 `/v1/ingress` 与 `/health`。
+`collie ticket create` / `collie coordinator commit` 不是 ingress；它们只从本地 Unix socket 调用 service。ingress API 常开（HTTP，`COLLIE_INGRESS_PORT`，默认 8787），只暴露 `/v1/ingress`、`/v1/events/:id` 与 `/health`；service 把它写进 `ingress-listener.json`，CLI 与设置页都从那里读端点。
 
 ### 9.6 Event 投递序列
 
@@ -867,7 +868,7 @@ sequenceDiagram
   participant L as Ledger
   participant T as task / Inbox
   alt native Event
-    C->>S: POST /v1/ingress
+    C->>S: POST /v1/ingress (HTTP, Bearer app key)
     S->>S: intakeEvent(event)
   else polled source
     S->>P: pollSources() on tick
@@ -935,7 +936,8 @@ Collie 的状态分三类，不混在同一个文件里：
 | `ingress.json` | service / `Ingress` | 去重、归并 lane、事件代表快照 | 运行态；用于重启后继续去重 |
 | `intake/ev_*.json` | `service/intake.ts` | generic intake 的 Event 正文 | 外部数据，不重建 |
 | `event-bodies/ev_*.md` | `service/poll.ts` / native client | 归一后的 Event 正文 | 外部数据，不重建 |
-| `poll.json` | service | 每个 source 的上次轮询、计数与最近错误 | 运行态；丢了只是少一次计数 |
+| `ingress-activity.json` | service | 每个 source 与 app 的上次时间、计数与最近错误 | 运行态；丢了只是少一次计数 |
+| `ingress-listener.json` | service | ingress API 的 host:port | 运行态；CLI 与页面从它读端点 |
 | `tickets/msg_*.md` | `createTicket` | human ticket 的 brief 正文 | 人提供的输入 |
 | `turns/msg_*.json` | `commitCoordinatorResult` | Coordinator chat 提交的 CoordinatorResult 输入 | 人/agent 提供的输入 |
 | `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |

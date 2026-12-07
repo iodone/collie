@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { startAnswerServer, startIngressServer } from "../service/answer-server.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
@@ -22,21 +22,27 @@ function scratch(): string {
   return dir;
 }
 
-function serve(service: CollieService, dir: string): Promise<string> {
+/** The local command socket plus the HTTP ingress API the CLI posts to. */
+async function serve(service: CollieService, dir: string): Promise<{ socket: string; key: string }> {
   const socket = join(dir, "service.sock");
-  const server = startAnswerServer(service, socket);
-  servers.push(server);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  if (server.listening) resolve();
-  else server.once("listening", () => resolve());
-  return promise.then(() => socket);
+  const local = startAnswerServer(service, socket);
+  servers.push(local);
+  const api = startIngressServer(service, 0, "127.0.0.1");
+  servers.push(api);
+  for (const server of [local, api]) {
+    if (!server.listening) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  }
+  const port = (api.address() as any).port;
+  writeFileSync(join(dir, "ingress-listener.json"), JSON.stringify({ host: "127.0.0.1", port }));
+  const app = service.createApp({ name: "native-e2e", space: "system-weaver" });
+  return { socket, key: app.key };
 }
 
-function nativeIntake(socket: string, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
+function nativeIntake(running: { socket: string; key: string }, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const child = Bun.spawn([
       python, join(root, "bin", "collie"), "intake", "event",
-      "--state-dir", join(socket, ".."), "--space", "system-weaver", "--file", "-",
+      "--state-dir", join(running.socket, ".."), "--token", running.key, "--file", "-",
     ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     child.stdin.write(JSON.stringify(envelope));
     child.stdin.end();
@@ -47,15 +53,15 @@ function nativeIntake(socket: string, envelope: unknown): Promise<{ code: number
 }
 
 describe("Collie native client e2e", () => {
-  test("collie intake event reaches /v1/ingress and returns a CoordinatorResult", async () => {
+  test("collie intake event posts to the HTTP ingress API with an app key and returns a CoordinatorResult", async () => {
     const dir = scratch();
     const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run: async () => [] },
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
       decide: () => ({ decision: { why: "e2e intake needs no execution", actions: [{ kind: "noop", risk_tags: [] }],
         run: { kind: "build", task_ref: null } }, request: null, message: null }),
     });
-    const socket = await serve(service, dir);
-    const result = await nativeIntake(socket, {
+    const running = await serve(service, dir);
+    const result = await nativeIntake(running, {
       native_id: "native-e2e-1", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!1", payload: { object_attributes: { iid: 1 } },
     });
@@ -89,7 +95,7 @@ describe("Collie native client e2e", () => {
       };
     };
     const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run },
+      stateDir: dir, configDir: dir, ruleset, agent: { run },
       workspaces: { "system-weaver": { folder: dir } },
       decide: (job) => job.message.type === "task.ready" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
@@ -100,8 +106,8 @@ describe("Collie native client e2e", () => {
           run: { kind: "review", task_ref: null } }, request: null, message: null,
       }),
     });
-    const socket = await serve(service, dir);
-    const result = await nativeIntake(socket, {
+    const running = await serve(service, dir);
+    const result = await nativeIntake(running, {
       native_id: "native-e2e-project", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!2", payload: {},
     });

@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 NAME = "collie"
 APP = Path(".config/herdr-app")
@@ -593,9 +593,26 @@ def doctor(args) -> int:
             check((app_root(root) / "mods" / mod).is_dir(), f"layout mod `{mod}` is installed")
     except InstallError as exc:
         check(False, str(exc))
+    listener_path = target_path(root, STATE / "ingress-listener.json")
+    socket_path = target_path(root, STATE / "service.sock")
+    try:
+        listener = read_json(listener_path) if listener_path.is_file() else None
+        if listener:
+            print(f"INFO ingress API: http://{listener['host']}:{listener['port']}")
+        elif socket_path.exists():
+            # An upgrade in flight: the running service predates the ingress API. Restart it.
+            print("WARN ingress API: the running service has not opened it yet; restart the service")
+        else:
+            print("INFO ingress API: starts with the service")
+    except InstallError as exc:
+        check(False, str(exc))
     sources_path = target_path(root, CONFIG / "sources.json")
     try:
         config = read_json(sources_path) if sources_path.is_file() else {}
+        apps = config.get("apps") or {}
+        check(True, f"apps that may post Events: {len(apps)}")
+        legacy = config.get("clients") or {}
+        check(not legacy, "no legacy clients in sources.json" + ("" if not legacy else f": {len(legacy)} client(s) cannot be verified any more; recreate them with `collie app create` and delete the clients block"))
         connections = config.get("connections") or {}
         sources = config.get("sources") or {}
         poll_path = target_path(root, STATE / "poll.json")
@@ -914,6 +931,44 @@ def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: P
             last = exc
             time.sleep(1 + attempt)
     raise last if last else InstallError("collie service did not answer")
+
+
+def _ingress_url(root: Path, state_dir: Path | None = None) -> str:
+    """Where the ingress API listens: the service writes it, the environment can override it."""
+    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
+    path = state / "ingress-listener.json"
+    if path.exists():
+        try:
+            listener = json.loads(path.read_text())
+            return f"http://{listener['host']}:{listener['port']}"
+        except (ValueError, KeyError):
+            pass
+    return f"http://{os.environ.get('COLLIE_INGRESS_HOST', '127.0.0.1')}:{os.environ.get('COLLIE_INGRESS_PORT', '8787')}"
+
+
+def _ingress_post(url: str, payload: dict, key: str) -> dict:
+    """POST one Event to the ingress API. Every call carries an app key; there is no local shortcut."""
+    parsed = urlparse(url)
+    body = json.dumps(payload).encode("utf-8")
+    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
+    try:
+        connection.request("POST", parsed.path or "/v1/ingress", body=body, headers={
+            "content-type": "application/json", "authorization": f"Bearer {key}", "connection": "close",
+        })
+        response = connection.getresponse()
+        raw = response.read()
+        status = response.status
+    except OSError as exc:
+        raise InstallError(f"can't reach the collie ingress API at {url}: {exc}") from exc
+    finally:
+        connection.close()
+    try:
+        data = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError as exc:
+        raise InstallError("collie ingress returned invalid JSON") from exc
+    if status != 200:
+        raise InstallError(str(data.get("error") or f"collie ingress returned {status}"))
+    return data
 
 
 def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
@@ -1241,8 +1296,32 @@ def intake_event(args) -> int:
     if args.space:
         event["space_candidates"] = [args.space]
     token = args.token or (os.environ.get(args.token_env) if args.token_env else None)
-    result = _service_post(args.root, "/v1/ingress", event, args.state_dir,
-                           {"authorization": f"Bearer {token}"} if token else None)
+    if not token:
+        raise InstallError("an app key is required: --token or --token-env (collie app create <name> --space <id>)")
+    result = _ingress_post(_ingress_url(args.root, args.state_dir), event, token)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_list(args) -> int:
+    print(json.dumps(_service_get(args.root.expanduser().resolve(), "/apps", args.state_dir), ensure_ascii=False, indent=2))
+    return 0
+
+
+def app_create(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app", {"name": args.name, "space": args.space}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_rotate(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app/rotate", {"name": args.name}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_remove(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app/remove", {"name": args.name}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1428,6 +1507,28 @@ def parser() -> argparse.ArgumentParser:
     source_list_command.add_argument("--root", type=Path, default=Path.home())
     source_list_command.add_argument("--state-dir", type=Path)
     source_list_command.set_defaults(function=source_list)
+    app = sub.add_parser("app", help="the apps that may post Collie Events; every call needs an app key")
+    app_sub = app.add_subparsers(dest="app_command", required=True)
+    app_list_command = app_sub.add_parser("list", help="apps, their key prefixes, Spaces and activity")
+    app_list_command.add_argument("--root", type=Path, default=Path.home())
+    app_list_command.add_argument("--state-dir", type=Path)
+    app_list_command.set_defaults(function=app_list)
+    app_create_command = app_sub.add_parser("create", help="mint an app key; it is printed once")
+    app_create_command.add_argument("name")
+    app_create_command.add_argument("--space", required=True, help="the only Space this app may file into")
+    app_create_command.add_argument("--root", type=Path, default=Path.home())
+    app_create_command.add_argument("--state-dir", type=Path)
+    app_create_command.set_defaults(function=app_create)
+    app_rotate_command = app_sub.add_parser("rotate", help="mint a new key for an app; the old one stops working")
+    app_rotate_command.add_argument("name")
+    app_rotate_command.add_argument("--root", type=Path, default=Path.home())
+    app_rotate_command.add_argument("--state-dir", type=Path)
+    app_rotate_command.set_defaults(function=app_rotate)
+    app_remove_command = app_sub.add_parser("remove", help="remove an app; its key stops working at once")
+    app_remove_command.add_argument("name")
+    app_remove_command.add_argument("--root", type=Path, default=Path.home())
+    app_remove_command.add_argument("--state-dir", type=Path)
+    app_remove_command.set_defaults(function=app_remove)
     command = sub.add_parser("uninstall")
     common(command)
     command.set_defaults(function=uninstall)

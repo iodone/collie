@@ -88,10 +88,15 @@ export default class InboxSettings extends View {
     this.saveQueues = {};
     this.connectionInputs = {};
     this.sourceInputs = {};
-    this.clientInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
-    this.newClient = InputState.new({ placeholder: "client name" });
+    this.newApp = InputState.new({ placeholder: "app name" });
+    // An app files into one Space; its key is minted here and shown once.
+    this.appSpace = null;
+    this.appScopeOpen = false;
+    this.appKey = null;
+    this.confirmAppRemove = null;
+    this.exampleTab = "cli";
     // Pull is grouped by the Space a source reads into; null is "the first live Space".
     this.pullSpace = null;
     this.pullScopeOpen = false;
@@ -405,16 +410,6 @@ export default class InboxSettings extends View {
       });
       this.sourceInputs[name] = { connection, kinds, repos, states, every, space, map };
     }
-    for (const [name, client] of Object.entries(this.ingressState.clients ?? {})) {
-      if (this.clientInputs[name]) continue;
-      const token = InputState.new({ placeholder: "vault token name" });
-      const space = InputState.new({ placeholder: "space" });
-      token.set_value(client.token_ref ?? "");
-      space.set_value(client.space ?? "");
-      token.on("blur", (_e, cx) => this.saveClient(name, { token_ref: token.content().text.trim() }, cx));
-      space.on("blur", (_e, cx) => this.saveClient(name, { space: space.content().text.trim() }, cx));
-      this.clientInputs[name] = { token, space };
-    }
   }
 
   saveConnection(name, patch, cx) {
@@ -423,10 +418,6 @@ export default class InboxSettings extends View {
 
   saveSource(name, patch, cx) {
     this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
-  }
-
-  saveClient(name, patch, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingressState.clients?.[name] ?? {}), ...patch } }, cx);
   }
 
   addConnection(cx) {
@@ -452,14 +443,48 @@ export default class InboxSettings extends View {
     this.newSource.set_value("");
   }
 
-  addClient(cx) {
-    const name = this.newClient.content().text.trim();
-    if (!name || this.ingressState.clients?.[name]) return;
-    const client = { token_ref: "", space: "", enabled: true };
-    this.ingressState = { ...this.ingressState, clients: { ...(this.ingressState.clients ?? {}), [name]: client } };
-    this.ensureIngressInputs();
-    this.saveIngress({ client: name, value: client }, cx);
-    this.newClient.set_value("");
+  /** A key the page mints: the service keeps only its hash, and this is the one time it is shown. */
+  mintAppKey() {
+    const bytes = new Uint8Array(24);
+    if (typeof crypto === "undefined" || !crypto.getRandomValues || typeof Buffer === "undefined") {
+      throw new Error("this window cannot mint a key; run: collie app create <name> --space <id>");
+    }
+    crypto.getRandomValues(bytes);
+    return `collie_sk_${Buffer.from(bytes).toString("base64url")}`;
+  }
+
+  createApp(cx) {
+    const name = this.newApp.content().text.trim();
+    if (!name || this.ingressState.apps?.[name]) return;
+    const space = this.appSpace ?? this.liveSpaces()[0]?.id ?? null;
+    if (!space) { this.appError = "pick the Space this app may file into"; cx.notify(); return; }
+    let key;
+    try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); cx.notify(); return; }
+    this.appError = null;
+    this.ingressState = { ...this.ingressState, apps: { ...(this.ingressState.apps ?? {}), [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
+    this.saveIngress({ app: name, value: { key, space } }, cx);
+    this.appKey = { name, key };
+    this.newApp.set_value("");
+    cx.notify();
+  }
+
+  rotateApp(name, cx) {
+    let key;
+    try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); cx.notify(); return; }
+    this.appError = null;
+    this.ingressState = { ...this.ingressState, apps: { ...(this.ingressState.apps ?? {}), [name]: { ...(this.ingressState.apps?.[name] ?? {}), key_prefix: key.slice(0, 16) } } };
+    this.saveIngress({ app: name, value: { key } }, cx);
+    this.appKey = { name, key };
+    cx.notify();
+  }
+
+  removeApp(name, cx) {
+    const apps = { ...(this.ingressState.apps ?? {}) };
+    delete apps[name];
+    this.ingressState = { ...this.ingressState, apps };
+    this.saveIngress({ app: name, value: null }, cx);
+    this.confirmAppRemove = null;
+    cx.notify();
   }
 
   /** Read one source now; the service applies it on its next tick and the snapshot says what it saw. */
@@ -545,32 +570,73 @@ export default class InboxSettings extends View {
         .child(this.field(t, "Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
   }
 
-  clientCard(t, name, client, record = null, listener = null) {
-    const inputs = this.clientInputs[name];
-    const seen = record ?? this.ingressState.activity?.clients?.[name] ?? null;
-    const counts = seen?.counts ?? {};
-    const space = client.space || "<space>";
-    const lines = [
-      `collie intake event --file event.json --space ${space}`,
-      listener ? `curl -H "Authorization: Bearer <token>" -H 'content-type: application/json' --data @event.json http://${listener.host}:${listener.port}/v1/ingress` : null,
-      `{"source":"im","event":"im.message","native_id":"om_1","space":"${space}"}`,
-    ].filter(Boolean);
-    const recent = seen
-      ? `last event ${seen.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+  appCard(t, name, app, record = null) {
+    const counts = record?.counts ?? {};
+    const recent = record
+      ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "nothing sent yet";
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
-        .child(segmented(`ingress-client-${name}`, [["off", "Off"], ["on", "On"]], client.enabled === false ? "off" : "on",
-          (v, _e, cx) => this.setClientEnabled(name, v === "on", cx))))
-      .when(Boolean(client.token_env), (el) => el.child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(`token from env ${client.token_env}`)))
-      .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>"))
-        .child(this.field(t, "Default space", inputs.space, "an Event that carries space_candidates keeps its own")))
-      .child(this.row(t, "How to send an event", "正文由 Collie 落成 data_ref,客户端不用写文件。", div(),
-        v_flex().gap(3).children(lines.map((line) => div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.dim).truncate().child(line)))))
-      .child(this.row(t, "Recent", recent, div()))
-      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)));
+        .child(button(`app-rotate-${name}`, "Rotate", { kind: "secondary", onClick: (_e, cx) => this.rotateApp(name, cx) }))
+        .child(button(`app-remove-${name}`, "Remove", { kind: "danger", onClick: (_e, cx) => { this.confirmAppRemove = name; cx.notify(); } }))
+        .child(segmented(`app-${name}`, [["off", "Off"], ["on", "On"]], app.enabled === false ? "off" : "on",
+          (v, _e, cx) => this.saveIngress({ app: name, value: { enabled: v === "on" } }, cx))))
+      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(`Space: ${app.space ?? "—"} · key ${app.key_prefix ?? "—"}…`))
+      .child(div().pb(4).text_size(TEXT.label).text_color(t.dim).child(recent))
+      .when(Boolean(record?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${record.last_error}`)))
+      .when(this.confirmAppRemove === name, (el) => el.child(this.appRemoveConfirm(t, name)));
+  }
+
+  appRemoveConfirm(t, name) {
+    return v_flex().id("app-remove-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
+      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Remove ${name}?`))
+      .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
+        .child("Its key stops working at once. Anything still sending with it gets 401."))
+      .child(div().h(8))
+      .child(dialogFooter({
+        onCancel: (_e, cx) => { this.confirmAppRemove = null; cx.notify(); },
+        primary: { id: "app-remove-yes", label: `Remove ${name}`, kind: "danger", onClick: (_e, cx) => this.removeApp(name, cx) },
+      }));
+  }
+
+  appKeyDialog(t) {
+    return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
+      .on_click((_e, c) => { c.stop_propagation(); this.appKey = null; c.notify(); })
+      .child(v_flex().id("app-key-dialog").w(520).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
+        .on_click((_e, c) => c.stop_propagation())
+        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`The key for ${this.appKey.name}`))
+        .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
+          .child("它只显示这一次。复制后交给要发事件的程序;丢了就 Rotate,旧 key 立刻失效。"))
+        .child(div().p(8).rounded(RADIUS.control).border_1().border_color(t.border).font_family("JetBrains Mono")
+          .text_size(TEXT.id).text_color(t.foreground).whitespace_normal().child(this.appKey.key))
+        .child(div().h(8))
+        .child(dialogFooter({
+          note: "Collie 只保存它的哈希。",
+          cancelLabel: "Done",
+          onCancel: (_e, cx) => { this.appKey = null; cx.notify(); },
+          primary: { id: "app-key-copy", label: "Copy", onClick: (_e, cx) => { cx.write_to_clipboard(this.appKey.key); cx.notify(); } },
+        })));
+  }
+
+  /** CLI and HTTP, the two ways an app sends an event: the same recipe, one tab each. */
+  examples(t, app, listener) {
+    const space = app?.space ?? "<space>";
+    const key = app ? `${app.key_prefix ?? "collie_sk_"}…` : "<key>";
+    const url = listener ? `http://${listener.host}:${listener.port}/v1/ingress` : "http://127.0.0.1:8787/v1/ingress";
+    const envelope = `{"source":"im","event":"im.message","native_id":"om_1","subject":"…","space":"${space}"}`;
+    const curl = `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`;
+    const lines = this.exampleTab === "http"
+      ? [`export COLLIE_INGRESS_KEY=${key}`, curl, envelope]
+      : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, envelope];
+    return v_flex().pt(18)
+      .child(this.heading(t, "How to send an event", "正文由 Collie 落成 data_ref,发送方不用写文件。"))
+      .child(h_flex().gap(4).pb(8).children([
+        this.editorTab(t, "cli", "CLI", this.exampleTab === "cli", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
+        this.editorTab(t, "http", "HTTP", this.exampleTab === "http", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
+      ]))
+      .child(v_flex().gap(3).children(lines.map((line) => div().font_family("JetBrains Mono").text_size(TEXT.id)
+        .text_color(t.dim).whitespace_normal().child(line))));
   }
 
   saveIngress(patch, cx) {
@@ -586,10 +652,6 @@ export default class InboxSettings extends View {
 
   setSourceEnabled(name, enabled, cx) {
     this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), enabled } }, cx);
-  }
-
-  setClientEnabled(name, enabled, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingressState.clients?.[name] ?? {}), enabled } }, cx);
   }
 
   close() { closeOverlay(props().overlay); }
@@ -1066,22 +1128,36 @@ export default class InboxSettings extends View {
           .text_color(t.dim).truncate().child(picked.folder))));
   }
 
-  /** Push: who may send Collie Events, and how. */
+  /** Push: the apps that may send Collie Events, and the two ways to send one. */
   pushPage(t) {
-    const clients = Object.entries(this.ingressState.clients ?? {});
+    const apps = Object.entries(this.ingressState.apps ?? {});
     const activity = this.ingressState.activity?.clients ?? {};
     const listener = this.ingressState.listener ?? null;
+    const legacy = this.ingressState.legacy_clients ?? [];
+    const list = this.liveSpaces();
+    const picked = list.find((space) => space.id === this.appSpace) ?? list[0] ?? null;
+    if (picked && this.appSpace !== picked.id) this.appSpace = picked.id;
     return v_flex()
-      .child(this.heading(t, "Push", "已经说 Collie Event 契约的客户端:POST /v1/ingress 或 collie intake event。"))
-      .child(this.row(t, "Clients", "一旦有 client,本机 Unix socket 也要带它的 token;没有 client 时本机可信。",
-        div().text_size(TEXT.label).text_color(t.dim).child(clients.length ? `${clients.length} configured` : "none yet")))
-      .when(!clients.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
-        .child("No client yet. The local Unix socket is trusted while there is none; add a client to give an external sender a token and a default Space.")))
-      .when(Boolean(clients.length), (el) => el.child(v_flex().py(4)
-        .children(clients.map(([name, client]) => this.clientCard(t, name, client, activity[name] ?? null, listener)))))
+      .child(this.heading(t, "Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
+      .when(Boolean(legacy.length), (el) => el.child(this.row(t, "Legacy clients",
+        `${legacy.join(", ")} — 旧 client 的 token 已无法校验。用 app 重建,然后删掉 sources.json 里的 clients 段。`, div())))
+      .child(this.row(t, "Apps", "每个 app 只能把事件投进它自己的 Space。",
+        div().text_size(TEXT.label).text_color(t.dim).child(apps.length ? `${apps.length} configured` : "none yet")))
+      .when(!apps.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
+        .child("还没有 app。创建一个 app 拿到 key,再把 key 交给要发事件的程序。")))
+      .when(Boolean(apps.length), (el) => el.child(v_flex().py(4)
+        .children(apps.map(([name, app]) => this.appCard(t, name, app, activity[name] ?? null)))))
       .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().w(180).child(Input.new(this.newClient)))
-        .child(button("ingress-add-client", "Add client", { kind: "secondary", onClick: (_e, cx) => this.addClient(cx) })));
+        .child(div().w(180).child(Input.new(this.newApp)))
+        .child(this.spaceMenu(t, {
+          prefix: "app-scope", list, picked, open: this.appScopeOpen,
+          onToggle: () => { this.appScopeOpen = !this.appScopeOpen; },
+          onPick: (id, cx) => { this.appSpace = id; this.appScopeOpen = false; cx.notify(); },
+        }))
+        .child(button("ingress-add-app", "Create app", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) })))
+      .when(Boolean(this.appError), (el) => el.child(div().pt(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
+      .child(this.examples(t, apps[0]?.[1] ?? null, listener))
+      .when(Boolean(this.appKey), (el) => el.child(this.appKeyDialog(t)));
   }
 
   topTab(t, id, label) {
@@ -1180,11 +1256,11 @@ export default class InboxSettings extends View {
     });
   }
 
-  editorTab(t, id, label, on, cx) {
-    return h_flex().id(`definition-tab-${id}`).h(30).px(12).gap(6).items_center().rounded(RADIUS.card).cursor_pointer()
+  editorTab(t, id, label, on, cx, { prefix = "definition-tab", onPick = null } = {}) {
+    return h_flex().id(`${prefix}-${id}`).h(30).px(12).gap(6).items_center().rounded(RADIUS.card).cursor_pointer()
       .text_size(TEXT.body).when(on, (el) => el.bg(t.raised).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click((e, c) => { c.stop_propagation(); this.viewTab = id; c.notify(); })
+      .on_click((e, c) => { c.stop_propagation(); if (onPick) onPick(id, c); else this.viewTab = id; c.notify(); })
       .child(label);
   }
 

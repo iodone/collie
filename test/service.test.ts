@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1190,7 +1191,7 @@ describe("every configuration write goes through the service", () => {
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
       .toEqual({
         connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
-        sources: {}, clients: {},
+        sources: {}, apps: {},
       });
     // One named entry at a time: a source added now does not replace the connection added before.
     service.writeWorkspaceSetting({
@@ -1198,13 +1199,14 @@ describe("every configuration write goes through the service", () => {
       value: { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" },
     });
     service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", client: "laptop", value: { space: "collie" },
+      layer: "everywhere", kind: "ingress", app: "laptop", value: { key: "collie_sk_abcdefghijklmnopqrstuvwx", space: "collie" },
     });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"))).toEqual({
-      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
-      sources: { "miergo-mrs": { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" } },
-      clients: { laptop: { space: "collie" } },
-    });
+    const written = JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"));
+    expect(written.connections).toEqual({ "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } });
+    expect(written.sources).toEqual({ "miergo-mrs": { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" } });
+    // An app keeps a hash and a prefix; the key itself never reaches the file.
+    expect(written.apps.laptop).toEqual({ space: "collie", key_sha256: createHash("sha256").update("collie_sk_abcdefghijklmnopqrstuvwx").digest("hex"), key_prefix: "collie_sk_abcdef" });
+    expect(readFileSync(join(dir, "sources.json"), "utf8")).not.toContain("collie_sk_abcdefghijklmnopqrstuvwx");
     service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "miergo-mrs", value: null });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
 
@@ -1285,7 +1287,8 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.ingress).toEqual({
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
-      clients: { native: { token_env: "COLLIE_TOKEN" } },
+      apps: {},
+      legacy_clients: ["native"],
       activity: { sources: {}, clients: {} },
       listener: null,
     });
