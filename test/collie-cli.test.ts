@@ -31,9 +31,9 @@ afterAll(() => {
   rmSync(base, { recursive: true, force: true });
 });
 
-async function cli(args: string[], cwd = folder): Promise<{ code: number; out: string; err: string }> {
+async function cli(args: string[], cwd = folder, env: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
   const child = Bun.spawn([process.execPath, CLI, ...args], {
-    cwd, env: { ...process.env, HOME: join(base, "root"), XDG_CACHE_HOME: join(base, "cache") },
+    cwd, env: { ...process.env, HOME: join(base, "root"), XDG_CACHE_HOME: join(base, "cache"), ...env },
     stdout: "pipe", stderr: "pipe",
   });
   const [out, err, code] = await Promise.all([
@@ -108,10 +108,12 @@ describe("collie, the command line", () => {
     expect(JSON.parse(result.out)).toMatchObject({ artifacts: [] });
   });
 
-  test("the entries beside it are still reached: alert, feedback and secret", async () => {
-    const alert = await cli(["alert", "nonsense"]);
-    expect(alert.code).not.toBe(0);
-    expect(alert.err).toContain("collie alert supports only alert");
+  test("alert is the service's; secret is still its own entry", async () => {
+    // The alert goes on the caller's own terminal, as `collie alert` always did.
+    const alert = await cli(["alert", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
+    expect(alert.err).toBe("");
+    expect(alert.code).toBe(0);
+    expect(JSON.parse(alert.out)).toMatchObject({ title: "Deploy is down", body: "checks fail on main" });
 
     const secret = await cli(["secret", "nonsense"]);
     expect(secret.code).not.toBe(0);

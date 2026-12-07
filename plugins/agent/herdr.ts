@@ -28,7 +28,12 @@ export interface SpawnedTask {
 
 export const defaultHerdrRunner: TaskRunner = async (args) => {
   try {
-    const { stdout } = await execFileAsync(process.env.COLLIE_TASK_CLI ?? join(homedir(), ".config", "herdr-app", "bin", "collie-task"), args, { maxBuffer: 4 * 1024 * 1024 });
+    // The public task verbs go through `collie task`; the vendored tick is not one of them and
+    // runs as `collie tick`, which hands it to the vendored command.
+    const [verb, ...rest] = args;
+    const argv = verb === "tick" ? ["tick", ...rest] : ["task", ...args];
+    const { stdout } = await execFileAsync(process.env.COLLIE_CLI ?? join(homedir(), ".config", "herdr-app", "bin", "collie"),
+      argv, { maxBuffer: 4 * 1024 * 1024 });
     return JSON.parse(stdout);
   } catch (error) {
     const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
