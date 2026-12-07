@@ -54,7 +54,8 @@ function sandbox(): Sandbox {
 
 const mine = async (args: string[], s: Sandbox) => (await artifactRead({
   args, cwd: s.folder, home: s.base, modDir: MOD,
-  env: { COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app, HC_TERMINAL_ID: "t1" }, run: defaultRuntimeRunner,
+  env: { COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app, HC_TERMINAL_ID: "t1", PATH: `${s.bin}:${process.env.PATH ?? ""}` },
+  run: defaultRuntimeRunner,
 })).text;
 
 /** The vendored command's own words: stdout, or what it wrote to stderr when it said nothing on stdout. */
@@ -252,5 +253,94 @@ describe("collie artifact's write commands", () => {
       expect(readFileSync(join(mineBox.app, "mods", "art-art-1", name), "utf8").replaceAll(mineBox.folder, "FOLDER"))
         .toBe(readFileSync(join(theirsBox.app, "mods", "art-art-1", name), "utf8").replaceAll(theirsBox.folder, "FOLDER"));
     }
+  });
+});
+
+describe("collie artifact publish", () => {
+  /** A recipe folder, and a window check that prints the same built UI in both looks. */
+  function work(s: Sandbox): string {
+    const dir = join(s.base, "report");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "recipe.json"), JSON.stringify({
+      recipe: 1,
+      blocks: [{ type: "text", md: "**92%** of lines are covered." }],
+    }));
+    writeFileSync(join(s.bin, "herdr-app"), `#!/bin/sh
+cat <<'SPEC'
+div .p[Number(16.0)]
+  h_flex .gap[Number(8.0)]
+    div .w[Number(300.0)]
+      text "Package"
+    div .w[Number(300.0)]
+      text "Coverage"
+  div .bg[Str("#ffffff")] .text_color[Str("#f0f0f0")]
+    text "faint"
+SPEC
+`);
+    chmodSync(join(s.bin, "herdr-app"), 0o755);
+    return dir;
+  }
+
+  test("a new version of an artifact: the check's warnings, the store and the installed mod", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    const mineOut = await mine(["publish", "--id", "art-1", work(mineBox), "--title", "Coverage", "--note", "second", "--json"], mineBox);
+    const theirsOut = theirs(["publish", "--id", "art-1", work(theirsBox), "--title", "Coverage", "--note", "second", "--json"], theirsBox);
+    // Two sandboxes, two clocks: only the words and the shape are the contract.
+    const normalise = (text: string, box: Sandbox): string => text
+      .replaceAll(box.folder, "FOLDER").replaceAll(box.base, "BASE")
+      .replace(/"(at|created)": \d+/g, '"$1": 0');
+    expect(normalise(mineOut, mineBox)).toBe(normalise(theirsOut, theirsBox));
+    expect(JSON.parse(mineOut)).toMatchObject({ id: "art-1", version: 3, installed: true });
+    expect(JSON.parse(mineOut).warnings.length).toBeGreaterThan(0);
+
+    expect(normalise(readFileSync(join(mineBox.store, "project.json"), "utf8"), mineBox))
+      .toBe(normalise(readFileSync(join(theirsBox.store, "project.json"), "utf8"), theirsBox));
+    for (const name of ["artifact.js", "main.js", "recipe-data.js", "mod.json", ".version"]) {
+      expect(normalise(readFileSync(join(mineBox.app, "mods", "art-art-1", name), "utf8"), mineBox))
+        .toBe(normalise(readFileSync(join(theirsBox.app, "mods", "art-art-1", name), "utf8"), theirsBox));
+    }
+    expect(readFileSync(join(mineBox.files, "art-1", "v3", "recipe.json"), "utf8"))
+      .toBe(readFileSync(join(theirsBox.files, "art-1", "v3", "recipe.json"), "utf8"));
+  });
+
+  test("a new artifact, in words", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    const mineOut = await mine(["publish", work(mineBox), "--title", "Coverage"], mineBox);
+    const theirsOut = theirs(["publish", work(theirsBox), "--title", "Coverage"], theirsBox);
+    const normalise = (text: string, box: Sandbox): string => text
+      .replaceAll(box.folder, "FOLDER").replaceAll(box.base, "BASE")
+      .replace(/coverage-[0-9a-f]{4}/g, "ART");
+    expect(normalise(mineOut, mineBox)).toBe(normalise(theirsOut, theirsBox));
+    expect(mineOut).toContain("The check (light, dark, 320 px wide) found what to fix");
+  });
+
+  test("a recipe that is wrong is refused, and nothing is published", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    for (const box of [mineBox, theirsBox]) {
+      const dir = join(box.base, "broken");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "recipe.json"), JSON.stringify({ recipe: 1, blocks: [{ type: "nope" }] }));
+    }
+    expect(await mine(["publish", join(mineBox.base, "broken"), "--title", "Broken", "--json"], mineBox)
+      .catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["publish", join(theirsBox.base, "broken"), "--title", "Broken", "--json"], theirsBox));
+    expect(existsSync(join(mineBox.files, "broken"))).toBe(false);
+  });
+
+  test("a custom panel needs --custom, and a task's proof is always a recipe", async () => {
+    const s = sandbox();
+    const dir = join(s.base, "panel");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "main.js"), "export default class Artifact {}\n");
+    expect(await mine(["publish", dir, "--title", "Panel"], s).catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["publish", dir, "--title", "Panel"], s));
+    // A task's proof is always a recipe: a custom panel may not carry one.
+    const proof = await mine(["publish", dir, "--title", "HAT-2: Proof of work", "--custom"], s)
+      .catch((error) => `error: ${error.message}`);
+    expect(proof).toBe(theirs(["publish", dir, "--title", "HAT-2: Proof of work", "--custom"], s));
+    expect(proof).toContain("A task's proof is always a recipe");
   });
 });

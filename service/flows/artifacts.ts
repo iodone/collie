@@ -3,20 +3,24 @@
 // commands that write (publish, update, rm, convert, note, picture, pull, link, open, new, pack)
 // still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pyJson } from "../../kernel/launch-argv.ts";
-import { ArtifactError, asVersion, NO_LINK, pad, publicOf, pyText, SHOW, stamp, type Json } from "../../kernel/artifacts.ts";
 import {
-  artifactsHome, exportVersion, findAnywhere, findArtifact, guide, listFiles, localMod, locate, newArtifact,
-  readStore, removeArtifact, storePath, versionKept, writeStore,
+  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, pad, publicOf, pyText, SHOW, stamp, type Json,
+} from "../../kernel/artifacts.ts";
+import { NARROW, NOT_RECIPE, PROOF } from "../../kernel/artifact-spec.ts";
+import {
+  artifactsHome, checkArtifact, copyFiles, exportVersion, findAnywhere, findArtifact, gather, guide, listFiles,
+  localMod, locate, me, newArtifact, pruneVersions, readStore, removeArtifact, storePath, taskStore, versionKept,
+  versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
-const COMMANDS = new Set(["list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open"]);
+const COMMANDS = new Set(["list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update"]);
 
 /** Whether the service answers this command line; `open --from` is another machine's, so it isn't. */
 export function serviceAnswers(args: string[]): boolean {
@@ -32,7 +36,7 @@ export type ArtifactOptions = {
 
 type Parsed = { command: string; words: string[]; flags: Record<string, string | true> };
 
-const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction"]);
+const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction", "--title", "--id", "--task", "--note"]);
 
 /** The command line as its command, its flags and its own words. */
 export function parseArtifactArgs(args: string[]): Parsed {
@@ -141,7 +145,7 @@ async function answer(command: string, words: string[], flags: Record<string, st
   if (command === "new") {
     const dir = words[0];
     if (!dir) throw new ArtifactError("a folder is needed");
-    return out(newArtifact({ dir, home: input.home, app: root.app, custom: flags.custom === true }));
+    return out(newArtifact({ dir, home: input.home, app: root.app, custom: flags.custom === true, cwd: input.cwd }));
   }
 
   if (command === "link") {
@@ -177,7 +181,109 @@ async function answer(command: string, words: string[], flags: Record<string, st
     return `${lines.join("\n")}\n`;
   }
 
+  if (command === "publish" || command === "update") {
+    return publish(command, words, flags, json, root, input);
+  }
+
   throw new ArtifactError(`unknown command: ${command}`);
+}
+
+/** Check a recipe folder and publish it: a new artifact, or with --id (or `update`) a new version. */
+async function publish(
+  command: string, words: string[], flags: Record<string, string | true>, json: boolean,
+  root: ReturnType<typeof artifactsHome>, input: ArtifactOptions,
+): Promise<string> {
+  const update = command === "update";
+  const dir = update ? words[1] : words[0];
+  const id = update ? words[0] : (typeof flags.id === "string" && flags.id ? flags.id : null);
+  if (!dir) throw new ArtifactError("a folder with recipe.json is needed");
+  const { src, files } = gather(dir, input.home, input.cwd);
+  const custom = !isRecipe(files);
+  if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
+  const who = me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
+  const loc = id && typeof flags.folder !== "string"
+    ? findAnywhere(root.store, id)
+    : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
+
+  const outcome = writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+    let art: Json;
+    let title: string;
+    if (id) {
+      art = findArtifact(store, id);
+      title = (typeof flags.title === "string" && flags.title) || art.title;
+    } else {
+      if (typeof flags.title !== "string" || !flags.title) throw new ArtifactError('Give it a title: --title "Coverage by package".');
+      title = flags.title;
+      const base = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24).replace(/^-+|-+$/g, "") || "artifact";
+      let aid: string;
+      do {
+        aid = `${base}-${randomBytes(2).toString("hex")}`;
+      } while (existsSync(join(root.files, aid)));
+      art = { id: aid, created: Date.now(), versions: [] };
+      store.data.artifacts.unshift(art);
+    }
+    // A task's agent names its task first: "HAT-2: Coverage by package".
+    const task = (typeof flags.task === "string" && flags.task) || art.task || who.task;
+    if (task && !title.toUpperCase().startsWith(task.toUpperCase())) title = `${task}: ${title}`;
+    const drop = (): never => {
+      if (!id) store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      throw new ArtifactError("A task's proof is always a recipe (recipe.json), so the person can open it on their phone too. "
+        + "`collie artifact guide` shows how (A task's proof).");
+    };
+    if (custom && PROOF.test(title)) drop();
+    const version = ((art.versions?.length ? art.versions[art.versions.length - 1].v : 0) as number) + 1;
+    const draft = { ...art, title, version, folder: loc.folder };
+    const { error, warnings } = checkArtifact({ src, files, art: draft, modDir: root.modDir, env: input.env });
+    if (error) {
+      if (!id) store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      throw new ArtifactError(`herdr-app check failed, nothing was published:\n${error}`);
+    }
+    const keep = join(root.files, art.id, `v${version}`);
+    copyFiles(src, files, keep);
+    const at = Date.now();
+    const publisher = who.terminal;
+    // each version's kind (the web draws a recipe, and shows a custom one's picture); older ones from their files
+    for (const older of art.versions ?? []) {
+      if (!("kind" in older)) {
+        const kind = versionKind(root.files, art.id, older.v);
+        if (kind) older.kind = kind;
+      }
+    }
+    Object.assign(art, { title, version, folder: loc.folder, publisher, task, at, files });
+    art.versions.push({
+      v: version, at, publisher, kind: custom ? "custom" : "recipe",
+      ...(typeof flags.note === "string" && flags.note ? { note: flags.note } : {}),
+    });
+    for (const old of art.versions.slice(0, -KEEP)) rmSync(join(root.files, art.id, `v${old.v}`), { recursive: true, force: true });
+    art.versions = art.versions.slice(-KEEP);
+    // Newest first.
+    store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+    store.data.artifacts.unshift(art);
+    touch();
+    const installed = writeMod({
+      src: keep, files, art, mod: `art-${art.id}`, agent: publisher, app: root.app, modDir: root.modDir,
+    });
+    pruneVersions(root.app, art);
+    return { art, version, title, isCustom: custom, installed, warnings };
+  });
+
+  const { art, version, title, isCustom, installed, warnings } = outcome;
+  if (json) {
+    return `${pyJson({ ...publicOf(art), mod: `art-${art.id}`, installed: Boolean(installed), warnings })}\n`;
+  }
+  const lines = [`Published ${art.id} v${version}: ${title}`,
+    `Kept in ${root.files}; \`collie artifact export ${art.id} --out DIR\` copies its files out.`];
+  if (isCustom) {
+    lines.push("A custom panel: the web app on the person's phone shows only a picture of it, taken when the window "
+      + "shows this version. A recipe opens everywhere: make it one when you can.");
+  }
+  if (warnings.length) {
+    lines.push("", `The check (light, dark, ${NARROW} px wide) found what to fix, then update it:`);
+    for (const warning of warnings) lines.push(`  - ${warning}`);
+  } else {
+    lines.push(`Checked in light and dark and at ${NARROW} px wide: nothing to fix. (The check reads the built UI; it doesn't take a picture.)`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 /** Asks the web app's page the person uses to open it: the label herdr.show on this agent's own
