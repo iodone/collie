@@ -389,7 +389,7 @@ describe("Settings › Connections", () => {
     await settle();
 
     // This tab used to throw "not a function": the page's data field shadowed its own render method.
-    await click("collie-settings-tab-connections");
+    await click("collie-settings-tab-ingress");
     expect(byId("collie-settings-push")).not.toBeNull();
     expect(byId("collie-settings-pull")).not.toBeNull();
 
@@ -465,11 +465,13 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Space id");
     expect(shown).toContain("alpha");
     expect(shown).toContain("im-bridge");
-    expect(shown.some((text) => typeof text === "string" && text.includes("key collie_sk_abc…"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("Space sp6b67"))).toBe(false);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
     // Only two actions per app: copy (when this page holds the key) and remove.
     expect(byId("app-remove-im-bridge")).not.toBeNull();
     expect(byId("app-copy-im-bridge")).toBeNull();
+    expect(byId("push-space-copy")).not.toBeNull();
     expect(byId("ingress-add-app")).not.toBeNull();
     expect(byId("app-key-dialog")).toBeNull();
 
@@ -495,26 +497,32 @@ describe("Settings › Connections", () => {
     await click("push-scope-alpha");
     texts();
 
-    // New adds an app in place: no dialog, the key is on its row, and Copy takes it.
+    // New adds an app in place, under the name typed: no dialog, the row shows a masked key, and
+    // the copy icon carries the real one.
+    view.newApp.set_value("im-bridge-2");
     await click("ingress-add-app");
     expect(byId("app-key-dialog")).toBeNull();
     const created = queued().at(-1);
-    expect(created).toMatchObject({ kind: "ingress", app: "app-1" });
+    expect(created).toMatchObject({ kind: "ingress", app: "im-bridge-2" });
     expect(created.value.space).toBe("alpha");
     expect(created.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
-    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(true);
-    await click("app-copy-app-1");
+    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(false);
+    expect(texts().some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
+    await click("app-copy-im-bridge-2");
     expect(copied.at(-1)).toBe(created.value.key);
 
     // Remove is immediate: one write, no confirmation.
-    await click("app-remove-app-1");
-    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "app-1", value: null });
-    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(false);
+    await click("app-remove-im-bridge-2");
+    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "im-bridge-2", value: null });
+
+    // An empty name still works: it takes the next free app-N.
+    await click("ingress-add-app");
+    expect(queued().at(-1)).toMatchObject({ kind: "ingress", app: "app-1" });
 
     // The service keeps a hash and a prefix, never the key.
     await tick();
     const stored = JSON.parse(readFileSync(sourcesPath, "utf8"));
-    expect(stored.apps["app-1"]).toBeUndefined();
+    expect(stored.apps["im-bridge-2"]).toBeUndefined();
     expect(stored.apps["im-bridge"].key_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(stored)).not.toContain(created.value.key);
   });

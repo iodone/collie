@@ -90,6 +90,7 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
+    this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.appKeys = {};
     // Push filters by Space too, and both pages end in a code box holding the real request.
@@ -227,12 +228,13 @@ export default class InboxSettings extends View {
   /** The service applies the queue on its next tick and takes the file away; re-read when it is
    * gone rather than after a guessed delay. */
   reloadWhenApplied(cx, reload, tries = 20) {
-    const step = () => {
+    // Every tick gets the cx its own timer callback hands it; a captured one expires.
+    const step = (cx) => {
       readTextFile(WRITE_QUEUE()).then((pending) => {
-        if (pending === null || tries <= 0) { reload(); return; }
+        if (pending === null || tries <= 0) { reload(cx); return; }
         tries -= 1;
         cx?.timer?.after(1000, step);
-      }).catch(() => reload());
+      }).catch(() => reload(cx));
     };
     cx?.timer?.after(1000, step);
   }
@@ -246,7 +248,7 @@ export default class InboxSettings extends View {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
     }, cx);
   }
 
@@ -257,7 +259,7 @@ export default class InboxSettings extends View {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
       await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
     }, cx);
   }
 
@@ -467,11 +469,22 @@ export default class InboxSettings extends View {
     try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); cx.notify(); return; }
     this.appError = null;
     const apps = this.ingressState.apps ?? {};
-    let name = "app-1";
-    for (let n = 1; apps[name]; n += 1) name = `app-${n + 1}`;
+    const typed = this.newApp.content().text.trim();
+    if (typed && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(typed)) {
+      this.appError = "an app name is letters, digits, . _ or -, and starts with a letter or digit";
+      cx.notify();
+      return;
+    }
+    if (typed && apps[typed]) { this.appError = `app ${typed} already exists`; cx.notify(); return; }
+    let name = typed;
+    if (!name) {
+      name = "app-1";
+      for (let n = 1; apps[name]; n += 1) name = `app-${n + 1}`;
+    }
     this.appKeys[name] = key;
     this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
     this.saveIngress({ app: name, value: { key, space } }, cx);
+    this.newApp.set_value("");
     cx.notify();
   }
 
@@ -583,8 +596,7 @@ export default class InboxSettings extends View {
     const key = this.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
     const facts = [
-      `Space ${app.space ?? "—"}`,
-      key ? `key ${key}` : `key ${app.key_prefix ?? "—"}…`,
+      "sk *******",
       record
         ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
         : "nothing sent yet",
@@ -612,6 +624,7 @@ export default class InboxSettings extends View {
 
   /** The Space a page filters by, and its id: one group, one rule under it. */
   scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
+    const copy = this.iconButton(t, `${prefix}-space-copy`, "mods/collie-chrome/copy.svg", (cx) => cx.write_to_clipboard(picked.id));
     return v_flex().border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).pt(10).pb(6).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
@@ -622,8 +635,7 @@ export default class InboxSettings extends View {
           .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(picked?.folder ?? "no Space")))
         .child(h_flex().gap(8).items_center()
           .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(picked?.id ?? "—"))
-          .when(Boolean(picked), (el) => el.child(button(`${prefix}-space-copy`, "Copy", { kind: "secondary",
-            onClick: (_e, cx) => { cx.write_to_clipboard(picked.id); cx.notify(); } })))));
+          .when(Boolean(picked), (el) => el.child(copy))));
   }
 
   /** The tabs and the code box, under one rule: what follows is an example, not more settings. */
@@ -689,7 +701,7 @@ export default class InboxSettings extends View {
   saveIngress(patch, cx) {
     this.queueSave("ingress", async () => {
       await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
+      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx));
     }, cx);
   }
 
@@ -1186,6 +1198,7 @@ export default class InboxSettings extends View {
       .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child("这个 Space 还没有 app。")))
       .children(apps.map(([name, app]) => this.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().pt(8).items_center().gap(8)
+        .child(div().w(180).child(Input.new(this.newApp)))
         .child(button("ingress-add-app", "New", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) }))
         .when(Boolean(this.appError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`))))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
@@ -1198,7 +1211,7 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "push" : id === "workspace" ? "task" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push" : id === "workspace" ? "task" : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
@@ -1207,7 +1220,7 @@ export default class InboxSettings extends View {
 
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
-    if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
+    if (this.tab === "ingress") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .children([item("push", "Push"), item("pull", "Pull")]);
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
@@ -1482,7 +1495,7 @@ export default class InboxSettings extends View {
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Collie"))
       .child(this.topTab(t, "collaboration", "协作模式"))
-      .child(this.topTab(t, "connections", "连接"))
+      .child(this.topTab(t, "ingress", "Ingress"))
       .child(this.topTab(t, "workspace", "工作区"))
       .child(this.topTab(t, "system", "系统"));
     const content = div().relative().flex_1().min_w(0).h_full()
