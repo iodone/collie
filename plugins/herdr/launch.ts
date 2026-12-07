@@ -25,8 +25,20 @@ const parse = (text: string): Json | null => {
   try { const value = JSON.parse(text || "{}"); return value && typeof value === "object" ? value as Json : null; } catch { return null; }
 };
 
-const isCoordinator = (terminal: Json): boolean =>
+/** An Assistant's terminal: its role label, or the template it runs as. */
+export const isCoordinator = (terminal: Json): boolean =>
   terminal?.labels?.[LABELS.role] === "coordinator" || terminal?.template === "coordinator";
+
+/** The live coordinators' addresses on this machine (without labels: hc get each). */
+export async function coordinators(run: RuntimeRunner): Promise<string[]> {
+  // Only coordinators get an hc get (labels): there can be thousands of terminals.
+  const listed = JSON.parse(await run("hc", ["ls", "--json"]).catch(() => "{}") || "{}").terminals ?? [];
+  const found: Json[] = listed.filter((terminal: Json) => terminal.template === "coordinator");
+  const byRole = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
+  return [...new Set([...found, ...byRole]
+    .filter((terminal: Json) => terminal.state === "live" && !String(terminal.address).includes("/"))
+    .map((terminal: Json) => String(terminal.address)))];
+}
 
 /** A coordinator to report to, if it's still there (one that restarted has a new address). */
 export async function liveParent(run: RuntimeRunner, address?: string | null): Promise<string | null> {

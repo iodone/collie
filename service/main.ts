@@ -45,6 +45,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
+import { sessionNote } from "../plugins/agent/assistant-settings.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
@@ -766,8 +767,25 @@ export class CollieService {
     return run(["list", "--all", "--json", "--slim"]);
   }
 
+  /** What an agent's new session is told (collie-chat's SessionStart hook asks
+   *  `collie-task _session-note <terminal>`): an Assistant's settings block and the Reactions
+   *  guide, any other agent's Reactions words; "" outside Herdr. */
+  async sessionNote(terminal: string): Promise<string> {
+    if (!this.#options.taskStore) return "";
+    return sessionNote({
+      terminal, root: storeRoot(this.#options.taskStore.dir), d: readSettings(settingsPath()),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    });
+  }
+
   async taskCommand(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
+    // The hook's own command: the words a new session starts with, as JSON string content
+    // (escaped, without the quotes) so the hook can put them in its own JSON as they are.
+    if (command === "_session-note") {
+      const text = await this.sessionNote(rest[0] ?? "").catch(() => "");
+      return text ? JSON.stringify(` ${text}`).slice(1, -1) : "";
+    }
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
@@ -1106,7 +1124,7 @@ export class CollieService {
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
       }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
-      await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report })
+      await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
         .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
