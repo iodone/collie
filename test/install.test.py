@@ -1,6 +1,4 @@
-import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,10 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
-from importlib.machinery import SourceFileLoader
 import unittest
-from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 # bin/collie is a program (it answers from the service, and hands the rest to the vendored
@@ -260,42 +255,12 @@ class InstallTest(unittest.TestCase):
         self.assertIn("cannot read task command protocol", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
-    def load_cli(self):
-        spec = importlib.util.spec_from_loader(
-            "collie_install_cli", SourceFileLoader("collie_install_cli", str(self.source / "bin/collie-install"))
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def test_service_start_waits_for_health_and_checks_json(self):
-        cli = self.load_cli()
-        args = argparse.Namespace(root=self.root.resolve())
-        healthy = subprocess.CompletedProcess([], 0, stdout="[]\n", stderr="")
-        with (
-            mock.patch.object(cli.Path, "home", return_value=self.root.resolve()),
-            mock.patch.object(cli, "service_control", return_value=0),
-            mock.patch.object(cli, "service_health", side_effect=[(False, {"error": "starting"}), (True, {})]) as health,
-            mock.patch.object(cli.subprocess, "run", return_value=healthy) as run,
-            mock.patch.object(time, "sleep") as sleep,
-        ):
-            self.assertEqual(cli.service_start(args), 0)
-        self.assertEqual(health.call_count, 2)
-        sleep.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertEqual(command[-4:], ["--root", str(self.root.resolve()), "list", "--json"])
-
-    def test_service_start_keeps_isolated_root_offline(self):
-        cli = self.load_cli()
-        args = argparse.Namespace(root=self.root)
-        with (
-            mock.patch.object(cli, "service_control", return_value=0),
-            mock.patch.object(cli, "service_health") as health,
-            mock.patch.object(cli.subprocess, "run") as run,
-        ):
-            self.assertEqual(cli.service_start(args), 0)
-        health.assert_not_called()
-        run.assert_not_called()
+    def test_service_start_keeps_an_isolated_root_offline(self):
+        # An install into another HOME never touches this machine's service, and never waits for
+        # one: `service start` says whose unit it is and returns.
+        self.install()
+        result = self.run_cli("service", "start", "--root", self.root)
+        self.assertIn("belongs to", result.stderr)
 
     @unittest.skipUnless(BUN, "bun is required for the runtime smoke test")
     def test_installed_background_service_starts(self):

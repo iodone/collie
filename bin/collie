@@ -373,7 +373,7 @@ async function coordinatorCommand(root: string, state: string | undefined, args:
 
 async function serviceCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0] ?? "";
-  if (INSTALLER_SERVICE.has(sub)) return spawn("python3", [installerPath(root), "service", ...args]);
+  if (INSTALLER_SERVICE.has(sub)) return spawn(process.execPath, [installerPath(root), "service", ...args]);
   if (sub === "tick") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--dry-run"] });
     const base = rootOf(flags);
@@ -468,7 +468,7 @@ async function main(argv: string[]): Promise<number> {
     return command ? 0 : 2;
   }
   const rest = argv.slice(1);
-  if (INSTALLER.has(command)) return spawn("python3", [installerPath(resolve(expandUser(homedir()))), ...argv]);
+  if (INSTALLER.has(command)) return spawn(process.execPath, [installerPath(resolve(expandUser(homedir()))), ...argv]);
 
   const plan = serviceVerb(command, rest);
   if (plan) {
