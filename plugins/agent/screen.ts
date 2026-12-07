@@ -117,12 +117,18 @@ export async function screenRaw(run: RuntimeRunner, address: string): Promise<st
   return out;
 }
 
+/** How a terminal's screen is read; the default watches it with `hc attach --observe`. */
+export type ScreenReader = (address: string) => Promise<string>;
+
 /** Why the person is writing to this agent now, else null: "chat" (its chat box holds unsent
  *  words) or "input" (its CLI's input line holds text they typed). */
-export async function typing(input: { run: RuntimeRunner; address: string; terminal?: Json | null; now: number }): Promise<"chat" | "input" | null> {
+export async function typing(input: {
+  run: RuntimeRunner; address: string; terminal?: Json | null; now: number; screen?: ScreenReader;
+}): Promise<"chat" | "input" | null> {
   const terminal = input.terminal ?? JSON.parse(await input.run("hc", ["get", input.address, "--json"]).catch(() => "null") || "null");
   if (!terminal || terminal.state !== "live") return null;
   const at = Number(terminal.labels?.[LABELS.typing] || 0);
   if (at && input.now - at < TYPING_KEEP_MS) return "chat";
-  return typedInput(await screenRaw(input.run, input.address)) ? "input" : null;
+  const read = input.screen ?? ((address: string) => screenRaw(input.run, address));
+  return typedInput(await read(input.address)) ? "input" : null;
 }

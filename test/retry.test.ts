@@ -49,14 +49,15 @@ describe("a turn the provider cut off", () => {
         return "{}";
       };
       const report: Json = {};
-      const row = await retryOne({ row: null, terminal: terminal("t1"), log, report, now: NOW, run, home });
+      const screen = async () => "";
+      const row = await retryOne({ row: null, terminal: terminal("t1"), log, report, now: NOW, run, home, screen });
       expect(row).toMatchObject({ address: "t1", tries: 1, reason: "Provider overloaded", due: NOW + 60_000 });
       expect(report.retries).toEqual([{ address: "t1", reason: "Provider overloaded", tries: 1, over: false }]);
       // Not due yet: nothing is sent.
-      expect(await retryOne({ row, terminal: terminal("t1"), log, report, now: NOW + 30_000, run, home })).toEqual(row);
+      expect(await retryOne({ row, terminal: terminal("t1"), log, report, now: NOW + 30_000, run, home, screen })).toEqual(row);
       expect(calls.some((call) => call[0] === "send")).toBe(false);
       // Due, idle, and nobody typing: "carry on" goes in, and the row says it was nudged.
-      const nudged = await retryOne({ row, terminal: terminal("t1"), log, report, now: NOW + 61_000, run, home });
+      const nudged = await retryOne({ row, terminal: terminal("t1"), log, report, now: NOW + 61_000, run, home, screen });
       expect(nudged).toMatchObject({ nudged: NOW + 61_000 });
       expect(nudged?.due).toBeUndefined();
       const sent = calls.find((call) => call[0] === "send")!;
@@ -69,7 +70,7 @@ describe("a turn the provider cut off", () => {
       // The terminal's own label says its chat box holds unsent words (as the pass's detail has).
       const again = await retryOne({
         row, terminal: terminal("t1", { labels: { "herdr.typing": String(NOW + 61_000) } }),
-        log, report, now: NOW + 61_000, run: typingRun, home,
+        log, report, now: NOW + 61_000, run: typingRun, home, screen,
       });
       expect(again?.nudged).toBeUndefined();
       expect(again?.due).toBe(NOW + 60_000);
@@ -80,18 +81,19 @@ describe("a turn the provider cut off", () => {
     const { dir, home } = sandbox();
     try {
       const run: RuntimeRunner = async () => "{}";
+      const screen = async () => "";
       const five = join(dir, "five.jsonl");
       writeFileSync(five, cutLog(5));
-      expect(await retryOne({ row: null, terminal: terminal("t1"), log: five, report: {}, now: NOW, run, home }))
+      expect(await retryOne({ row: null, terminal: terminal("t1"), log: five, report: {}, now: NOW, run, home, screen }))
         .toMatchObject({ over: true, tries: 5, reason: "Provider overloaded, still after 5 tries" });
       const signedOut = join(dir, "out.jsonl");
       writeFileSync(signedOut, cutLog(1, { text: "please run /login", code: "", status: 0 }));
-      expect(await retryOne({ row: null, terminal: terminal("t1"), log: signedOut, report: {}, now: NOW, run, home }))
+      expect(await retryOne({ row: null, terminal: terminal("t1"), log: signedOut, report: {}, now: NOW, run, home, screen }))
         .toMatchObject({ over: true, reason: "Signed out" });
       // No cut at all: nothing to retry.
       const clean = join(dir, "clean.jsonl");
       writeFileSync(clean, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "done" }] } }) + "\n");
-      expect(await retryOne({ row: null, terminal: terminal("t1"), log: clean, report: {}, now: NOW, run, home })).toBeNull();
+      expect(await retryOne({ row: null, terminal: terminal("t1"), log: clean, report: {}, now: NOW, run, home, screen })).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -101,7 +103,7 @@ describe("a turn the provider cut off", () => {
       const log = join(dir, "old.jsonl");
       // The cut's own timestamp is an hour old.
       writeFileSync(log, cutLog(1, undefined, NOW - 3_600_000));
-      const row = await retryOne({ row: null, terminal: terminal("t1"), log, report: {}, now: NOW, run: async () => "{}", home });
+      const row = await retryOne({ row: null, terminal: terminal("t1"), log, report: {}, now: NOW, run: async () => "{}", home, screen: async () => "" });
       expect(row).toMatchObject({ stale: true, address: "t1" });
       expect(row?.due).toBeUndefined();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -148,6 +150,7 @@ describe("a turn the provider cut off", () => {
       };
       const report = await retryPass({
         root, settings: {}, now: NOW, run, home, machine, templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"),
+        screen: async () => "",
       });
       expect(report.retries).toHaveLength(1);
       const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
@@ -182,6 +185,7 @@ describe("a turn the provider cut off", () => {
       };
       const report = await retryPass({
         root, settings: {}, now: NOW, run, home, machine, templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"),
+        screen: async () => "",
       });
       expect(report.retries).toEqual([{ address: "t1", reason: "Provider overloaded, still after 5 tries", tries: 5, over: true }]);
       expect(report.backups_started).toEqual([{ task: `${folder}#1`, from: "claude", to: "codex", why: "Provider overloaded, still after 5 tries", terminal: "t9" }]);

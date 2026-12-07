@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { parseRef } from "../../kernel/task-ref.ts";
 import { dlopen, FFIType } from "bun:ffi";
 
@@ -33,6 +33,20 @@ try {
   }).symbols.flock;
 } catch {
   flock = null;
+}
+
+/** A read-modify-write of a file under its own lock (the scheduler and an agent may both write
+ *  one): the lock is a `<path>.lock` file flocked exclusively, as the vendored store does. */
+export async function withLock<T>(path: string, body: () => T | Promise<T>): Promise<T> {
+  mkdirSync(dirname(path), { recursive: true });
+  const handle = openSync(`${path}.lock`, "a");
+  flock?.(handle, LOCK_EX);
+  try {
+    return await body();
+  } finally {
+    flock?.(handle, LOCK_UN);
+    closeSync(handle);
+  }
 }
 
 export function storeRoot(dir?: string): StoreRoot {
@@ -120,6 +134,8 @@ export type Store = {
   slug: string;
   path: string;
   data: StoreData;
+  /** Whether it was opened for writing: a read-only store never saves. */
+  write: boolean;
   dirty: boolean;
   newPrefix: boolean;
   key: (task: Task) => string;
@@ -179,7 +195,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   }
   const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
   return {
-    loc, slug, path, data, newPrefix,
+    loc, slug, path, data, write, newPrefix,
     get dirty() { return dirty; },
     set dirty(value: boolean) { dirty = value; },
     key: (task) => `${slug}#${task.id}`,

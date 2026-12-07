@@ -43,6 +43,7 @@ import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
+import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
@@ -1105,6 +1106,8 @@ export class CollieService {
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
       }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
+      await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report })
+        .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
       }
