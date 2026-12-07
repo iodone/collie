@@ -1,34 +1,51 @@
-#!/usr/bin/env python3
-"""Read Task Receipts through CollieService; never bypass the service to read store files."""
+#!/usr/bin/env bun
+// Read Task Receipts through CollieService; never bypass the service to read store files.
+// Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
+// collie-task: a GET on the service's Unix socket.
 
-import argparse
-import json
-from urllib.parse import quote, urlencode
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-from collie_service import service_get
+const state = process.env.COLLIE_STATE_DIR ?? join(homedir(), ".local", "state", "collie");
 
+async function serviceGet(route: string): Promise<any> {
+  let response: Response;
+  try {
+    response = await fetch(`http://localhost${route}`, { headers: { connection: "close" }, unix: join(state, "service.sock") });
+  } catch (error) {
+    console.error(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.status !== 200) {
+    console.error(String(data?.error ?? `collie service returned ${response.status}`));
+    process.exit(1);
+  }
+  return data;
+}
 
-def main() -> int:
-    parser = argparse.ArgumentParser(prog="collie-receipts")
-    sub = parser.add_subparsers(dest="command", required=True)
-    listing = sub.add_parser("list")
-    listing.add_argument("--task", required=False)
-    listing.add_argument("--json", action="store_true")
-    show = sub.add_parser("show")
-    show.add_argument("id")
-    show.add_argument("--json", action="store_true")
-    args = parser.parse_args()
-    if args.command == "list":
-        query = urlencode({"task": args.task}) if args.task else ""
-        result = service_get(f"/receipts?{query}")
-    else:
-        result = service_get(f"/receipts/{quote(args.id, safe='')}")
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False))
-    else:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+const args = process.argv.slice(2);
+const command = args[0];
+const json = args.includes("--json");
+const value = (flag: string): string | undefined => {
+  const at = args.indexOf(flag);
+  return at >= 0 ? args[at + 1] : undefined;
+};
+const usage = (): never => {
+  console.error("usage: collie-receipts list [--task TASK] [--json]\n       collie-receipts show ID [--json]");
+  process.exit(2);
+};
 
+let result: unknown;
+if (command === "list") {
+  const task = value("--task");
+  result = await serviceGet(`/receipts${task ? `?${new URLSearchParams({ task }).toString()}` : "?"}`);
+} else if (command === "show") {
+  const id = args[1];
+  if (!id || id.startsWith("--")) usage();
+  result = await serviceGet(`/receipts/${encodeURIComponent(id)}`);
+} else {
+  usage();
+}
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+console.log(json ? JSON.stringify(result) : JSON.stringify(result, null, 2));
