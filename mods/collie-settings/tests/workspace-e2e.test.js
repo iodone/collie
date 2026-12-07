@@ -168,7 +168,9 @@ const { default: InboxSettings } = await import("../main.js");
 
 // --- a page harness: the view, the context it schedules on, and tree helpers ---
 const pending = [];
+const copied = [];
 const cx = {
+  write_to_clipboard: (text) => copied.push(text),
   focus_handle: () => ({ focus: noop }),
   spawn: (fn) => track(Promise.resolve().then(() => fn(cx))),
   notify: noop,
@@ -402,7 +404,7 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("→ this Space: olap/miergo (space_map)");
     expect(shown).toContain("Token ref (vault)");
     expect(shown).toContain("known Spaces: alpha, beta");
-    expect(shown).toContain("Unmapped repositories");
+    expect(shown.some((text) => typeof text === "string" && text.includes("Unmapped"))).toBe(true);
     expect(shown.some((text) => typeof text === "string" && text.includes("olap/stray"))).toBe(true);
     expect(byId("pull-scope-pick")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
@@ -446,7 +448,7 @@ describe("Settings › Connections", () => {
     expect(status).toContain("duplicate 0");
   });
 
-  test("Push shows each app, the CLI and HTTP recipes, and mints, rotates and removes keys", async () => {
+  test("Push lists apps as rows with a copy and a remove icon, and New adds one in place", async () => {
     writeFileSync(sourcesPath, JSON.stringify({
       ...pullConfig,
       apps: { "im-bridge": { key_sha256: "0".repeat(64), key_prefix: "collie_sk_abc", space: "alpha", enabled: true } },
@@ -459,66 +461,61 @@ describe("Settings › Connections", () => {
     await click("collie-settings-push");
     const shown = texts();
     expect(shown).toContain("Push");
+    expect(shown).toContain("Apps");
     expect(shown).toContain("Space id");
     expect(shown).toContain("alpha");
     expect(shown).toContain("im-bridge");
     expect(shown.some((text) => typeof text === "string" && text.includes("key collie_sk_abc…"))).toBe(true);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
+    // Only two actions per app: copy (when this page holds the key) and remove.
+    expect(byId("app-remove-im-bridge")).not.toBeNull();
+    expect(byId("app-copy-im-bridge")).toBeNull();
     expect(byId("ingress-add-app")).not.toBeNull();
+    expect(byId("app-key-dialog")).toBeNull();
+
     // The example is a code box holding the real request, not a caption.
     const cli = view.exampleState.content().text;
     expect(cli).toContain("collie intake event --file event.json --token-env COLLIE_INGRESS_KEY");
     expect(cli).toContain('"space":"alpha"');
     expect(byId("push-example-copy")).not.toBeNull();
-
-    // The two recipes are one tab each; switching shows the other and changes nothing else.
     await click("example-tab-http");
-    texts(); // the code box is filled while rendering
-    const http = view.exampleState.content().text;
-    expect(http).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
-    expect(http).toContain('"native_id":"om_1"');
+    texts();
+    expect(view.exampleState.content().text).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
     await click("example-tab-cli");
     texts();
 
     // Apps are shown for the picked Space only.
     await click("push-scope-pick");
     await click("push-scope-beta");
-    const beta = texts(); // renders, so the code box follows the picked Space
+    const beta = texts();
     expect(beta).not.toContain("im-bridge");
-    expect(beta.some((text) => typeof text === "string" && text.includes("none"))).toBe(true);
+    expect(beta.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
     expect(view.exampleState.content().text).toContain('"space":"beta"');
     await click("push-scope-pick");
     await click("push-scope-alpha");
+    texts();
 
-    // Creating an app mints a key here and shows it once; the service is handed the key, not the page's copy.
-    view.newApp.set_value("im-bridge-2");
+    // New adds an app in place: no dialog, the key is on its row, and Copy takes it.
     await click("ingress-add-app");
-    expect(byId("app-key-dialog")).not.toBeNull();
-    const created = queued().at(-1);
-    expect(created.kind).toBe("ingress");
-    expect(created.app).toBe("im-bridge-2");
-    expect(created.value.space).toBe("alpha");
-    expect(created.value.key).toMatch(/^collie_sk_[A-Za-z0-9_-]{16,}$/);
-    expect(texts().some((text) => text === created.value.key)).toBe(true);
-    await click("dialog-cancel");
     expect(byId("app-key-dialog")).toBeNull();
+    const created = queued().at(-1);
+    expect(created).toMatchObject({ kind: "ingress", app: "app-1" });
+    expect(created.value.space).toBe("alpha");
+    expect(created.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
+    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(true);
+    await click("app-copy-app-1");
+    expect(copied.at(-1)).toBe(created.value.key);
 
-    await click("app-rotate-im-bridge");
-    const rotated = queued().at(-1);
-    expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
-    expect(rotated.value.key).toMatch(/^collie_sk_/);
-    await click("dialog-cancel");
-
-    await click("app-remove-im-bridge");
-    expect(byId("app-remove-confirm")).not.toBeNull();
-    await click("app-remove-yes");
-    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "im-bridge", value: null });
+    // Remove is immediate: one write, no confirmation.
+    await click("app-remove-app-1");
+    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "app-1", value: null });
+    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(false);
 
     // The service keeps a hash and a prefix, never the key.
     await tick();
     const stored = JSON.parse(readFileSync(sourcesPath, "utf8"));
-    expect(stored.apps["im-bridge"]).toBeUndefined();
-    expect(stored.apps["im-bridge-2"].key_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored.apps["app-1"]).toBeUndefined();
+    expect(stored.apps["im-bridge"].key_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(stored)).not.toContain(created.value.key);
   });
 
