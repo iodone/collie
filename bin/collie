@@ -1004,6 +1004,12 @@ def roles_reload(args) -> int:
     return 0
 
 
+def spaces_command(args) -> int:
+    result = _service_get(args.root, "/spaces", args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def ticket_create(args) -> int:
     space, title, source = args.space, args.title, args.brief
     if source == "-":
@@ -1307,6 +1313,10 @@ def parser() -> argparse.ArgumentParser:
 
     ticket = sub.add_parser("ticket")
     ticket_sub = ticket.add_subparsers(dest="ticket_command", required=True)
+    spaces = sub.add_parser("spaces", help="every Space Collie knows: id, name, folder, projects")
+    spaces.add_argument("--root", type=Path, default=Path.home())
+    spaces.add_argument("--state-dir", type=Path)
+    spaces.set_defaults(function=spaces_command)
     create = ticket_sub.add_parser("create")
     create.add_argument("--root", type=Path, default=Path.home())
     create.add_argument("--state-dir", type=Path)

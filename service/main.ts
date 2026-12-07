@@ -13,6 +13,8 @@ import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { intakeEvent } from "./intake.ts";
+import { loadSpaceRegistry, spacesForProject, spaceList, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
@@ -118,6 +120,9 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
+    // A Space is its id; several Spaces may share one folder. `workspaces.json` overlays Herdr's
+    // own list with per-space project folders, and an explicit option wins over both.
+    this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
     this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
     mkdirSync(this.settingsFilesDir, { recursive: true });
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
@@ -352,14 +357,24 @@ export class CollieService {
   }
 
   #projectFolder(space: string, project?: string): string {
-    const workspace = this.#options.workspaces?.[space];
-    if (!workspace?.folder) throw new Error(`no driver workspace configured for space ${space}`);
-    if (!project) return workspace.folder;
+    // A Space is its id: an id Collie does not know has no folder, and saying so is the point.
+    const entry = this.spaces.get(space);
+    if (!entry?.folder) throw new Error(`no driver workspace configured for space ${space}`);
+    if (!project) return entry.folder;
     if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project)) throw new Error("invalid project");
-    const configured = workspace.projects?.[project];
-    const folder = resolve(configured ?? join(workspace.folder, "projects", project));
+    const folder = resolve(entry.projects[project] ?? join(entry.folder, "projects", project));
     if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`no project folder configured for ${space}/${project}`);
     return folder;
+  }
+
+  /** Every Space Collie knows, so a caller can pick the right id instead of guessing one. */
+  spaceList(): Json[] {
+    return spaceList(this.spaces);
+  }
+
+  /** The generic intake, with Spaces resolved from the project when the envelope names none. */
+  intake(input: Json): Json {
+    return intakeEvent(input, this.stateDir, { spacesForProject: (project) => spacesForProject(this.spaces, project) });
   }
 
   /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
@@ -1335,8 +1350,9 @@ export class CollieService {
 
   /** This Space's folder and its configured project folders. */
   #spaceFolders(space: string): string[] {
-    const workspace = this.#options.workspaces?.[space];
-    return [...new Set([workspace?.folder, ...Object.values(workspace?.projects ?? {})]
+    const entry = this.spaces.get(space);
+    if (!entry) return [];
+    return [...new Set([entry.folder, ...Object.values(entry.projects)]
       .filter((folder): folder is string => typeof folder === "string" && folder !== ""))];
   }
 

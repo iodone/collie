@@ -23,7 +23,7 @@ const now = (): string => new Date().toISOString();
  * flume or any vendor schema here: it persists the envelope as data and only
  * derives the small durable Event shell. The coordinator/agent interprets it.
  */
-export function intakeEvent(input: Json, stateDir: string): Json {
+export function intakeEvent(input: Json, stateDir: string, options: { spacesForProject?: (project: string) => string[] } = {}): Json {
   if (input.id && input.data_ref && input.data_digest && input.merge) return input;
 
   const body = JSON.stringify(input);
@@ -37,9 +37,14 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   const subject = String(input.subject ?? `${source}:${key}`).trim().slice(0, 200) || `${source}:${key}`;
   const projectText = subject.replace(/[!#].*$/, "").split(/[\/]/).filter(Boolean).pop() ?? "";
   const project = /^[a-z0-9][a-z0-9_-]{1,63}$/.test(projectText) ? projectText : undefined;
-  const candidates = Array.isArray(input.space_candidates)
+  const declared = Array.isArray(input.space_candidates)
     ? input.space_candidates
     : input.space ? [input.space] : [];
+  // An envelope that names no Space is routed by the project it is about: the Spaces that claim
+  // that project become the candidates, and the existing multi-candidate path asks the human.
+  const candidates = declared.length
+    ? declared
+    : (project ? options.spacesForProject?.(project) ?? [] : []);
   if (!candidates.length) throw new Error("generic intake requires space or space_candidates");
   const spaces = [...new Set(candidates.map((space: unknown) => String(space)))];
   if (spaces.some((space) => !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space))) throw new Error("invalid space");

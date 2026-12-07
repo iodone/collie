@@ -43,6 +43,23 @@ describe("generic intake", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("routes an envelope that names no Space by the project it is about", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-intake-"));
+    try {
+      const routed = intakeEvent({
+        native_id: "evt-12", event: "merge_request.updated", source: "gitlab", subject: "olap/materialize!113",
+        payload: {}, space: undefined, space_candidates: undefined,
+      }, dir, { spacesForProject: (project) => (project === "materialize" ? ["spf57", "sp273"] : []) });
+      expect(routed.space_candidates).toEqual(["spf57", "sp273"]);
+
+      // Nobody claims the project: the envelope still has to say which Space it is for.
+      expect(() => intakeEvent({
+        native_id: "evt-13", event: "merge_request.updated", source: "gitlab", subject: "olap/kyuubi!980",
+        payload: {},
+      }, dir, { spacesForProject: () => [] })).toThrow("generic intake requires space or space_candidates");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("passes an already-formed Event through unchanged", () => {
     const event = { id: "ev_12345678", source: "cron", key: "tick", type: "cron.tick", data_ref: "/tmp/x", data_digest: "sha256:" + "0".repeat(64), merge: {} };
     const dir = mkdtempSync(join(tmpdir(), "collie-intake-"));

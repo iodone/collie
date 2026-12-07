@@ -51,6 +51,9 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (request.method === "GET" && url === "/v1/collaboration") {
         return send(response, 200, service.collaboration.snapshot());
       }
+      if (request.method === "GET" && url === "/spaces") {
+        return send(response, 200, { spaces: service.spaceList() });
+      }
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
       }
@@ -109,7 +112,7 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
         const clientSpace = auth.ok && auth.client ? config.clients?.[auth.client]?.space : undefined;
         const hasSpace = Boolean(input.space) || (Array.isArray(input.space_candidates) && input.space_candidates.length > 0);
         const eventInput = clientSpace && !hasSpace ? { ...input, space_candidates: [clientSpace] } : input;
-        return send(response, 200, await service.handleEvent(intakeEvent(eventInput, service.stateDir)));
+        return send(response, 200, await service.handleEvent(service.intake(eventInput)));
       }
 
       const result = url === "/v1/collaboration/reload"
