@@ -369,8 +369,24 @@ export class CollieService {
         });
         if (ported.ok) return ported.groups as Json;
       }
+      if (args[0] === "show" && typeof args[1] === "string") {
+        const settings = readSettings(settingsPath());
+        const ported = await showTask({
+          root: storeRoot(this.#options.taskStore!.dir),
+          settings, ref: args[1], folder: argValue(args, "--folder"),
+          evidence: args.includes("--evidence"),
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(),
+        });
+        if (ported.ok) return ported.view;
+      }
       return fallback(args);
     };
+  }
+
+  /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
+  #agentOptions(): HerdrAgentOptions {
+    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
@@ -401,7 +417,7 @@ export class CollieService {
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
       ...(decision.project ? { project: decision.project } : {}), previousState: "running",
-    }, decision, this.#options.agent);
+    }, decision, this.#agentOptions());
     const completed = await this.acceptReceipt(decision.id, receipt, folder);
     return completed.decision ?? decision;
   }
@@ -479,7 +495,7 @@ export class CollieService {
     });
     if (!bound) throw new Error("spawn completed without a Task binding");
     this.#tasks.set(spawned.ref, { ref: spawned.ref, space: spawned.space, folder: spawned.folder, state: "running" });
-    const receipt = await waitForHerdrReceipt(spawned, bound, this.#options.agent);
+    const receipt = await waitForHerdrReceipt(spawned, bound, this.#agentOptions());
     const completed = await this.acceptReceipt(bound.id, receipt, spawned.folder);
     return completed.decision ?? bound;
   }
@@ -503,7 +519,7 @@ export class CollieService {
       const receipt = await waitForHerdrReceipt({
         ref: decision.run.task_ref, folder, space: decision.space,
         ...(decision.project ? { project: decision.project } : {}), previousState: "ready",
-      }, decision, this.#options.agent);
+      }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       decision = completed.decision ?? decision;
     }
@@ -1155,7 +1171,7 @@ export class CollieService {
       }
       const receipt = await waitForHerdrReceipt({
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
-      }, decision, this.#options.agent);
+      }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       return { receipt, decision: completed.decision ?? decision, result: completed };
     }
@@ -1362,7 +1378,7 @@ export class CollieService {
         const decision = await this.#taskDecision(task);
         const receipt = await waitForHerdrReceipt({
           ref: task.ref, folder: task.folder, space: decision.space, previousState: "running",
-        }, decision, this.#options.agent);
+        }, decision, this.#agentOptions());
         recovered.push(await this.acceptReceipt(decision.id, receipt, task.folder));
       }
     }
