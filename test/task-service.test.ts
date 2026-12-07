@@ -446,7 +446,7 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
   });
 
-  test("Artifact reads are the service's own; writes still go to the mod's adapter", async () => {
+  test("Artifact reads and writes are the service's own; what is left goes to the mod's adapter", async () => {
     const calls: { file: string; args: string[]; cwd?: string; env?: Record<string, string> }[] = [];
     const home = scratch();
     const folder = join(home, "project");
@@ -473,9 +473,10 @@ describe("service-owned Task commands", () => {
       expect(local.text).toContain('"id": "art-1"');
       expect(calls.some((call) => call.file === "python3")).toBe(false);
 
-      // What writes it is still the mod's runtime adapter, with the caller's own environment.
-      const published = await service.artifactCommand(["publish", "dir"], folder, { HC_TERMINAL_ID: "t90" });
-      expect(published.text).toBe("{\"id\":\"art-1\"}");
+      // What the service does not answer yet (pack, pull, note, picture, convert) is still the
+      // mod's runtime adapter, with the caller's own environment.
+      const packed = await service.artifactCommand(["pack", "art-1"], folder, { HC_TERMINAL_ID: "t90" });
+      expect(packed.text).toBe("{\"id\":\"art-1\"}");
       expect(calls.at(-1)!.file).toBe("python3");
       expect(calls.at(-1)!.args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
       expect(calls.at(-1)!.cwd).toBe(folder);

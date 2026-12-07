@@ -2,14 +2,16 @@
 // are kept, and what a read of them returns. IO only; the words are the kernel's.
 
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, pyRepr, RECIPE_MAIN, SKIP,
   slugOf, STARTER, versionMod, WRAPPER, type Json,
 } from "../../kernel/artifacts.ts";
+import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
 export type ArtifactsHome = {
@@ -247,8 +249,9 @@ export function removeArtifact(input: { files: string; app: string; id: string }
 // ---- the files of a mod folder ----------------------------------------------------------------
 
 /** The files of a mod folder to keep, relative paths. Fails on anything a mod can't hold. */
-export function gather(source: string, home: string): { src: string; files: string[] } {
-  let src = real(expandUser(source, home));
+export function gather(source: string, home: string, cwd = process.cwd()): { src: string; files: string[] } {
+  const asked = expandUser(source, home);
+  let src = real(isAbsolute(asked) ? asked : resolve(cwd, asked));
   if (isFile(src) && basename(src) === "main.js") src = dirname(src);
   if (!isFile(join(src, "main.js")) && !isFile(join(src, "recipe.json"))) {
     throw new ArtifactError(`${src} has no recipe.json (or main.js). An artifact is a folder with a recipe.json (\`collie artifact new <dir>\` makes one).`);
@@ -377,8 +380,9 @@ export function localMod(input: { root: ArtifactsHome; id: string; version?: num
 }
 
 /** What `new` writes into a folder: a starting recipe.json, or a custom panel and its jsconfig. */
-export function newArtifact(input: { dir: string; home: string; app: string; custom: boolean }): string {
-  const dir = real(expandUser(input.dir, input.home));
+export function newArtifact(input: { dir: string; home: string; app: string; custom: boolean; cwd?: string }): string {
+  const asked = expandUser(input.dir, input.home);
+  const dir = real(isAbsolute(asked) ? asked : resolve(input.cwd ?? process.cwd(), asked));
   const name = input.custom ? "main.js" : "recipe.json";
   if (existsSync(join(dir, name))) throw new ArtifactError(`${dir}/${name} exists already.`);
   mkdirSync(dir, { recursive: true });
@@ -396,4 +400,133 @@ export function newArtifact(input: { dir: string; home: string; app: string; cus
   }, null, 2));
   return `Wrote ${dir}/main.js, a custom panel only the window runs (the web shows a picture of it). Edit it, then: `
     + `collie artifact publish ${input.dir} --title "..." --custom`;
+}
+
+// ---- the check by the Herdr app ----------------------------------------------------------------
+
+// The check sees the artifact in light and in dark: a staged copy's `herdr` imports go through this
+// shim, whose theme() is a light (or dark) preset from themes(). Plain `herdr-app check`, nothing
+// else: no second app, no other home.
+const SHIM = `export * from "herdr";
+import * as H from "herdr";
+const LIGHT = %s;
+const all = H.themes();
+const pick = all.find((t) => t.light === LIGHT && t.name === (LIGHT ? "paper" : "graphite")) ?? all.find((t) => t.light === LIGHT);
+export function theme() { return pick?.colors ?? H.theme(); }
+export function settings() { return { ...H.settings(), dark: !LIGHT }; }
+`;
+const SHIM_NAME = ".herdr-check-theme.js";
+const IMPORT = /(\bfrom\s*|\bimport\s*\(?\s*)(["'])herdr\2/g;
+
+/** Points every .js file's `herdr` import at the shim for `light` (true / false). */
+export function stageTheme(stage: string, light: boolean): void {
+  writeFileSync(join(stage, SHIM_NAME), SHIM.replace("%s", light ? "true" : "false"));
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) { walk(full); continue; }
+      if (!/\.(js|mjs)$/.test(entry.name) || entry.name === SHIM_NAME) continue;
+      let rel = relative(dir, join(stage, SHIM_NAME));
+      if (!rel.startsWith(".")) rel = `./${rel}`;
+      const text = readFileSync(full, "utf8");
+      const next = text.replace(IMPORT, (_match, head: string, quote: string) => `${head}${quote}${rel}${quote}`);
+      if (next !== text) writeFileSync(full, next);
+    }
+  };
+  walk(stage);
+}
+
+/** herdr-app check on a staged copy (with its artifact.js), in light and in dark.
+ *  Returns the error text (or null) and the warnings the built UI earned. */
+export function checkArtifact(input: {
+  src: string; files: string[]; art: Json; modDir: string; env?: Record<string, string | undefined>;
+}): { error: string | null; warnings: string[] } {
+  // The check runs the Herdr app the caller would run: its PATH decides which one that is.
+  const env = { ...process.env, ...(input.env ?? {}) };
+  if (isRecipe(input.files)) {
+    let recipe: unknown;
+    try {
+      recipe = JSON.parse(readFileSync(join(input.src, "recipe.json"), "utf8"));
+    } catch (error) {
+      return { error: `recipe.json isn't valid JSON: ${error instanceof Error ? error.message : String(error)}`, warnings: [] };
+    }
+    const bad = recipeProblems(recipe, input.files);
+    if (bad.length) return { error: bad.slice(0, 20).join("\n"), warnings: [] };
+  }
+  if (!Bun.which("herdr-app", { PATH: env.PATH })) return { error: null, warnings: [] };
+  const specs: { dark?: string; light?: string } = {};
+  const base = mkdtempSync(join(tmpdir(), "collie-artifact-"));
+  try {
+    for (const look of ["dark", "light"] as const) {
+      const stage = join(base, look, `art-${input.art.id}`);
+      copyFiles(input.src, input.files, stage);
+      if (isRecipe(input.files)) recipeParts(stage, input.modDir);
+      writeFileSync(join(stage, "artifact.js"), helperJs({ art: input.art, mod: `art-${input.art.id}`, agent: null }));
+      if (look === "light") stageTheme(stage, true);
+      const result = Bun.spawnSync(["herdr-app", "check", stage, "--print-spec"], { stdout: "pipe", stderr: "pipe", env });
+      if (result.exitCode !== 0) {
+        const raw = result.stderr.toString().trim() || result.stdout.toString().trim() || "herdr-app check failed";
+        const text = raw.split("\n")
+          .map((line) => line.replaceAll(`${stage}/`, "").replaceAll(SHIM_NAME, "herdr"))
+          .filter((line) => !line.startsWith("check failed:"))
+          .join("\n").trim();
+        return { error: look === "light" ? `In ${look}: ${text}` : text, warnings: [] };
+      }
+      specs[look] = result.stdout.toString();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+  try {
+    return { error: null, warnings: review(specs) };
+  } catch {
+    // a spec this version can't read: the load check above still stands
+    return { error: null, warnings: [] };
+  }
+}
+
+// ---- who is publishing ------------------------------------------------------------------------
+
+/** Collie's task store, for turning a task key into its canonical ref. */
+export function taskStore(env: Record<string, string | undefined>, home: string): string {
+  const moved = env.COLLIE_TASK_STORE;
+  return moved ? resolve(expandUser(moved, home)) : join(home, ".local", "share", "collie", "tasks");
+}
+
+/** A task key ("dev-shop#4") as its canonical ref ("SHOP-4"), using Collie's current store. */
+export function taskRef(key: string | null | undefined, store: string): string | null {
+  if (!key || !key.includes("#")) return null;
+  const at = key.lastIndexOf("#");
+  const slug = key.slice(0, at);
+  const number = key.slice(at + 1);
+  if (!/^\d+$/.test(number)) return null;
+  let prefix: unknown = null;
+  try {
+    prefix = JSON.parse(readFileSync(join(store, `${slug}.json`), "utf8")).prefix;
+  } catch {
+    prefix = null;
+  }
+  return prefix ? `${prefix}-${number}` : null;
+}
+
+/** This terminal's address and its task: the herdr.task label the terminal carries (`hc get`;
+ *  `hc ls` lists no labels), else the task's own HERDR_BROWSER_TASK. */
+export function me(env: Record<string, string | undefined>, store: string): { terminal: string | null; task: string | null } {
+  const terminal = env.HC_TERMINAL_ID || null;
+  let key: string | null = null;
+  if (terminal) {
+    let row: any = {};
+    try {
+      const result = Bun.spawnSync(["hc", "get", terminal, "--json"], {
+        stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { ...process.env, ...env },
+      });
+      if (result.exitCode === 0) row = JSON.parse(result.stdout.toString() || "{}");
+    } catch {
+      row = {};
+    }
+    const labels = row && typeof row === "object" && !Array.isArray(row) ? (row.labels ?? {}) : {};
+    key = labels["herdr.task"] ?? null;
+  }
+  key = key || env.HERDR_BROWSER_TASK || null;
+  return { terminal, task: taskRef(key, store) };
 }
