@@ -19,6 +19,21 @@
     "occurrences"
   ],
   "properties": {
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "description": "来源声明的『被处理对象的当前版本』。Collie 只比对、不解释：kind 相同的两个 revision 才比较 value，kind 不同或任一缺失就不比。没有版本概念的来源（聊天、定时）不带这个字段。",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "description": "版本语义的种类，由来源自己命名；git 表示提交 sha。Task 侧只声明 git（adapter 的 start sha）。"
+        },
+        "value": { "type": "string", "minLength": 1, "maxLength": 200, "description": "当前版本标识。" },
+        "ref": { "type": "string", "maxLength": 200, "description": "可选的分支 / 引用名，便于人读。" }
+      }
+    },
     "ref": {
       "type": "string",
       "pattern": "^(ev|msg)_[0-9a-z]{8,32}$",
