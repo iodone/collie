@@ -44,6 +44,7 @@ import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
+import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
@@ -797,6 +798,24 @@ export class CollieService {
     });
   }
 
+  /** `autopilot progress|complete|check`: what an Assistant on Autopilot saves, and a schedule
+   *  checked without saving. (Switching it on or off, and its settings, stay the vendored
+   *  command's until their slice.) */
+  async autopilotCommand(args: string[]): Promise<Json> {
+    const settings = readSettings(settingsPath());
+    const home = process.env.HOME ?? "";
+    const options = {
+      root: storeRoot(this.#options.taskStore?.dir), cfg: settings, home,
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    };
+    const [sub, ...rest] = args;
+    const result = sub === "progress" ? await progressCommand({ ...options, args: rest })
+      : sub === "complete" ? await completeCommand({ ...options, args: rest })
+        : sub === "check" ? checkCommand({ args: rest, now: options.now })
+          : (() => { throw new Error(`autopilot supports only progress/complete/check here, not ${sub}`); })();
+    return { ...result.view, text: result.text };
+  }
+
   /** `auto ...`: a folder's saved task that a time or an event adds again. */
   async autoCommand(args: string[]): Promise<Json> {
     const settings = readSettings(settingsPath());
@@ -1195,6 +1214,9 @@ export class CollieService {
       }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
       await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
         .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
+      await autopilotPass({
+        root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+      }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
       await automationsRound({
         root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         machine: machineOf(pass.settings, process.env),

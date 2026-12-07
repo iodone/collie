@@ -2,6 +2,7 @@
 // off, what sets it off, and the one line it steers toward. Pure: the state, the settings and the
 // clock are passed in.
 
+import { nextRun } from "./automations.ts";
 import { EVENTS, ruleOf, triggerWords, type Rule } from "./schedule.ts";
 import { bare } from "./settings.ts";
 
@@ -83,4 +84,131 @@ export function directionOf(space: string | null | undefined, cfg: Json): string
     if (direction) return direction;
   }
   return "";
+}
+
+// ---- a space's record: what applies, what it was told, and how the screens read it -----------
+
+import { OLD_STARTERS, STARTER } from "./autopilot-text.ts";
+
+export const PENDING_MAX_MS = 6 * 3_600_000; // a wake that found no Assistant this long: missed
+export const TURN_MAX_MS = 3_600_000; // a wake's turn not seen ending this long: closed anyway
+export const IDLE_AFTER_MS = 120_000; // a wake this old whose Assistant sits idle: its turn ended
+export const HEARTBEAT_MAX = 8000; // characters of the heartbeat in a wake (the rest: read the file)
+export const OWN_WORDS: Record<string, string> = { every: "schedule", events: "events", heartbeat: "heartbeat", direction: "direction" };
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** A moment as the command says it: "Tue 22:13"; null for none. */
+export const when = (ms: number | null | undefined): string | null => {
+  if (!ms) return null;
+  const at = new Date(ms);
+  return `${WEEKDAYS[at.getDay()]} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+};
+
+/** A heartbeat's words, an earlier version's starter (never edited) as today's. */
+export const current = (words: string): string =>
+  OLD_STARTERS.some((old) => old.trim() === words.trim()) ? STARTER : words;
+
+/** A heartbeat nobody wrote: empty (the starter is a real one). */
+export const blank = (words: string): boolean => !current(words).trim();
+
+/** (words, where) of the heartbeat a space works from: its own in the settings ("space"), else
+ *  Everywhere's there ("everywhere"), else Everywhere's file ("file"; the starter while there is none). */
+export function heartbeatOf(input: { cfg: Json; space?: string | null; fileWords: string | null }): [string, string] {
+  const [every, own] = autopilotLayers(input.cfg, input.space);
+  for (const [layer, where] of [[own, "space"], [every, "everywhere"]] as [Json, string][]) {
+    if (typeof layer.heartbeat === "string") return [current(layer.heartbeat), where];
+  }
+  return [input.fileWords === null ? STARTER : current(input.fileWords), "file"];
+}
+
+/** Acts on what changed in what applies to each space (its switch, or its schedule and events,
+ *  its own or Everywhere's): turned on (a fresh start: next wake, events from now on), off
+ *  (nothing waits), a new schedule or events. */
+export function syncState(input: { d: Json; cfg: Json; now: number }): void {
+  const { d, cfg, now } = input;
+  for (const [space, record] of Object.entries(d.spaces ?? {}) as [string, Json][]) {
+    const eff = resolve({ d, a: record, space, cfg, now });
+    const sig = { on: eff.on, every: eff.every?.text ?? null, events: eff.events };
+    const was = record.applied as Json | undefined;
+    record.applied = sig;
+    if (was === undefined || was === null) {
+      if (sig.on && !record.next_run) record.next_run = nextRun(eff.every, now);
+      continue;
+    }
+    if (sig.on && !was.on) {
+      delete record.completed;
+      delete record.seen;
+      record.next_run = nextRun(eff.every, now);
+    } else if (!sig.on && was.on) {
+      delete record.pending;
+      delete record.inflight;
+      record.next_run = null;
+    } else if (sig.on && sig.every !== (was.every ?? null)) {
+      record.next_run = nextRun(eff.every, now);
+    }
+    if (JSON.stringify(sig.events) !== JSON.stringify(was.events ?? [])) delete record.seen;
+  }
+}
+
+/** One wake at a time: a second reason joins the one waiting. */
+export function queue(record: Json, reason: string, now: number): void {
+  const pending = record.pending as Json | undefined;
+  if (pending) {
+    if (!pending.reasons.includes(reason)) pending.reasons = [...pending.reasons, reason].slice(0, 6);
+  } else {
+    record.pending = { reasons: [reason], at: now };
+  }
+}
+
+export function logWake(record: Json, reason: string, outcome: string, at: number): void {
+  const wake = { at, reason, outcome };
+  record.last_wake = wake;
+  record.wakes = [...(record.wakes ?? []).slice(-9), wake];
+}
+
+/** A space as the screens read it: its switch, the schedule, events and heartbeat that apply
+ *  there, and the rest of its record. */
+export function view(input: { d: Json; space: string; record?: Json | null; cfg: Json; fileWords: string | null; heartbeat: string }): Json {
+  const record = input.record ?? {};
+  const eff = resolve({ d: input.d, a: record, space: input.space, cfg: input.cfg, now: 0 });
+  const [words, where] = heartbeatOf({ cfg: input.cfg, space: input.space, fileWords: input.fileWords });
+  const v: Json = {};
+  for (const key of ["name", "folder", "next_run", "pending", "inflight", "last_wake", "wakes", "progress", "completed"]) v[key] = record[key] ?? null;
+  Object.assign(v, {
+    space: input.space, on: eff.on, every: eff.every?.text ?? null, events: eff.events, own: eff.own,
+    heartbeat: input.heartbeat, heartbeat_text: words, heartbeat_from: where, blank: blank(words),
+    trigger: triggerOf(eff), direction: directionOf(input.space, input.cfg),
+  });
+  return v;
+}
+
+export function everywhereView(input: { d: Json; cfg: Json; fileWords: string | null; heartbeat: string }): Json {
+  const eff = resolve({ d: input.d, a: null, space: null, cfg: input.cfg, now: 0 });
+  const [words, where] = heartbeatOf({ cfg: input.cfg, space: null, fileWords: input.fileWords });
+  return {
+    everywhere: true, space: null, every: eff.every?.text ?? null, events: eff.events,
+    heartbeat: input.heartbeat, heartbeat_text: words, heartbeat_from: where, blank: blank(words), trigger: triggerOf(eff),
+  };
+}
+
+/** A space as the screens call it: never "~"; a home folder anywhere is "Home". */
+export function shownName(v: Json, home: string): string {
+  let name = v.name;
+  if (!name || name === "~") {
+    const folder = String(v.folder ?? "").replace(/\/+$/, "");
+    name = !folder || folder === home.replace(/\/+$/, "") || /^\/(home|Users)\/[^/]+$|^\/root$/.test(folder)
+      ? "Home" : folder.split("/").filter(Boolean).at(-1) ?? "";
+  }
+  return v.machine ? `${name} on ${v.machine}` : name;
+}
+
+/** One line for a person. */
+export function lineOf(v: Json, home: string): string {
+  if (v.everywhere) return `Everywhere: ${v.trigger}` + (v.blank ? ", no heartbeat yet" : "");
+  if (v.unreachable) return `${shownName(v, home)}: can't tell, ${v.machine} didn't answer`;
+  const state = v.on ? "on" : "off";
+  const next = v.on && v.next_run ? `, next ${when(v.next_run)}` : "";
+  const last = v.last_wake ? `; last ${when(v.last_wake.at)} (${v.last_wake.reason}): ${v.last_wake.outcome}` : "";
+  const own = v.own?.length ? `; its own ${v.own.map((key: string) => OWN_WORDS[key]).join(", ")}` : "";
+  return `${shownName(v, home)}: Autopilot ${state} (${v.trigger}${next})${own}${last}`;
 }
