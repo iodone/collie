@@ -3,17 +3,18 @@
 // commands that write (publish, update, rm, convert, note, picture, pull, link, open, new, pack)
 // still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { basename } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pyJson } from "../../kernel/launch-argv.ts";
 import {
-  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, publicOf, pyText, rectOf, SHOW, stamp, type Json,
+  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, PICTURE, publicOf, pyText, rectOf, SHOW, stamp,
+  type Json,
 } from "../../kernel/artifacts.ts";
 import { NARROW, NOT_RECIPE, PROOF } from "../../kernel/artifact-spec.ts";
 import {
-  artifactsHome, checkArtifact, copyFiles, cropShot, exportVersion, findAnywhere, findArtifact, gather, guide, keeper,
+  artifactsHome, checkArtifact, copyFiles, cropShot, expandUser, exportVersion, findAnywhere, findArtifact, gather, guide, keeper,
   listFiles, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
   removeArtifact, spawn, storePath, taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
@@ -23,6 +24,7 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
  *  check by the Herdr app and no picture. */
 const COMMANDS = new Set([
   "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull", "note",
+  "picture",
 ]);
 
 /** Whether the service answers this command line. */
@@ -246,6 +248,78 @@ async function answer(
     }
     const answer = { to, why, version: seen, image };
     return json ? out(pyJson(answer)) : out(`Sent to ${to} (${why}).`);
+  }
+
+  if (command === "picture") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    const version = versionFlag(flags);
+    if (version === null) throw new ArtifactError("--version is needed: the version the picture shows");
+    const notes = join(root.store, "notes");
+    let src: string | null = typeof flags.image === "string" ? expandUser(flags.image, input.home) : null;
+    let cut: string | null = null;
+    if (typeof flags.shot === "string") {
+      mkdirSync(notes, { recursive: true });
+      cut = join(notes, `${ref}-v${version}-picture-${Date.now()}.png`);
+      let ok = false;
+      try {
+        ok = typeof flags.panel === "string" && await cropShot({
+          shot: flags.shot, panel: rectOf(flags.panel), area: null, out: cut, app: root.app, env: input.env,
+        });
+      } finally {
+        rmSync(flags.shot, { force: true });
+      }
+      if (!ok) throw new ArtifactError("Couldn't cut the panel from the window's picture.");
+      src = cut;
+    }
+    if (!src || !existsSync(src)) {
+      throw new ArtifactError("Give --shot and --panel (a window shot and the panel in it), or --image.");
+    }
+    try {
+      const machine = typeof flags.from === "string" ? flags.from : null;
+      if (machine) {
+        // The machine that holds the artifact keeps it, through its own collie.
+        const rel = join(notesRel(root), basename(src));
+        const written = await spawn("hc", ["file", "write", "--on", machine, rel], { stdin: readFileSync(src), env: input.env });
+        if (written.code !== 0) throw new ArtifactError(`Couldn't send the picture to ${machine}.`);
+        const answered = await spawn("hc", ["exec", "--on", machine, "--", "collie", "artifact", "picture", ref,
+          "--version", String(version), "--image", `~/${rel}`, "--json"], { env: input.env });
+        let far: Json;
+        try {
+          const lines = answered.stdout.toString().trim().split("\n");
+          far = JSON.parse(lines[lines.length - 1] ?? "");
+        } catch {
+          throw new ArtifactError(answered.stderr.toString().trim() || `Couldn't reach ${machine}.`);
+        }
+        if (far.error) throw new ArtifactError(String(far.error));
+        return json ? out(pyJson(far)) : out(`Kept on ${machine}.`);
+      }
+      const loc = findAnywhere(root.store, ref);
+      const kept = await writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+        const art = findArtifact(store, ref);
+        const entry = (art.versions ?? []).find((version_: Json) => version_.v === version) ?? null;
+        const dir = versionDir(root.files, art.id, version);
+        if (!entry || !dir) throw new ArtifactError(`v${version} of ${ref} isn't kept.`);
+        if (versionKind(root.files, art.id, version) === "recipe") {
+          throw new ArtifactError("A recipe needs no picture: the web app draws it.");
+        }
+        copyFileSync(src as string, join(dir, PICTURE));
+        entry.kind = "custom";
+        entry.picture = Date.now();
+        touch();
+        return { id: art.id, version, picture: entry.picture as number };
+      });
+      return json ? out(pyJson(kept)) : out(`Kept the picture of ${kept.id} v${kept.version}.`);
+    } finally {
+      // a picture sent here from another machine (notes/), or cut here
+      const inNotes = (file: string | null): boolean => {
+        if (!file) return false;
+        try { return dirname(realpathSync(file)) === realpathSync(notes); } catch { return false; }
+      };
+      for (const file of new Set([cut, inNotes(src) ? src : null])) {
+        if (file) rmSync(file, { force: true });
+      }
+    }
   }
 
   if (command === "open") {
