@@ -73,7 +73,7 @@ export async function tell(input: {
     ({ map, rows } = await directory({ ...probeInput, refresh: true, maxAge: 30_000 }));
     hits = find(rows, input.target);
   }
-  if (hits.length === 0) throw new Error(`no live Assistant ${repr(input.target)} reachable from here (collie-task assistants lists them)`);
+  if (hits.length === 0) throw new Error(`no live Assistant ${repr(input.target)} reachable from here (collie assistants lists them)`);
   if (hits.length > 1) throw new Error(`${repr(input.target)} is more than one Assistant: ${hits.map((hit) => hit.target).join(", ")}`);
   const to = hits[0];
   const me = input.sender ?? process.env.HC_TERMINAL_ID ?? "";

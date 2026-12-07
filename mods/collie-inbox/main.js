@@ -70,14 +70,14 @@ function find(node, id) {
 const isLive = (address) => Boolean(address) && terminals().some((k) => k.address === address && k.state === "live");
 const receiptsKeyOf = (target) => `${target?.machine ?? ""}|${target?.folder ?? ""}|${target?.ref ?? ""}`;
 
-// The % done a working ticket shows: its agent's own report first (as the agent reports), else collie-task's.
+// The % done a working ticket shows: its agent's own report first (as the agent reports), else collie's.
 function pctOf(target) {
   const own = ownProgress([target?.terminal]);
   const done = target?.progress?.done;
   return typeof own?.pct === "number" ? own.pct : typeof done === "number" ? done : null;
 }
 
-// Minutes the agent said are left (collie-task status), counted down while it works.
+// Minutes the agent said are left (collie task status), counted down while it works.
 function minutesLeft(progress) {
   if (typeof progress?.left !== "number") return null;
   const left = Math.max(0, progress.left - ((progress.paused_at ?? Date.now()) - (progress.at ?? Date.now())));
@@ -735,7 +735,7 @@ export default class Inbox extends View {
         .text_size(TEXT.label).text_color(t.muted).child(`→ ${target.base}`)));
   }
 
-  // What the worker says it is doing (collie-task status), with the minutes it said are left, as
+  // What the worker says it is doing (collie task status), with the minutes it said are left, as
   // shepherdr's task header: the words give way first, so the time never gets cut off. A waiting
   // ticket has no running report, so the pending Request or Work reason stands in the same line.
   reportLine(t, stage, target, work) {

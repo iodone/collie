@@ -243,7 +243,7 @@ export function literal(text) {
 }
 
 // A user message the person didn't type, in words for its quiet row, else null: the session's first message when the
-// agent was started from a template (a coordinator), as a handoff, or for a task (collie-task); and any message
+// agent was started from a template (a coordinator), as a handoff, or for a task (collie); and any message
 // another agent sent with hc. i: its place in the conversation; start: the first byte read (0: the log's start).
 // first: where the session's first message is in the conversation (firstUser()).
 export function briefLabel(x, i, { start = null, template = null, task = false, sender = (f) => f, machineName = (m) => m, here = null, first = 0 } = {}) {

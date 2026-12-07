@@ -95,7 +95,7 @@ export default class Tabs extends View {
         }
         // A toast's "needs you": the Inbox, on its Active tab.
         if (c === "collie") showInbox();
-        // An agent's alert (collie-task alert), clicked: "alert-<terminal>" ("~" for "/"), to that agent (inbox-engine.js).
+        // An agent's alert (collie alert), clicked: "alert-<terminal>" ("~" for "/"), to that agent (inbox-engine.js).
         if (c.startsWith("alert-")) toAlert({ terminal: c.slice(6).replace(/~/g, "/") });
       }
     });

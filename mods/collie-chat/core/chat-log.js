@@ -172,7 +172,7 @@ const CODEX_INJECTED = /^\s*(# AGENTS\.md instructions|<(environment_context|use
 //   the agent   <hc react="👀" to="first words of the person's message"/>   on a line of its own
 //               <hc no-reply/>   a reply that is only this shows nothing (<no-reply> too); on an Autopilot
 //               wake <hc no-reply why="Waiting on your Accept of TG-2"/> puts its why on the wake's line
-// Task news Herdr sends an Assistant (collie-task's news_pass) is one <herdr-news> tag per line:
+// Task news Herdr sends an Assistant (collie's news_pass) is one <herdr-news> tag per line:
 // each is a news item of its own ({ kind: "news", ref, event, text }), shown as a slim line in
 // an Assistant's chat (mods/collie-chat newsLines()); the tags themselves never show.
 // None of these lines show in the chat; the reactions show on the messages they name.
@@ -258,7 +258,7 @@ function newsOf(t) {
     ref: unattr(/\btask="([^"]*)"/.exec(a)?.[1]), event: unattr(/\bevent="([^"]*)"/.exec(a)?.[1]), text: text.trim() })).filter((n) => n.ref && n.event);
 }
 
-// An Autopilot wake (collie-task's <herdr-autopilot reason=…>): { reason }, else null. Its words never show; the chat
+// An Autopilot wake (collie's <herdr-autopilot reason=…>): { reason }, else null. Its words never show; the chat
 // shows one quiet line for it (pilotLine()).
 // Only a message that is the wake itself (the CLI may wrap it as pasted): an Assistant's brief shows the tag as an example.
 function pilotOf(t) {
@@ -274,7 +274,7 @@ function cleanUser(t) {
   return pilot ? { ...(out ?? { text: "" }), pilot } : out;
 }
 
-// Why Autopilot woke, in words: "on schedule", "Run now", "switched on", "HAT-4 is ready" (collie-task's reasons).
+// Why Autopilot woke, in words: "on schedule", "Run now", "switched on", "HAT-4 is ready" (collie's reasons).
 const EVENT_WORDS = { added: "was added", ready: "is ready", failed: "failed", "needs-you": "needs you", merged: "was merged", stalled: "stalled" };
 export function pilotWhy(reason) {
   const r = String(reason ?? "").trim();
@@ -312,7 +312,7 @@ function cleanWords(t) {
   }
   if (INJECTED.test(t)) return null;
   t = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/<\/?pasted_content\b[^>]*>\n?/g, "");
-  // Another Assistant's message (collie-task tell-assistant): <herdr-assistant from="mac/t13" machine="mac"
+  // Another Assistant's message (collie tell-assistant): <herdr-assistant from="mac/t13" machine="mac"
   // space="Home" can-reply="no">text</herdr-assistant>, the whole message (the CLI may wrap it as pasted).
   const peer = /^\s*<herdr-assistant\b([^>]*)>([\s\S]*?)<\/herdr-assistant\s*>\s*$/.exec(t);
   if (peer) {
@@ -381,13 +381,13 @@ const short = (p) => {
 const clip = (s, n = 90) => { s = String(s ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 
 // The messages a shell command sends other agents: [{ to, text, how }], how "hc" (`hc send [flags] <terminal>
-// <text>`, to a terminal) or "assistant" (`collie-task tell-assistant <address or space> <text>`). Read with a small
+// <text>`, to a terminal) or "assistant" (`collie tell-assistant <address or space> <text>`). Read with a small
 // shell lexer: quotes, escapes, `;` `&&` `||` `|` and new lines between commands, heredoc bodies skipped, and a text
 // given as "$VAR" taken from a VAR=… set earlier in the same command. A text it can't know is left out.
 const VALUED = new Set(["--if", "--timeout", "--on"]);
 export function sendsOf(command) {
   const s = String(command ?? "");
-  if (!/\b(hc|collie-task)\b/.test(s) || !/\b(send|tell-assistant)\b/.test(s)) return [];
+  if (!/\b(hc|collie)\b/.test(s) || !/\b(send|tell-assistant)\b/.test(s)) return [];
   const cmds = [], vars = new Map();
   let words = [], w = null, i = 0, heredocs = [];
   // w: { text, var? (the word was only $NAME) }
@@ -449,7 +449,7 @@ export function sendsOf(command) {
     const prog = String(a[0] ?? "").split("/").pop();
     let rest = null, how = null;
     if (prog === "hc" && a[1] === "send") { rest = a.slice(2); how = "hc"; }
-    else if (prog === "collie-task" && a.includes("tell-assistant")) { rest = a.slice(a.indexOf("tell-assistant") + 1); how = "assistant"; }
+    else if (prog === "collie" && a.includes("tell-assistant")) { rest = a.slice(a.indexOf("tell-assistant") + 1); how = "assistant"; }
     if (!rest) continue;
     const args = [];
     for (let j = 0; j < rest.length; j++) {

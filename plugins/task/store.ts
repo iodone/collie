@@ -1,7 +1,7 @@
 // Where a folder's tasks live (<root.dir>/<slug>.json) and the shape one list has.
 // IO only: what a task means is decided in kernel/.
 //
-// The format is the vendored collie-task's, so a list written here is read there and the other
+// The format is the vendored collie's, so a list written here is read there and the other
 // way round. That stays true until the store moves behind the service for good.
 
 import { execFileSync } from "node:child_process";

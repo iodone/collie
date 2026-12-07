@@ -5,7 +5,7 @@ import { loadProtocol } from "../protocol/validate.mjs";
 
 const decision = JSON.parse(await readFile(new URL("../protocol/fixtures/decision.json", import.meta.url), "utf8"));
 const rule = {
-  to: { kind: "herdr_task", space: "collie", cwd: { path: "/repo/collie", kind: "git" } },
+  to: { kind: "task", space: "collie", cwd: { path: "/repo/collie", kind: "git" } },
   agent: { cli: "codex" },
 };
 const { validate } = await loadProtocol(new URL("../protocol", import.meta.url).pathname);
@@ -131,7 +131,7 @@ describe("plugins/agent/herdr", () => {
     const bad = structuredClone(decision);
     bad.actions[0].spawn.title = "--force";
     const fake = fakeRunner([]);
-    await expect(spawnHerdrTask(bad, rule, { run: fake.run })).rejects.toThrow("safe collie-task title");
+    await expect(spawnHerdrTask(bad, rule, { run: fake.run })).rejects.toThrow("safe task title");
     expect(fake.calls).toEqual([]);
   });
 
@@ -148,7 +148,7 @@ describe("plugins/agent/herdr", () => {
   test("事件侧字段不能越权决定 cwd 或权限", async () => {
     const fake = fakeRunner([]);
     await expect(spawnHerdrTask(decision, {
-      to: { kind: "herdr_task", cwd: { path: "/tmp/state", kind: "state" } },
+      to: { kind: "task", cwd: { path: "/tmp/state", kind: "state" } },
     }, { run: fake.run })).rejects.toThrow("git cwd");
     expect(fake.calls).toEqual([]);
   });
