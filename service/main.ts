@@ -50,10 +50,11 @@ import { homeCommand, homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
-import { backupPass } from "../plugins/backups/state.ts";
+import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
 import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
+import { machinesPass } from "../plugins/machines/pass.ts";
 import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
@@ -800,6 +801,13 @@ export class CollieService {
     });
   }
 
+  /** `restore-spaces [backup|latest]`: what a backup would recreate; a dry run, nothing changed. */
+  async restoreSpaces(backup?: string): Promise<Json> {
+    const home = process.env.HOME ?? "";
+    const { plan, text } = restoreSpaces({ appHome: join(home, ".config", "herdr-app"), ...(backup ? { backup } : {}) });
+    return { ...plan, text };
+  }
+
   /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
    *  its Coordinator offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[]): Promise<Json> {
@@ -1243,6 +1251,8 @@ export class CollieService {
       await autopilotPass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
       }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
+      // The reach map, refreshed in the background: the round never waits on another machine.
+      machinesPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home });
       await homePass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         appHome: join(pass.home, ".config", "herdr-app"),

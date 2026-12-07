@@ -26,6 +26,7 @@ const STATES = new Set(["todo", "running", "ready", "done"]);
 const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_UN = 8;
+const LOCK_NB = 4;
 let flock: ((fd: number, operation: number) => number) | null = null;
 try {
   flock = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
@@ -37,6 +38,22 @@ try {
 
 /** A read-modify-write of a file under its own lock (the scheduler and an agent may both write
  *  one): the lock is a `<path>.lock` file flocked exclusively, as the vendored store does. */
+/** The lock without waiting: the function that lets it go, or null while another holds it. */
+export function tryLock(path: string): (() => void) | null {
+  mkdirSync(dirname(path), { recursive: true });
+  const handle = openSync(`${path}.lock`, "a");
+  // flock() reports a held lock by returning -1, not by throwing.
+  if (flock && flock(handle, LOCK_EX | LOCK_NB) !== 0) {
+    closeSync(handle);
+    return null;
+  }
+  if (!flock) { closeSync(handle); return () => {}; }
+  return () => {
+    flock?.(handle, LOCK_UN);
+    closeSync(handle);
+  };
+}
+
 export async function withLock<T>(path: string, body: () => T | Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true });
   const handle = openSync(`${path}.lock`, "a");

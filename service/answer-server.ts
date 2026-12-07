@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/autopilot", "/home", "/feedback", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/autopilot", "/home", "/feedback", "/restore-spaces", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -119,6 +119,8 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.homeCommand(input.argv)
         : url === "/feedback"
           ? await service.feedbackCommand(input.argv)
+        : url === "/restore-spaces"
+          ? await service.restoreSpaces(input.backup)
         : url === "/alert"
           ? await service.alert(input)
         : url === "/assistants"
