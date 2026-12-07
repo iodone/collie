@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { backupNews, minutes, newsEvent, newsLine, stallOf } from "../kernel/news.ts";
 import { activity } from "../plugins/agent/news.ts";
 import { slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { digest, LABEL, rows } from "../kernel/assistant-settings.ts";
+import { autopilotOf } from "../plugins/autopilot/state.ts";
 import { newsPass } from "../service/flows/task-news.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -101,7 +103,11 @@ describe("the news pass", () => {
     try {
       const calls: string[][] = [];
       const run = hc(calls);
-      const options = { root, run, home: dir, screen: async () => "" };
+      // Its Assistant was told its settings already: the settings pass has nothing to add.
+      const settings = {};
+      const told = digest(rows({ space: "alpha", d: settings, auto: autopilotOf({ root, space: "alpha", cfg: settings, now: NOW }) }));
+      coordinator.labels = { ...coordinator.labels, [LABEL]: told };
+      const options = { root, run, home: dir, settings, screen: async () => "" };
       const ready = { id: 1, title: "Ship it", prompt: "", mode: "here", state: "ready", space: "alpha", created_at: 1, started_at: 1, agents: [], depends_on: [] };
       // A task with no space is nobody's news.
       const orphan = { ...ready, id: 2, title: "Orphan", space: null };
@@ -109,6 +115,7 @@ describe("the news pass", () => {
       // The first look only notes how its tasks are: old news isn't news.
       const first = await newsPass({ ...options, now: NOW });
       expect(first.news).toEqual([]);
+      expect([first.settings_error, first.reactions_error]).toEqual([undefined, undefined]);
       expect(existsSync(join(root.dir, ".news.json"))).toBe(true);
       expect(calls.some((call) => call[0] === "send")).toBe(false);
 

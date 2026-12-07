@@ -13,7 +13,9 @@ import { backupNews, newsEvent, newsLine, NEWS_KEEP_MS, NEWS_SETTLE_MS, stallOf 
 import { STATUSES } from "../../kernel/task.ts";
 import { bare } from "../../kernel/settings.ts";
 import { viewTask } from "../../kernel/task.ts";
+import { settingsPass } from "../../plugins/agent/assistant-settings.ts";
 import { activity, heldPass, logNews, newsRead, newsSend } from "../../plugins/agent/news.ts";
+import { reactionsPass } from "../../plugins/agent/reactions.ts";
 import type { ScreenReader } from "../../plugins/agent/screen.ts";
 import { coordinatorIn } from "../../plugins/herdr/launch.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
@@ -22,6 +24,8 @@ import { liveProjection } from "./task-list.ts";
 
 export type NewsOptions = {
   root: StoreRoot; now: number; run: RuntimeRunner; home: string; report?: Json;
+  /** The person's settings file, as read; the settings and reactions passes work from it. */
+  settings: Json;
   /** Only this folder's list, as the vendored pass's --folder. */
   folder?: string;
   /** How a terminal's screen is read; the default watches it with `hc attach --observe`. */
@@ -173,6 +177,19 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
         quiet[to] = { turn: terminal.turn, at: now };
       }
     }
+  }
+  // Settings changed for a space: its running Assistant told once, in one message. Reactions
+  // changed for a space: every other running agent its hook taught told once.
+  const screen = options.screen ? { screen: options.screen } : {};
+  try {
+    await settingsPass({ report, quiet, now, run, home, root, d: options.settings, ...screen });
+  } catch (error) { // never stops the news
+    report.settings_error = String(error instanceof Error ? error.message : error);
+  }
+  try {
+    await reactionsPass({ report, quiet, now, run, home, root, d: options.settings, ...screen });
+  } catch (error) { // never stops the news
+    report.reactions_error = String(error instanceof Error ? error.message : error);
   }
   await newsRead({ quiet, run, home, now });
   await heldPass({ path: join(root.dir, ".held.json"), run, home, now, report, ...(options.screen ? { screen: options.screen } : {}) });
