@@ -105,7 +105,7 @@ describe("the automations pass", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir };
   };
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const run: RuntimeRunner = async (_file, args) => {
     if (args[0] === "ls") return JSON.stringify({ terminals: [] });
     if (args[0] === "get") return JSON.stringify({ state: "dead" });

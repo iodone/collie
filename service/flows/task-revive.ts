@@ -175,7 +175,7 @@ function taskOf(root: StoreRoot, terminal: Json): Json | null {
 }
 
 /** A task agent with no record of its own: the session its task recorded. */
-function taskRecord(terminal: Json, task: Json | null, machine: { python: string; entry: string; browserPath: string | null }): Json | null {
+function taskRecord(terminal: Json, task: Json | null, machine: { entry: string; browserPath: string | null }): Json | null {
   const agent = (task?.agents ?? []).find((row: Json) => row.address === terminal.address);
   const [kind, argv] = baseArgv(agent?.argv);
   if (!kind || !argv) return null;
@@ -211,7 +211,7 @@ const bareShell = (terminal: Json): boolean => {
  *  run here now. */
 async function plan(input: {
   terminal: Json; record: Json | null; running: Set<string>; now: number; root: StoreRoot; home: string;
-  run: RuntimeRunner; machine: { python: string; entry: string; browserPath: string | null };
+  run: RuntimeRunner; machine: { entry: string; browserPath: string | null };
 }): Promise<["running" | "resume" | "fresh", string[] | null, boolean] | null> {
   const { terminal, now } = input;
   const labels = terminal.labels ?? {};
@@ -247,7 +247,7 @@ async function plan(input: {
 
 export type ReviveOptions = {
   root: StoreRoot; now: number; run: RuntimeRunner; home: string;
-  machine: { python: string; entry: string; browserPath: string | null };
+  machine: { entry: string; browserPath: string | null };
   report?: Json;
 };
 

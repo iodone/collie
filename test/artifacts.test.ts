@@ -551,3 +551,86 @@ describe("collie artifact picture", () => {
       .toBe(theirs(["picture", "art-3", "--version", "1"], s));
   });
 });
+
+describe("collie artifact convert", () => {
+  /** An older GPUI artifact, and a window that draws it as a tree the converter reads. */
+  function older(box: Sandbox, spec: string, live = false): void {
+    writeFileSync(join(box.store, "old.json"), JSON.stringify({
+      version: 1, folder: join(box.base, "old"), kind: "folder", name: "old", slug: "old",
+      artifacts: [{
+        id: "art-4", title: "Old panel", version: 1, folder: join(box.base, "old"), publisher: "t1", task: null,
+        at: 1_763_664_030_000, created: 1_763_664_000_000, versions: [{ v: 1, at: 1_763_664_030_000 }],
+        files: ["main.js", "pic.svg"],
+      }],
+    }));
+    mkdirSync(join(box.files, "art-4", "v1"), { recursive: true });
+    writeFileSync(join(box.files, "art-4", "v1", "main.js"),
+      live ? "export default class A { render() { return div().on_click(() => {}); } }\n" : "export default class A {}\n");
+    writeFileSync(join(box.files, "art-4", "v1", "pic.svg"), "<svg/>\n");
+    writeFileSync(join(box.bin, "herdr-app"), `#!/bin/sh
+cat <<'SPEC'
+${spec}
+SPEC
+`);
+    chmodSync(join(box.bin, "herdr-app"), 0o755);
+  }
+
+  const SPEC = `div .p[Number(16.0)]
+  text "Coverage"
+  h_flex .font_semibold[]
+    text "Package"
+    text "Coverage"
+  h_flex
+    text "api"
+    text "88%"
+  image "pic.svg"`;
+
+  test("an older artifact is drawn once and written out as a recipe", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    older(mineBox, SPEC);
+    older(theirsBox, SPEC);
+    const mineOut = join(mineBox.base, "out");
+    const theirsOut = join(theirsBox.base, "out");
+    const mineAnswer = await mine(["convert", "--out", mineOut, "--json"], mineBox);
+    const theirsAnswer = theirs(["convert", "--out", theirsOut, "--json"], theirsBox);
+    // Two sandboxes: only the paths differ.
+    expect(mineAnswer.replaceAll(mineBox.base, "BASE")).toBe(theirsAnswer.replaceAll(theirsBox.base, "BASE"));
+    expect(readFileSync(join(mineOut, "art-4", "recipe.json"), "utf8"))
+      .toBe(readFileSync(join(theirsOut, "art-4", "recipe.json"), "utf8"));
+    expect(readFileSync(join(mineOut, "art-4", "pic.svg"), "utf8")).toBe("<svg/>\n");
+    expect(JSON.parse(readFileSync(join(mineOut, "art-4", "recipe.json"), "utf8")).recipe).toBe(1);
+  });
+
+  test("one that answers clicks is left for a recipe written by hand", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    older(mineBox, SPEC, true);
+    older(theirsBox, SPEC, true);
+    expect(await mine(["convert", "--json"], mineBox)).toBe(theirs(["convert", "--json"], theirsBox));
+    expect(JSON.parse(await mine(["convert", "--json"], mineBox)).by_hand[0].why).toContain("it answers clicks");
+    // --force converts what it draws now.
+    expect(JSON.parse(await mine(["convert", "--force", "--json"], mineBox)).converted).toHaveLength(1);
+  });
+
+  test("a recipe written by hand is published in the maker's name, and not installed", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    older(mineBox, SPEC);
+    older(theirsBox, SPEC);
+    for (const box of [mineBox, theirsBox]) {
+      const dir = join(box.base, "hand");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "recipe.json"), JSON.stringify({ recipe: 1, blocks: [{ type: "text", md: "By hand." }] }));
+    }
+    expect(await mine(["convert", "--id", "art-4", "--recipe", join(mineBox.base, "hand")], mineBox))
+      .toBe(theirs(["convert", "--id", "art-4", "--recipe", join(theirsBox.base, "hand")], theirsBox));
+    const art = (box: Sandbox): Json => JSON.parse(readFileSync(join(box.store, "old.json"), "utf8")).artifacts[0];
+    expect(art(mineBox).version).toBe(2);
+    expect(art(mineBox).publisher).toBe("t1");
+    expect(art(mineBox).at).toBe(art(theirsBox).at);
+    expect(art(mineBox).versions.at(-1)).toMatchObject({ v: 2, kind: "recipe" });
+    // Kept, not installed: the window installs it when it is opened.
+    expect(existsSync(join(mineBox.app, "mods", "art-art-4"))).toBe(false);
+  });
+});

@@ -3,7 +3,8 @@
 // commands that write (publish, update, rm, convert, note, picture, pull, link, open, new, pack)
 // still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -12,9 +13,10 @@ import {
   ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, PICTURE, publicOf, pyText, rectOf, SHOW, stamp,
   type Json,
 } from "../../kernel/artifacts.ts";
-import { NARROW, NOT_RECIPE, PROOF } from "../../kernel/artifact-spec.ts";
+import { liveParts, NARROW, NOT_RECIPE, PROOF, recipeFromSpec } from "../../kernel/artifact-spec.ts";
 import {
-  artifactsHome, checkArtifact, copyFiles, cropShot, expandUser, exportVersion, findAnywhere, findArtifact, gather, guide, keeper,
+  artifactsHome, checkArtifact, copyFiles, cropShot, drawSpec, expandUser, exportVersion, findAnywhere, findArtifact, gather,
+  guide, keeper,
   listFiles, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
   removeArtifact, spawn, storePath, taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
@@ -24,7 +26,7 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
  *  check by the Herdr app and no picture. */
 const COMMANDS = new Set([
   "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull", "note",
-  "picture",
+  "picture", "convert",
 ]);
 
 /** Whether the service answers this command line. */
@@ -40,7 +42,7 @@ export type ArtifactOptions = {
 type Parsed = { command: string; words: string[]; flags: Record<string, string | true> };
 
 const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction", "--title", "--id", "--task", "--note",
-  "--text", "--spot", "--image", "--shot", "--panel", "--area"]);
+  "--text", "--spot", "--image", "--shot", "--panel", "--area", "--recipe"]);
 
 /** The command line as its command, its flags and its own words. */
 export function parseArtifactArgs(args: string[]): Parsed {
@@ -74,7 +76,6 @@ async function answer(
   command: string, words: string[], flags: Record<string, string | true>, json: boolean, input: ArtifactOptions,
 ): Promise<string | { tar: Buffer }> {
   const root = artifactsHome({ env: input.env ?? {}, home: input.home, modDir: input.modDir });
-  const out = (line: string): string => `${line}\n`;
 
   if (command === "--version") return out("1");
   if (command === "guide") return guide(root.modDir);
@@ -322,6 +323,10 @@ async function answer(
     }
   }
 
+  if (command === "convert") {
+    return convert(flags, json, root, input);
+  }
+
   if (command === "open") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
@@ -354,18 +359,23 @@ async function answer(
 }
 
 /** Check a recipe folder and publish it: a new artifact, or with --id (or `update`) a new version. */
+type PublishOptions = {
+  /** A conversion publishes in the maker's name: its publisher and task stay, and it keeps its place. */
+  asMaker?: boolean; noInstall?: boolean; dir?: string; id?: string | null; note?: string | null;
+};
+
 async function publish(
   command: string, words: string[], flags: Record<string, string | true>, json: boolean,
-  root: ReturnType<typeof artifactsHome>, input: ArtifactOptions,
+  root: ReturnType<typeof artifactsHome>, input: ArtifactOptions, options: PublishOptions = {},
 ): Promise<string> {
   const update = command === "update";
-  const dir = update ? words[1] : words[0];
-  const id = update ? words[0] : (typeof flags.id === "string" && flags.id ? flags.id : null);
+  const dir = options.dir ?? (update ? words[1] : words[0]);
+  const id = options.id !== undefined ? options.id : (update ? words[0] : (typeof flags.id === "string" && flags.id ? flags.id : null));
   if (!dir) throw new ArtifactError("a folder with recipe.json is needed");
   const { src, files } = gather(dir, input.home, input.cwd);
   const custom = !isRecipe(files);
   if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
-  const who = await me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
+  const who = options.asMaker ? { terminal: null, task: null } : await me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
   const loc = id && typeof flags.folder !== "string"
     ? findAnywhere(root.store, id)
     : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
@@ -406,7 +416,7 @@ async function publish(
     const keep = join(root.files, art.id, `v${version}`);
     copyFiles(src, files, keep);
     const at = Date.now();
-    const publisher = who.terminal;
+    const publisher = options.asMaker ? (art.publisher ?? null) : who.terminal;
     // each version's kind (the web draws a recipe, and shows a custom one's picture); older ones from their files
     for (const older of art.versions ?? []) {
       if (!("kind" in older)) {
@@ -414,18 +424,21 @@ async function publish(
         if (kind) older.kind = kind;
       }
     }
-    Object.assign(art, { title, version, folder: loc.folder, publisher, task, at, files });
+    Object.assign(art, { title, version, folder: loc.folder, publisher, task, at: options.asMaker ? (art.at ?? at) : at, files });
+    const note = options.note ?? (typeof flags.note === "string" ? flags.note : null);
     art.versions.push({
       v: version, at, publisher, kind: custom ? "custom" : "recipe",
-      ...(typeof flags.note === "string" && flags.note ? { note: flags.note } : {}),
+      ...(note ? { note } : {}),
     });
     for (const old of art.versions.slice(0, -KEEP)) rmSync(join(root.files, art.id, `v${old.v}`), { recursive: true, force: true });
     art.versions = art.versions.slice(-KEEP);
-    // Newest first.
-    store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
-    store.data.artifacts.unshift(art);
+    // Newest first; a conversion keeps the artifact's time and place in the list.
+    if (!options.asMaker) {
+      store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      store.data.artifacts.unshift(art);
+    }
     touch();
-    const installed = writeMod({
+    const installed = options.noInstall ? null : writeMod({
       src: keep, files, art, mod: `art-${art.id}`, agent: publisher, app: root.app, modDir: root.modDir,
     });
     pruneVersions(root.app, art);
@@ -486,6 +499,9 @@ async function openWindow(
   return mod;
 }
 
+/** A line on stdout, as the vendored command's print wrote it. */
+const out = (line: string): string => `${line}\n`;
+
 const versionFlag = (flags: Record<string, string | true>): number | null => {
   const value = typeof flags.version === "string" && flags.version !== "" ? Number(flags.version) : null;
   return Number.isFinite(value as number) ? value : null;
@@ -496,3 +512,93 @@ const listText = (artifacts: Json[]): string => {
   for (const art of artifacts) lines.push(`${pad(pyText(art.id), 32)} v${pad(pyText(art.version), 3)} ${pyText(art.title)}`);
   return `${lines.join("\n")}\n`;
 };
+
+/** Each older artifact of this machine as a recipe: into --out (look first), or with --publish as
+ *  its newest version (kept, not installed: the window installs it when opened; the GPUI versions
+ *  stay). One that answers clicks or reads data while open is listed instead (--force converts what
+ *  it draws); `--id <id> --recipe <dir>` publishes a recipe written by hand for it. */
+async function convert(
+  flags: Record<string, string | true>, json: boolean, root: ReturnType<typeof artifactsHome>, input: ArtifactOptions,
+): Promise<string> {
+  const note = "as a recipe: opens in the window and on the web";
+  if (typeof flags.recipe === "string") {
+    const ref = typeof flags.id === "string" ? flags.id : null;
+    if (!ref) throw new ArtifactError("--recipe needs --id: the artifact it's for.");
+    const loc = findAnywhere(root.store, ref);
+    const store = readStore({ store: root.store, loc, home: input.home });
+    const art = findArtifact(store, ref);
+    const { files } = gather(flags.recipe, input.home, input.cwd);
+    if (!isRecipe(files)) throw new ArtifactError(`${flags.recipe} has no recipe.json (or has a main.js).`);
+    await publish("publish", [], {}, true, root, input, { asMaker: true, noInstall: true, dir: flags.recipe, id: art.id, note });
+    const res = { converted: [{ id: art.id, by: "hand" }], already: [], by_hand: [], failed: [] };
+    return json ? out(pyJson(res)) : out(`Converted ${art.id} (by hand).`);
+  }
+  if (!Bun.which("herdr-app", { PATH: input.env?.PATH })) {
+    throw new ArtifactError("herdr-app isn't here: it draws each artifact once to read what it shows.");
+  }
+  const done: Json[] = [];
+  const skipped: string[] = [];
+  const hand: [string, string][] = [];
+  const failed: [string, string][] = [];
+  const lists: Json[] = [];
+  for (const file of listFiles(root.store)) {
+    let data: Json;
+    try { data = JSON.parse(readFileSync(join(root.store, file), "utf8")); } catch { continue; }
+    lists.push(...(data.artifacts ?? []));
+  }
+  for (const art of lists) {
+    if (typeof flags.id === "string" && art.id !== flags.id) continue;
+    const files: string[] = art.files ?? [];
+    if (files.includes("recipe.json") && !files.includes("main.js")) {
+      skipped.push(art.id);
+      continue;
+    }
+    const src = versionDir(root.files, art.id, art.version);
+    if (!src) {
+      failed.push([art.id, "its files are gone"]);
+      continue;
+    }
+    const texts = files.filter((file) => file.endsWith(".js") || file.endsWith(".mjs"))
+      .map((file) => { try { return readFileSync(join(src, file), "utf8"); } catch { return ""; } });
+    const why = liveParts(texts);
+    if (why.length && flags.force !== true) {
+      hand.push([art.id, why.join("; ")]);
+      continue;
+    }
+    const drawn = await drawSpec({ src, files, art, env: input.env });
+    if (drawn === null) {
+      failed.push([art.id, "it doesn't draw"]);
+      continue;
+    }
+    const recipe = recipeFromSpec(drawn);
+    const pics = [...new Set(recipe.blocks.filter((block) => block.type === "image").map((block) => String(block.src)))]
+      .filter((pic) => files.includes(pic)).sort();
+    recipe.blocks = recipe.blocks.filter((block) => block.type !== "image" || pics.includes(String(block.src)));
+    const dir = typeof flags.out === "string" ? join(flags.out, art.id) : mkdtempSync(join(tmpdir(), "collie-artifact-recipe-"));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "recipe.json"), JSON.stringify(recipe, null, 1));
+    for (const pic of pics) copyFileSync(join(src, pic), join(dir, pic));
+    if (flags.publish === true) {
+      await publish("publish", [], {}, true, root, input, { asMaker: true, noInstall: true, dir, id: art.id, note });
+    }
+    done.push({
+      id: art.id, blocks: recipe.blocks.length, pictures: pics.length,
+      ...(typeof flags.out === "string" ? { out: dir } : {}),
+    });
+  }
+  const res = {
+    converted: done, already: skipped,
+    by_hand: hand.map(([id, why]) => ({ id, why })),
+    failed: failed.map(([id, why]) => ({ id, why })),
+  };
+  if (json) return out(pyJson(res));
+  const lines = [
+    `Converted ${done.length}, already recipes ${skipped.length}, by hand ${hand.length}, failed ${failed.length}.`,
+    ...[...hand, ...failed].map(([id, why]) => `  ${id}: ${why}`),
+  ];
+  if (hand.length) {
+    lines.push("By hand: write its recipe.json, then `collie artifact convert --id <id> --recipe <dir>`; "
+      + "or --force converts what it draws now.");
+  }
+  return `${lines.join("\n")}\n`;
+}

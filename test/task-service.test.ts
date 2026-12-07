@@ -446,7 +446,7 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
   });
 
-  test("Artifact reads and writes are the service's own; what is left goes to the mod's adapter", async () => {
+  test("Artifact commands are the service's own, and an unknown one is refused without python", async () => {
     const calls: { file: string; args: string[]; cwd?: string; env?: Record<string, string> }[] = [];
     const home = scratch();
     const folder = join(home, "project");
@@ -473,14 +473,10 @@ describe("service-owned Task commands", () => {
       expect(local.text).toContain('"id": "art-1"');
       expect(calls.some((call) => call.file === "python3")).toBe(false);
 
-      // What the service does not answer yet (note, picture, convert) is still the mod's runtime
-      // adapter, with the caller's own environment.
-      const converted = await service.artifactCommand(["convert"], folder, { HC_TERMINAL_ID: "t90" });
-      expect(converted.text).toBe("{\"id\":\"art-1\"}");
-      expect(calls.at(-1)!.file).toBe("python3");
-      expect(calls.at(-1)!.args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
-      expect(calls.at(-1)!.cwd).toBe(folder);
-      expect(calls.at(-1)!.env).toEqual({ HC_TERMINAL_ID: "t90" });
+      // Nothing is left on the mod's runtime adapter: a command it does not know is refused here,
+      // and no interpreter is started for it.
+      await expect(service.artifactCommand(["nonsense"], folder, { HC_TERMINAL_ID: "t90" })).rejects.toThrow("unknown command");
+      expect(calls.some((call) => call.file === "python3")).toBe(false);
 
       const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
       expect(remote.text).toBe("{\"artifacts\":[]}");

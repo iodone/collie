@@ -2,6 +2,7 @@
 // recipe.json: the warnings an agent gets before an artifact is published. Pure; running the check
 // and reading the recipe are IO.
 
+import { basename } from "node:path";
 import { pyRepr } from "./artifacts.ts";
 
 export type Json = Record<string, any>;
@@ -314,4 +315,168 @@ export function review(specs: { dark?: string; light?: string }): string[] {
     }
   }
   return warn.slice(0, 8);
+}
+
+// ---- an older GPUI artifact as a recipe ------------------------------------------------------------
+// Shepherdr 3.1 draws artifacts from recipes on both sides. An artifact made before is drawn once by
+// herdr-app check (its element tree, as the window builds it), and that tree becomes recipe blocks:
+// headings, text, lists, code, pictures, and a bordered card as a callout. Interactive ones (a game)
+// keep only their words and pictures; the old version stays, viewable in the window.
+
+const BULLET = /^[\u2022\u00b7\u2023\u2013-]\s+(?=\S)/;
+const SCROLL_X = ["overflow_x_scroll", "overflow_x_scrollbar"];
+
+/** All the words inside an element, in order. */
+export function leafText(node: SpecNode): string {
+  if (node.text) return node.text;
+  return node.kids.map(leafText).filter(Boolean).join(" ").trim();
+}
+
+/** An element that holds words only (not other elements): one line, heading or code. */
+export const isLeaf = (node: SpecNode): boolean =>
+  Boolean(node.text) || (node.kids.length > 0 && node.kids.every((kid) => kid.name === "text"));
+
+/** An element's words a line each (a row's side by side), as in a terminal box. */
+export function linesOf(node: SpecNode): string[] {
+  if (isLeaf(node)) return [leafText(node).replace(/\s+$/, "")];
+  if (node.name === "h_flex" || "flex_row" in node.calls) {
+    return [node.kids.flatMap(linesOf).filter(Boolean).join(" ").replace(/\s+$/, "")];
+  }
+  return node.kids.flatMap(linesOf);
+}
+
+const has = (node: SpecNode, name: string): boolean => node.name === name || node.kids.some((kid) => has(kid, name));
+
+const strong = (calls: Record<string, unknown[]>): boolean =>
+  "font_semibold" in calls || "font_bold" in calls || "font_medium" in calls || num(calls, "font_weight") >= 500;
+
+/** The recipe blocks an element shows. */
+export function blocksOf(node: SpecNode, size = 13): Json[] {
+  size = num(node.calls, "text_size", size);
+  if (node.name === "image" && node.src) return [{ type: "image", src: basename(node.src) }];
+  if (node.name === "svg" || node.name === "text") {
+    return node.name === "text" && node.text && node.text.trim() ? [{ type: "text", md: node.text }] : [];
+  }
+  const kids = node.kids;
+  const c = node.calls;
+  const page = "size_full" in c || "overflow_y_scrollbar" in c || "overflow_y_scroll" in c || "max_w" in c;
+  // a terminal box: lines that don't wrap (or a monospace font, or scrolling sideways) on a card
+  if (!page && kids.length && !isLeaf(node) && !has(node, "image") && (
+    "font_family" in c || SCROLL_X.some((name) => name in c)
+    || (("border_1" in c || "bg" in c) && kids.some((kid) => "whitespace_nowrap" in kid.calls || "font_family" in kid.calls)))) {
+    return [{ type: "code", text: linesOf(node).join("\n").replace(/^\n+|\n+$/g, "") }];
+  }
+  // a bullet row: a small empty mark, then words
+  if (node.name === "h_flex" && kids.length === 2 && !kids[0].kids.length && !kids[0].text && leafText(kids[1])) {
+    return [{ type: "_item", md: leafText(kids[1]) }];
+  }
+  // words side by side: a label and its words ("Before  the old text"), or a table's row (gathered after)
+  if (node.name === "h_flex" && kids.length && kids.every(isLeaf) && kids.length <= 6) {
+    const parts = kids.map(leafText).filter(Boolean);
+    if (parts.length >= 2) {
+      return [{
+        type: "_row", cells: parts,
+        head: strong(c) || kids.filter((kid) => leafText(kid)).every((kid) => strong(kid.calls)),
+      }];
+    }
+    return parts.length ? [{ type: "text", md: parts[0] }] : [];
+  }
+  if (isLeaf(node) && leafText(node)) {
+    const t = leafText(node);
+    if ("font_family" in c) return [{ type: "code", text: t }];
+    // a bullet written into the words ("• Not shown live")
+    if (BULLET.test(t)) return [{ type: "_item", md: t.replace(BULLET, "") }];
+    if (("font_semibold" in c || "font_bold" in c || num(c, "font_weight") >= 600) && t.length <= 120) {
+      return [{ type: "heading", text: t, level: size >= 14 ? 2 : 3 }];
+    }
+    if ("font_medium" in c && t.length <= 60 && !/[.:;,]$/.test(t.replace(/\s+$/, ""))) {
+      return [{ type: "heading", text: t, level: 3 }];
+    }
+    return [{ type: "text", md: t }];
+  }
+  const out: Json[] = [];
+  for (const kid of kids) out.push(...blocksOf(kid, size));
+  // a bordered card of words: one callout
+  if (!page && ("border_1" in c || "bg" in c) && "p" in c && out.length
+    && out.every((block) => ["text", "heading", "_item"].includes(block.type)) && out.length > 1 && out.length <= 12) {
+    const title = out[0].type === "heading" ? out[0].text : null;
+    const rest = title ? out.slice(1) : out;
+    const md = rest.map((block) => (block.type === "_item" ? `- ${block.md}` : (block.md ?? `**${block.text}**`))).join("\n");
+    return [{ type: "callout", tone: "info", ...(title ? { title } : {}), md }];
+  }
+  return out;
+}
+
+/** One row of words alone: "**Before** the old text", or its parts with dots between. */
+export function rowText(cells: string[]): Json {
+  if (cells.length === 2 && cells[0].length <= 24) return { type: "text", md: `**${cells[0]}** ${cells[1]}` };
+  return { type: "text", md: cells.join(" \u00b7 ") };
+}
+
+/** The recipe a drawn artifact shows: bullet rows gathered into lists, rows of words under a header row into tables. */
+export function recipeFromSpec(spec: string): { recipe: number; blocks: Json[] } {
+  const root = parseSpec(spec);
+  const raw: Json[] = root ? blocksOf(root) : [];
+  raw.forEach((block, at) => {
+    if (block.type === "text" && BULLET.test(block.md)) raw[at] = { type: "_item", md: block.md.replace(BULLET, "") };
+  });
+  // under a "Not proven" heading, its lines are a list
+  let under = false;
+  raw.forEach((block, at) => {
+    if (block.type === "heading") under = /^not proven\b/i.test(String(block.text).trim());
+    else if (under && block.type === "text") raw[at] = { type: "_item", md: block.md };
+    else if (under && block.type !== "_item") under = false;
+  });
+  const blocks: Json[] = [];
+  let items: string[] = [];
+  let rows: Json[] = [];
+  const flushRows = (): void => {
+    if (rows.length >= 2 && rows[0].head && rows.every((row) => row.cells.length === rows[0].cells.length)) {
+      blocks.push({ type: "table", columns: rows[0].cells, rows: rows.slice(1).map((row) => row.cells) });
+    } else {
+      for (const row of rows) blocks.push(rowText(row.cells));
+    }
+    rows = [];
+  };
+  for (const block of [...raw, null]) {
+    if (block && block.type === "_item") {
+      if (rows.length) flushRows();
+      items.push(block.md);
+      continue;
+    }
+    if (items.length) {
+      blocks.push({ type: "list", items });
+      items = [];
+    }
+    if (block && block.type === "_row" && (!rows.length || (block.cells.length === rows[0].cells.length && !block.head))) {
+      rows.push(block);
+      continue;
+    }
+    if (rows.length) flushRows();
+    if (block && block.type === "_row") {
+      rows.push(block);
+      continue;
+    }
+    if (block) blocks.push(block);
+  }
+  return { recipe: 1, blocks: blocks.length ? blocks : [{ type: "text", md: "(This artifact showed nothing to keep.)" }] };
+}
+
+// What a drawn element tree can't keep: a panel that answers clicks or reads data while open (tabs, filters, a
+// form, a game, files read live). Those are converted by hand (convert --id <id> --recipe <dir>) or stay custom.
+const LIVE: [RegExp, string][] = [
+  [/\.on_click\(|\.on_mouse_(down|up|move)\(|\.on_key_down\(/, "it answers clicks (tabs, filters, a form, a game)"],
+  [/\breadTextFile\(|\bexec\(|\bfetch\(/, "it reads its data while open"],
+  [/cx\.timer\.every/, "it changes over time"],
+];
+
+/** Why a GPUI artifact's drawing alone can't make its recipe (empty: it can). */
+export function liveParts(texts: string[]): string[] {
+  const why: string[] = [];
+  for (const text of texts) {
+    for (const [pattern, reason] of LIVE) {
+      if (pattern.test(text) && !why.includes(reason)) why.push(reason);
+    }
+  }
+  return why;
 }

@@ -679,3 +679,19 @@ export async function keeper(input: {
   throw new ArtifactError("The agent that made this artifact has ended"
     + (input.art.task ? `, and ${input.art.task} has no driver running` : "") + ".");
 }
+
+/** Draws an artifact once with the Herdr app and returns what it shows (null when it doesn't draw). */
+export async function drawSpec(input: {
+  src: string; files: string[]; art: Json; env?: Record<string, string | undefined>;
+}): Promise<string | null> {
+  const base = mkdtempSync(join(tmpdir(), "collie-artifact-convert-"));
+  try {
+    const stage = join(base, `art-${input.art.id}`);
+    copyFiles(input.src, input.files, stage);
+    writeFileSync(join(stage, "artifact.js"), helperJs({ art: input.art, mod: `art-${input.art.id}`, agent: null }));
+    const drawn = await spawn("herdr-app", ["check", stage, "--print-spec"], { env: input.env });
+    return drawn.code === 0 ? drawn.stdout.toString() : null;
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}

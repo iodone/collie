@@ -7,7 +7,7 @@ import {
 
 // The words an agent's argv carries are compared byte for byte by the parity harness, so the
 // expectations below are what the vendored command itself writes (launch.py, run with the same
-// python and entry path).
+// entry path).
 
 const REPO = new URL("../", import.meta.url).pathname;
 const ENTRY = "/Users/mi/work/system-weaver/tmp/collie-74-start/vendor/herdr-task/herdr-task";
