@@ -127,10 +127,36 @@
         }
       }
     },
-    "project": {
+    "repodir": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-      "description": "事件对应的项目 slug；由 source 从 subject/repo 推导，供 ticket 选择 folder。"
+      "pattern": "^(/|~/).+",
+      "maxLength": 500,
+      "description": "Task 运行的仓库目录（绝对路径）；缺省为 Space 的 folder；必须是 git repo（adapter 校验）。"
+    },
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "来源知道的仓库信息。Collie 不解释,只交给 Coordinator 判断 Task 该在哪个 folder 跑。",
+      "properties": {
+        "url": { "type": "string", "maxLength": 500, "description": "clone URL,来源知道才带。" },
+        "path": { "type": "string", "maxLength": 500, "description": "来源侧的仓库路径,例如 group/project。" },
+        "name": { "type": "string", "maxLength": 200, "description": "仓库名。" }
+      }
+    },
+    "attachments": {
+      "type": "array",
+      "maxItems": 20,
+      "description": "来源已经有的引用(MR / issue / note / diff 等);正文仍在 data_ref,这里只放指针。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "url"],
+        "properties": {
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "description": "引用种类,由来源命名。" },
+          "url": { "type": "string", "maxLength": 1000, "description": "引用地址。" },
+          "title": { "type": "string", "maxLength": 300, "description": "可选标题,便于人读。" }
+        }
+      }
     },
     "space_candidates": {
       "type": "array",

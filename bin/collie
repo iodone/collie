@@ -1018,8 +1018,8 @@ def ticket_create(args) -> int:
         path = Path(source)
         brief = path.read_text() if path.is_file() else source
     payload = {"space": space, "title": title, "brief": brief, "kind": args.kind}
-    if args.project:
-        payload["project"] = args.project
+    if args.repodir:
+        payload["repodir"] = args.repodir
     if args.playbook:
         payload["playbook"] = args.playbook
     result = _service_post(args.root, "/ticket", payload, args.state_dir)
@@ -1033,9 +1033,10 @@ def coordinator_commit(args) -> int:
         result = json.loads(raw)
     except ValueError as exc:
         raise InstallError(f"invalid CoordinatorResult JSON: {exc}") from exc
-    response = _service_post(args.root, "/coordinator/result", {
-        "space": args.space, "project": args.project, "result": result, "turn_id": args.turn_id,
-    }, args.state_dir)
+    payload = {"space": args.space, "result": result, "turn_id": args.turn_id}
+    if args.repodir:
+        payload["repodir"] = args.repodir
+    response = _service_post(args.root, "/coordinator/result", payload, args.state_dir)
     print(json.dumps(response, ensure_ascii=False))
     return 0
 
@@ -1172,38 +1173,6 @@ def _resume_argv(argv):
     return out
 
 
-def coordinator_restart(args) -> int:
-    """Restart through the local service, or the remote service for a remote terminal."""
-    old = args.terminal
-    if "/" in old:
-        on, here = old.split("/", 1)
-        remote = ["hc", "exec", "--on", on, "--timeout", "300", "--", "collie", "coordinator", "restart", here]
-        if args.argv:
-            remote += ["--argv", args.argv]
-        if args.chat:
-            remote += ["--chat", args.chat]
-        if args.resume:
-            remote.append("--resume")
-        result = _run(remote, timeout=360)
-        if result.returncode != 0:
-            raise InstallError((result.stderr or result.stdout or f"{on} restart failed").strip())
-        new = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-        if not new:
-            raise InstallError(f"{on} returned no new terminal")
-        print(f"{on}/{new}")
-        return 0
-    payload = {"terminal": old}
-    if args.argv:
-        payload["argv"] = json.loads(args.argv)
-    if args.chat:
-        payload["chat"] = args.chat
-    if args.resume:
-        payload["resume"] = True
-    result = _service_post(args.root, "/coordinator/restart", payload, args.state_dir)
-    print(result["terminal"])
-    return 0
-
-
 
 def intake_event(args) -> int:
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
@@ -1321,7 +1290,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--root", type=Path, default=Path.home())
     create.add_argument("--state-dir", type=Path)
     create.add_argument("--space", required=True)
-    create.add_argument("--project", help="project folder under the space's projects directory")
+    create.add_argument("--repodir", help="repository directory the Task runs in (default: the Space's folder)")
     create.add_argument("--playbook", help="playbook name from the role/playbook registry")
     create.add_argument("--title", required=True)
     create.add_argument("--brief", required=True)
@@ -1380,7 +1349,7 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--root", type=Path, default=Path.home())
     commit.add_argument("--state-dir", type=Path)
     commit.add_argument("--space", required=True)
-    commit.add_argument("--project")
+    commit.add_argument("--repodir", help="repository directory the Task runs in (default: the Space's folder)")
     commit.add_argument("--file", default="-")
     commit.add_argument("--turn-id")
     commit.set_defaults(function=coordinator_commit)
@@ -1389,15 +1358,6 @@ def parser() -> argparse.ArgumentParser:
     retry.add_argument("--state-dir", type=Path)
     retry.add_argument("--message", required=True)
     retry.set_defaults(function=coordinator_retry)
-    restart = coordinator_sub.add_parser("restart")
-    restart.add_argument("terminal")
-    restart.add_argument("--root", type=Path, default=Path.home())
-    restart.add_argument("--state-dir", type=Path)
-    restart.add_argument("--argv")
-    restart.add_argument("--chat")
-    restart.add_argument("--resume", action="store_true")
-    restart.set_defaults(function=coordinator_restart)
-
     command = sub.add_parser("uninstall")
     common(command)
     command.set_defaults(function=uninstall)

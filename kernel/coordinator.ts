@@ -104,16 +104,18 @@ function buildDecision(
 ): Json {
   if (!dispatch.space) throw new Error("decision requires a resolved space");
   const message = messageOf(dispatch);
-  const project = proposal.project ?? message.project;
   const run = { kind: proposal.run?.kind ?? "build", task_ref: proposal.run?.task_ref ?? null };
   const proposalAction = proposal.actions?.find((action: Json) => action.kind === "propose_policy");
+  // The repository directory a Task runs in: the Decision may name one, else the message it
+  // answers, else the Space's own folder.
+  const repodir = proposal.repodir ?? message.repodir;
+  if (repodir !== undefined && (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir))) throw new Error("invalid repodir");
   return {
     id: ledgerId("dc"),
     key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
     space: dispatch.space,
     origin: options.origin ?? (message.source === "human" ? "human" : "event"),
     playbook: proposal.playbook ?? options.playbook ?? null,
-    ...(project ? { project } : {}),
     space_candidates: message.space_candidates ?? [dispatch.space],
     event_ref: message.source === "human" ? null : message.id,
     case_ref: caseRef,
@@ -126,6 +128,7 @@ function buildDecision(
       round,
       hops: message.hops ?? 0,
     },
+    ...(repodir ? { repodir } : {}),
     actions: proposal.actions,
     risk: { tags: [], requires_approval: false },
     run,
@@ -213,7 +216,6 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       lane_key: message.merge?.lane_key ?? `message:${message.id}`,
       object_key: occurrenceKey,
       occurrences: message.merge?.occurrences ?? 1,
-      ...(message.project ? { project: message.project } : {}),
       ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
       ...(message.revision ? { revision: message.revision } : {}),
     },

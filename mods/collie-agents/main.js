@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, writeTextFile } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, readTextFile, writeTextFile } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
@@ -245,18 +245,6 @@ export default class Agents extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
-  /** Collie's service routes by Space id but cannot see Herdr's Spaces: keep a copy it can read.
-   * A Space is its id; several Spaces may share one folder. */
-  exportSpaces(ss) {
-    const out = {};
-    for (const space of ss) {
-      if (space?.id) out[space.id] = { name: space.name ?? null, folder: space.folder ?? null };
-    }
-    const text = `${JSON.stringify(out, null, 2)}\n`;
-    if (text === this.exportedSpaces) return;
-    this.exportedSpaces = text;
-    writeTextFile(`${home()}/.config/collie/spaces.json`, text);
-  }
 
   render(cx) {
     const t = theme();
@@ -268,7 +256,6 @@ export default class Agents extends View {
     const all = withTaskParents(terminals());
     const ps = panes();
     const ss = spaces();
-    this.exportSpaces(ss);
     // Grouping below uses neighbouring rows: insert each parked agent beside its Space,
     // rather than appending a second run of the same Space at the end.
     const parked = new Map(chatAgents(ps, all, ss).map((a) => [a.address, a]));

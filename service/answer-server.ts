@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -127,16 +127,14 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.switchTask(input)
         : url === "/artifact"
           ? await service.artifactCommand(input.argv, input.cwd, input.env)
-        : url === "/coordinator/restart"
-          ? await service.restartCoordinator(input)
         : url === "/coordinator/result"
-          ? await service.commitCoordinatorResult({ space: input.space, project: input.project, result: input.result, turn_id: input.turn_id })
+          ? await service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })
         : url === "/coordinator/retry"
           ? await service.retryMessage(input.message)
         : url === "/reply"
           ? await service.reply(input)
         : url === "/ticket"
-          ? await service.createTicket({ space: input.space, project: input.project, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
+          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
           : url === "/ticket/adopt"
             ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind })
             : await service.deliver(input.decisionId);

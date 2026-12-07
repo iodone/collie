@@ -260,10 +260,11 @@ describe("service-owned Task commands", () => {
     mkdirSync(project, { recursive: true });
     const calls: string[][] = [];
     // The adapter answers like the real one: a folder's store knows only its own prefix, so the
-    // Space root refuses a ref that lives in a Project's store.
+    // Space root refuses a ref that lives in another folder's store.
     const run = async (args: string[]) => {
       calls.push(args);
       const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      if (args[0] === "list") return [{ folder: project, tasks: [{ ref: "COLL2-1", id: 1, space: "sp1", folder: project, state: "ready" }] }];
       if (["show", "accept", "done"].includes(args[0])) {
         if (folder !== project || args[1] !== "COLL2-1") throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
         return { ref: "COLL2-1", id: 1, state: args[0] === "show" ? "ready" : "done", folder, space: "sp1" };
@@ -272,11 +273,14 @@ describe("service-owned Task commands", () => {
     };
     const service = new CollieService({
       stateDir: scratch(), ruleset, agent: { run },
-      workspaces: { sp1: { folder: root, projects: { collie: project } } },
+      workspaces: { sp1: { folder: root } },
       runtime: { run: async () => "{}" },
     });
-    // A Receipt for a Task that lives in the Project's store; the Decision that follows it names
-    // the Space and no project, which is what the Inbox accept has to work from.
+    // The Inbox lists the Space's Tasks before a person can accept one, so the service knows which
+    // folder this Task lives in; the accept itself names neither a folder nor a Decision.
+    await service.inboxSnapshot();
+    // A Receipt for a Task that lives in another folder's store; the Decision that follows it
+    // names the Space and no folder, which is what the Inbox accept has to work from.
     service.ledger.append("receipt", {
       id: "rc_1", decision_ref: null, received_at: new Date().toISOString(), origin: "test",
       summary: "ready", details: "", progress: { basis: "task_state_advance", advanced: true, verdict: "advanced" },
@@ -302,6 +306,7 @@ describe("service-owned Task commands", () => {
     const run = async (args: string[]) => {
       calls.push(args);
       const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      if (args[0] === "list") return [{ folder: project, tasks: [{ ref: "COLL2-1", id: 1, space: "sp1", folder: project, state: "ready" }] }];
       if (["show", "release"].includes(args[0])) {
         if (folder !== project) throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
         return { ref: "COLL2-1", id: 1, state: "ready", folder, space: "sp1", released: ["t1"] };
@@ -485,35 +490,8 @@ describe("service-owned Task commands", () => {
     });
     const status = await service.status();
     expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
-    const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
-    expect(restarted.terminal).toBe("t-new");
-    const restart = runtimeCalls.find((call) => call.file === "python3");
-    expect(restart?.args[0]).toEndWith("service/coordinator_runtime.py");
-    expect(restart?.args.slice(1)).toEqual(["t-old", "--argv", "[\"claude\"]", "--resume"]);
   });
 
-  test("ordinary Coordinator restart builds argv from saved model settings", async () => {
-    const runtimeCalls: { file: string; args: string[] }[] = [];
-    const service = new CollieService({
-      stateDir: scratch(), ruleset,
-      coordinator: { settings: { everywhere: { coordinator: {
-        cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
-      } } } },
-      runtime: { run: async (file, args) => {
-        runtimeCalls.push({ file, args });
-        if (file === "hc") return JSON.stringify({ labels: { "herdr.space": "collie" } });
-        if (file === "python3") return "t-new\n";
-        return "{}";
-      } },
-    });
-    await service.restartCoordinator({ terminal: "t-old" });
-    const restart = runtimeCalls.find((call) => call.file === "python3")!;
-    const argv = JSON.parse(restart.args[restart.args.indexOf("--argv") + 1]);
-    expect(argv).toEqual([
-      "codex", "--no-daemon", "-m", "gpt-5", "-c", 'model_reasoning_effort="xhigh"',
-      "-c", 'service_tier="fast"', "--dangerously-bypass-approvals-and-sandbox",
-    ]);
-  });
 
   test("adopt reads Task facts through service and switch uses the private adapter", async () => {
     const store = new TaskStore({

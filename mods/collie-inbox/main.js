@@ -306,6 +306,7 @@ function action(id, label, enabled, onClick, t) {
 }
 
 export default class Inbox extends View {
+
   init(_props, cx) {
     this.view = _props?.view ?? props()?.view ?? "queue";
     const kept = ["all", "needs", "todo", "working", "settled"];
@@ -992,7 +993,6 @@ export default class Inbox extends View {
       ["origin", "Origin", this.originDetail(work)],
       ["waiting", "Waiting", stage === "todo" ? todoReason(work) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
-      ["project", "Project", work.project ?? target?.project],
       ["space", "SpaceID", work.space],
       ["playbook", "Playbook", target?.playbook ?? work.playbook?.name ?? work.playbook?.id ?? work.playbook],
       ["branch", "Branch", target?.branch],

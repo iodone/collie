@@ -64,10 +64,10 @@ describe("Collie native client e2e", () => {
     expect(response.status).toBe("accepted");
     expect(response.event).toMatchObject({
       source: "gitlab", key: "native-e2e-1", type: "merge_request.approved",
-      object: { kind: "none", id: "group/collie!1" }, project: "collie", space_candidates: ["system-weaver"],
+      object: { kind: "none", id: "group/collie!1" }, space_candidates: ["system-weaver"],
     });
     expect(response.results).toHaveLength(1);
-    expect(response.results[0].decision).toMatchObject({ project: "collie", why: "e2e intake needs no execution" });
+    expect(response.results[0].decision).toMatchObject({ why: "e2e intake needs no execution" });
     expect(response.results[0].decision).not.toHaveProperty("state");
     expect(service.ledger.events).toHaveLength(1);
     expect(service.ledger.decisions).toHaveLength(1);
@@ -90,12 +90,12 @@ describe("Collie native client e2e", () => {
     };
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run },
-      workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
+      workspaces: { "system-weaver": { folder: dir } },
       decide: (job) => job.message.type === "task.ready" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({
-        decision: { why: "review collie", project: "collie", actions: [{ kind: "spawn_task", risk_tags: [],
+        decision: { why: "review collie", repodir: project, actions: [{ kind: "spawn_task", risk_tags: [],
           spawn: { title: "review collie", brief_ref: "/tmp/brief.md", base: "current", access: "read" } }],
           run: { kind: "review", task_ref: null } }, request: null, message: null,
       }),
@@ -107,7 +107,6 @@ describe("Collie native client e2e", () => {
     });
     expect(result.code).toBe(0);
     const response = JSON.parse(result.stdout);
-    expect(response.event.project).toBe("collie");
     const add = calls.find((call) => call[0] === "add")!;
     expect(add[add.indexOf("--folder") + 1]).toBe(project);
     expect(response.results[0].decision.run.task_ref).toBe("COLL-1");

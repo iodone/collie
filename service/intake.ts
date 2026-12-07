@@ -6,6 +6,35 @@ type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+/** What the source knows about the repository; Collie does not interpret it. */
+function repoOf(input: Json): Json | undefined {
+  const value = input.repo;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid repo");
+  const out: Json = {};
+  for (const key of ["url", "path", "name"]) {
+    if (value[key] === undefined || value[key] === null) continue;
+    if (typeof value[key] !== "string" || !value[key] || value[key].length > 500) throw new Error(`invalid repo.${key}`);
+    out[key] = value[key];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** References the source already has (an MR, an issue, a note, a diff); the body stays in data_ref. */
+function attachmentsOf(input: Json): Json[] | undefined {
+  const value = input.attachments;
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 20) throw new Error("invalid attachments");
+  return value.map((item) => {
+    if (typeof item !== "object" || Array.isArray(item) || typeof item.kind !== "string"
+      || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.kind) || typeof item.url !== "string" || !item.url || item.url.length > 1000) {
+      throw new Error("invalid attachment");
+    }
+    if (item.title !== undefined && (typeof item.title !== "string" || item.title.length > 300)) throw new Error("invalid attachment title");
+    return item.title === undefined ? { kind: item.kind, url: item.url } : { kind: item.kind, url: item.url, title: item.title };
+  });
+}
+
 /** A source declares what version of the thing it is talking about; Collie only compares it. */
 function revisionOf(value: unknown): Json | undefined {
   if (value === undefined || value === null) return undefined;
@@ -35,10 +64,8 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     ? typeText
     : "external.event";
   const subject = String(input.subject ?? `${source}:${key}`).trim().slice(0, 200) || `${source}:${key}`;
-  const projectText = subject.replace(/[!#].*$/, "").split(/[\/]/).filter(Boolean).pop() ?? "";
-  const project = /^[a-z0-9][a-z0-9_-]{1,63}$/.test(projectText) ? projectText : undefined;
   // A Space is required: nothing may be filed under a Space by default, and Collie does not
-  // guess one from the project or the folder.
+  // guess one from a repository or a folder.
   const candidates = Array.isArray(input.space_candidates)
     ? input.space_candidates
     : input.space ? [input.space] : [];
@@ -57,7 +84,8 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     id, source, key, type,
     object: { kind: "none", id: subject },
     title: `${type} ${subject}`.slice(0, 200),
-    ...(project ? { project } : {}),
+    ...(repoOf(input) ? { repo: repoOf(input) } : {}),
+    ...(attachmentsOf(input) ? { attachments: attachmentsOf(input) } : {}),
     ...(revision ? { revision } : {}),
     data_ref: dataRef,
     data_digest: `sha256:${hash(body)}`,

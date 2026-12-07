@@ -20,8 +20,10 @@ describe("generic intake", () => {
       expect(event).toMatchObject({
         source: "gitlab", key: "evt-9", type: "note.created",
         object: { kind: "none", id: "olap/miergo" },
-        project: "miergo", space_candidates: ["collie"],
+        space_candidates: ["collie"],
       });
+      // No project: Collie does not name one, and the shell carries only what the source said.
+      expect(event).not.toHaveProperty("project");
       expect(event.data_ref).toMatch(/intake\/ev_[0-9a-z]+\.json$/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

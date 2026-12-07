@@ -6,7 +6,6 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
-import { argvFor } from "../core/agents.js";
 import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
@@ -14,7 +13,7 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
-import { loadSpaceRegistry, spaceList, type SpaceRegistry } from "./spaces.ts";
+import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash } from "node:crypto";
@@ -69,7 +68,7 @@ const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
 
 type Json = Record<string, any>;
 
-export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
+export type WorkspaceConfig = { folder: string; name?: string };
 
 export interface CollieServiceOptions {
   stateDir: string;
@@ -106,6 +105,8 @@ const isoMs = (value: unknown): string => {
 
 export class CollieService {
   readonly ledger: Ledger;
+  spaces: SpaceRegistry;
+  spacesAt = 0;
   readonly ingress: Ingress;
   readonly stateDir: string;
   readonly configDir: string;
@@ -120,9 +121,10 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
-    // A Space is its id; several Spaces may share one folder. `workspaces.json` overlays Herdr's
-    // own list with per-space project folders, and an explicit option wins over both.
+    // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
+    // mirror of Herdr's Spaces, and an explicit option stands in for it.
     this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
+    this.spacesAt = 0;
     this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
     mkdirSync(this.settingsFilesDir, { recursive: true });
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
@@ -356,20 +358,35 @@ export class CollieService {
     }
   }
 
-  #projectFolder(space: string, project?: string): string {
-    // A Space is its id: an id Collie does not know has no folder, and saying so is the point.
+  /** The repository directory a Task runs in: the one the Decision or ticket names, else the
+   * Space's own folder. A Space's folder is taken as configured; a directory someone named has
+   * to exist. */
+  #repoDir(space: string, repodir?: string): string {
     const entry = this.spaces.get(space);
     if (!entry?.folder) throw new Error(`no driver workspace configured for space ${space}`);
-    if (!project) return entry.folder;
-    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project)) throw new Error("invalid project");
-    const folder = resolve(entry.projects[project] ?? join(entry.folder, "projects", project));
-    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`no project folder configured for ${space}/${project}`);
-    return folder;
+    if (repodir === undefined) return entry.folder;
+    if (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir)) throw new Error("invalid repodir");
+    const target = resolve(repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`no repository directory at ${target}`);
+    return target;
   }
 
   /** Every Space Collie knows, so a caller can pick the right id instead of guessing one. */
   spaceList(): Json[] {
     return spaceList(this.spaces);
+  }
+
+  /**
+   * Keep Collie's own workspaces.json current from Herdr's core API (`hc connect` +
+   * `doc.get("herdr-app")`). Collie reads its own config and no Herdr file; when the API cannot
+   * be reached the file stands as it is, and an empty one makes every lookup say so.
+   */
+  async refreshSpaces(): Promise<boolean> {
+    const list = await herdrSpaces();
+    if (!list) return false;
+    const changed = writeSpaces(this.configDir, list);
+    if (changed) this.spaces = loadSpaceRegistry(this.configDir, this.#options.workspaces as Record<string, Json> | undefined);
+    return changed;
   }
 
   /** The generic intake. A Space is required: an event that names none is refused, and the
@@ -418,7 +435,7 @@ export class CollieService {
       decision_id: decision.id, space: decision.space,
       ticket_ref: taskRef, task_ref: taskRef,
       task_state: this.#tasks.get(taskRef)?.state ?? receipt?.task?.state ?? null,
-      project: decision.project ?? null, playbook: decision.playbook?.name ?? null,
+      repodir: decision.repodir ?? null, playbook: decision.playbook?.name ?? null,
       kind: decision.run?.kind ?? "build", why: decision.why,
       decided_by: decision.decided_by, decided_at: decision.decided_at,
     };
@@ -481,33 +498,6 @@ export class CollieService {
     };
   }
 
-  async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
-    if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
-      throw new Error("local coordinator restart requires a local terminal address");
-    }
-    const script = resolve(new URL("./coordinator_runtime.py", import.meta.url).pathname);
-    const args = [script, input.terminal];
-    if (!input.argv) {
-      const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
-      const labels = current.labels ?? {};
-      const space = labels["herdr.coordinator.space"] ?? labels["herdr.space"];
-      if (typeof space !== "string" || !space) throw new Error("coordinator terminal has no Space");
-      const config = coordinatorConfig(this.#coordinatorSettings(), space);
-      const built = argvFor({
-        agent: config.cli,
-        model: config.model && config.model !== "default" ? config.model : null,
-        effort: config.effort ?? null,
-        fast: Boolean(config.fast), perm: config.perm ?? "auto",
-      }, { agent: config.cli, argv: [], session: null });
-      args.push("--argv", JSON.stringify(built.argv));
-    } else args.push("--argv", JSON.stringify(input.argv));
-    if (input.chat) args.push("--chat", input.chat);
-    if (input.resume) args.push("--resume");
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
-    const terminal = (await run("python3", args)).trim();
-    if (!terminal) throw new Error("the agent did not restart");
-    return { terminal };
-  }
 
   /** Event status for ingress clients: the durable Event and every Decision it produced. */
   eventStatus(eventId: string): Json | null {
@@ -738,7 +728,7 @@ export class CollieService {
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
-      ...(decision.project ? { project: decision.project } : {}), previousState: "running",
+      previousState: "running",
     }, decision, this.#options.agent);
     const completed = await this.acceptReceipt(decision.id, receipt, folder);
     return completed.decision ?? decision;
@@ -753,9 +743,9 @@ export class CollieService {
       this.#bindLane(existing);
       return this.#recoverTaskDecision(existing);
     }
-    const workspace = this.#options.workspaces?.[decision.space];
+    const workspace = this.spaces.get(decision.space);
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
-    const folder = this.#projectFolder(decision.space, decision.project);
+    const folder = this.#repoDir(decision.space, decision.repodir);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
@@ -783,14 +773,13 @@ export class CollieService {
     const rule = {
       to: {
         kind: "herdr_task", space: decision.space,
-        ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
-        // Resolved here, by exact space/project id: the adapter reads none of these itself.
+        // Resolved here, by exact space id: the adapter reads none of these itself.
         task_store: taskStore,
       },
       agent: {
-        ...(driverProfile.agent || workspace.cli ? { cli: driverProfile.agent ?? workspace.cli } : {}),
+        ...(driverProfile.agent ? { cli: driverProfile.agent } : {}),
         ...(driverProfile.model && driverProfile.model !== "default" ? { model: driverProfile.model } : {}),
         ...(driverProfile.effort ? { effort: driverProfile.effort } : {}),
         ...(driverProfile.fast !== undefined ? { fast: Boolean(driverProfile.fast) } : {}),
@@ -846,7 +835,7 @@ export class CollieService {
       await this.#taskCommand(decision, "start");
       const receipt = await waitForHerdrReceipt({
         ref: decision.run.task_ref, folder, space: decision.space,
-        ...(decision.project ? { project: decision.project } : {}), previousState: "ready",
+        previousState: "ready",
       }, decision, this.#options.agent);
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       decision = completed.decision ?? decision;
@@ -859,7 +848,7 @@ export class CollieService {
    * kernel builds the Decision itself. No second LLM round, so a human message cannot
    * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
    */
-  async createTicket(input: { space?: string; project?: string; title?: string; brief?: string; kind?: string; playbook?: string }): Promise<Json> {
+  async createTicket(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const title = input.title;
@@ -868,9 +857,7 @@ export class CollieService {
     if (typeof brief !== "string" || !brief.trim() || brief.length > 200_000) throw new Error("brief must be 1–200000 chars");
     const kind = input.kind ?? "build";
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
-    const project = input.project;
-    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
-    const projectFolder = this.#projectFolder(space, project);
+    const folder = this.#repoDir(space, input.repodir);
     const playbook = this.collaboration.playbook(input.playbook ?? this.collaboration.defaultPlaybook(kind));
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
@@ -882,7 +869,7 @@ export class CollieService {
     const message = humanMessage({
       id, space, key: `human:ticket:${id}`, type: "human.ticket_requested", title,
       dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
-      ...(project ? { project } : {}),
+      ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("message", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
@@ -903,8 +890,7 @@ export class CollieService {
           }],
           run: { kind },
           playbook: { name: playbook.name, version: playbook.version },
-          ...(project ? { project } : {}),
-        },
+            },
         request: null,
         message: null,
       }),
@@ -917,7 +903,7 @@ export class CollieService {
   }
 
   /** Persist and execute one Chat CoordinatorResult; independent Questions need no Decision. */
-  async commitCoordinatorResult(input: { space?: string; project?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
+  async commitCoordinatorResult(input: { space?: string; repodir?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const output = input.result;
@@ -929,8 +915,8 @@ export class CollieService {
     const continued = typeof proposal?.supersedes_ref === "string"
       ? this.ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;
-    const project = input.project ?? proposal?.project ?? continued?.project;
-    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
+    const repodir = input.repodir ?? proposal?.repodir ?? continued?.repodir;
+    if (repodir !== undefined && (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir))) throw new Error("invalid repodir");
     const playbookName = proposal?.playbook?.name ?? continued?.playbook?.name;
     const playbook = proposal ? (playbookName
       ? this.collaboration.playbook(playbookName)
@@ -940,7 +926,7 @@ export class CollieService {
     if (message) {
       if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
       const stored = JSON.parse(readFileSync(message.data_ref, "utf8"));
-      if (!isDeepStrictEqual(stored.result, output) || (message.project ?? null) !== (project ?? null)) {
+      if (!isDeepStrictEqual(stored.result, output) || (message.repodir ?? null) !== (repodir ?? null)) {
         throw new Error("turn_id reused with a different CoordinatorResult");
       }
       const completed = this.#readOutcome("commit", turnId);
@@ -956,8 +942,7 @@ export class CollieService {
         id, space, key: turnKey, type: "human.turn",
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        ...(project ? { project } : {}),
-      });
+        });
       writeFileSync(dataRef, body, { mode: 0o600 });
       this.ledger.append("message", message);
     }
@@ -980,8 +965,7 @@ export class CollieService {
           ...(proposal ? { decision: {
             ...proposal,
             playbook: { name: playbook!.name, version: playbook!.version },
-            ...(project ? { project } : {}),
-          } } : {}),
+                } } : {}),
         }),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -998,11 +982,9 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; project?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
-    if (input.project !== undefined && (typeof input.project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(input.project))) throw new Error("invalid project");
-    const project = input.project;
     const taskRef = input.task_ref;
     if (typeof taskRef !== "string" || !taskRef.trim() || taskRef.length > 240) throw new Error("invalid task_ref");
     const task = input.folder ? await this.#showTask(taskRef, input.folder) : null;
@@ -1038,8 +1020,7 @@ export class CollieService {
           actions: [],
           run: { task_ref: taskRef, kind },
           // The Task's own Project, so a human start resolves the Project layer it belongs to.
-          ...(project ? { project } : {}),
-        },
+            },
         request: null,
         message: null,
       }),
@@ -1120,7 +1101,6 @@ export class CollieService {
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
-      ...(typeof task.project === "string" && task.project ? { project: task.project } : {}),
     });
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
@@ -1283,8 +1263,10 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
+    // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
+    if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    // A tick touches every store on this machine: it gets each space and space/project's
+    // A tick touches every store on this machine: it gets each space's
     // already-resolved task-store settings, picked by exact id, instead of reading a file.
     const settings = this.#taskSettings();
     const targets = this.#taskStoreTargets();
@@ -1342,13 +1324,13 @@ export class CollieService {
     const taskRef = decision.run?.task_ref;
     const hasRef = typeof taskRef === "string" && taskRef !== "";
     // A Task's identity is its store: one created in a Project folder keeps that store even when
-    // the Decision that starts or finalizes it names no project. What the adapter already
+    // the Decision that starts or finalizes it names no folder. What the adapter already
     // reported for it wins.
     const known = hasRef ? this.#tasks.get(taskRef as string)?.folder : undefined;
     if (typeof known === "string" && known) return known;
     let direct: string;
     try {
-      direct = this.#projectFolder(decision.space, decision.project);
+      direct = this.#repoDir(decision.space, decision.repodir);
     } catch (error) {
       if (!hasRef) throw error;
       const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef as string, "--json"]);
@@ -1361,12 +1343,17 @@ export class CollieService {
     return await this.#folderOwning(taskRef as string, [direct, ...this.#spaceFolders(decision.space)]) ?? direct;
   }
 
-  /** This Space's folder and its configured project folders. */
+  /** This Space's folder, plus the folders Collie already knows its own Tasks run in. */
   #spaceFolders(space: string): string[] {
     const entry = this.spaces.get(space);
     if (!entry) return [];
-    return [...new Set([entry.folder, ...Object.values(entry.projects)]
-      .filter((folder): folder is string => typeof folder === "string" && folder !== ""))];
+    // A Task may live in a folder a Decision named. What Collie already knows about its own Tasks
+    // is evidence; nobody's directory layout is a guess Collie may make.
+    const found: string[] = [entry.folder];
+    for (const task of this.#tasks.values()) {
+      if (task?.space === space && typeof task.folder === "string" && task.folder) found.push(task.folder);
+    }
+    return [...new Set(found)];
   }
 
   /** Which of these folders owns the ref, or null when none of them does. A `show` that does not
@@ -1479,7 +1466,7 @@ export class CollieService {
         id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
         title: (input.message || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        ...(linked?.project ? { project: linked.project } : {}),
+        ...(linked?.repodir ? { repodir: linked.repodir } : {}),
       });
       message.reply = reply;
       if (taskRef) {
@@ -1493,7 +1480,7 @@ export class CollieService {
         object: message.object, title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
         hops: message.hops, received_at: message.received_at, lane_key: message.merge.lane_key,
         object_key: message.merge.object_key, occurrences: message.merge.occurrences,
-        space_candidates: message.space_candidates, ...(message.project ? { project: message.project } : {}), reply,
+        space_candidates: message.space_candidates, reply,
       };
       const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
@@ -1669,7 +1656,6 @@ export class CollieService {
           first_seen_at: receipt.received_at, occurrences: 1,
         },
         space_candidates: [decision.space],
-        ...(decision.project ? { project: decision.project } : {}),
       };
       this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "message", payload: message }]);
       if (receipt.task?.id) {
@@ -1742,9 +1728,10 @@ if (import.meta.main) {
     stateDir,
     configDir,
     ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
-    ...(existsSync(workspacesPath) ? { workspaces: JSON.parse(readFileSync(workspacesPath, "utf8")) } : {}),
     coordinator: { settingsPath: coordinatorPath },
   });
+  // Collie reads its own workspaces.json; keep it current from Herdr's core API before serving.
+  await service.refreshSpaces();
   const socketPath = join(stateDir, "service.sock");
   if (existsSync(socketPath)) unlinkSync(socketPath);
   startAnswerServer(service, socketPath);
