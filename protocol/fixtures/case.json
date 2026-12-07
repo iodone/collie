@@ -54,7 +54,7 @@
     "recent_decisions": 1
   },
   "instruction": {
-    "role_prompt_ref": "/home/user/.config/herdr-core/templates/coordinator.md",
+    "role_prompt_ref": "/home/user/.local/share/collie/templates/coordinator.md",
     "output_contract": "urn:collie:coordinator-result:v1"
   },
   "origin": "event",

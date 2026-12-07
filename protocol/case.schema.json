@@ -487,7 +487,7 @@
         "role_prompt_ref": {
           "type": "string",
           "pattern": "^/[^\\s]+$",
-          "description": "coordinator 角色提示词路径（安装后落在 ~/.config/herdr-core/templates/）。"
+          "description": "coordinator 角色提示词路径（安装后落在 ~/.local/share/collie/templates/）。"
         },
         "output_contract": {
           "const": "urn:collie:coordinator-result:v1",

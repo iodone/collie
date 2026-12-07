@@ -32,8 +32,8 @@ User
 
 ```text
 System roles
-  ~/.config/herdr-core/templates/coordinator.md
-  ~/.config/herdr-core/templates/driver.md
+  ~/.local/share/collie/templates/coordinator.md
+  ~/.local/share/collie/templates/driver.md
 
 User config
   ~/.config/collie/roles/*.md

@@ -10,7 +10,7 @@
 | 用户配置 | `.config/collie/` |
 | 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
 | 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
-| 系统提示词 | `.config/herdr-core/templates/` |
+| 系统提示词 | `.local/share/collie/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |
 | manifest | `.config/herdr-app/installed.collie.json` |

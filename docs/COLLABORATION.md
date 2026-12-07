@@ -111,7 +111,7 @@ Event 和 human message 共用同一 CoordinatorResult 契约；入口只改变�
 
 ```text
 静态 prompt
-  ~/.config/herdr-core/templates/coordinator.md
+  ~/.local/share/collie/templates/coordinator.md
   → 职责、边界、Decision / Request 输出契约、默认 playbook 映射
 
 动态注入
