@@ -1,0 +1,68 @@
+#!/usr/bin/env bun
+// How a PermissionRequest went in the terminal (ask-hook.sh), from Claude's own log: the tool
+// call the request (argv[1]) asks about, the latest with its name and input, and its result
+// there. Prints "declined" (refused or interrupted), "answered", or nothing (no result yet).
+
+import { readFileSync, statSync, openSync, readSync, closeSync } from "node:fs";
+
+const TAIL = 1048576;
+
+let req: any;
+try {
+  req = JSON.parse(readFileSync(process.argv[2], "utf8"));
+} catch {
+  process.exit(0);
+}
+const name = req.tool_name;
+const input = req.tool_input;
+
+/** The last megabyte of the transcript: a long one is read from its end, not in full. */
+function tail(path: string): string {
+  let handle: number;
+  try {
+    handle = openSync(path, "r");
+  } catch {
+    return "";
+  }
+  try {
+    const size = statSync(path).size;
+    const from = Math.max(0, size - TAIL);
+    const buffer = Buffer.alloc(size - from);
+    readSync(handle, buffer, 0, buffer.length, from);
+    return buffer.toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    closeSync(handle);
+  }
+}
+
+let use: string | null = null;
+let last: string | null = null;
+const results: Record<string, any> = {};
+for (const row of tail(req.transcript_path || "").split("\n")) {
+  let content: unknown;
+  try {
+    const message = JSON.parse(row)?.message;
+    content = message && typeof message === "object" ? (message as any).content : undefined;
+  } catch {
+    continue;
+  }
+  if (!Array.isArray(content)) continue;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "tool_use" && part.name === name) {
+      last = part.id;
+      if (Bun.deepEquals(part.input, input)) use = part.id;
+    } else if (part.type === "tool_result") {
+      results[part.tool_use_id] = part;
+    }
+  }
+}
+
+const result = results[use ?? last ?? ""];
+if (result) {
+  const words = JSON.stringify(result.content);
+  const refused = result.is_error && ["doesn't want to proceed", "rejected", "interrupted"].some((word) => words.includes(word));
+  console.log(refused ? "declined" : "answered");
+}
