@@ -72,7 +72,7 @@ export async function switchTask(options: SwitchOptions): Promise<SwitchResult> 
     });
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: loc.folder },
-      task, agents: [], running: [], known: false, now, mutable: false,
+      task, running: [], known: false, now, mutable: false,
     });
     // The new agent took over: end the old one, its terminal and shell and all, once the list is saved.
     if (old && !options.keep) ended.push(String(old.address));

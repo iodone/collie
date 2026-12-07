@@ -259,9 +259,16 @@ describe("ported show", () => {
       if (withEvidence.ok) {
         expect(withEvidence.view.evidence).toMatchObject({ git: false, commits: { count: 0, list: [] }, diff: null });
       }
-      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      // A blocked agent is shown with why it waits: the tool call its log left open.
+      const log = join(dir, "blocked.jsonl");
+      writeFileSync(log, JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "u1", name: "Bash", input: { command: "npm test" } }] } }) + "\n");
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, log }],
+      })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
-      expect(await showTask({ ...options, ref: "1", run: hc(blocked) })).toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
+      const asked = await showTask({ ...options, ref: "1", run: hc(blocked) });
+      expect(asked.ok).toBe(true);
+      if (asked.ok) expect([asked.view.status, asked.view.needs, asked.view.why]).toEqual(["needs", "asks", "Run: npm test"]);
       // A queued todo is shown with why it waits: nothing it depends on, and room in its list.
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
         task({ queued_at: 1_700_000_000_000, depends_on: ["FOLD-2"] }),
@@ -1775,10 +1782,12 @@ describe("ported list", () => {
       const fresh = await list(root, folder);
       expect(fresh.ok).toBe(true);
       expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("FOLD");
+      // A blocked agent with nothing in its log or held for it waits with a question for the person.
       seed(root, folder, { ...base, tasks: [task({ state: "running", started_at: 1 })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
-      expect(await listTasks({ root, folder, now: 1_700_000_000_000, run: hc(blocked) }))
-        .toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
+      const answered = await listTasks({ root, folder, now: 1_700_000_000_000, run: hc(blocked) });
+      expect(answered.ok).toBe(true);
+      if (answered.ok) expect(answered.groups[0].tasks[0]).toMatchObject({ status: "needs", needs: "asks", why: "Question for you" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

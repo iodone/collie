@@ -138,7 +138,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       store.dirty = true;
       const view = viewTask({
         identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
-        task: current, agents: [], running: [], known: false, now, mutable: false,
+        task: current, running: [], known: false, now, mutable: false,
       });
       committed = true;
       return { ok: true, view, reason: startsWords(at!, now) };
@@ -167,7 +167,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
         store.dirty = true;
         const view = viewTask({
           identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
-          task: current, agents: [], running: [], known: false, now, mutable: false,
+          task: current, running: [], known: false, now, mutable: false,
         });
         committed = true;
         return { ok: true, view, reason };
@@ -208,7 +208,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     // vendored command builds this view without its live terminals.
     const view = viewTask({
       identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
-      task: current, agents: [], running: [], known: false, now, mutable: false,
+      task: current, running: [], known: false, now, mutable: false,
     });
     ending = existing.filter((old) => old.address && old.address !== agent.address).map((old) => String(old.address));
     committed = true;

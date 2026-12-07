@@ -2,7 +2,7 @@
 // Pure: the store's identity and the clock are passed in.
 //
 
-import { taskStatus } from "./task-status.ts";
+import { statusWord, taskStatus, type StatusReader } from "./task-status.ts";
 import { LABELS } from "./labels.ts";
 
 export type Json = Record<string, any>;
@@ -48,17 +48,21 @@ export type TaskIdentity = { key: string; prefix: string; ref: string; folder: s
  * project yet throws: the caller asks unportedReason() first.
  */
 export function viewTask(input: {
-  identity: TaskIdentity; task: Json; agents?: Json[]; running?: Json[]; helpers?: Json[]; known?: boolean;
+  identity: TaskIdentity; task: Json; running?: Json[]; helpers?: Json[]; known?: boolean;
+  /** What the status projection reads from its agents' logs; without it, it declines those. */
+  read?: StatusReader;
   now: number; mutable?: boolean; onChange?: () => void;
 }): Json {
   const { identity, task, now } = input;
-  const agents = input.agents ?? [];
   const running = input.running ?? [];
-  const projected = taskStatus(task, agents, now);
+  const projected = taskStatus(task, running, now, input.read);
   if ("unported" in projected) throw new Error(projected.unported);
   const { status, needs, why } = projected;
   const view: Json = { ...task, depends_on: [...(task.depends_on ?? [])], key: identity.key, folder: identity.folder, status, needs, why };
-  view.own_work = false;
+  // Quiet on its own background work: Working in the Tasks panel too.
+  view.own_work = status === "working" && task.state === "running" && running.length > 0
+    && running.every((agent) => ["idle", "done"].includes(statusWord(agent) ?? ""))
+    && (input.read ? input.read.ownWork(running) : false);
   if (input.mutable !== false && progressClock(task, status, now)) input.onChange?.();
   view.report = reportOf(task, status, now);
   view.status_text = STATUSES[status];
