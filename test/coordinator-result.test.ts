@@ -271,6 +271,47 @@ describe("public kernel CoordinatorResult", () => {
     expect(jobs[1].snapshot.stale).toEqual([]);
   });
 
+  test("a stale Task cannot be closed silently: the kernel asks instead", async () => {
+    const ledger = scratch();
+    const dispatch = dispatchFor(95);
+    dispatch.message.revision = { kind: "git", value: "814d388a" };
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => envelope(),
+    });
+
+    expect(asked.decision).toBeNull();
+    expect(asked.request).toMatchObject({ kind: "question", created_by: "system" });
+    expect(asked.request!.prompt).toContain("MATE-1");
+    expect(ledger.requests).toHaveLength(1);
+    expect(ledger.decisions).toHaveLength(0);
+  });
+
+  test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
+    const ledger = scratch();
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+    const withRevision = (n: number) => {
+      const dispatch = dispatchFor(n);
+      dispatch.message.revision = { kind: "git", value: "814d388a" };
+      return dispatch;
+    };
+
+    const continued = await coordinate(withRevision(96), {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => envelope({ why: "复审新 commit", actions: [], run: { kind: "review", task_ref: "MATE-1" } }),
+    });
+    expect(continued.decision?.run.task_ref).toBe("MATE-1");
+
+    const questioned = await coordinate(withRevision(97), {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => ({ decision: null, request: question(), message: null }),
+    });
+    expect(questioned.request?.created_by).toBe("coordinator");
+    expect(questioned.decision).toBeNull();
+  });
+
   test("priority approval rejects multiple priority actions", async () => {
     const ledger = scratch();
     const decide = () => envelope({
