@@ -330,6 +330,21 @@ export default class Inbox extends View {
       this.consumeNotifications(cx);
       this.refresh(cx);
       cx.timer.every(3000, (cx) => { this.consumeNotifications(cx); this.refresh(cx); });
+      // Herdr has no event a mod can subscribe to, so the Space and the filter are watched: both
+      // are one cheap read, and a change repaints from the projection we already hold.
+      this.seenSpace = currentSpaceId();
+      this.seenFilter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+      cx.timer.every(250, (cx) => {
+        const space = currentSpaceId();
+        const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+        if (space === this.seenSpace && filter === this.seenFilter) return;
+        this.seenSpace = space;
+        this.seenFilter = filter;
+        this.restage();
+        this.renderSig = null;
+        cx.notify();
+        this.refresh(cx);
+      });
     } else if (this.view === "head") {
       // The header keeps the live terminal and the shown ticket's Receipts current.
       this.receiptsBusy = false;
@@ -369,7 +384,8 @@ export default class Inbox extends View {
   }
 
   refresh(cx) {
-    if (this.loading) return;
+    // A refresh asked for while one is running is not dropped: it runs when that one lands.
+    if (this.loading) { this.dirty = true; return; }
     this.loading = true;
     cx.spawn(async (cx) => {
       let shouldNotify = false;
@@ -379,12 +395,7 @@ export default class Inbox extends View {
         const links = await navigation(this.works, snapshot.task_groups ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        const visible = filterBySpace(this.works, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
-        this.staged = visible.map((work) => ({
-          ...work, stage: stageOf(work, this.targets.get(work.id)),
-        }));
-        this.rows = this.rowsFor();
-        this.groups = ticketGroup(this.staged);
+        const visible = this.restage();
         this.error = null;
         const signature = JSON.stringify([this.works, [...this.targets], [...this.receipts], visible.map((work) => work.id)]);
         const clock = JSON.stringify(this.staged.map((work) => {
@@ -395,9 +406,6 @@ export default class Inbox extends View {
         shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
         this.clockSig = clock;
-        const waiting = this.groups.needs.length, working = this.groups.working.length;
-        const queue = shared("inbox.queue");
-        if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
         // The open ticket follows its Work and Task only when their data changes.
         const open = ticket();
         if (open?.work?.id) {
@@ -421,8 +429,25 @@ export default class Inbox extends View {
       } finally {
         this.loading = false;
         if (shouldNotify) cx.notify();
+        if (this.dirty) { this.dirty = false; this.refresh(cx); }
       }
     });
+  }
+
+  // The projection holds every Space, so which rows a Space or a filter shows is a re-filter of
+  // what we already have. A Space switch must not wait for the next snapshot: this is instant,
+  // and refresh() follows with the fresh one.
+  restage() {
+    const visible = filterBySpace(this.works, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
+    this.staged = visible.map((work) => ({
+      ...work, stage: stageOf(work, this.targets.get(work.id)),
+    }));
+    this.rows = this.rowsFor();
+    this.groups = ticketGroup(this.staged);
+    const waiting = this.groups.needs.length, working = this.groups.working.length;
+    const queue = shared("inbox.queue");
+    if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
+    return visible;
   }
 
   loadReceiptPanel(cx) {
