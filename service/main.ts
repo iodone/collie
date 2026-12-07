@@ -46,6 +46,8 @@ import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/tas
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
+import { backupPass } from "../plugins/backups/state.ts";
+import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
 import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
@@ -1178,6 +1180,10 @@ export class CollieService {
       }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
       await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
         .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
+      await backupPass({
+        appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
+        notReal: notReal(),
+      }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
       }

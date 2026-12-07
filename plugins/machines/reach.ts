@@ -20,15 +20,19 @@ const SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "Stri
 const PROBE = ["collie-task", "_probe", "--json"];
 
 /** A command's result, as the vendored probe reads it: never throws. */
-export type Sh = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; out: string; err: string }>;
+export type Sh = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; out: string; err: string; timedOut?: boolean }>;
 
 export const defaultSh: Sh = async (argv, options) => {
   try {
     const { stdout, stderr } = await execFileAsync(argv[0], argv.slice(1), { timeout: (options?.timeout ?? 20) * 1000, encoding: "utf8" });
     return { code: 0, out: stdout, err: stderr };
   } catch (error) {
-    const failure = error as { code?: number; stdout?: string; stderr?: string; message?: string };
-    return { code: typeof failure.code === "number" ? failure.code : 255, out: failure.stdout ?? "", err: failure.stderr ?? failure.message ?? "" };
+    const failure = error as { code?: number; killed?: boolean; stdout?: string; stderr?: string; message?: string };
+    const timedOut = Boolean(failure.killed) || failure.code === "ETIMEDOUT";
+    return {
+      code: typeof failure.code === "number" && failure.code !== "ETIMEDOUT" ? failure.code : 255,
+      out: failure.stdout ?? "", err: timedOut ? "timed out" : failure.stderr ?? failure.message ?? "", ...(timedOut ? { timedOut } : {}),
+    };
   }
 };
 
