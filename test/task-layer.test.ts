@@ -1796,12 +1796,16 @@ describe("ported list", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("the lists this port cannot project are declined, not answered wrongly", async () => {
+  test("a queued todo says why it waits, and the lists this port cannot project are declined", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const base = { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2 };
+      // A queued todo is answered now: nothing in its list holds it, so the machine's hold (none
+      // here) is what it says.
       seed(root, folder, { ...base, tasks: [task({ queued_at: 1_700_000_000_000 })] });
-      expect(await list(root, folder)).toEqual({ ok: false, reason: "a queued todo explains why it waits" });
+      const queued = await list(root, folder);
+      expect(queued.ok).toBe(true);
+      if (queued.ok) expect(queued.groups[0].tasks[0].reason).toBe(null);
       seed(root, folder, { ...base, prefix: undefined, tasks: [task()] });
       const fresh = await list(root, folder);
       expect(fresh.ok).toBe(true);

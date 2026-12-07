@@ -5,7 +5,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // collie-task: a POST or GET on the service's socket, under the state directory's service.sock.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -485,9 +485,20 @@ async function main(argv: string[]): Promise<number> {
       return artifactCommand(rootOf(flags), text(flags, "state-dir"), flags, words);
     }
     case "secret": return secretCommand(rest);
-    // The vendored tick (the passes the service does not answer) is not a public task verb: it runs
-    // through the task entry, which falls back to the vendored command.
-    case "tick": return spawn(taskAdapter(homedir()), ["tick", ...rest]);
+    // What the service does not answer itself is the vendored task layer's.
+    case "vendored": return spawn(taskAdapter(homedir()), rest);
+    // The vendored tick's passes are the service's own now; what it still does is close a task's
+    // browser, so it is only asked when one exists here. (The task entry falls back to it.)
+    case "tick": {
+      const browsers = join(homedir(), ".herdr", "browser");
+      const wanted = existsSync(browsers)
+        && readdirSync(browsers).some((name) => name.endsWith(".task") && !name.startsWith("."));
+      if (!wanted) {
+        say(`${JSON.stringify({})}\n`);
+        return 0;
+      }
+      return spawn(taskAdapter(homedir()), ["tick", ...rest]);
+    }
     case "roles": return rolesCommand(homedir(), undefined, rest);
     case "ticket": return ticketCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);

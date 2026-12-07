@@ -7,7 +7,9 @@ import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
-import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
+import {
+  spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions, type TaskRunner,
+} from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
@@ -350,9 +352,30 @@ export class CollieService {
     return prompt;
   }
 
+  /** The runner a task snapshot reads through: `list` is this service's own, everything else is the
+   *  agent runner's (the vendored command's, for what it alone answers). */
+  #snapshotRunner(): TaskRunner {
+    const fallback = this.#options.agent?.run ?? defaultHerdrRunner;
+    if (!this.#options.taskStore) return fallback;
+    return async (args: string[]) => {
+      if (args[0] === "list") {
+        const settings = readSettings(settingsPath());
+        const ported = await listTasks({
+          root: storeRoot(this.#options.taskStore!.dir),
+          all: args.includes("--all"), slim: args.includes("--slim"), archived: args.includes("--archived"),
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(), settings,
+          machineHold: () => machineHold({ settings, home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
+        });
+        if (ported.ok) return ported.groups as Json;
+      }
+      return fallback(args);
+    };
+  }
+
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
     const tasks = await herdrTaskSnapshot(dispatch.space, {
-      ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+      run: this.#snapshotRunner(),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
     this.#rememberTasks([{ tasks: tasks.active }]);
@@ -945,6 +968,7 @@ export class CollieService {
     }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     if (command === "list" && this.#options.taskStore) {
+      const settings = readSettings(settingsPath());
       const ported = await listTasks({
         root: storeRoot(this.#options.taskStore.dir),
         folder: argValue(rest, "--folder"),
@@ -953,6 +977,8 @@ export class CollieService {
         archived: rest.includes("--archived"),
         ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
         run: this.#run(),
+        settings,
+        machineHold: () => machineHold({ settings, home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
       });
       // An empty group list is the vendored command's error to raise, not this one's.
       if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
@@ -1207,8 +1233,8 @@ export class CollieService {
   }
 
   /** The queue pass's own report, when the service ran it. */
-  async #queueReport(): Promise<Json> {
-    if (!this.#options.taskStore) return {};
+  async #queueReport(): Promise<{ owned: boolean; report: Json }> {
+    if (!this.#options.taskStore) return { owned: false, report: {} };
     const settings = readSettings(settingsPath());
     const home = process.env.HOME ?? "";
     const ported = await tickRunnable({
@@ -1222,7 +1248,9 @@ export class CollieService {
       worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
       machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
     }).catch(() => ({ ok: false as const, reason: "declined" }));
-    return ported.ok ? ported.report : {};
+    // The queue is the service's own whenever this port answers, whatever it had to start: an
+    // empty report is an answer, not a reason to hand the store back to the vendored tick.
+    return { owned: ported.ok, report: ported.ok ? ported.report : {} };
   }
 
   /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
@@ -1247,8 +1275,7 @@ export class CollieService {
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room. What it cannot answer (a dependency on another machine, no machine limits) is the
     // vendored tick's, which then runs that pass too.
-    const queueReport = await this.#queueReport();
-    const ownsQueue = Object.keys(queueReport).length > 0;
+    const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
     // The passes over finished work are the service's own; the vendored tick still runs the ones
     // that are not ported yet (revive, retry, news, browser), and repeats these harmlessly.
     const report: Json = { ...queueReport };
@@ -1325,7 +1352,7 @@ export class CollieService {
     const recovered: Json[] = [];
     for (const space of Object.keys(this.#options.workspaces ?? {})) {
       const { active } = await herdrTaskSnapshot(space, {
-        ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+        run: this.#snapshotRunner(),
         ...(this.#options.now ? { now: this.#options.now } : {}),
       });
       for (const task of active.filter((item) => item.state === "ready")) {

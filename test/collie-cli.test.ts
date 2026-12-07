@@ -17,6 +17,8 @@ const folder = join(base, "project");
 let server: Server;
 
 beforeAll(async () => {
+  // The service's fallback runs its CLI where an install puts it; here that is this checkout's.
+  process.env.COLLIE_CLI = join(REPO, "bin", "collie");
   mkdirSync(state, { recursive: true });
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "README.md"), "a project\n");
@@ -27,6 +29,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  delete process.env.COLLIE_CLI;
   server?.close();
   rmSync(base, { recursive: true, force: true });
 });
