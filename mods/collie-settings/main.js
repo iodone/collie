@@ -91,6 +91,13 @@ export default class InboxSettings extends View {
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.newApp = InputState.new({ placeholder: "app name" });
+    // Push filters by Space too, and both pages end in a code box holding the real request.
+    this.pushSpace = null;
+    this.pushScopeOpen = false;
+    this.exampleTab = "cli";
+    this.pullExampleTab = "request";
+    this.exampleState = TextareaState.new({ placeholder: "", rows: 12 });
+    this.pullExampleState = TextareaState.new({ placeholder: "", rows: 12 });
     // An app files into one Space; its key is minted here and shown once.
     this.appSpace = null;
     this.appScopeOpen = false;
@@ -619,24 +626,92 @@ export default class InboxSettings extends View {
         })));
   }
 
+  /** A code box holding the real request for what is picked above; Copy puts it on the clipboard. */
+  exampleBox(t, id, state, text, note) {
+    if (state.content().text !== text) state.set_value(text);
+    return v_flex().pt(18).gap(8)
+      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Example request"))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(note))
+      .child(div().w_full().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
+        .child(Textarea.new(state).w_full().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground)))
+      .child(h_flex().gap(8).items_center()
+        .child(button(`${id}-copy`, "Copy", { kind: "secondary", onClick: (_e, cx) => { cx.write_to_clipboard(text); cx.notify(); } })));
+  }
+
+  /** The Space a page filters by, named and copyable: everything below is about this Space. */
+  spaceIdRow(t, picked, prefix) {
+    return this.row(t, "Space id", picked?.folder ?? "no Space",
+      picked
+        ? h_flex().gap(8).items_center()
+            .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(picked.id))
+            .child(button(`${prefix}-space-copy`, "Copy", { kind: "plain", onClick: (_e, cx) => { cx.write_to_clipboard(picked.id); cx.notify(); } }))
+        : div());
+  }
+
+  /** One Space dropdown row, the same control on both pages. */
+  scopeRow(t, prefix, list, picked, open, onToggle, onPick) {
+    return v_flex()
+      .child(h_flex().w_full().gap(8).py(10).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.spaceMenu(t, { prefix, list, picked, open, onToggle, onPick })))
+      .child(v_flex().pb(10).border_b(1).border_color(t.border));
+  }
+
   /** CLI and HTTP, the two ways an app sends an event: the same recipe, one tab each. */
-  examples(t, app, listener) {
-    const space = app?.space ?? "<space>";
+  examples(t, app, listener, spaceId) {
     const key = app ? `${app.key_prefix ?? "collie_sk_"}…` : "<key>";
     const url = listener ? `http://${listener.host}:${listener.port}/v1/ingress` : "http://127.0.0.1:8787/v1/ingress";
-    const envelope = `{"source":"im","event":"im.message","native_id":"om_1","subject":"…","space":"${space}"}`;
-    const curl = `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`;
-    const lines = this.exampleTab === "http"
-      ? [`export COLLIE_INGRESS_KEY=${key}`, curl, envelope]
-      : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, envelope];
-    return v_flex().pt(18)
-      .child(this.heading(t, "How to send an event", "正文由 Collie 落成 data_ref,发送方不用写文件。"))
-      .child(h_flex().gap(4).pb(8).children([
+    const envelope = `{"source":"im","event":"im.message","native_id":"om_1","subject":"…","space":"${spaceId}"}`;
+    const text = this.exampleTab === "http"
+      ? [`export COLLIE_INGRESS_KEY=${key}`, `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`, ``, `# event.json`, envelope].join("\n")
+      : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, ``, `# event.json`, envelope].join("\n");
+    return v_flex()
+      .child(h_flex().pt(18).gap(4).children([
         this.editorTab(t, "cli", "CLI", this.exampleTab === "cli", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
         this.editorTab(t, "http", "HTTP", this.exampleTab === "http", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
       ]))
-      .child(v_flex().gap(3).children(lines.map((line) => div().font_family("JetBrains Mono").text_size(TEXT.id)
-        .text_color(t.dim).whitespace_normal().child(line))));
+      .child(this.exampleBox(t, "push-example", this.exampleState, text,
+        app ? "按这个 app 的 key 前缀与这个 Space 填好;完整 key 只在创建时给过一次。" : "还没有 app:这是模板,创建后会把 key 前缀与 Space 填进来。"));
+  }
+
+  /** Pull's example: the request the service will make for this Space's first source, and the Event it becomes. */
+  pullExamples(t, source, connection, spaceId) {
+    const base = String(connection?.api_base_url ?? "https://<host>/api/v4").replace(/\/+$/, "");
+    const repo = source?.repos?.[0] ?? "<group/project>";
+    const kind = source?.kinds?.[0] ?? "merge_request";
+    const path = kind === "issue" ? "issues" : "merge_requests";
+    const state = source?.states?.[0] ?? "opened";
+    const every = /^(\d+)(ms|s|m|h)$/.exec(String(source?.every ?? "60s").trim());
+    const unit = { ms: 1, s: 1000, m: 60000, h: 3600000 }[every?.[2] ?? "s"] ?? 1000;
+    const lookback = Math.max(Number(every?.[1] ?? 60) * unit * 2, 300000);
+    const since = new Date(Date.now() - lookback).toISOString();
+    const url = `${base}/projects/${encodeURIComponent(repo)}/${path}?state=${state}&updated_after=${encodeURIComponent(since)}&order_by=updated_at&sort=desc&per_page=50`;
+    const credential = connection?.token_ref ? `<vault: ${connection.token_ref}>`
+      : connection?.token_env ? `<env: ${connection.token_env}>` : "<token>";
+    const request = [`GET ${url}`, `PRIVATE-TOKEN: ${credential}`, `Accept: application/json`].join("\n");
+    const objectKind = kind === "issue" ? "issue" : "mr";
+    const objectId = kind === "issue" ? `${repo}#<iid>` : `${repo}!<iid>`;
+    const event = [
+      `{`,
+      `  "id": "ev_<sha256>",`,
+      `  "source": "gitlab",`,
+      `  "key": "${objectId}@<updated_at>",`,
+      `  "type": "${kind}.updated",`,
+      `  "object": { "kind": "${objectKind}", "id": "${objectId}", "url": "<web_url>" },`,
+      `  "revision": { "kind": "updated_at", "value": "<updated_at>" },`,
+      `  "repo": { "path": "${repo}", "name": "${repo.split("/").pop()}", "url": "<origin>/${repo}.git" },`,
+      `  "space_candidates": ["${spaceId}"]`,
+      `}`,
+    ].join("\n");
+    const text = this.pullExampleTab === "event" ? event : request;
+    return v_flex()
+      .child(h_flex().pt(18).gap(4).children([
+        this.editorTab(t, "request", "Request", this.pullExampleTab === "request", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
+        this.editorTab(t, "event", "Event", this.pullExampleTab === "event", null, { prefix: "pull-example-tab", onPick: (id, c) => { this.pullExampleTab = id; c.notify(); } }),
+      ]))
+      .child(this.exampleBox(t, "pull-example", this.pullExampleState, text,
+        source ? "这是 service 下一轮真会发的请求(窗口 = 两倍间隔,不低于五分钟);Event 是它读回来后落进这个 Space 的样子。"
+          : "这个 Space 还没有 source:这是模板,加了 source 后会填进真实仓库、连接与 Space。"));
   }
 
   saveIngress(patch, cx) {
@@ -1089,7 +1164,10 @@ export default class InboxSettings extends View {
     const unmapped = this.unmappedRepos(sources);
     return v_flex()
       .child(this.heading(t, "Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
-      .child(this.pullScopeHeader(t, list, picked))
+      .child(this.scopeRow(t, "pull-scope", list, picked, this.pullScopeOpen,
+        () => { this.pullScopeOpen = !this.pullScopeOpen; },
+        (id, cx) => { this.pullSpace = id; this.pullScopeOpen = false; cx.notify(); }))
+      .child(this.spaceIdRow(t, picked, "pull"))
       .child(this.row(t, "Connections", "所有 Space 共用:外部系统在哪、用哪把 vault token 打开。",
         div().text_size(TEXT.label).text_color(t.dim).child(connections.length ? `${connections.length} configured` : "none yet")))
       .when(!connections.length, (el) => el.child(this.connectionGuide(t)))
@@ -1107,56 +1185,39 @@ export default class InboxSettings extends View {
         `${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`, div())))
       .child(h_flex().pt(12).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newSource)))
-        .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })));
+        .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })))
+      .child(this.pullExamples(t, shown[0]?.[1] ?? null,
+        connections.find(([name]) => name === shown[0]?.[1]?.connection)?.[1] ?? null, picked?.id ?? "<space>"));
   }
 
-  /** Pull's Space filter: the same dropdown the Workspace page uses, without "Everywhere". */
-  pullScopeHeader(t, list, picked) {
-    return v_flex()
-      .child(h_flex().w_full().gap(8).py(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
-        .child(this.spaceMenu(t, {
-          prefix: "pull-scope", list, picked, open: this.pullScopeOpen,
-          onToggle: () => { this.pullScopeOpen = !this.pullScopeOpen; },
-          onPick: (id, cx) => { this.pullSpace = id; this.pullScopeOpen = false; cx.notify(); },
-        })))
-      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
-        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
-          ? "只显示读进这个 Space 的 source。"
-          : "还没有 Space。"))
-        .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
-          .text_color(t.dim).truncate().child(picked.folder))));
-  }
-
-  /** Push: the apps that may send Collie Events, and the two ways to send one. */
+  /** Push: the apps that may send Collie Events into the picked Space, and the real request to send one. */
   pushPage(t) {
-    const apps = Object.entries(this.ingressState.apps ?? {});
+    const list = this.liveSpaces();
+    const picked = list.find((space) => space.id === this.pushSpace) ?? list[0] ?? null;
+    if (picked && this.pushSpace !== picked.id) this.pushSpace = picked.id;
+    const apps = Object.entries(this.ingressState.apps ?? {}).filter(([, app]) => app.space === picked?.id);
     const activity = this.ingressState.activity?.clients ?? {};
     const listener = this.ingressState.listener ?? null;
     const legacy = this.ingressState.legacy_clients ?? [];
-    const list = this.liveSpaces();
-    const picked = list.find((space) => space.id === this.appSpace) ?? list[0] ?? null;
-    if (picked && this.appSpace !== picked.id) this.appSpace = picked.id;
     return v_flex()
       .child(this.heading(t, "Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
+      .child(this.scopeRow(t, "push-scope", list, picked, this.pushScopeOpen,
+        () => { this.pushScopeOpen = !this.pushScopeOpen; },
+        (id, cx) => { this.pushSpace = id; this.pushScopeOpen = false; cx.notify(); }))
+      .child(this.spaceIdRow(t, picked, "push"))
       .when(Boolean(legacy.length), (el) => el.child(this.row(t, "Legacy clients",
         `${legacy.join(", ")} — 旧 client 的 token 已无法校验。用 app 重建,然后删掉 sources.json 里的 clients 段。`, div())))
       .child(this.row(t, "Apps", "每个 app 只能把事件投进它自己的 Space。",
-        div().text_size(TEXT.label).text_color(t.dim).child(apps.length ? `${apps.length} configured` : "none yet")))
+        div().text_size(TEXT.label).text_color(t.dim).child(apps.length ? `${apps.length} in this Space` : "none in this Space")))
       .when(!apps.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
-        .child("还没有 app。创建一个 app 拿到 key,再把 key 交给要发事件的程序。")))
+        .child("这个 Space 还没有 app。创建一个 app 拿到 key,再把 key 交给要发事件的程序。")))
       .when(Boolean(apps.length), (el) => el.child(v_flex().py(4)
         .children(apps.map(([name, app]) => this.appCard(t, name, app, activity[name] ?? null)))))
       .child(h_flex().pt(12).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newApp)))
-        .child(this.spaceMenu(t, {
-          prefix: "app-scope", list, picked, open: this.appScopeOpen,
-          onToggle: () => { this.appScopeOpen = !this.appScopeOpen; },
-          onPick: (id, cx) => { this.appSpace = id; this.appScopeOpen = false; cx.notify(); },
-        }))
         .child(button("ingress-add-app", "Create app", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) })))
       .when(Boolean(this.appError), (el) => el.child(div().pt(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
-      .child(this.examples(t, apps[0]?.[1] ?? null, listener))
+      .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"))
       .when(Boolean(this.appKey), (el) => el.child(this.appKeyDialog(t)));
   }
 

@@ -407,6 +407,17 @@ describe("Settings › Connections", () => {
     expect(byId("pull-scope-pick")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
     expect(byId("ingress-add-connection")).not.toBeNull();
+    expect(shown).toContain("Space id");
+    // The example request is the one the service will really send for this Space's source.
+    const request = view.pullExampleState.content().text;
+    expect(request).toContain("GET https://git.example.test/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=");
+    expect(request).toContain("PRIVATE-TOKEN: <env: COLLIE_TEST_TOKEN>");
+    await click("pull-example-tab-event");
+    texts();
+    const event = view.pullExampleState.content().text;
+    expect(event).toContain('"space_candidates": ["alpha"]');
+    expect(event).toContain('"key": "olap/miergo!<iid>@<updated_at>"');
+    await click("pull-example-tab-request");
 
     // Another Space: the source that reads into alpha is not listed here, and the empty state says so.
     await click("pull-scope-pick");
@@ -448,18 +459,36 @@ describe("Settings › Connections", () => {
     await click("collie-settings-push");
     const shown = texts();
     expect(shown).toContain("Push");
+    expect(shown).toContain("Space id");
+    expect(shown).toContain("alpha");
     expect(shown).toContain("im-bridge");
     expect(shown.some((text) => typeof text === "string" && text.includes("key collie_sk_abc…"))).toBe(true);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes("collie intake event --file event.json --token-env"))).toBe(true);
     expect(byId("ingress-add-app")).not.toBeNull();
+    // The example is a code box holding the real request, not a caption.
+    const cli = view.exampleState.content().text;
+    expect(cli).toContain("collie intake event --file event.json --token-env COLLIE_INGRESS_KEY");
+    expect(cli).toContain('"space":"alpha"');
+    expect(byId("push-example-copy")).not.toBeNull();
 
     // The two recipes are one tab each; switching shows the other and changes nothing else.
     await click("example-tab-http");
-    const http = texts();
-    expect(http.some((text) => typeof text === "string" && text.includes("curl -X POST http://127.0.0.1:8787/v1/ingress"))).toBe(true);
-    expect(http.some((text) => typeof text === "string" && text.includes('"native_id":"om_1"'))).toBe(true);
+    texts(); // the code box is filled while rendering
+    const http = view.exampleState.content().text;
+    expect(http).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
+    expect(http).toContain('"native_id":"om_1"');
     await click("example-tab-cli");
+    texts();
+
+    // Apps are shown for the picked Space only.
+    await click("push-scope-pick");
+    await click("push-scope-beta");
+    const beta = texts(); // renders, so the code box follows the picked Space
+    expect(beta).not.toContain("im-bridge");
+    expect(beta.some((text) => typeof text === "string" && text.includes("none in this Space"))).toBe(true);
+    expect(view.exampleState.content().text).toContain('"space":"beta"');
+    await click("push-scope-pick");
+    await click("push-scope-alpha");
 
     // Creating an app mints a key here and shows it once; the service is handed the key, not the page's copy.
     view.newApp.set_value("im-bridge-2");
