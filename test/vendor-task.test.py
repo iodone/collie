@@ -14,12 +14,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
-# bin/collie-task is a program now (it answers from the service, and falls back to the vendored
-# command), so it is run as one.
+# The vendored task layer is reached through the entry now (`collie vendored`), so it is run as a
+# program.
 BUN = shutil.which("bun") or "bun"
 # The sandbox PATH has to hold the interpreters the installed entries run under.
 BUN_DIR = os.path.dirname(BUN)
-CLI = REPO / "bin/collie-task"
+CLI = REPO / "bin/collie"
 PUBLIC_CLI = REPO / "bin/collie"
 VENDOR = REPO / "vendor/herdr-task"
 
@@ -68,7 +68,7 @@ else:
 
     def run_cli(self, *args, expected=0, environment=None):
         result = subprocess.run(
-            [BUN, str(CLI), *map(str, args)],
+            [BUN, str(CLI), "vendored", *map(str, args)],
             text=True, capture_output=True, env=environment or self.environment, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, expected, msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")

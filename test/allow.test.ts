@@ -46,8 +46,8 @@ describe("the permission hook", () => {
   });
 });
 
-describe("the collie-task entry", () => {
-  test("it answers from the service, and hands what it doesn't answer to the vendored command", async () => {
+describe("the collie entry", () => {
+  test("it answers from the service, and `vendored` hands it to the vendored command", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-entry-"));
     try {
       const seen: { url: string; body: any }[] = [];
@@ -63,7 +63,7 @@ describe("the collie-task entry", () => {
       });
       // Awaited, not spawnSync: the socket server runs in this process and has to answer.
       const run = async (args: string[], stdin = ""): Promise<{ out: string; code: number }> => {
-        const child = Bun.spawn([join(import.meta.dir, "..", "bin", "collie-task"), ...args], {
+        const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "bin", "collie"), ...args], {
           stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe",
           env: { ...process.env, COLLIE_STATE_DIR: dir, HC_TERMINAL_ID: "t1" },
         });
@@ -80,8 +80,8 @@ describe("the collie-task entry", () => {
       expect((await run(["_allow", "--command", "collie-task"], JSON.stringify({ tool_input: { command: "collie task status" } }))).out).toBe("ALLOWED");
       expect(seen.at(-1)!.body.raw).toContain("collie task status");
       expect((await run(["_session-note", "c1"])).out).toBe("_session-note words");
-      // What the service doesn't answer is still the vendored command's.
-      const vendored = await run(["where"]);
+      // What the service doesn't answer is still the vendored command's, on `collie vendored`.
+      const vendored = await run(["vendored", "where"]);
       expect(vendored.code).toBe(0);
       expect(vendored.out).toContain(".json");
       server.stop(true);

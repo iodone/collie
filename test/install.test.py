@@ -15,8 +15,8 @@ import unittest
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
-# bin/collie-task is a program now (it answers from the service, and falls back to the vendored
-# command), so it is run as one; the other helpers are still Python.
+# bin/collie is a program (it answers from the service, and hands the rest to the vendored
+# command), so it is run as one.
 BUN = shutil.which("bun") or "bun"
 # The sandbox PATH has to hold the interpreters the installed entries run under.
 BUN_DIR = os.path.dirname(BUN)
@@ -142,7 +142,7 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-inbox", os.X_OK))
         self.assertFalse((self.root / ".config/herdr-app/bin/collie_service.py").exists())
         self.assertFalse((self.root / ".local/bin/collie-task").exists())
-        task = self.root / ".config/herdr-app/bin/collie-task"
+        task = self.root / ".config/herdr-app/bin/collie"
         self.assertTrue(task.is_file())
         self.assertTrue(os.access(task, os.X_OK))
         self.assertTrue((self.root / ".local/share/collie/vendor/herdr-task/herdr_task/store.py").is_file())
@@ -170,18 +170,18 @@ class InstallTest(unittest.TestCase):
 
     def test_installed_task_lifecycle_commands(self):
         self.install()
-        task = self.root / ".config/herdr-app/bin/collie-task"
+        task = self.root / ".config/herdr-app/bin/collie"
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for command in ("add", "list", "show", "start", "status", "ready", "accept", "done"):
             result = subprocess.run(
-                [BUN, str(task), command, "--help"],
+                [BUN, str(task), "task", command, "--help"],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertEqual(result.returncode, 0, msg=f"{command}:\n{result.stdout}\n{result.stderr}")
         for command in ("merge", "fix", "review", "review-more", "reviewed", "verified", "reopen", "plan", "resume"):
             result = subprocess.run(
-                [BUN, str(task), command, "--help"],
+                [BUN, str(task), "task", command, "--help"],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertEqual(result.returncode, 2, msg=f"removed command {command} is still registered")
