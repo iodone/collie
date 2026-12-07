@@ -13,6 +13,7 @@ import type { LaunchMachine } from "../../plugins/herdr/launch.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { beginTask } from "./task-again.ts";
+import { dependencyStates } from "./task-wait.ts";
 
 export type TickOptions = {
   root: StoreRoot; settings: Json; now: number; run: RuntimeRunner; home: string;
@@ -65,17 +66,12 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
       const layers = { settings: options.settings, folder: loc.folder };
       const maxRunning = Number(settingsFor(settingsLayers(layers)).tasks?.max_running) || MAX_RUNNING;
 
+      const budget: [number] = [3];
       for (const task of runnable) {
         let pending: string[];
         try {
-          pending = pendingDependencies({
-            task, prefix: store.prefix,
-            stateOf: (dep) => {
-              if (dep.machine) throw new Error(`a dependency on ${dep.machine} is asked there`);
-              if (dep.prefix === store.prefix) return store.data.tasks.find((item: Json) => item.id === dep.id)?.state ?? null;
-              return null;
-            },
-          });
+          const states = await dependencyStates({ root: options.root, store, task, run: options.run, now: options.now, budget });
+          pending = pendingDependencies({ task, prefix: store.prefix, stateOf: (dep) => states.get(dep.ref) ?? null });
         } catch (error) {
           return { ok: false, reason: error instanceof Error ? error.message : String(error) };
         }

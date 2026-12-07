@@ -14,6 +14,7 @@ import { locate, openStore, prefixesInUse, readList, storePath, type Json, type 
 import { liveProjection } from "./task-list.ts";
 import { explainsWait, waitReason } from "./task-wait.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
+import { evidenceOf } from "../../plugins/task/evidence.ts";
 
 export type ShowOptions = {
   /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
@@ -42,7 +43,7 @@ export function resolveFolder(root: StoreRoot, folder: string | undefined, ref: 
 }
 
 export async function showTask(options: ShowOptions): Promise<ShowResult> {
-  if (options.evidence) return { ok: false, reason: "--evidence reads commits, changed files and checks" };
+
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   // Decide before opening: opening a list corrects it.
   const path = storePath(options.root, loc.folder).path;
@@ -66,6 +67,9 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
       now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
     });
     view.settings = taskSettings({ settings: options.settings, folder: store.loc.folder, task });
+    if (options.evidence) {
+      view.evidence = evidenceOf({ store, task, root: options.root, ...(options.artifactsDir ? { artifactsDir: options.artifactsDir } : {}) });
+    }
     if (waiting) view.reason = await waitReason({ root: options.root, settings: options.settings, store, task, now: options.now ?? Date.now(), run: options.run });
     committed = true;
     return { ok: true, view };
