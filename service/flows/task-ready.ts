@@ -98,7 +98,7 @@ export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
 
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, agents: [], running: [], known: false, now, mutable: false,
+      task, running: [], known: false, now, mutable: false,
     });
     committed = true;
     return { ok: true, view };

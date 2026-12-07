@@ -63,7 +63,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
     if (live.reason) return { ok: false, reason: live.reason };
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, agents: live.agents, running: live.running, helpers: live.helpers, known: true,
+      task, running: live.running, helpers: live.helpers, read: live.read, known: true,
       now: options.now ?? Date.now(), onChange: () => { store.dirty = true; },
     });
     view.settings = taskSettings({ settings: options.settings, folder: store.loc.folder, task });

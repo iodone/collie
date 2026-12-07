@@ -53,7 +53,7 @@ export async function statusTask(options: StatusOptions): Promise<StatusResult> 
     store.dirty = true;
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, agents: live.agents, running: live.running, helpers: live.helpers, known: true, now,
+      task, running: live.running, helpers: live.helpers, read: live.read, known: true, now,
       onChange: () => { store.dirty = true; },
     });
     view.cut = shown !== text;

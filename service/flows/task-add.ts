@@ -101,7 +101,7 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
     }
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
-      task, live: [], now, mutable: false,
+      task, now, mutable: false,
     });
     committed = true;
     return { ok: true, view };
