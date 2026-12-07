@@ -10,7 +10,6 @@ import {
 // python and entry path).
 
 const REPO = new URL("../", import.meta.url).pathname;
-const PYTHON = "/opt/homebrew/opt/python@3.14/bin/python3.14";
 const ENTRY = "/Users/mi/work/system-weaver/tmp/collie-74-start/vendor/herdr-task/herdr-task";
 const RULES = [
   "Bash(collie alert:*)", "Bash(collie feedback:*)", "Bash(collie task status:*)", "Bash(collie task ready:*)",
@@ -20,20 +19,20 @@ const RULES = [
 
 describe("launch argv", () => {
   test("claude gets its own commands allowed, after its own flags", () => {
-    expect(ownArgv(["claude", "--model", "sonnet"], { python: PYTHON, entry: ENTRY, browserPath: null })).toEqual([
+    expect(ownArgv(["claude", "--model", "sonnet"], { entry: ENTRY, browserPath: null })).toEqual([
       "claude", "--settings", `{"permissions": {"allow": ${JSON.stringify(RULES).replaceAll('","', '", "')}}}`, "--model", "sonnet",
     ]);
   });
 
   test("claude's own --settings keeps what it had and gains the rules", () => {
     const settings = { fastMode: false, permissions: { allow: ["Bash(ls:*)"] } };
-    const argv = ownArgv(["claude", "--settings", JSON.stringify(settings)], { python: PYTHON, entry: ENTRY, browserPath: null });
+    const argv = ownArgv(["claude", "--settings", JSON.stringify(settings)], { entry: ENTRY, browserPath: null });
     expect(argv[2]).toBe(`{"fastMode": false, "permissions": {"allow": ["Bash(ls:*)", ${RULES.map((rule) => `"${rule}"`).join(", ")}]}}`);
   });
 
   test("a --settings that is neither JSON nor a readable file gets the rules in front of it", () => {
     const argv = ownArgv(["claude", "--settings", "/nowhere/settings.json"], {
-      python: PYTHON, entry: ENTRY, browserPath: null, readSettings: () => { throw new Error("no file"); },
+      entry: ENTRY, browserPath: null, readSettings: () => { throw new Error("no file"); },
     });
     expect(argv[0]).toBe("claude");
     expect(argv[1]).toBe("--settings");
@@ -42,14 +41,14 @@ describe("launch argv", () => {
   });
 
   test("codex gets its permission hook, trusted for this launch only", () => {
-    const argv = ownArgv(["codex", "--no-daemon"], { python: PYTHON, entry: ENTRY, browserPath: null });
+    const argv = ownArgv(["codex", "--no-daemon"], { entry: ENTRY, browserPath: null });
     expect(argv.slice(0, 5)).toEqual(["codex", "--disable", "in_app_updates", "--disable", "daemon_updates"]);
     expect(argv[5]).toBe("-c");
-    expect(argv[6]).toBe(`hooks.PermissionRequest=[{hooks=[{type="command",command="${PYTHON} ${ENTRY} _allow --command ${ENTRY}",timeout=${ASK_TIMEOUT}}]}]`);
-    expect(argv[8]).toBe('hooks.state={"/<session-flags>/config.toml:permission_request:0:0"={trusted_hash="sha256:e8fbefa0a11a072da68137166c63c9245a7202857e0669114d0b9610c94ccec9"}}');
+    expect(argv[6]).toBe(`hooks.PermissionRequest=[{hooks=[{type="command",command="${ENTRY} _allow --command ${ENTRY}",timeout=${ASK_TIMEOUT}}]}]`);
+    expect(argv[8]).toBe('hooks.state={"/<session-flags>/config.toml:permission_request:0:0"={trusted_hash="sha256:8dc9f8ffd50328d2da38160fc5d43ae232595010bbbd40c1903e4e311552f7d9"}}');
     expect(argv.at(-1)).toBe("--no-daemon");
     // A different hook is a different hash: nothing else is trusted by it.
-    const other = ownArgv(["codex"], { python: PYTHON, entry: `${ENTRY}-elsewhere`, browserPath: null });
+    const other = ownArgv(["codex"], { entry: `${ENTRY}-elsewhere`, browserPath: null });
     expect(other[8]).not.toBe(argv[8]);
   });
 

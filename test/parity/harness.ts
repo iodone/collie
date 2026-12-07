@@ -204,7 +204,11 @@ export function scrub(input: string, root: string, folder: string): string {
     .replace(/Starts [^"]*?\(in [^)]*\)/g, "Starts <clock> (in <span>)")
     // Codex's trusted-hook hash covers this checkout's own path, so it differs per worktree; its
     // value for fixed inputs is pinned in test/launch-argv.test.ts, against the vendored command.
-    .replace(/sha256:[0-9a-f]{64}/g, "sha256:<digest>");
+    .replace(/sha256:[0-9a-f]{64}/g, "sha256:<digest>")
+    // The ported layer runs the task entry as a program, so its permission hook no longer names an
+    // interpreter; the vendored command still writes one. What the hook does is compared, not how
+    // it is started (test/launch-argv.test.ts pins the ported form).
+    .replace(/(command=)(?:"[^"]*? )?(_allow --command)/g, '$1"$2');
 }
 
 export function normalize(value: Json, root: string, folder: string): Json {

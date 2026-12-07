@@ -113,7 +113,6 @@ export function machineOf(settings: Json, env: Record<string, string | undefined
   const low = machineOption(settings, "low_priority", true);
   const cap = machineOption(settings, "worker_memory");
   return {
-    python: env.PYTHON ?? "python3",
     entry: env.COLLIE_TASK_ENTRY ?? "collie-task",
     browserPath: which("herdr-browser"),
     shell: env.SHELL || "/bin/sh",
@@ -162,7 +161,7 @@ export async function launchAgent(input: {
     ...(tab ? ["--label", `${LABELS.coordinator}=${tab}`] : []),
   ];
   const relation = parent ? ["--parent", parent, "--outlive-parent"] : ["--no-parent"];
-  let command = ownArgv(input.resume ?? input.argv, { python: machine.python, entry: machine.entry, browserPath: machine.browserPath });
+  let command = ownArgv(input.resume ?? input.argv, { entry: machine.entry, browserPath: machine.browserPath });
   if (input.message) command = [...command, input.message];
   const wrapped = lowPriority(
     cleanEnv(["env", `HERDR_BROWSER_TASK=${input.key}`, ...inShell(command, machine.shell, machine.platform)]),
