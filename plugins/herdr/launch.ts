@@ -17,7 +17,7 @@ export type AgentRecord = { address: string; agent: string; argv: string[]; at: 
 
 /** Everything about this machine that shapes a launch; read once by the caller. */
 export type LaunchMachine = {
-  python: string; entry: string; browserPath: string | null; shell: string; platform: string;
+  entry: string; browserPath: string | null; shell: string; platform: string;
   lowPriority: boolean; scope: string[] | null; memoryCap: number | null;
 };
 

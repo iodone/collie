@@ -45,7 +45,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
-import { artifactRead, serviceAnswers } from "./flows/artifacts.ts";
+import { artifactRead } from "./flows/artifacts.ts";
 import { feedbackCommand } from "./flows/feedback.ts";
 import { homeCommand, homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
@@ -1161,13 +1161,9 @@ export class CollieService {
       resolve(new URL("../mods/collie-artifacts", import.meta.url).pathname),
       join(homedir(), ".config", "herdr-app", "mods", "collie-artifacts"),
     ].find((path) => existsSync(path));
-    // What only reads the store, the service answers itself; what writes it is still the mod's adapter.
-    if (modDir && serviceAnswers(args)) {
-      return artifactRead({ args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run });
-    }
-    const script = modDir ? join(modDir, "runtime", "artifact_adapter.py") : "";
-    if (!existsSync(script)) throw new Error("Artifact runtime adapter is not installed");
-    return { text: await run("python3", [script, ...args], { cwd, env }) };
+    if (!modDir) throw new Error("The artifact mod is not installed");
+    // Every command is the service's own now: nothing here spawns the mod's runtime adapter.
+    return artifactRead({ args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run });
   }
 
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
