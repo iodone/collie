@@ -46,6 +46,7 @@ import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/tas
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
+import { sendAlert } from "../plugins/herdr/alert.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
@@ -775,6 +776,19 @@ export class CollieService {
     return sessionNote({
       terminal, root: storeRoot(this.#options.taskStore.dir), d: readSettings(settingsPath()),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    });
+  }
+
+  /** An agent tells the person something that can't wait (`collie alert`): a toast and a sound in
+   *  every Herdr window, as the herdr.alert label on its own terminal. */
+  async alert(input: { title: string; body?: string; task?: string; folder?: string; me?: string }): Promise<Json> {
+    return sendAlert({
+      run: this.#run(), root: storeRoot(this.#options.taskStore?.dir),
+      me: input.me ?? process.env.HC_TERMINAL_ID ?? "", title: input.title,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.task !== undefined ? { task: input.task } : {}),
+      ...(input.folder !== undefined ? { folder: input.folder } : {}),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
     });
   }
 
