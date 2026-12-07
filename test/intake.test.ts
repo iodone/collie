@@ -26,6 +26,23 @@ describe("generic intake", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("carries a source-declared revision into the Event shell, and refuses a malformed one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-intake-"));
+    try {
+      const event = intakeEvent({
+        native_id: "evt-10", event: "merge_request.updated", source: "gitlab", subject: "olap/materialize!113",
+        payload: { anything: "the agent reads this later" }, space: "collie",
+        revision: { kind: "git", value: "814d388a", ref: "feat/mill-proxy-account-auth" },
+      }, dir);
+      expect(event.revision).toEqual({ kind: "git", value: "814d388a", ref: "feat/mill-proxy-account-auth" });
+      // A producer that declares a version badly is loud, not silently dropped.
+      expect(() => intakeEvent({
+        native_id: "evt-11", event: "merge_request.updated", source: "gitlab", subject: "olap/materialize!113",
+        payload: {}, space: "collie", revision: { kind: "git" },
+      }, dir)).toThrow("invalid revision value");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("passes an already-formed Event through unchanged", () => {
     const event = { id: "ev_12345678", source: "cron", key: "tick", type: "cron.tick", data_ref: "/tmp/x", data_digest: "sha256:" + "0".repeat(64), merge: {} };
     const dir = mkdtempSync(join(tmpdir(), "collie-intake-"));

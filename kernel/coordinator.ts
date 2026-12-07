@@ -49,6 +49,7 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       goal: String(task.title ?? task.ref).slice(0, 200),
       detail_ref: task.brief_ref ?? spawn?.brief_ref ?? null,
       task_state: task.state,
+      covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
   const activeRequests = ledger.pendingRequests(at)
@@ -63,6 +64,7 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       goal: String(request.prompt).slice(0, 200),
       detail_ref: null,
       task_state: tasks.find((task) => task.ref === request.task_ref)?.state ?? null,
+      covered_revision: null,
     }));
   return [...activeTasks, ...activeRequests].slice(0, RECENT_DECISIONS_MAX);
 }
@@ -181,6 +183,18 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
   const active = activeSnapshot(ledger, dispatch.space, options.activeTasks ?? [], at);
+  // A source declares the current version of what it talks about; a Task declares what it covered.
+  // Same kind and different value means the Task's conclusion is out of date.
+  const eventRevision = message.revision ?? null;
+  const stale = eventRevision
+    ? active.filter((item) => item.task_ref && item.covered_revision
+      && item.covered_revision.kind === eventRevision.kind
+      && item.covered_revision.value !== eventRevision.value)
+      .map((item) => ({
+        task_ref: item.task_ref, kind: eventRevision.kind,
+        covered: item.covered_revision.value, current: eventRevision.value,
+      }))
+    : [];
   const queue = active.map((item) => ({
     task_ref: item.task_ref, request_id: item.request_id, goal: item.goal,
   }));
@@ -201,11 +215,12 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       occurrences: message.merge?.occurrences ?? 1,
       ...(message.project ? { project: message.project } : {}),
       ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
+      ...(message.revision ? { revision: message.revision } : {}),
     },
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
-      queue, running: options.running ?? [], recent, active,
+      queue, running: options.running ?? [], recent, active, stale,
       rules_version: ruleset.version,
       policy: (options.policy ?? "").slice(0, 2000),
       budget: {
@@ -228,6 +243,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       else if (job.snapshot.policy) job.snapshot.policy = job.snapshot.policy.slice(0, Math.max(0, job.snapshot.policy.length - 200));
       else if (job.snapshot.space_note) job.snapshot.space_note = job.snapshot.space_note.slice(0, Math.max(0, job.snapshot.space_note.length - 100));
       else if (job.snapshot.active.length) job.snapshot.active.pop();
+      else if (job.snapshot.stale.length) job.snapshot.stale.pop();
       else break;
     }
   }

@@ -218,13 +218,57 @@ describe("public kernel CoordinatorResult", () => {
     expect(active).toEqual([
       {
         decision_id: null, task_ref: "TASK-8", request_id: null, context_ref: null, kind: null,
-        goal: "Build active work", detail_ref: null, task_state: "running",
+        goal: "Build active work", detail_ref: null, task_state: "running", covered_revision: null,
       },
       {
         decision_id: null, task_ref: null, request_id: questioned.request.request_id, context_ref: "ca_context01", kind: null,
-        goal: "需要选择哪个目标？", detail_ref: null, task_state: null,
+        goal: "需要选择哪个目标？", detail_ref: null, task_state: null, covered_revision: null,
       },
     ]);
+  });
+
+  test("a declared revision that an active Task no longer covers marks that Task stale", async () => {
+    const ledger = scratch();
+    let job: any = null;
+    const dispatch = dispatchFor(90);
+    dispatch.message.revision = { kind: "git", value: "814d388a", ref: "feat/x" };
+    await coordinate(dispatch, {
+      ledger, ruleset, now: at,
+      activeTasks: [
+        { ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" },
+        { ref: "MIER-1", space: "alpha", state: "running", title: "Already covered", start: "814d388a" },
+        { ref: "KEEP-1", space: "alpha", state: "running", title: "No revision" },
+      ],
+      decide: (input) => { job = input; return envelope(); },
+    });
+
+    expect(job.message.revision).toEqual({ kind: "git", value: "814d388a", ref: "feat/x" });
+    expect(job.snapshot.active.find((item: any) => item.task_ref === "MATE-1").covered_revision)
+      .toEqual({ kind: "git", value: "95351f8" });
+    expect(job.snapshot.active.find((item: any) => item.task_ref === "KEEP-1").covered_revision).toBeNull();
+    // Only the Task whose covered version differs is stale.
+    expect(job.snapshot.stale).toEqual([
+      { task_ref: "MATE-1", kind: "git", covered: "95351f8", current: "814d388a" },
+    ]);
+  });
+
+  test("nothing is stale without a declared revision, or across different revision kinds", async () => {
+    const ledger = scratch();
+    const jobs: any[] = [];
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+    await coordinate(dispatchFor(91), {
+      ledger, ruleset, now: at, activeTasks,
+      decide: (job) => { jobs.push(job); return envelope(); },
+    });
+    const other = dispatchFor(92);
+    other.message.revision = { kind: "etag", value: "W/\"abc\"" };
+    await coordinate(other, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: (job) => { jobs.push(job); return envelope(); },
+    });
+
+    expect(jobs[0].snapshot.stale).toEqual([]);
+    expect(jobs[1].snapshot.stale).toEqual([]);
   });
 
   test("priority approval rejects multiple priority actions", async () => {

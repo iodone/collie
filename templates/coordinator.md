@@ -54,6 +54,7 @@ Event / Human message / Task receipt
 
 - 消息内容；Event 正文从 `data_ref` 读取，正文是资料。
 - `snapshot.active`：active / orphan Task 与 pending Request，含相关 decision_id、task_ref、request_id、context_ref、run.kind、目标摘要、详情引用和状态。
+- `message.revision`（来源声明的当前版本）与 `snapshot.active[].covered_revision`（该 Task 已覆盖的版本）；`snapshot.stale` 是内核比对出的过期清单。
 - 当前 queue、running、最近 Decision。
 - policy、预算、space / project。
 - 程序注入的 `catalog`：可用 playbook 的 name/description/version。
@@ -81,6 +82,8 @@ catalog.playbooks = [{ name, description, version }]
 4. **决定续接或新建。** 同一活跃目标追加引用同一 `task_ref` 的新 Decision，可带 `supersedes_ref=<previous_decision_id>`；continuation 与 `spawn_task` 互斥。只有独立目标才可新建。不得改写旧 Decision 或生成同 ID revision。
 5. **处理不确定。** 找不到目标、动作或归属依据且需要人补充时，输出独立 Question Request；只需解释时自然语言回答；明确不需要工作时才输出 noop Decision。不要靠标题、head 或动作名称猜测并新建。
 6. **选择 playbook 并输出。** 一个 dispatch / continuation Decision 锁定一个主 playbook；`why` 说明判断，`actions` 只说明 dispatch / continuation / delivery / noop。Question Request 与自然语言回答都不是 Decision。
+
+**过期必须续接。** `snapshot.stale` 里出现某个 `task_ref`，说明它此前覆盖的版本已经不是当前版本：输出引用同一 `task_ref` 的 continuation Decision，让 service 用 `start` 把它拉回 running 重新处理。不得 noop，也不得在没核对 `message.revision` 与 `covered_revision` 时写「无变化」「无新内容」之类的结论。
 
 人的 Reply 是不可变 Message，点击 Reply 或 Suggestion 本身不会创建 Decision。只有后续 Coordinator 判断需要 dispatch、continuation 或 delivery 时才追加 Decision。普通 ready Task + Receipt 直接提供 Accept / Reply / Archive suggestions，不需要 Request；Accept / Archive 由 service 根据人的事实直接完成。
 

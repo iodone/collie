@@ -5,6 +5,17 @@ import { join } from "node:path";
 type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** A source declares what version of the thing it is talking about; Collie only compares it. */
+function revisionOf(value: unknown): Json | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid revision: expected an object");
+  const { kind, value: current, ref } = value as Json;
+  if (typeof kind !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(kind)) throw new Error("invalid revision kind");
+  if (typeof current !== "string" || !current || current.length > 200) throw new Error("invalid revision value");
+  if (ref !== undefined && (typeof ref !== "string" || ref.length > 200)) throw new Error("invalid revision ref");
+  return ref === undefined ? { kind, value: current } : { kind, value: current, ref };
+}
 const now = (): string => new Date().toISOString();
 
 /**
@@ -39,11 +50,13 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   const dataRef = join(directory, `${id}.json`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const received = now();
+  const revision = revisionOf(input.revision);
   return {
     id, source, key, type,
     object: { kind: "none", id: subject },
     title: `${type} ${subject}`.slice(0, 200),
     ...(project ? { project } : {}),
+    ...(revision ? { revision } : {}),
     data_ref: dataRef,
     data_digest: `sha256:${hash(body)}`,
     hops: 0,

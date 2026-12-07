@@ -362,6 +362,16 @@
               "task_state": {
                 "enum": ["todo", "running", "ready", "done", null],
                 "description": "当前 Task 执行事实；独立 pending Request 为 null。"
+              },
+              "covered_revision": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["kind", "value"],
+                "description": "该 Task 已覆盖的版本（Task store 的 start sha，kind=git）；没有版本概念或无 Task 时为 null。",
+                "properties": {
+                  "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "description": "版本语义的种类；Task 侧固定为 git。" },
+                  "value": { "type": "string", "minLength": 1, "maxLength": 200, "description": "该 Task 起点提交的 sha。" }
+                }
               }
             },
             "anyOf": [
@@ -424,6 +434,22 @@
           "type": "string",
           "maxLength": 2000,
           "description": "该 space 的用户 policy（自然语言）。内置 policy 在提示词里；这里只放用户覆盖。"
+        },
+        "stale": {
+          "type": "array",
+          "maxItems": 10,
+          "description": "内核比对出的过期清单：message.revision 与某个 active Task 的 covered_revision 同 kind 而 value 不同。没有可比对的版本时为空。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["task_ref", "kind", "covered", "current"],
+            "properties": {
+              "task_ref": { "type": "string", "maxLength": 240, "description": "结论已过期的 Task。" },
+              "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "description": "参与比对的版本语义种类。" },
+              "covered": { "type": "string", "maxLength": 200, "description": "该 Task 已覆盖的版本。" },
+              "current": { "type": "string", "maxLength": 200, "description": "事件声明的当前版本。" }
+            }
+          }
         }
       }
     },
