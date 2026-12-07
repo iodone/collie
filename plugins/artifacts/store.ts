@@ -8,9 +8,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, pyRepr, RECIPE_MAIN, SKIP,
-  slugOf, STARTER, versionMod, WRAPPER, type Json,
+  ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, publicOf, pyRepr,
+  RECIPE_MAIN, SKIP, slugOf, STARTER, versionMod, WRAPPER, type Json,
 } from "../../kernel/artifacts.ts";
+import { pyJson } from "../../kernel/launch-argv.ts";
 import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
@@ -170,6 +171,20 @@ export function guide(modDir: string): string {
   try { return readFileSync(path, "utf8"); } catch { throw new ArtifactError(`${path} isn't there: the artifact mod isn't installed.`); }
 }
 
+/** A command's bytes and its exit code, without blocking the service while it runs. */
+async function spawn(file: string, args: string[], options: {
+  env?: Record<string, string | undefined>; stdin?: Uint8Array;
+} = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
+  const child = Bun.spawn([file, ...args], {
+    stdout: "pipe", stderr: "pipe", stdin: options.stdin ?? "ignore",
+    env: { ...process.env, ...(options.env ?? {}) },
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(), new Response(child.stderr).arrayBuffer(), child.exited,
+  ]);
+  return { code: code ?? 1, stdout: Buffer.from(out), stderr: Buffer.from(err) };
+}
+
 // ---- writing the store ------------------------------------------------------------------------
 
 // The store is flocked while a list is read and written, as the vendored command did: without it
@@ -186,7 +201,9 @@ try {
 }
 
 /** One folder's artifacts under their lock; `body` marks the list dirty by calling `touch()`. */
-export function writeStore<T>(input: { store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T): T {
+export async function writeStore<T>(
+  input: { store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T | Promise<T>,
+): Promise<T> {
   mkdirSync(input.store, { recursive: true });
   const slug = input.loc.slug ?? storePath(input.store, input.loc.folder, input.home).slug;
   const path = join(input.store, `${slug}.json`);
@@ -207,7 +224,7 @@ export function writeStore<T>(input: { store: string; loc: Located; home: string
     data.slug = slug;
     if (!("artifacts" in data)) data.artifacts = [];
     let dirty = false;
-    const result = body({ path, slug, data }, () => { dirty = true; });
+    const result = await body({ path, slug, data }, () => { dirty = true; });
     if (dirty) {
       const temporary = join(input.store, `.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
       writeFileSync(temporary, `${JSON.stringify(data, null, 1)}\n`);
@@ -438,9 +455,9 @@ export function stageTheme(stage: string, light: boolean): void {
 
 /** herdr-app check on a staged copy (with its artifact.js), in light and in dark.
  *  Returns the error text (or null) and the warnings the built UI earned. */
-export function checkArtifact(input: {
+export async function checkArtifact(input: {
   src: string; files: string[]; art: Json; modDir: string; env?: Record<string, string | undefined>;
-}): { error: string | null; warnings: string[] } {
+}): Promise<{ error: string | null; warnings: string[] }> {
   // The check runs the Herdr app the caller would run: its PATH decides which one that is.
   const env = { ...process.env, ...(input.env ?? {}) };
   if (isRecipe(input.files)) {
@@ -463,8 +480,8 @@ export function checkArtifact(input: {
       if (isRecipe(input.files)) recipeParts(stage, input.modDir);
       writeFileSync(join(stage, "artifact.js"), helperJs({ art: input.art, mod: `art-${input.art.id}`, agent: null }));
       if (look === "light") stageTheme(stage, true);
-      const result = Bun.spawnSync(["herdr-app", "check", stage, "--print-spec"], { stdout: "pipe", stderr: "pipe", env });
-      if (result.exitCode !== 0) {
+      const result = await spawn("herdr-app", ["check", stage, "--print-spec"], { env });
+      if (result.code !== 0) {
         const raw = result.stderr.toString().trim() || result.stdout.toString().trim() || "herdr-app check failed";
         const text = raw.split("\n")
           .map((line) => line.replaceAll(`${stage}/`, "").replaceAll(SHIM_NAME, "herdr"))
@@ -511,16 +528,14 @@ export function taskRef(key: string | null | undefined, store: string): string |
 
 /** This terminal's address and its task: the herdr.task label the terminal carries (`hc get`;
  *  `hc ls` lists no labels), else the task's own HERDR_BROWSER_TASK. */
-export function me(env: Record<string, string | undefined>, store: string): { terminal: string | null; task: string | null } {
+export async function me(env: Record<string, string | undefined>, store: string): Promise<{ terminal: string | null; task: string | null }> {
   const terminal = env.HC_TERMINAL_ID || null;
   let key: string | null = null;
   if (terminal) {
     let row: any = {};
     try {
-      const result = Bun.spawnSync(["hc", "get", terminal, "--json"], {
-        stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { ...process.env, ...env },
-      });
-      if (result.exitCode === 0) row = JSON.parse(result.stdout.toString() || "{}");
+      const result = await spawn("hc", ["get", terminal, "--json"], { env });
+      if (result.code === 0) row = JSON.parse(result.stdout.toString() || "{}");
     } catch {
       row = {};
     }
@@ -529,4 +544,46 @@ export function me(env: Record<string, string | undefined>, store: string): { te
   }
   key = key || env.HERDR_BROWSER_TASK || null;
   return { terminal, task: taskRef(key, store) };
+}
+
+/** Copies another machine's artifact into this window's app as art-<machine>-<id> (an older
+ *  version as art-<machine>-<id>--v<n>), unless it's already there. Returns the mod name. */
+export async function pullFrom(input: {
+  root: ArtifactsHome; id: string; machine: string; version?: number | null; env?: Record<string, string | undefined>;
+}): Promise<string> {
+  const base = `art-${input.machine.replace(/[^A-Za-z0-9_-]+/g, "-")}-${input.id}`;
+  const dir = mkdtempSync(join(tmpdir(), "collie-artifact-"));
+  try {
+    const fetched = await spawn("hc", ["exec", "--on", input.machine, "--", "sh", "-c",
+      'exec "$HOME/.local/bin/collie" artifact pack "$@"', "x", input.id,
+      ...(input.version ? ["--version", String(input.version)] : [])], { env: input.env });
+    if (fetched.code !== 0) {
+      throw new ArtifactError(`Couldn't fetch ${input.id} from ${input.machine}: `
+        + `${fetched.stderr.toString().trim() || "collie-artifact missing there?"}`);
+    }
+    const unpacked = await spawn("tar", ["-C", dir, "-xf", "-"], { stdin: new Uint8Array(fetched.stdout) });
+    if (unpacked.code !== 0) throw new ArtifactError(`Couldn't unpack ${input.id} from ${input.machine}.`);
+    const art = JSON.parse(readFileSync(join(dir, ".record.json"), "utf8")) as Json;
+    const latest = art.latest || art.version;
+    const mod = art.version === latest ? base : versionMod(base, art.version);
+    if (current({ app: input.root.app, modDir: input.root.modDir, mod, version: art.version })) return mod;
+    const { files } = gather(dir, input.root.home);
+    writeMod({
+      src: dir, files, art, mod, agent: art.publisher ? `${input.machine}/${art.publisher}` : null,
+      machine: input.machine, app: input.root.app, modDir: input.root.modDir,
+    });
+    return mod;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A version's files (default: the current one) as a tar, with its record (for pull). */
+export async function packVersion(input: { root: ArtifactsHome; art: Json }): Promise<Buffer> {
+  const dir = versionDir(input.root.files, input.art.id, input.art.version);
+  if (!dir) throw new ArtifactError(`The files of ${input.art.id} v${input.art.version} are gone.`);
+  writeFileSync(join(dir, ".record.json"), pyJson({ ...publicOf(input.art), latest: input.art.latest }));
+  const tar = await spawn("tar", ["-C", dir, "-cf", "-", "."]);
+  if (tar.code !== 0) throw new ArtifactError(tar.stderr.toString().trim() || "couldn't pack it");
+  return tar.stdout;
 }

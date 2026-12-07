@@ -13,20 +13,20 @@ import {
 import { NARROW, NOT_RECIPE, PROOF } from "../../kernel/artifact-spec.ts";
 import {
   artifactsHome, checkArtifact, copyFiles, exportVersion, findAnywhere, findArtifact, gather, guide, listFiles,
-  localMod, locate, me, newArtifact, pruneVersions, readStore, removeArtifact, storePath, taskStore, versionKept,
-  versionKind, writeMod, writeStore,
+  localMod, locate, me, newArtifact, packVersion, pruneVersions, pullFrom, readStore, removeArtifact, storePath,
+  taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
-const COMMANDS = new Set(["list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update"]);
+const COMMANDS = new Set([
+  "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull",
+]);
 
-/** Whether the service answers this command line; `open --from` is another machine's, so it isn't. */
+/** Whether the service answers this command line. */
 export function serviceAnswers(args: string[]): boolean {
-  const command = args[0] ?? "";
-  if (!COMMANDS.has(command)) return false;
-  return !(command === "open" && args.includes("--from"));
+  return COMMANDS.has(args[0] ?? "");
 }
 
 export type ArtifactOptions = {
@@ -52,19 +52,23 @@ export function parseArtifactArgs(args: string[]): Parsed {
   return { command, words, flags };
 }
 
-/** The vendored command's answer: its stdout, or the error it would have printed. */
-export async function artifactRead(input: ArtifactOptions): Promise<{ text: string }> {
+/** The vendored command's answer: its stdout (or, for pack, the tar it wrote), or the error it
+ *  would have printed. */
+export async function artifactRead(input: ArtifactOptions): Promise<{ text?: string; tar?: string }> {
   const { command, words, flags } = parseArtifactArgs(input.args);
   const json = flags.json === true;
   try {
-    return { text: await answer(command, words, flags, json, input) };
+    const answered = await answer(command, words, flags, json, input);
+    return typeof answered === "string" ? { text: answered } : { tar: answered.tar.toString("base64") };
   } catch (error) {
     if (!(error instanceof ArtifactError)) throw error;
     throw new Error(json ? pyJson({ error: error.message }) : `collie-artifact: ${error.message}`);
   }
 }
 
-async function answer(command: string, words: string[], flags: Record<string, string | true>, json: boolean, input: ArtifactOptions): Promise<string> {
+async function answer(
+  command: string, words: string[], flags: Record<string, string | true>, json: boolean, input: ArtifactOptions,
+): Promise<string | { tar: Buffer }> {
   const root = artifactsHome({ env: input.env ?? {}, home: input.home, modDir: input.modDir });
   const out = (line: string): string => `${line}\n`;
 
@@ -158,10 +162,31 @@ async function answer(command: string, words: string[], flags: Record<string, st
     return out(NO_LINK);
   }
 
+  if (command === "pack") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    const loc = findAnywhere(root.store, ref);
+    const store = readStore({ store: root.store, loc, home: input.home });
+    const art = asVersion(findArtifact(store, ref), versionFlag(flags), versionKept(root.files));
+    return { tar: await packVersion({ root, art }) };
+  }
+
+  if (command === "pull") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    const machine = typeof flags.from === "string" ? flags.from : null;
+    const version = versionFlag(flags);
+    const mod = machine
+      ? await pullFrom({ root, id: ref, machine, version, env: input.env })
+      : localMod({ root, id: ref, version });
+    return json ? out(pyJson({ mod })) : out(mod);
+  }
+
   if (command === "open") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    findAnywhere(root.store, ref);
+    // Known here, unless --from says it is on another machine (that machine decides).
+    if (typeof flags.from !== "string") findAnywhere(root.store, ref);
     const screen = await askScreen(ref, input);
     let window: string | null = null;
     let why: string | null = null;
@@ -200,12 +225,12 @@ async function publish(
   const { src, files } = gather(dir, input.home, input.cwd);
   const custom = !isRecipe(files);
   if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
-  const who = me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
+  const who = await me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
   const loc = id && typeof flags.folder !== "string"
     ? findAnywhere(root.store, id)
     : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
 
-  const outcome = writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+  const outcome = await writeStore({ store: root.store, loc, home: input.home }, async (store, touch) => {
     let art: Json;
     let title: string;
     if (id) {
@@ -233,7 +258,7 @@ async function publish(
     if (custom && PROOF.test(title)) drop();
     const version = ((art.versions?.length ? art.versions[art.versions.length - 1].v : 0) as number) + 1;
     const draft = { ...art, title, version, folder: loc.folder };
-    const { error, warnings } = checkArtifact({ src, files, art: draft, modDir: root.modDir, env: input.env });
+    const { error, warnings } = await checkArtifact({ src, files, art: draft, modDir: root.modDir, env: input.env });
     if (error) {
       if (!id) store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
       throw new ArtifactError(`herdr-app check failed, nothing was published:\n${error}`);
@@ -305,8 +330,10 @@ async function askScreen(id: string, input: ArtifactOptions): Promise<boolean> {
 async function openWindow(
   ref: string, flags: Record<string, string | true>, root: ReturnType<typeof artifactsHome>, input: ArtifactOptions,
 ): Promise<string | null> {
-  if (!Bun.which("herdr-app")) return null;
-  const mod = localMod({ root, id: ref, version: null });
+  if (!Bun.which("herdr-app", { PATH: input.env?.PATH })) return null;
+  const mod = typeof flags.from === "string"
+    ? await pullFrom({ root, id: ref, machine: flags.from, version: null, env: input.env })
+    : localMod({ root, id: ref, version: null });
   const args = flags.tab === true
     ? ["do", "tab.new", "--mod", mod]
     : ["do", "pane.split", "--direction", typeof flags.direction === "string" ? flags.direction : "right", "--mod", mod,
@@ -318,6 +345,11 @@ async function openWindow(
   }
   return mod;
 }
+
+const versionFlag = (flags: Record<string, string | true>): number | null => {
+  const value = typeof flags.version === "string" && flags.version !== "" ? Number(flags.version) : null;
+  return Number.isFinite(value as number) ? value : null;
+};
 
 const listText = (artifacts: Json[]): string => {
   const lines = artifacts.length ? [] : ["No artifacts."];

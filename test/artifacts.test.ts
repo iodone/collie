@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { asVersion, publicOf, pyRepr, slugOf, stamp } from "../kernel/artifacts.ts";
 import { artifactRead } from "../service/flows/artifacts.ts";
+import { CollieService } from "../service/main.ts";
+import { startAnswerServer } from "../service/answer-server.ts";
 import { defaultRuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // A version's time is printed in this machine's zone; the vendored command is told the zone the
@@ -50,6 +52,26 @@ function sandbox(): Sandbox {
     }],
   }));
   return { base, store, files, folder, app, bin };
+}
+
+const REPO = resolve(import.meta.dir, "..");
+
+/** What the service hands over for a command that writes bytes. */
+async function mineRaw(args: string[], s: Sandbox): Promise<Buffer> {
+  const answered = await artifactRead({
+    args, cwd: s.folder, home: s.base, modDir: MOD,
+    env: { COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app, HC_TERMINAL_ID: "t1", PATH: `${s.bin}:${process.env.PATH ?? ""}` },
+    run: defaultRuntimeRunner,
+  });
+  return Buffer.from(answered.tar ?? "", "base64");
+}
+
+function theirsRaw(args: string[], s: Sandbox): Buffer {
+  return Bun.spawnSync(["python3", ADAPTER, ...args], {
+    cwd: s.folder, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, HOME: s.base, COLLIE_ARTIFACTS_HOME: s.store, HERDR_APP_HOME: s.app,
+      HC_TERMINAL_ID: "t1", PATH: `${s.bin}:${process.env.PATH ?? ""}`, TZ: ZONE },
+  }).stdout;
 }
 
 const mine = async (args: string[], s: Sandbox) => (await artifactRead({
@@ -342,5 +364,81 @@ SPEC
       .catch((error) => `error: ${error.message}`);
     expect(proof).toBe(theirs(["publish", dir, "--title", "HAT-2: Proof of work", "--custom"], s));
     expect(proof).toContain("A task's proof is always a recipe");
+  });
+});
+
+describe("collie artifact across machines", () => {
+  test("pack hands a version's files over as a tar, with its record", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    const mineTar = await mineRaw(["pack", "art-1"], mineBox);
+    const theirsTar = theirsRaw(["pack", "art-1"], theirsBox);
+    const listing = (tar: Buffer): string[] => Bun.spawnSync(["tar", "-tf", "-"], {
+      stdin: new Uint8Array(tar), stdout: "pipe", stderr: "pipe",
+    }).stdout.toString().trim().split("\n").sort();
+    expect(listing(mineTar)).toEqual(listing(theirsTar));
+    expect(listing(mineTar)).toContain("./.record.json");
+    // The record is what the other machine reads back.
+    const record = JSON.parse(Bun.spawnSync(["tar", "-xOf", "-", "./.record.json"], {
+      stdin: new Uint8Array(mineTar), stdout: "pipe", stderr: "pipe",
+    }).stdout.toString());
+    expect(record).toMatchObject({ id: "art-1", version: 2, latest: 2 });
+  });
+
+  test("pull installs this machine's artifact as its mod", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    expect(await mine(["pull", "art-1"], mineBox)).toBe(theirs(["pull", "art-1"], theirsBox));
+    expect(await mine(["pull", "art-1"], mineBox)).toBe("art-art-1\n");
+    for (const name of ["artifact.js", "main.js", ".version"]) {
+      expect(readFileSync(join(mineBox.app, "mods", "art-art-1", name), "utf8").replaceAll(mineBox.folder, "FOLDER"))
+        .toBe(readFileSync(join(theirsBox.app, "mods", "art-art-1", name), "utf8").replaceAll(theirsBox.folder, "FOLDER"));
+    }
+  });
+
+  test("pull --from fetches another machine's artifact into this window", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    // The other machine answers `pack`: its own collie (here against a service on a scratch socket),
+    // and the vendored adapter for the baseline.
+    const state = join(mineBox.base, "state");
+    mkdirSync(state, { recursive: true });
+    const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
+    const server = startAnswerServer(
+      new CollieService({ stateDir: state, ruleset, configDir: join(mineBox.base, "config"), workspaces: {} }),
+      join(state, "service.sock"),
+    );
+    await new Promise((ready) => server.once("listening", ready));
+    const before = process.env.HOME;
+    process.env.HOME = mineBox.base;
+    try {
+      writeFileSync(join(mineBox.bin, "hc"), `#!/bin/sh
+if [ "$1" = "exec" ]; then
+  shift 4
+  while [ "$1" != "x" ]; do shift; done
+  shift
+  COLLIE_STATE_DIR=${JSON.stringify(state)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(REPO, "bin", "collie"))} artifact pack "$@"
+fi
+exit 0
+`);
+      chmodSync(join(mineBox.bin, "hc"), 0o755);
+      writeFileSync(join(theirsBox.bin, "hc"), `#!/bin/sh
+if [ "$1" = "exec" ]; then
+  shift 4
+  while [ "$1" != "x" ]; do shift; done
+  shift
+  exec python3 ${JSON.stringify(ADAPTER)} pack "$@"
+fi
+exit 0
+`);
+      chmodSync(join(theirsBox.bin, "hc"), 0o755);
+      expect(await mine(["pull", "art-1", "--from", "vm", "--json"], mineBox))
+        .toBe(theirs(["pull", "art-1", "--from", "vm", "--json"], theirsBox));
+      expect(JSON.parse(await mine(["pull", "art-1", "--from", "vm", "--json"], mineBox))).toEqual({ mod: "art-vm-art-1" });
+      expect(existsSync(join(mineBox.app, "mods", "art-vm-art-1", "artifact.js"))).toBe(true);
+    } finally {
+      process.env.HOME = before;
+      server.close();
+    }
   });
 });

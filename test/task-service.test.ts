@@ -473,10 +473,10 @@ describe("service-owned Task commands", () => {
       expect(local.text).toContain('"id": "art-1"');
       expect(calls.some((call) => call.file === "python3")).toBe(false);
 
-      // What the service does not answer yet (pack, pull, note, picture, convert) is still the
-      // mod's runtime adapter, with the caller's own environment.
-      const packed = await service.artifactCommand(["pack", "art-1"], folder, { HC_TERMINAL_ID: "t90" });
-      expect(packed.text).toBe("{\"id\":\"art-1\"}");
+      // What the service does not answer yet (note, picture, convert) is still the mod's runtime
+      // adapter, with the caller's own environment.
+      const converted = await service.artifactCommand(["convert"], folder, { HC_TERMINAL_ID: "t90" });
+      expect(converted.text).toBe("{\"id\":\"art-1\"}");
       expect(calls.at(-1)!.file).toBe("python3");
       expect(calls.at(-1)!.args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
       expect(calls.at(-1)!.cwd).toBe(folder);
