@@ -35,6 +35,24 @@ export function copyable(value, { size = TEXT.label, color = null, mono = false 
   return mono ? el.font_family("JetBrains Mono") : el;
 }
 
+// Icon and copy actions -------------------------------------------------------
+// One icon action in a row: no label, no dialog.
+export function iconButton(id, icon, onClick) {
+  const t = theme();
+  return div().id(id).size(H.sm).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
+    .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); cx.notify(); })
+    .child(svg(icon).size(14));
+}
+
+// Copy, and say so: the icon becomes a check, and `word` shows "copied" beside it.
+export function copyButton(id, text, { done = false, onCopy = null, word = true } = {}) {
+  const t = theme();
+  return h_flex().gap(4).items_center()
+    .when(word && done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child(copyable("copied", { size: TEXT.id, color: t.dim }))))
+    .child(iconButton(id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg", onCopy));
+}
+
 // Hover and pointer --------------------------------------------------------
 // Only what a click does something on gets the pointer and a hover; everything else gets
 // neither. The hover is a rounded 8 background. `el` needs an id.

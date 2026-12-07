@@ -1,8 +1,8 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, TextView, Editor, EditorState } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, copyable, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
+import { TEXT, RADIUS, H, button, copyable, copyButton, iconButton, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
@@ -514,33 +514,19 @@ export default class InboxSettings extends View {
     cx.timer.after(1200, (cx) => { if (this.copied === id) { this.copied = null; cx.notify(); } });
   }
 
-  copyButton(t, id, text) {
-    const done = this.copied === id;
-    return h_flex().gap(4).items_center()
-      .when(done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child(copyable("copied", { size: TEXT.id, color: t.dim }))))
-      .child(this.copyIcon(t, id, text));
-  }
 
-  /** The same action without a word, for an editor's top-right corner. */
-  copyIcon(t, id, text) {
-    const done = this.copied === id;
-    return this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
-      (cx) => this.copy(text, id, cx));
-  }
 
-  /** One icon action in a row: no label, no dialog. */
-  iconButton(t, id, icon, act) {
-    return div().id(id).size(H.sm).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); act(cx); cx.notify(); })
-      .child(svg(icon).size(14));
+
+  /** The shared copy action, with this page's "just copied" state. */
+  copyAction(id, text, { word = true } = {}) {
+    return copyButton(id, text, { done: this.copied === id, onCopy: (cx) => this.copy(text, id, cx), word });
   }
 
   /** The key action on an app row: copy the key this page holds, or offer to mint a new one. */
   appKeyAction(t, name, key) {
     return key
-      ? this.copyButton(t, `app-copy-${name}`, key)
-      : this.iconButton(t, `app-copy-${name}`, "mods/collie-chrome/copy.svg", (cx) => { this.rotateApp = name; cx.notify(); });
+      ? this.copyAction(`app-copy-${name}`, key)
+      : iconButton(`app-copy-${name}`, "mods/collie-chrome/copy.svg", (cx) => { this.rotateApp = name; cx.notify(); });
   }
 
   /** Collie keeps a hash, so an old key cannot be shown again: minting a new one is the only way. */
@@ -622,8 +608,8 @@ export default class InboxSettings extends View {
     const inputs = this.connectionInputs[name];
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
-        .child(this.iconButton(t, `connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeConnection(name, cx))))
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
+        .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(this.field(t, "Provider", inputs.provider, "gitlab for now; GitHub comes next"))
         .child(this.field(t, "API base URL", inputs.apiBase, "for example https://git.n.xiaomi.com/api/v4"))
@@ -641,10 +627,10 @@ export default class InboxSettings extends View {
     const how = source.space_map && routed.some((repo) => source.space_map[repo] === spaceId) ? "space_map" : "default space";
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => this.pollNow(name, cx) }))
-        .child(this.iconButton(t, `source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
-      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
+        .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
+      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`→ this Space: ${routed.join(", ") || "—"} (${how})`, { size: TEXT.label, color: t.dim }))))
       .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
@@ -672,7 +658,7 @@ export default class InboxSettings extends View {
           .child(this.appKeyAction(t, name, key))
           .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
         .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
-      .child(this.iconButton(t, `app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
+      .child(iconButton(`app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
   }
 
   /** A section of a page: the title, its rows, and New. */
@@ -726,8 +712,8 @@ export default class InboxSettings extends View {
     const inputs = this.connectionInputs[name];
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
-        .child(this.iconButton(t, `connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeConnection(name, cx))))
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
+        .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(this.field(t, "Provider", inputs.provider, "gitlab for now; GitHub comes next"))
         .child(this.field(t, "API base URL", inputs.apiBase, "for example https://git.n.xiaomi.com/api/v4"))
@@ -745,10 +731,10 @@ export default class InboxSettings extends View {
     const how = source.space_map && routed.some((repo) => source.space_map[repo] === spaceId) ? "space_map" : "default space";
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => this.pollNow(name, cx) }))
-        .child(this.iconButton(t, `source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
-      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
+        .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
+      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`→ this Space: ${routed.join(", ") || "—"} (${how})`, { size: TEXT.label, color: t.dim }))))
       .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
@@ -769,12 +755,12 @@ export default class InboxSettings extends View {
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(note, { color: t.dim })))
       .child(div().relative().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.raised).p(8)
         .child(Editor.new(state).w_full().h_full())
-        .child(div().absolute().top(2).right(2).child(this.copyIcon(t, `${id}-copy`, text))));
+        .child(div().absolute().top(2).right(2).child(this.copyAction(`${id}-copy`, text, { word: false }))));
   }
 
   /** The Space a page filters by, and its id: the control in its row, the list under it, one rule below. */
   scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
-    const copy = this.copyButton(t, `${prefix}-space-copy`, picked?.id ?? "");
+    const copy = this.copyAction(`${prefix}-space-copy`, picked?.id ?? "");
     return v_flex().gap(6).pb(8).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).pt(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
@@ -907,7 +893,7 @@ export default class InboxSettings extends View {
       .child(div().w(8).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("•", { size: TEXT.label, color: t.dim })))
       .child(div().flex_1().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(item))));
     return v_flex().pb(12).gap(6)
-      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(text.purpose))
+      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(copyable(text.purpose, { size: TEXT.label, color: t.muted })))
       .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child(copyable("它负责", { size: TEXT.label, color: t.foreground })))
         .child(list(text.duties)))
       .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child(copyable("它不负责", { size: TEXT.label, color: t.foreground })))
@@ -947,7 +933,7 @@ export default class InboxSettings extends View {
           cx.notify();
         })
         .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
-          .child(current?.name ?? coord.sel.model ?? "CLI default"))
+          .child(copyable(current?.name ?? coord.sel.model ?? "CLI default", { size: TEXT.label, color: current ? t.foreground : t.dim })))
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
         .border_1().border_color(t.border).bg(t.popover)
@@ -1078,7 +1064,7 @@ export default class InboxSettings extends View {
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
           : "Every space, unless it sets its own."))
         .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
-          .text_color(t.dim).truncate().child(picked.folder))));
+          .text_color(t.dim).truncate().child(copyable(picked.folder, { size: TEXT.id, color: t.dim })))));
   }
 
   /** The closed Space control, as the file picker draws its own. */
@@ -1126,7 +1112,7 @@ export default class InboxSettings extends View {
           onChange: (value, cx) => this.writeSetting({ key, value }, cx),
         })
         : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
-          .child(String(resolved?.value ?? "") || "—")
+          .child(copyable(String(resolved?.value ?? "") || "—", { size: TEXT.body, color: t.muted }))
         : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key)).w_full().text_size(TEXT.body))
           : div().w(260).child(Input.new(this.taskInput(key)));
       return this.row(t, label, about, control, this.provenance(t, {
@@ -1171,7 +1157,7 @@ export default class InboxSettings extends View {
     const own = Boolean(resolved?.own);
     const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
     if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(copyable(`Inherited from ${source}`, { size: TEXT.label, color: t.dim }));
-    if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(setWord);
+    if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(copyable(setWord, { size: TEXT.label, color: t.dim }));
     return h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
       .child(copyable(`${setWord} ·`, { size: TEXT.label, color: t.dim }))
       .child(link(`${id}-reset`, "Reset", (_e, cx) => onReset(cx)));
@@ -1184,7 +1170,7 @@ export default class InboxSettings extends View {
     return h_flex().h(H.sm).gap(4).items_center()
       .child(button(`${id}-dec`, "−", { kind: "secondary", disabled: remote || current <= min,
         onClick: (_e, cx) => onChange(clamp(current - step), cx) }))
-      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(show(current)))
+      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(copyable(show(current), { size: TEXT.body, color: t.foreground })))
       .child(button(`${id}-inc`, "+", { kind: "secondary", disabled: remote || current >= (max ?? Infinity),
         onClick: (_e, cx) => onChange(clamp(current + step), cx) }));
   }
@@ -1201,7 +1187,7 @@ export default class InboxSettings extends View {
       this.pageLog(`machines render failed: ${message}`);
       return v_flex().py(12).gap(6)
         .child(div().text_size(TEXT.body).text_color(t.ansi1).child(copyable("The Machines page could not be drawn.", { size: TEXT.body, color: t.ansi1 })))
-        .child(div().text_size(TEXT.label).text_color(t.dim).child(message));
+        .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(message, { size: TEXT.label, color: t.dim })));
     }
   }
 
@@ -1282,11 +1268,11 @@ export default class InboxSettings extends View {
     const disk = disks.find((item) => item.path === "home") ?? disks[0] ?? null;
     const meter = (label, pct, detail) => v_flex().w_full().gap(6).py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(16)
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(label))
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(label, { size: TEXT.body, color: t.foreground })))
         .child(div().flex_1().h(6).rounded(3).bg(t.raised)
           .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.min(100, Math.max(0, Number(pct) || 0))}%`)))
         .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(copyable(`${pct}%`, { size: TEXT.body, color: t.foreground }))))
-      .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(detail));
+      .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(copyable(detail, { size: TEXT.label, color: t.dim })));
     return v_flex().child(head)
       .child(meter("CPU", health.cpu, `Load ${health.load} on ${health.cores} cores`))
       .child(meter("Memory", health.memory, `${gb(health.mem_used)} of ${gb(health.mem_total)} GB`))
@@ -1358,7 +1344,7 @@ export default class InboxSettings extends View {
       .child(h_flex().w_full().gap(8).py(8).items_center()
         .child(div().w(200).flex_none().child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
         .child(div().flex_1())
-        .child(this.iconButton(t, "ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => this.createApp(cx))))
+        .child(iconButton("ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => this.createApp(cx))))
       .when(Boolean(this.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${this.appError}`, { color: t.ansi1 }))))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
   }
@@ -1374,7 +1360,7 @@ export default class InboxSettings extends View {
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
-      .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label));
+      .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })));
   }
 
   sidebar(t) {
@@ -1579,11 +1565,11 @@ export default class InboxSettings extends View {
     const open = this.menu === key;
     return v_flex().gap(6).py(10).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
-        .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(this.definitionDirectory(kind)))
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+        .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(copyable(this.definitionDirectory(kind), { size: TEXT.label, color: t.dim })))
         .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.raised).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, c) => { c.stop_propagation(); this.menu = open ? null : key; c.notify(); })
-          .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
+          .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(copyable(picked ? this.fileName(picked) : "Select file", { size: TEXT.label, color: picked ? t.foreground : t.dim })))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
         .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
@@ -1618,8 +1604,8 @@ export default class InboxSettings extends View {
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
-      .child(div().flex_1().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label))
-      .when(Boolean(badge), (el) => el.child(div().h(16).px(5).flex().items_center().rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(badge)));
+      .child(div().flex_1().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })))
+      .when(Boolean(badge), (el) => el.child(div().h(16).px(5).flex().items_center().rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(copyable(badge, { size: 10, color: t.dim }))));
   }
 
   body(t) {
