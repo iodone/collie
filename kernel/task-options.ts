@@ -9,6 +9,8 @@ import { bare, settingsFor, settingsLayers } from "./settings.ts";
 export type Json = Record<string, any>;
 
 export const AGENTS: Record<string, string[]> = { claude: ["claude"], codex: ["codex", "--no-daemon"] };
+/** What an agent CLI is called in words. */
+export const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 
 const SET_KEYS: Record<string, string> = {
   agent: "agent", "task.agent": "agent", model: "model", "task.model": "model",

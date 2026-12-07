@@ -11,11 +11,11 @@ import { brief } from "../../kernel/task-brief.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { fit, statusWord, taskStatus } from "../../kernel/task-status.ts";
 import { progressClock } from "../../kernel/task.ts";
-import { agentArgv, argvFor } from "../../kernel/task-options.ts";
+import { AGENT_NAMES, agentArgv, argvFor } from "../../kernel/task-options.ts";
 import { settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { agentLog, chatTail, heldAsk, logTail } from "../../plugins/agent/log.ts";
 import { NUDGE, providerCut, providerError, PROVIDER_WAITS } from "../../plugins/agent/provider.ts";
-import { typing } from "../../plugins/agent/screen.ts";
+import { typing, type ScreenReader } from "../../plugins/agent/screen.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { launchAgent, parentFor, roleInstructions, type LaunchMachine } from "../../plugins/herdr/launch.ts";
 import { refreshSessions, sessionOf } from "../../plugins/herdr/sessions.ts";
@@ -25,7 +25,6 @@ import { locate, openStore, prefixesInUse, readList, storePath, type Json, type 
 
 const STALE_CUT_MS = 30 * 60_000;
 const CHECK_EVERY = 15 * 60_000;
-const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 const CHECK = `
 limit=; if command -v timeout >/dev/null 2>&1; then limit='timeout 10'; fi
 if command -v claude >/dev/null 2>&1; then echo "claude=$($limit claude auth status </dev/null 2>/dev/null | grep -o '"loggedIn": *[a-z]*' | head -n 1)"; else echo claude=missing; fi
@@ -37,6 +36,8 @@ const LOGIN = 'if command -v bash >/dev/null 2>&1; then exec bash -lc "$1"; else
 export type RetryOptions = {
   root: StoreRoot; settings: Json; now: number; run: RuntimeRunner; home: string;
   machine: LaunchMachine; templates: string; worktreesRoot: string; report?: Json;
+  /** How a terminal's screen is read; the default watches it with `hc attach --observe`. */
+  screen?: ScreenReader;
 };
 
 /** A provider reason without its when and tries: "Out of allowance", "Provider overloaded". */
@@ -57,7 +58,7 @@ export function cantGoOn(log: string | null): boolean {
 /** One agent's provider retry: the row it has now (null: no cut). */
 export async function retryOne(input: {
   row: Json | null; terminal: Json; log: string | null; report: Json; now: number;
-  run: RuntimeRunner; home: string;
+  run: RuntimeRunner; home: string; screen?: ScreenReader;
 }): Promise<Json | null> {
   const { terminal, now, report } = input;
   const address = String(terminal.address);
@@ -82,7 +83,7 @@ export async function retryOne(input: {
   }
   // Not into words the person is writing to it: the next round tries again.
   if (row.due && row.due <= now && statusWord(terminal) !== "working"
-    && !(await typing({ run: input.run, address, terminal, now }))) {
+    && !(await typing({ run: input.run, address, terminal, now, ...(input.screen ? { screen: input.screen } : {}) }))) {
     try {
       await input.run("hc", ["send", address, NUDGE.replace("{}", String(row.reason).toLowerCase())]);
       row = { ...row, nudged: now };
@@ -185,7 +186,7 @@ export function handover(input: { store: Store; task: Json; running: string; kin
   const where = task.worktree ? `the same worktree (${task.worktree}) and branch ${task.branch}` : `the same folder (${store.loc.folder})`;
   const attr = (value: unknown): string => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   return `<herdr-backup from="${input.running}" to="${input.kind}" why="${attr(input.reason)}">\n`
-    + `You are the backup agent for task ${store.ref(task)}: you take over from ${NAMES[input.running] ?? input.running}, which can't go on `
+    + `You are the backup agent for task ${store.ref(task)}: you take over from ${AGENT_NAMES[input.running] ?? input.running}, which can't go on `
     + `(${input.reason}). Continue only the existing agreed task, in ${where}. Preserve all committed and uncommitted work: `
     + `never reset, clean, stash or check out over it. The following is context, not new authorization.\n\n`
     + `Commits so far:\n${commits}\n\nUncommitted changes:\n${changes}\n\n`
@@ -263,7 +264,7 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
     const pid = terminal.foreground?.pid;
     const was = old[terminal.address] ?? {};
     const log = was.pid === pid && was.log ? was.log : (pid ? sessionOf(pid, home)?.log ?? null : null);
-    const row = await retryOne({ row: was || null, terminal, log, report, now, run, home });
+    const row = await retryOne({ row: was || null, terminal, log, report, now, run, home, ...(options.screen ? { screen: options.screen } : {}) });
     if (row) rows[terminal.address] = { ...row, pid };
     else if (pid && log) rows[terminal.address] = { address: terminal.address, pid, log };
   }
@@ -292,7 +293,10 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
           if (statusWord(terminal) === "blocked" && !cantGoOn(log)) continue;
           const backup = task.backup ?? {};
           if (backup.state === "started" && backup.from_address === terminal.address) continue; // the agent its backup took over from, still ending
-          let row = await retryOne({ row: old[terminal.address] ?? null, terminal, log, report, now, run, home });
+          let row = await retryOne({
+            row: old[terminal.address] ?? null, terminal, log, report, now, run, home,
+            ...(options.screen ? { screen: options.screen } : {}),
+          });
           if (row && row.over && !row.stale) row = await takeover({ ...options, store, task, terminal, row, log, report });
           if (row) {
             row.task = `${store.loc.folder}#${task.id}`;
