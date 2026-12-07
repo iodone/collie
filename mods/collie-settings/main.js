@@ -91,6 +91,10 @@ export default class InboxSettings extends View {
     this.clientInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
+    this.newClient = InputState.new({ placeholder: "client name" });
+    // Pull is grouped by the Space a source reads into; null is "the first live Space".
+    this.pullSpace = null;
+    this.pullScopeOpen = false;
     // The Workspace page's "Applies to" scope: null is Everywhere, anything else a Space id.
     this.scope = null;
     this.scopeMenuOpen = false;
@@ -438,16 +442,45 @@ export default class InboxSettings extends View {
   addSource(cx) {
     const name = this.newSource.content().text.trim();
     if (!name || this.ingressState.sources?.[name]) return;
-    const source = { connection: Object.keys(this.ingressState.connections ?? {})[0] ?? "", kinds: ["merge_request"], states: ["opened"], every: "60s", enabled: true };
+    const source = {
+      connection: Object.keys(this.ingressState.connections ?? {})[0] ?? "",
+      kinds: ["merge_request"], states: ["opened"], every: "60s", space: this.pullSpace ?? "", enabled: true,
+    };
     this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: source } };
     this.ensureIngressInputs();
     this.saveIngress({ source: name, value: source }, cx);
     this.newSource.set_value("");
   }
 
+  addClient(cx) {
+    const name = this.newClient.content().text.trim();
+    if (!name || this.ingressState.clients?.[name]) return;
+    const client = { token_ref: "", space: "", enabled: true };
+    this.ingressState = { ...this.ingressState, clients: { ...(this.ingressState.clients ?? {}), [name]: client } };
+    this.ensureIngressInputs();
+    this.saveIngress({ client: name, value: client }, cx);
+    this.newClient.set_value("");
+  }
+
   /** Read one source now; the service applies it on its next tick and the snapshot says what it saw. */
   pollNow(name, cx) {
     this.saveIngress({ poll: name }, cx);
+  }
+
+  spaceOfRepo(source, repo) {
+    return source.space_map?.[repo] || source.space || null;
+  }
+
+  routedRepos(source, spaceId) {
+    return (source.repos ?? []).filter((repo) => this.spaceOfRepo(source, repo) === spaceId);
+  }
+
+  unmappedRepos(sources) {
+    const out = [];
+    for (const [, source] of sources) {
+      for (const repo of source.repos ?? []) if (!this.spaceOfRepo(source, repo) && !out.includes(repo)) out.push(repo);
+    }
+    return out;
   }
 
   field(t, label, state, hint = null) {
@@ -483,21 +516,25 @@ export default class InboxSettings extends View {
         .child(this.field(t, "Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>")));
   }
 
-  sourceCard(t, name, source) {
+  sourceCard(t, name, source, spaceId = null, record = null) {
     const inputs = this.sourceInputs[name];
-    const record = this.ingressState.poll?.[name] ?? null;
-    const counts = record?.counts ?? {};
-    const seen = record
-      ? `last poll ${record.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+    const seen = record ?? this.ingressState.activity?.sources?.[name] ?? null;
+    const counts = seen?.counts ?? {};
+    const status = seen
+      ? `last poll ${seen.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
+    const routed = spaceId ? this.routedRepos(source, spaceId) : [];
+    const how = source.space_map && routed.some((repo) => source.space_map[repo] === spaceId) ? "space_map" : "default space";
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => this.pollNow(name, cx) }))
         .child(segmented(`ingress-source-${name}`, [["off", "Off"], ["on", "On"]], source.enabled === false ? "off" : "on",
           (v, _e, cx) => this.setSourceEnabled(name, v === "on", cx))))
-      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(seen))
-      .when(Boolean(record?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(record.last_error)))
+      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
+      .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
+        .child(`→ this Space: ${routed.join(", ") || "—"} (${how})`)))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)))
       .when(Boolean(inputs), (el) => el
         .child(this.field(t, "Connection", inputs.connection, "the name of a connection above"))
         .child(this.field(t, "Kinds", inputs.kinds, "merge_request, issue"))
@@ -508,8 +545,19 @@ export default class InboxSettings extends View {
         .child(this.field(t, "Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
   }
 
-  clientCard(t, name, client) {
+  clientCard(t, name, client, record = null, listener = null) {
     const inputs = this.clientInputs[name];
+    const seen = record ?? this.ingressState.activity?.clients?.[name] ?? null;
+    const counts = seen?.counts ?? {};
+    const space = client.space || "<space>";
+    const lines = [
+      `collie intake event --file event.json --space ${space}`,
+      listener ? `curl -H "Authorization: Bearer <token>" -H 'content-type: application/json' --data @event.json http://${listener.host}:${listener.port}/v1/ingress` : null,
+      `{"source":"im","event":"im.message","native_id":"om_1","space":"${space}"}`,
+    ].filter(Boolean);
+    const recent = seen
+      ? `last event ${seen.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      : "nothing sent yet";
     return v_flex().w_full().py(10).border_b(1).border_color(t.border)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
@@ -517,8 +565,12 @@ export default class InboxSettings extends View {
           (v, _e, cx) => this.setClientEnabled(name, v === "on", cx))))
       .when(Boolean(client.token_env), (el) => el.child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(`token from env ${client.token_env}`)))
       .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Token ref (vault)", inputs.token))
-        .child(this.field(t, "Space", inputs.space)));
+        .child(this.field(t, "Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>"))
+        .child(this.field(t, "Default space", inputs.space, "an Event that carries space_candidates keeps its own")))
+      .child(this.row(t, "How to send an event", "正文由 Collie 落成 data_ref,客户端不用写文件。", div(),
+        v_flex().gap(3).children(lines.map((line) => div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.dim).truncate().child(line)))))
+      .child(this.row(t, "Recent", recent, div()))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)));
   }
 
   saveIngress(patch, cx) {
@@ -744,27 +796,31 @@ export default class InboxSettings extends View {
           .text_color(t.dim).truncate().child(picked.folder))));
   }
 
-  /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
-  scopeMenu(t, list, picked) {
-    const open = this.scopeMenuOpen;
-    const pick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
+  /** One Space dropdown: the Workspace page's "Applies to" and Pull's Space filter are this control. */
+  spaceMenu(t, { prefix, list, picked, open, withEverywhere = false, onToggle, onPick }) {
     return v_flex().relative()
-      .child(h_flex().id("workspace-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
+      .child(h_flex().id(`${prefix}-pick`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.scopeMenuOpen = !open; cx.notify(); })
+        .on_click((_e, cx) => { cx.stop_propagation(); onToggle(); cx.notify(); })
         .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
-          .child(picked ? picked.name ?? picked.id : "Everywhere"))
+          .child(picked ? picked.name ?? picked.id : withEverywhere ? "Everywhere" : "Pick a Space"))
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .child(menuRow("workspace-scope-everywhere", "Everywhere", {
-          check: !picked,
-          onClick: (_e, cx) => pick(null, cx),
-        }))
-        .children(list.map((space) => menuRow(`workspace-scope-${space.id}`, space.name ?? space.id, {
-          hint: space.machine ?? null,
-          check: space.id === picked?.id,
-          onClick: (_e, cx) => pick(space.id, cx),
+        .when(withEverywhere, (rows) => rows.child(menuRow(`${prefix}-everywhere`, "Everywhere", {
+          check: !picked, onClick: (_e, cx) => onPick(null, cx),
+        })))
+        .children(list.map((space) => menuRow(`${prefix}-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ?? null, check: space.id === picked?.id, onClick: (_e, cx) => onPick(space.id, cx),
         })))));
+  }
+
+  /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
+  scopeMenu(t, list, picked) {
+    return this.spaceMenu(t, {
+      prefix: "workspace-scope", list, picked, open: this.scopeMenuOpen, withEverywhere: true,
+      onToggle: () => { this.scopeMenuOpen = !this.scopeMenuOpen; },
+      onPick: (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); },
+    });
   }
 
   /** The four Task fields, each with the value in force and the layer that holds it. */
@@ -959,28 +1015,73 @@ export default class InboxSettings extends View {
         div().text_size(TEXT.label).text_color(t.dim).child("service.sock")));
   }
 
-  ingress(t) {
+  /** Pull: what Collie reads, grouped by the Space it reads into. */
+  pullPage(t) {
+    const list = this.liveSpaces();
+    const picked = list.find((space) => space.id === this.pullSpace) ?? list[0] ?? null;
+    if (picked && this.pullSpace !== picked.id) this.pullSpace = picked.id;
     const connections = Object.entries(this.ingressState.connections ?? {});
     const sources = Object.entries(this.ingressState.sources ?? {});
-    const clients = Object.entries(this.ingressState.clients ?? {});
+    const activity = this.ingressState.activity?.sources ?? {};
+    const shown = sources.filter(([, source]) => this.routedRepos(source, picked?.id).length);
+    const unmapped = this.unmappedRepos(sources);
     return v_flex()
-      .child(this.heading(t, "Ingress", "Native Collie Event clients, and the external systems Collie reads events from."))
-      .child(this.row(t, "Native clients", "Clients that already speak the Collie Event contract; use /v1/ingress.",
-        div().text_size(TEXT.label).text_color(t.dim).child("Unix socket / TCP")))
-      .when(Boolean(clients.length), (el) => el.child(v_flex().py(4).children(clients.map(([name, client]) => this.clientCard(t, name, client)))))
-      .child(this.row(t, "Connections", "Where an external system is, and which vault token opens it. The token itself is never shown here.",
-        div().text_size(TEXT.label).text_color(t.dim).child("provider + API base URL + token ref")))
+      .child(this.heading(t, "Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
+      .child(this.pullScopeHeader(t, list, picked))
+      .child(this.row(t, "Connections", "所有 Space 共用:外部系统在哪、用哪把 vault token 打开。",
+        div().text_size(TEXT.label).text_color(t.dim).child(connections.length ? `${connections.length} configured` : "none yet")))
       .when(!connections.length, (el) => el.child(this.connectionGuide(t)))
       .when(Boolean(connections.length), (el) => el.child(v_flex().py(4).children(connections.map(([name, connection]) => this.connectionCard(t, name, connection)))))
       .child(h_flex().pt(12).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newConnection)))
         .child(button("ingress-add-connection", "Add connection", { kind: "secondary", onClick: (_e, cx) => this.addConnection(cx) })))
-      .child(this.row(t, "Sources", "What to read on a connection, how often, and which Space each repository belongs to. An unmapped repository is refused.",
-        div().text_size(TEXT.label).text_color(t.dim).child("kinds + repos + every + space map")))
-      .when(Boolean(sources.length), (el) => el.child(v_flex().py(4).children(sources.map(([name, source]) => this.sourceCard(t, name, source)))))
+      .child(this.row(t, picked ? `Sources in ${picked.name ?? picked.id}` : "Sources", "读什么、多久读、每个仓库归哪个 Space。",
+        div().text_size(TEXT.label).text_color(t.dim).child(shown.length ? `${shown.length} here` : "none here")))
+      .when(!shown.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
+        .child(picked ? "No source reads into this Space yet." : "No Space yet.")))
+      .when(Boolean(shown.length), (el) => el.child(v_flex().py(4)
+        .children(shown.map(([name, source]) => this.sourceCard(t, name, source, picked?.id ?? null, activity[name] ?? null)))))
+      .when(Boolean(unmapped.length), (el) => el.child(this.row(t, "Unmapped repositories",
+        `${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`, div())))
       .child(h_flex().pt(12).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newSource)))
         .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })));
+  }
+
+  /** Pull's Space filter: the same dropdown the Workspace page uses, without "Everywhere". */
+  pullScopeHeader(t, list, picked) {
+    return v_flex()
+      .child(h_flex().w_full().gap(8).py(10).items_center()
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(this.spaceMenu(t, {
+          prefix: "pull-scope", list, picked, open: this.pullScopeOpen,
+          onToggle: () => { this.pullScopeOpen = !this.pullScopeOpen; },
+          onPick: (id, cx) => { this.pullSpace = id; this.pullScopeOpen = false; cx.notify(); },
+        })))
+      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
+          ? "只显示读进这个 Space 的 source。"
+          : "还没有 Space。"))
+        .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
+          .text_color(t.dim).truncate().child(picked.folder))));
+  }
+
+  /** Push: who may send Collie Events, and how. */
+  pushPage(t) {
+    const clients = Object.entries(this.ingressState.clients ?? {});
+    const activity = this.ingressState.activity?.clients ?? {};
+    const listener = this.ingressState.listener ?? null;
+    return v_flex()
+      .child(this.heading(t, "Push", "已经说 Collie Event 契约的客户端:POST /v1/ingress 或 collie intake event。"))
+      .child(this.row(t, "Clients", "一旦有 client,本机 Unix socket 也要带它的 token;没有 client 时本机可信。",
+        div().text_size(TEXT.label).text_color(t.dim).child(clients.length ? `${clients.length} configured` : "none yet")))
+      .when(!clients.length, (el) => el.child(div().py(10).text_size(TEXT.label).text_color(t.dim)
+        .child("No client yet. The local Unix socket is trusted while there is none; add a client to give an external sender a token and a default Space.")))
+      .when(Boolean(clients.length), (el) => el.child(v_flex().py(4)
+        .children(clients.map(([name, client]) => this.clientCard(t, name, client, activity[name] ?? null, listener)))))
+      .child(h_flex().pt(12).gap(8).items_center()
+        .child(div().w(180).child(Input.new(this.newClient)))
+        .child(button("ingress-add-client", "Add client", { kind: "secondary", onClick: (_e, cx) => this.addClient(cx) })));
   }
 
   topTab(t, id, label) {
@@ -990,7 +1091,7 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "task" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "push" : id === "workspace" ? "task" : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
@@ -999,7 +1100,8 @@ export default class InboxSettings extends View {
 
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
-    if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("ingress", "Ingress")]);
+    if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .children([item("push", "Push"), item("pull", "Pull")]);
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
@@ -1256,7 +1358,8 @@ export default class InboxSettings extends View {
     if (this.section === "playbooks") return this.definitionPage(t, "playbooks", this._cx);
     if (this.section === "coordinator") return this.coordinator(t);
     if (this.section === "driver") return this.driver(t);
-    if (this.section === "ingress") return this.ingress(t);
+    if (this.section === "push") return this.pushPage(t);
+    if (this.section === "pull") return this.pullPage(t);
     if (this.section === "task") return this.taskSection(t);
     if (this.section === "notify") return this.notifySection(t);
     if (this.section === "machines") return this.machinesSection(t);

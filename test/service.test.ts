@@ -1286,7 +1286,8 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       clients: { native: { token_env: "COLLIE_TOKEN" } },
-      poll: {},
+      activity: { sources: {}, clients: {} },
+      listener: null,
     });
   });
 });

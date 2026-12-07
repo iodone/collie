@@ -118,7 +118,7 @@ describe("pull sources", () => {
       const again = await service.pollSources("miergo-mrs");
       expect(again.polled["miergo-mrs"]).toMatchObject({ events: 1 });
       expect(service.ledger.events).toHaveLength(1);
-      const state = JSON.parse(readFileSync(join(dir, "poll.json"), "utf8"));
+      const state = JSON.parse(readFileSync(join(dir, "ingress-activity.json"), "utf8"));
       expect(state.sources["miergo-mrs"].counts).toMatchObject({ accepted: 1, duplicate: 1, refused: 0 });
       expect(state.sources["miergo-mrs"].last_error).toBeNull();
     } finally {

@@ -275,14 +275,32 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 
 ---
 
-## 10. 连接页面（Ingress）
+## 10. 连接页面（Push / Pull）
 
-连接页面配置外部事件来源。外部事件只由 service **拉取**：没有 webhook 入站面，也没有需要公网可达的端点。
+「连接」下有两个列表项：**Push** 与 **Pull**（侧栏列表，不是 tab；两者读同一份快照，切换不重新加载）。外部事件只由 service **拉取**：没有 webhook 入站面，也没有需要公网可达的端点。
 
-- **Connections**：一个外部系统在哪里、用哪把钥匙打开。字段是 `provider`（首期 `gitlab`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
-- **Sources**：在这条连接上读什么、多久读一次、每个仓库归哪个 Space。字段是 `connection`、`kinds`（`merge_request` / `issue`）、`repos`、`states`（`opened` / `closed` / `all`）、`every`（`60s` / `2m`）、默认 `space` 与 `space_map`（repo → space）。
-- **Native clients**：已经说 Collie Event 契约的客户端，走 `/v1/ingress`，用 `token_ref`（vault）或 `token_env` 认证。
+### Push
 
-轮询语义：每轮读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。未映射的仓库被拒绝并通知，不静默丢。
+已经说 Collie Event 契约的客户端（IM bridge、cron runner、自己的脚本）。
 
-页面上每条 source 显示上次轮询时间、accepted / merged / duplicate / refused 计数与最近错误，并有 `Poll now`（写进 `settings-write.json`，service 在下一个 tick 执行）。`collie source poll [name]` 与 `collie source list` 是同一能力的 CLI；`collie doctor` 会报出每条 source 的上次轮询与错误。
+- **Clients**：每张卡是名称 + On/Off，字段 **Token ref (vault)** 与 **Default space**（事件自带 `space_candidates` 时以它为准）。配了 `token_env` 的 client 显示只读行 `token from env NAME`。
+- **How to send an event**：三条可直接复制的配方 —— `collie intake event --file event.json --space <space>`、TCP 监听打开时的 `curl … /v1/ingress`、以及最小 envelope `{"source","event","native_id","space"}`。正文由 Collie 落成 `data_ref`，客户端不用写文件。
+- **Recent**：该 client 的 `last event` 与 accepted / merged / duplicate / refused 计数，以及最近一次拒绝的原因。
+- 页面写明：一旦有 client，本机 Unix socket 也要带它的 token；没有 client 时本机可信。
+
+### Pull
+
+Collie 主动读的外部系统，按 **Space** 分组：顶部是和工作区「Applies to」同一个 Space 下拉（通用 `spaceMenu`，Pull 用 `pull-scope-*`，没有 Everywhere）。
+
+- **Connections**（所有 Space 共用）：provider（首期 `gitlab`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
+- **Sources in \<Space\>**：只列读进这个 Space 的 source。字段是 `connection`、`kinds`（`merge_request` / `issue`）、`repos`、`states`（`opened` / `closed` / `all`）、`every`（`60s` / `2m`）、默认 `space` 与 `space_map`（repo → space）；`Add source` 预填当前 Space。每张卡有 `Poll now`、状态行（上次轮询 + 计数）、`→ this Space: <repo> (space_map | default space)`，以及最近错误。
+- **Unmapped repositories**：配了但没有 Space 的 repo 会被列出来 —— 它们会被拒绝并通知。
+- 没有任何 connection 时，页面给出三步引导：GitLab 只读 token（`read_api`）→ `collie secret set <name>` → 建 connection 与 source → `Poll now`。
+
+### 轮询语义
+
+每轮读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。
+
+### 状态与命令
+
+`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `clients` / `activity`（每个 source 与 client 的计数、上次时间、最近错误）/ `listener`（TCP 监听的 host:port，没开就是 null）。`Poll now` 写进 `settings-write.json`，service 在下一个 tick 执行；`collie source poll [name]` 与 `collie source list` 是同一能力的 CLI；`collie doctor` 会报出每条 source 的上次轮询与错误。

@@ -74,7 +74,8 @@ UI 的聚合读取使用内部 `collie-inbox` transport 调用 `GET /inbox`，�
 ```mermaid
 flowchart TB
   H["人<br/>New / Build / steering / Card"] <--> C["Coordinator<br/>每 space 一个"]
-  E["外部事件<br/>GitLab / GitHub / cron / bot IM"] --> I["Ingress<br/>验签 · 去重 · 归并 · space"]
+  E["外部事件<br/>service 轮询 GitLab / GitHub"] --> I["Ingress<br/>归一 · 去重 · 归并 · space"]
+  N["native client<br/>POST /v1/ingress"] --> I
   I --> C
 
   subgraph OUTER["外循环 · 判断与注意力"]
@@ -154,7 +155,8 @@ Space
 ```mermaid
 flowchart TB
   subgraph INPUT["输入层"]
-    E["External events"]
+    E["External events<br/>service 轮询"]
+    N["Native clients<br/>POST /v1/ingress"]
     H["Human messages"]
   end
 
@@ -178,6 +180,7 @@ flowchart TB
   end
 
   E --> I --> C
+  N --> I
   H --> C
   C --> D --> S
   S --> T
@@ -193,7 +196,7 @@ flowchart TB
 ### 3.1 输入层
 
 - **Message**：统一信封 `urn:collie:message:v1`，`source` 标明 event 或 human。
-- **Event**：GitLab / GitHub / cron / bot IM；Ingress 负责验签、归一、去重、归并、space 解析。
+- **Event**：service 轮询外部系统（首期 GitLab，GitHub 后续），或 native client 投递 `/v1/ingress`；Ingress 负责归一、去重、归并、space 解析。外部系统不向 Collie 推送，所以没有验签这一层。
 - **Human message**：Coordinator chat 里的对话；直接进入该 space 的 Coordinator，不经过 ingress、Event 的 dedupe / merge / hops，也不写 Event。
 
 输入层只把消息交给 Coordinator，不判断业务。

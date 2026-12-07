@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 
@@ -175,51 +175,4 @@ export async function pollSource(input: {
     }
   }
   return { events, refused, errors };
-}
-
-export type PollRecord = {
-  last_polled_at: string | null;
-  last_event_at: string | null;
-  last_error: string | null;
-  counts: { accepted: number; merged: number; duplicate: number; recorded: number; refused: number };
-};
-
-const emptyRecord = (): PollRecord => ({
-  last_polled_at: null, last_event_at: null, last_error: null,
-  counts: { accepted: 0, merged: 0, duplicate: 0, recorded: 0, refused: 0 },
-});
-
-export const pollStatePath = (stateDir: string): string => join(stateDir, "poll.json");
-
-export function readPollState(stateDir: string): Record<string, PollRecord> {
-  const path = pollStatePath(stateDir);
-  if (!existsSync(path)) return {};
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8"));
-    const sources = raw && typeof raw === "object" && raw.sources && typeof raw.sources === "object" ? raw.sources : {};
-    const out: Record<string, PollRecord> = {};
-    for (const [name, value] of Object.entries(sources as Json)) {
-      const record = value as Json;
-      out[name] = {
-        last_polled_at: typeof record.last_polled_at === "string" ? record.last_polled_at : null,
-        last_event_at: typeof record.last_event_at === "string" ? record.last_event_at : null,
-        last_error: typeof record.last_error === "string" ? record.last_error : null,
-        counts: { ...emptyRecord().counts, ...(record.counts ?? {}) },
-      };
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function writePollState(stateDir: string, state: Record<string, PollRecord>): void {
-  const path = pollStatePath(stateDir);
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify({ version: 1, sources: state }, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, path);
-}
-
-export function emptyPollRecord(): PollRecord {
-  return emptyRecord();
 }

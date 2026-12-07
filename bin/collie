@@ -1048,12 +1048,16 @@ def source_list(args) -> int:
     root = args.root.expanduser().resolve()
     config_path = target_path(root, CONFIG / "sources.json")
     config = read_json(config_path) if config_path.is_file() else {}
-    state_path = target_path(root, STATE / "poll.json")
-    poll = read_json(state_path) if state_path.is_file() else {}
+    state_path = target_path(root, STATE / "ingress-activity.json")
+    activity = read_json(state_path) if state_path.is_file() else {}
     print(json.dumps({
         "connections": config.get("connections") or {},
         "sources": config.get("sources") or {},
-        "poll": poll.get("sources") or {},
+        "clients": config.get("clients") or {},
+        "activity": {
+            "sources": activity.get("sources") or {},
+            "clients": activity.get("clients") or {},
+        },
     }, ensure_ascii=False, indent=2))
     return 0
 

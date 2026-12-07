@@ -370,12 +370,17 @@ describe("Settings › Workspace", () => {
 });
 
 describe("Settings › Connections", () => {
-  test("the page renders connections and sources with their poll state, and Poll now reaches the service", async () => {
-    writeFileSync(sourcesPath, JSON.stringify({
-      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
-      sources: { "miergo-mrs": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"], states: ["opened"], every: "60s", space_map: { "olap/miergo": "alpha" } } },
-      clients: {},
-    }, null, 2));
+  const pullConfig = {
+    connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
+    sources: {
+      "miergo-mrs": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"], states: ["opened"], every: "60s", space_map: { "olap/miergo": "alpha" } },
+      "stray-issues": { connection: "gitlab-internal", kinds: ["issue"], repos: ["olap/stray"], states: ["opened"], every: "60s" },
+    },
+    clients: {},
+  };
+
+  test("the sidebar lists Push and Pull, and Pull groups sources by the Space they read into", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
     process.env.COLLIE_TEST_TOKEN = "tok";
     await service.refreshSettingsSnapshot();
     await view.readSnapshotState(cx);
@@ -383,40 +388,89 @@ describe("Settings › Connections", () => {
 
     // This tab used to throw "not a function": the page's data field shadowed its own render method.
     await click("collie-settings-tab-connections");
+    expect(byId("collie-settings-push")).not.toBeNull();
+    expect(byId("collie-settings-pull")).not.toBeNull();
+
+    await click("collie-settings-pull");
     const shown = texts();
+    expect(shown).toContain("Pull");
+    expect(shown).toContain("Applies to");
     expect(shown).toContain("gitlab-internal");
     expect(shown).toContain("miergo-mrs");
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
+    expect(shown).toContain("→ this Space: olap/miergo (space_map)");
     expect(shown).toContain("Token ref (vault)");
     expect(shown).toContain("known Spaces: alpha, beta");
+    expect(shown).toContain("Unmapped repositories");
+    expect(shown.some((text) => typeof text === "string" && text.includes("olap/stray"))).toBe(true);
+    expect(byId("pull-scope-pick")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
     expect(byId("ingress-add-connection")).not.toBeNull();
 
+    // Another Space: the source that reads into alpha is not listed here, and the empty state says so.
+    await click("pull-scope-pick");
+    await click("pull-scope-beta");
+    const beta = texts();
+    expect(beta).toContain("No source reads into this Space yet.");
+    expect(beta).not.toContain("miergo-mrs");
+    await click("pull-scope-pick");
+    await click("pull-scope-alpha");
+  });
+
+  test("Poll now reaches the service, and the card then shows what it saw", async () => {
+    await click("collie-settings-pull");
     await click("ingress-poll-miergo-mrs");
     expect(queued()).toEqual([{ kind: "ingress", poll: "miergo-mrs" }]);
     await tick();
     await view.readSnapshotState(cx);
     await settle();
 
-    const state = JSON.parse(readFileSync(join(stateDir, "poll.json"), "utf8"));
+    const state = JSON.parse(readFileSync(join(stateDir, "ingress-activity.json"), "utf8"));
     expect(state.sources["miergo-mrs"].counts.accepted).toBe(1);
     expect(state.sources["miergo-mrs"].last_error).toBeNull();
-    const after = texts();
-    const status = after.find((text) => typeof text === "string" && text.startsWith("last poll "));
+    const status = texts().find((text) => typeof text === "string" && text.startsWith("last poll "));
     expect(status).toBeDefined();
     expect(status).toContain("accepted 1");
     expect(status).toContain("duplicate 0");
   });
 
-  test("with no connection the page says how to connect one", async () => {
+  test("Push shows a client's recipe and what it has sent", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      ...pullConfig,
+      clients: { "im-bridge": { token_ref: "ingress-token", space: "alpha", enabled: true } },
+    }, null, 2));
+    service.recordClientActivity("im-bridge", "accepted");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    await click("collie-settings-push");
+    const shown = texts();
+    expect(shown).toContain("Push");
+    expect(shown).toContain("im-bridge");
+    expect(shown).toContain("How to send an event");
+    expect(shown.some((text) => typeof text === "string" && text.includes("collie intake event --file event.json --space alpha"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes('"native_id":"om_1"'))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("一旦有 client"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
+    expect(byId("ingress-add-client")).not.toBeNull();
+  });
+
+  test("with no connection the Pull page says how to connect one, and Push its empty state", async () => {
     writeFileSync(sourcesPath, JSON.stringify({ connections: {}, sources: {}, clients: {} }, null, 2));
     await service.refreshSettingsSnapshot();
     await view.readSnapshotState(cx);
     await settle();
-    await click("collie-settings-tab-connections");
-    const shown = texts();
-    expect(shown).toContain("How to connect a GitLab instance");
-    expect(shown.some((text) => typeof text === "string" && text.includes("collie secret set"))).toBe(true);
+
+    await click("collie-settings-pull");
+    const pull = texts();
+    expect(pull).toContain("How to connect a GitLab instance");
+    expect(pull.some((text) => typeof text === "string" && text.includes("collie secret set"))).toBe(true);
+
+    await click("collie-settings-push");
+    const push = texts();
+    expect(push.some((text) => typeof text === "string" && text.includes("No client yet."))).toBe(true);
+    expect(push.some((text) => typeof text === "string" && text.includes("本机 Unix socket"))).toBe(true);
   });
 });

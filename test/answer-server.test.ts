@@ -285,6 +285,28 @@ describe("Pull source ingress", () => {
     if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
   });
 
+  test("what a native client sent is recorded for the Push page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-client-activity-"));
+    paths.push(dir);
+    writeFileSync(join(dir, "sources.json"), JSON.stringify({
+      clients: { automation: { token_env: "COLLIE_TEST_INGRESS_TOKEN", space: "configured" } },
+    }));
+    const previous = process.env.COLLIE_TEST_INGRESS_TOKEN;
+    process.env.COLLIE_TEST_INGRESS_TOKEN = "secret";
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const socket = join(dir, "service.sock");
+    const server = startAnswerServer(service, socket);
+    servers.push(server);
+    if (!server.listening) await once(server, "listening");
+    const response = await post(socket, event, "/v1/ingress", { authorization: "Bearer secret" });
+    expect(response.status).toBe(200);
+    const activity = JSON.parse(readFileSync(join(dir, "ingress-activity.json"), "utf8"));
+    expect(activity.clients.automation.counts.accepted).toBe(1);
+    expect(activity.clients.automation.last_event_at).toBeTruthy();
+    expect(activity.clients.automation.last_error).toBeNull();
+    if (previous === undefined) delete process.env.COLLIE_TEST_INGRESS_TOKEN; else process.env.COLLIE_TEST_INGRESS_TOKEN = previous;
+  });
+
   test("GET /v1/events/:id returns event and Decision history", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);

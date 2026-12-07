@@ -14,7 +14,8 @@ import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
 import { credentialOf, loadIngressConfig } from "./ingress-config.ts";
-import { emptyPollRecord, parseEvery, pollSource, readPollState, writePollState, type Fetcher } from "./poll.ts";
+import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
@@ -115,6 +116,8 @@ export class CollieService {
   readonly stateDir: string;
   readonly configDir: string;
   readonly settingsFilesDir: string;
+  /** Where the optional TCP ingress listens, once it has been started; null when it is not. */
+  listener: { host: string; port: number } | null = null;
   #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
   #health: { at: number; value: Json | null } | null = null;
   readonly collaboration: CollaborationRegistry;
@@ -172,9 +175,12 @@ export class CollieService {
   ingressView(): Json {
     try {
       const config = loadIngressConfig(this.configDir);
-      return { connections: config.connections, sources: config.sources, clients: config.clients, poll: readPollState(this.stateDir) };
+      return {
+        connections: config.connections, sources: config.sources, clients: config.clients,
+        activity: readActivity(this.stateDir), listener: this.listener,
+      };
     } catch {
-      return { connections: {}, sources: {}, clients: {}, poll: {} };
+      return { connections: {}, sources: {}, clients: {}, activity: { sources: {}, clients: {} }, listener: null };
     }
   }
 
@@ -662,13 +668,14 @@ export class CollieService {
    */
   async pollSources(force?: string): Promise<Json> {
     const config = loadIngressConfig(this.configDir);
-    const state = readPollState(this.stateDir);
+    const activity = readActivity(this.stateDir);
+    const state = activity.sources;
     const now = (this.#options.now ?? (() => new Date()))();
     const polled: Json = {};
     for (const [name, source] of Object.entries(config.sources)) {
       if (source.enabled === false) continue;
       if (force && force !== name) continue;
-      const record = state[name] ?? emptyPollRecord();
+      const record = state[name] ?? emptySourceActivity();
       const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(source.every);
       if (!force && !due) continue;
       record.last_polled_at = now.toISOString();
@@ -691,8 +698,7 @@ export class CollieService {
       for (const event of result.events) {
         try {
           const outcome = await this.handleEvent(event);
-          const status = outcome.status as keyof typeof record.counts;
-          if (status in record.counts) record.counts[status] += 1;
+          countActivity(record, outcome.status);
           record.last_event_at = event.received_at;
         } catch (error) {
           result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -703,8 +709,19 @@ export class CollieService {
       state[name] = record;
       polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
     }
-    writePollState(this.stateDir, state);
+    writeActivity(this.stateDir, activity);
     return { polled };
+  }
+
+  /** What one native client did, for the Push page: counts, the last event and the last refusal. */
+  recordClientActivity(name: string, status: string, error: string | null = null): void {
+    const activity = readActivity(this.stateDir);
+    const record = activity.clients[name] ?? emptyClientActivity();
+    countActivity(record, status);
+    record.last_event_at = this.#at();
+    record.last_error = error;
+    activity.clients[name] = record;
+    writeActivity(this.stateDir, activity);
   }
 
   /**
@@ -1819,7 +1836,9 @@ if (import.meta.main) {
   startAnswerServer(service, socketPath);
   const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
   if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
+    const ingressHost = process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1";
+    startIngressServer(service, ingressPort, ingressHost);
+    service.listener = { host: ingressHost, port: ingressPort };
     console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
   }
   const incoming = join(stateDir, "incoming");

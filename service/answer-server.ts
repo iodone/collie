@@ -104,7 +104,15 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
         const clientSpace = auth.ok && auth.client ? config.clients?.[auth.client]?.space : undefined;
         const hasSpace = Boolean(input.space) || (Array.isArray(input.space_candidates) && input.space_candidates.length > 0);
         const eventInput = clientSpace && !hasSpace ? { ...input, space_candidates: [clientSpace] } : input;
-        return send(response, 200, await service.handleEvent(service.intake(eventInput)));
+        // What this client did is what the Push page shows: counts, the last event, the last refusal.
+        try {
+          const result = await service.handleEvent(service.intake(eventInput));
+          if (auth.client) service.recordClientActivity(auth.client, result.status);
+          return send(response, 200, result);
+        } catch (error) {
+          if (auth.client) service.recordClientActivity(auth.client, "refused", String(error instanceof Error ? error.message : error));
+          throw error;
+        }
       }
 
       const result = url === "/v1/collaboration/reload"
