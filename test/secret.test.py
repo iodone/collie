@@ -4,12 +4,15 @@ import json
 import os
 from pathlib import Path
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parent.parent
+# collie-secret is a program now (it keeps its own vault and talks to hc itself), so it is run as one.
+BUN = shutil.which("bun") or "bun"
 CLI = REPO / "bin/collie-secret"
 SOURCE = CLI.read_text()
 
@@ -52,7 +55,7 @@ class SecretTest(unittest.TestCase):
             environment.pop("HC_TERMINAL_ID", None)
         environment.update(env or {})
         result = subprocess.run(
-            [sys.executable, str(CLI), *map(str, args)],
+            [BUN, str(CLI), *map(str, args)],
             text=True,
             input=input_text,
             capture_output=True,
