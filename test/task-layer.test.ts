@@ -24,6 +24,7 @@ import { rmTask } from "../service/flows/task-rm.ts";
 import { configTask } from "../service/flows/task-config.ts";
 import { switchTask } from "../service/flows/task-switch.ts";
 import { archiveAfterMs, archivePass, endDonePass, lostLogsPass, memoryGuard } from "../service/flows/task-passes.ts";
+import { baseArgv, lostMessage, resumeArgv, revivePass, shellLine, taskRef } from "../service/flows/task-revive.ts";
 import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -1606,6 +1607,97 @@ describe("the tick's passes over finished work", () => {
       await memoryGuard(calm.options);
       expect(existsSync(join(root.dir, ".memory-guard.json"))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("an agent that comes back", () => {
+  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null };
+
+  test("the argv to start an agent again has no resume and no first message", () => {
+    expect(baseArgv(["sh", "-lic", "claude", "--model", "sonnet", "--resume", "sess-1", "do the thing"]))
+      .toEqual(["claude", ["claude", "--model", "sonnet"]]);
+    expect(baseArgv(["codex", "--no-daemon", "resume", "sess-2", "carry on"]))
+      .toEqual(["codex", ["codex", "--no-daemon"]]);
+    expect(baseArgv(["bash", "-i"])).toEqual([null, null]);
+    expect(resumeArgv("claude", ["claude", "--model", "sonnet"], "s1", "carry on"))
+      .toEqual(["claude", "--model", "sonnet", "--resume", "s1", "carry on"]);
+    expect(resumeArgv("codex", ["codex", "--no-daemon"], "s2")).toEqual(["codex", "resume", "--no-daemon", "s2"]);
+  });
+
+  test("the line typed into the recovered shell goes to its folder, without a parent Claude session", () => {
+    const line = shellLine("/bin/zsh", "/repo/collie", { HERDR_BROWSER_TASK: "collie#1" }, ["claude", "--resume", "s1"]);
+    // A value a shell would read as a comment is quoted, as the vendored command quotes it.
+    expect(line).toContain("cd /repo/collie && HERDR_BROWSER_TASK='collie#1' claude --resume s1");
+    expect(line.startsWith("for v in $(env")).toBe(true);
+    // Started without the person's shell: their aliases stay out.
+    expect(shellLine("/bin/zsh", null, {}, ["claude"], true)).toContain("command claude");
+    // fish takes the line without the for-in-do.
+    expect(shellLine("/usr/bin/fish", "/repo", {}, ["claude"]).startsWith("cd /repo && claude")).toBe(true);
+    // A shell that is not one of these gets the agent alone.
+    expect(shellLine("/usr/bin/nu", "/repo", {}, ["claude"])).toBe("claude");
+  });
+
+  test("a new agent hears its session is gone, and what task it is on", () => {
+    const message = lostMessage("FOLD-1", "---\nname: worker\n---\nBe careful.");
+    expect(message).toContain("Your earlier session is gone");
+    expect(message).toContain("You work on task FOLD-1");
+    expect(message).toContain("Be careful.");
+    expect(taskRef({ name: "driver-fold-1", labels: { "herdr.task": "x#1" } })).toBe("FOLD-1");
+    expect(taskRef({ name: "worker", labels: {} })).toBeNull();
+  });
+
+  test("a running agent's record is kept, and a shell the core left gets its agent typed back", async () => {
+    const { root, folder, dir } = sandbox();
+    const home = mkdtempSync(join(tmpdir(), "collie-revive-"));
+    try {
+      mkdirSync(join(home, ".claude", "sessions"), { recursive: true });
+      writeFileSync(join(home, ".claude", "sessions", "4242.json"), JSON.stringify({ sessionId: "sess-1" }));
+      const key = `${slugOf(root, folder)}#1`;
+      // Its log is on disk, so a resume can find the session again.
+      const log = join(home, ".claude", "projects", "-repo", "sess-1.jsonl");
+      mkdirSync(dirname(log), { recursive: true });
+      writeFileSync(log, "{}\n");
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "running", started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, session: "sess-1", log }],
+      })] });
+      const runningAgent = {
+        address: "t1", state: "live", pid: 100, argv: ["claude"], cwd: folder,
+        foreground: { name: "claude", pid: 4242, cwd: folder }, status: { state: "working" },
+        labels: { "herdr.task": key, "herdr.role": "worker" },
+      };
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [runningAgent] });
+        if (args[0] === "get") return JSON.stringify(runningAgent);
+        return "{}";
+      };
+      const report = await revivePass({ root, now: Date.now(), run, home, machine });
+      // Its record says how to start it again on its own session.
+      const label = calls.find((call) => call[0] === "label")!;
+      expect(label[2]).toContain("herdr.resume=");
+      expect(JSON.parse(label[2].slice("herdr.resume=".length)).session).toBe("sess-1");
+      expect(report.revived ?? []).toEqual([]);
+
+      // The core gave it a plain shell: the agent is typed back into it, resuming that session.
+      // The record the first pass wrote is on the terminal, as herdr keeps a label.
+      const record = label[2];
+      const shell = {
+        ...runningAgent, pid: 200, argv: ["/bin/zsh"], foreground: { name: "zsh", pid: 999 }, status: { state: "idle" },
+        labels: { ...runningAgent.labels, "herdr.resume": record.slice("herdr.resume=".length) },
+      };
+      const second: string[][] = [];
+      const run2: RuntimeRunner = async (_file, args) => {
+        second.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [shell] });
+        if (args[0] === "get") return JSON.stringify(shell);
+        return "{}";
+      };
+      const revived = await revivePass({ root, now: Date.now(), run: run2, home, machine });
+      const sent = second.find((call) => call[0] === "send")!;
+      expect(sent[2]).toContain("--resume sess-1");
+      expect(revived.revived).toEqual([{ terminal: "t1", how: "resume", session: "sess-1" }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
   });
 });
 

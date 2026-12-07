@@ -10,7 +10,8 @@ export type Json = Record<string, any>;
 
 // A worker's own helper agents: hc children it starts itself, labelled with its task and a helper role.
 const HELPER_ROLES = ["reviewer", "verifier", "helper"];
-const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "pwsh", "powershell", "elvish"]);
+/** The shells a terminal's foreground can be: an agent is anything else. */
+export const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "pwsh", "powershell", "elvish"]);
 
 /** Its parent's address as hc ls writes this terminal's: another machine's names its parent there. */
 export function parentOf(terminal: Json): string | null {
