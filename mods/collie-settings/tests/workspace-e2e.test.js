@@ -149,6 +149,7 @@ mock.module("herdr", () => ({
   settings: () => ({ dark: true }),
   notify: noop,
   knownAgents: async () => [],
+  shared: () => null,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
 }));
 mock.module("gpui-kit", () => ({
