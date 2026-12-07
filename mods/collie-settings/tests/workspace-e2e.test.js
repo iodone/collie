@@ -535,7 +535,7 @@ describe("Settings › Connections", () => {
 
     // An empty name still works: it takes the next free app-N.
     await click("ingress-add-app");
-    expect(queued().at(-1)).toMatchObject({ kind: "ingress", app: "app-1" });
+    expect(queued().at(-1)).toMatchObject({ kind: "ingress", app: "app_1" });
 
     // The service keeps a hash and a prefix, never the key.
     await tick();

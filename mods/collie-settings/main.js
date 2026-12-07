@@ -100,7 +100,7 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
-    this.newApp = InputState.new({ placeholder: "name this app" });
+    this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.appKeys = {};
     this.copied = null;
@@ -168,16 +168,20 @@ export default class InboxSettings extends View {
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child("Saved") : null; }
 
   queueSave(key, task, cx) {
+    // One spawn per write, and the task is handed that spawn's cx: the click's cx is gone by the
+    // time the file is written, and using it later is what "cx is no longer valid" means. Writes
+    // to one file still wait for each other.
     const previous = this.saveQueues[key] ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(async () => {
+    let done;
+    const mine = new Promise((resolve) => { done = resolve; });
+    this.saveQueues[key] = previous.catch(() => {}).then(() => mine);
+    cx.spawn(async (cx) => {
       try {
-        await task();
+        await previous.catch(() => {});
+        await task(cx);
         this.savedAt = Date.now();
       } catch (error) { this.error = String(error?.message ?? error); }
-    });
-    this.saveQueues[key] = run;
-    cx.spawn(async (cx) => {
-      await run;
+      done();
       cx.notify();
       cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
     });
@@ -232,7 +236,7 @@ export default class InboxSettings extends View {
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
   queueSetting(payloads, reload, cx) {
-    this.queueSave("settings", async () => {
+    this.queueSave("settings", async (cx) => {
       const path = await this.queueWrites(payloads);
       this.reloadWhenApplied(cx, reload, 20, path);
     }, cx);
@@ -256,7 +260,7 @@ export default class InboxSettings extends View {
     const payloads = Object.entries(patch).map(([key, value]) => ({
       layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
     }));
-    this.queueSave("coordinator", async () => {
+    this.queueSave("coordinator", async (cx) => {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
@@ -267,7 +271,7 @@ export default class InboxSettings extends View {
 
   saveRole(role, patch, cx) {
     const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
-    this.queueSave("tasks", async () => {
+    this.queueSave("tasks", async (cx) => {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
@@ -491,8 +495,8 @@ export default class InboxSettings extends View {
     if (typed && apps[typed]) { this.appError = `app ${typed} already exists`; cx.notify(); return; }
     let name = typed;
     if (!name) {
-      name = "app-1";
-      for (let n = 1; apps[name]; n += 1) name = `app-${n + 1}`;
+      name = "app_1";
+      for (let n = 1; apps[name]; n += 1) name = `app_${n + 1}`;
     }
     this.appKeys[name] = key;
     this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
@@ -769,7 +773,7 @@ export default class InboxSettings extends View {
       this.editorTab(t, "cli", "CLI", this.exampleTab === "cli", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
       this.editorTab(t, "http", "HTTP", this.exampleTab === "http", null, { prefix: "example-tab", onPick: (id, c) => { this.exampleTab = id; c.notify(); } }),
     ], this.exampleBox(t, "push-example", this.exampleState, text,
-        app ? "按这个 app 的 key 前缀与这个 Space 填好;完整 key 只在创建时给过一次。" : "还没有 app:这是模板,创建后会把 key 前缀与 Space 填进来。"));
+        app ? "按这个 app 的 key 前缀与这个 Space 填好。" : "还没有 app:这是模板,创建后会把 key 前缀与 Space 填进来。"));
   }
 
   /** Pull's example: the request the service will make for this Space's first source, and the Event it becomes. */
@@ -811,7 +815,7 @@ export default class InboxSettings extends View {
   }
 
   saveIngress(patch, cx) {
-    this.queueSave("ingress", async () => {
+    this.queueSave("ingress", async (cx) => {
       const path = await this.queueWrites([{ kind: "ingress", ...patch }]);
       this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
     }, cx);
@@ -1310,8 +1314,9 @@ export default class InboxSettings extends View {
       .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("这个 Space 还没有 app。", { color: t.dim }))))
       .children(apps.map(([name, app]) => this.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().w_full().gap(8).py(8).items_center()
-        .child(div().flex_1().min_w(0).bg(t.input).rounded(RADIUS.control).px(6)
+        .child(div().w(200).flex_none().bg(t.input).rounded(RADIUS.control).px(6)
           .child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
+        .child(div().flex_1())
         .child(this.iconButton(t, "ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => this.createApp(cx))))
       .when(Boolean(this.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${this.appError}`, { color: t.ansi1 }))))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
