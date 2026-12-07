@@ -15,6 +15,7 @@ import { completeTask, releaseTask } from "../../service/flows/task-complete.ts"
 import { startFlagsFromArgv, startTask } from "../../service/flows/task-start.ts";
 import { machineOf } from "../../plugins/herdr/launch.ts";
 import { machineHold } from "../../plugins/machine/sample.ts";
+import { noWindow } from "../../plugins/herdr/tabs.ts";
 import type { StepRunner } from "./harness.ts";
 
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
@@ -30,7 +31,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     if (command === "list") {
       const result = await listTasks({
         root, folder: argValue(rest, "--folder"), all: rest.includes("--all"),
-        slim: rest.includes("--slim"), archived: rest.includes("--archived"), run: box.runtime,
+        slim: rest.includes("--slim"), archived: rest.includes("--archived"), run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(rest.includes("--all") ? result.groups : result.groups[0]) };
@@ -38,7 +39,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     if (command === "show") {
       const result = await showTask({
         root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"),
-        ref: rest[0], evidence: rest.includes("--evidence"), run: box.runtime,
+        ref: rest[0], evidence: rest.includes("--evidence"), run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
@@ -47,7 +48,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
       const result = await editTask({
         root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"), ref: rest[0],
         flags: editFlagsFromArgv(rest),
-        run: box.runtime,
+        run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
@@ -55,7 +56,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     if (command === "add") {
       const result = await addTask({
         root, settings: readSettings(box.env.COLLIE_TASK_SETTINGS), folder: argValue(rest, "--folder"),
-        title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime,
+        title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
@@ -69,7 +70,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
           ...(done === undefined ? {} : { done: Number(done) }),
           ...(argValue(rest, "--left") === undefined ? {} : { left: argValue(rest, "--left") }),
         },
-        run: box.runtime,
+        run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
@@ -82,7 +83,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
           proof: argValue(rest, "--proof"), agentsMd: argValue(rest, "--agents-md"),
         },
         artifactsDir: artifactsDir(box.env.COLLIE_ARTIFACTS_HOME),
-        run: box.runtime,
+        run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };
@@ -91,7 +92,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
       const settings = readSettings(box.env.COLLIE_TASK_SETTINGS);
       const result = await startTask({
         root, settings, folder: argValue(rest, "--folder"), ref: rest[0],
-        flags: startFlagsFromArgv(rest), run: box.runtime,
+        flags: startFlagsFromArgv(rest), run: box.runtime, window: noWindow,
         templates: box.env.COLLIE_TASK_TEMPLATES,
         // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
         machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
@@ -116,7 +117,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
     if (command === "accept" || command === "done") {
       const result = await completeTask({
         root, folder: argValue(rest, "--folder"), ref: rest[0], kind: command,
-        doneBy: argValue(rest, "--done-by") ?? "human", run: box.runtime,
+        doneBy: argValue(rest, "--done-by") ?? "human", run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return { status: 0, stdout: JSON.stringify(result.view) };

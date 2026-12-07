@@ -1,0 +1,227 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t1",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": "<ts>"
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [
+          {
+            "address": "t1",
+            "role": "worker",
+            "status": "working",
+            "tab": "tab-7"
+          }
+        ],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": "<ts>",
+        "state": "running",
+        "status": "working",
+        "status_text": "Working",
+        "subagents": [],
+        "summary": null,
+        "title": "Fix the login",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "archived": 0,
+        "folder": "$FOLDER",
+        "kind": "folder",
+        "name": "folder",
+        "tasks": [
+          {
+            "agents": [
+              {
+                "address": "t1",
+                "agent": "claude",
+                "argv": [
+                  "claude"
+                ],
+                "at": "<ts>"
+              }
+            ],
+            "base": null,
+            "branch": null,
+            "created_at": "<ts>",
+            "depends_on": [],
+            "details": null,
+            "done_at": null,
+            "done_by": null,
+            "folder": "$FOLDER",
+            "id": 1,
+            "key": "$FOLDER#1",
+            "live": [
+              {
+                "address": "t1",
+                "role": "worker",
+                "status": "working",
+                "tab": "tab-7"
+              }
+            ],
+            "mode": "here",
+            "needs": null,
+            "own_work": false,
+            "prefix": "FOLD",
+            "progress": null,
+            "project": null,
+            "prompt": "Make it work",
+            "proof": null,
+            "ready_at": null,
+            "ref": "FOLD-1",
+            "report": null,
+            "space": "alpha",
+            "start": null,
+            "started_at": "<ts>",
+            "state": "running",
+            "status": "working",
+            "status_text": "Working",
+            "subagents": [],
+            "summary": null,
+            "title": "Fix the login",
+            "why": null,
+            "worktree": null
+          }
+        ]
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 2,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>"
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "running",
+          "summary": null,
+          "title": "Fix the login",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {
+    "t1": {
+      "herdr.tab": "tab-7",
+      "herdr.task": "$FOLDER#1"
+    }
+  },
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "2a5d830def55bc0b"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "get",
+      "t1",
+      "--json"
+    ]
+  ]
+}

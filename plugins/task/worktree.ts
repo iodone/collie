@@ -74,7 +74,7 @@ export function branchFor(input: {
   return branchProblem(input.run, input.main, name) ? filled(BRANCH_PATTERN) : name;
 }
 
-const remoteOf = (run: GitRunner, main: string): string => {
+export const remoteOf = (run: GitRunner, main: string): string => {
   const names = run(main, ["remote"]).out.split(/\s+/).filter(Boolean);
   return names.includes("origin") ? "origin" : (names[0] ?? "origin");
 };
@@ -117,6 +117,47 @@ export function freshStart(run: GitRunner, main: string, base: string): string {
     return `${remote}/${base}`;
   }
   return base;
+}
+
+/** Who has branch `name` already: another task here, this repo, or its remote (asked now when it
+ *  answers within seconds, else as git last fetched it). Null: it's free. */
+export function branchTaken(input: {
+  run: GitRunner; main: string; name: string; task: Json; tasks: Json[]; refOf: (task: Json) => string;
+}): string | null {
+  const { run, main, name } = input;
+  for (const other of input.tasks) {
+    if (other !== input.task && other.branch === name) return `${input.refOf(other)} already uses it`;
+  }
+  if (run(main, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok) return "a branch by that name is already here";
+  const remote = remoteOf(run, main);
+  if (run(main, ["remote"]).out.split(/\s+/).includes(remote)) {
+    const listed = run(main, ["ls-remote", "--heads", remote, `refs/heads/${name}`], { quick: true, timeout: 10_000 });
+    const known = run(main, ["show-ref", "--verify", "--quiet", `refs/remotes/${remote}/${name}`]).ok;
+    if ((listed.ok && listed.out) || (!listed.ok && known)) return `${remote} already has a branch by that name`;
+  }
+  return null;
+}
+
+/** --branch: the task's exact branch name instead of its folder's pattern. Checked as git does,
+ *  and refused when that branch exists already (here, on the remote, or another task's): never a
+ *  silent suffix. "" goes back to the pattern. */
+export function setBranch(input: {
+  run: GitRunner; main: string; task: Json; ref: string; name: string; tasks: Json[]; refOf: (task: Json) => string;
+}): void {
+  const { task } = input;
+  const name = input.name.trim();
+  if (task.worktree) {
+    if (name === task.branch) return;
+    throw new Error(`${input.ref} already has its worktree on ${task.branch}; its branch can't change now.`);
+  }
+  if (!name) { delete task.branch; return; }
+  if (task.mode !== "worktree") throw new Error("--branch is for tasks in a worktree; this one works in the folder itself.");
+  if (name === task.branch) return;
+  const problem = branchProblem(input.run, input.main, name);
+  if (problem) throw new Error(problem);
+  const taken = branchTaken({ ...input, name });
+  if (taken) throw new Error(`Branch ${name}: ${taken}. Pick another name.`);
+  task.branch = name;
 }
 
 /** The folder a task works in, making its worktree when it has none; the task records where. */

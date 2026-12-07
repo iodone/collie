@@ -14,7 +14,7 @@ import { agentArgvFrom, workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { launchAgent, parentFor, roleInstructions, type LaunchMachine } from "../../plugins/herdr/launch.ts";
-import { folderFor, git } from "../../plugins/task/worktree.ts";
+import { folderFor, git, setBranch } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
@@ -63,7 +63,6 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
   const { flags } = options;
   const now = options.now ?? Date.now();
   const decline = (reason: string): StartResult => ({ ok: false, reason });
-  if (flags.branch !== undefined) return decline("--branch names a task's branch");
   // The command line refuses both at once before the task layer runs; so does this, by leaving it.
   if (flags.at !== undefined && flags.in !== undefined) return decline("--at and --in together are the command line's refusal");
 
@@ -111,6 +110,15 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
 
     const layers = { settings: options.settings, folder: loc.folder, space };
     const worktrees = loc.kind === "repo" && settingsFor(settingsLayers(layers)).tasks?.worktrees !== false;
+    // How it works, then the branch it works on: both before anything is planned.
+    if (flags.here) current.mode = "here";
+    else if (flags.worktree && worktrees) current.mode = "worktree";
+    if (flags.branch !== undefined) {
+      setBranch({
+        run: git, main: loc.folder, task: current, ref: store.ref(current), name: flags.branch,
+        tasks: store.data.tasks, refOf: (task: Json) => store.ref(task),
+      });
+    }
     let argv = flags.argv !== undefined
       ? agentArgvFrom(flags.argv)
       : flags.agent
@@ -120,8 +128,6 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     const plan = { argv, space, parent, ...(flags.argv !== undefined ? { custom: true } : {}) };
 
     if (scheduling) {
-      if (flags.here) current.mode = "here";
-      else if (flags.worktree && worktrees) current.mode = "worktree";
       if (current.state !== "todo") {
         throw new Error(`${store.ref(current)} has already started; only a todo task can be scheduled.`);
       }

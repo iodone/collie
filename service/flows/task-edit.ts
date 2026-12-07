@@ -18,6 +18,7 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
 import { LABELS } from "../../kernel/labels.ts";
+import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 export type EditFlags = {
   title?: string; prompt?: string; promptFile?: string;
@@ -25,7 +26,9 @@ export type EditFlags = {
   startNotes?: string; finishNotes?: string; dependsOn?: string;
   base?: string; branch?: string; at?: string; in?: string; here?: boolean; worktree?: boolean;
 };
-export type EditOptions = { root: StoreRoot; settings: Json; folder?: string; ref: string; flags: EditFlags; now?: number; run: RuntimeRunner };
+export type EditOptions = {
+  /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
+  window?: Window; root: StoreRoot; settings: Json; folder?: string; ref: string; flags: EditFlags; now?: number; run: RuntimeRunner };
 export type EditResult = { ok: true; view: Json } | { ok: false; reason: string };
 
 const NOT_PORTED: [keyof EditFlags, string][] = [
@@ -61,7 +64,6 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   const { slug, path } = storePath(options.root, loc.folder);
   const data = existsSync(path) ? readList(path) : null;
-  if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
   const now = options.now ?? Date.now();
 
   if (data) {
@@ -125,5 +127,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
     return { ok: true, view };
   } finally {
     store.close(committed);
+    // A list that just got its prefix says so on its running tasks' tabs.
+    if (committed && store.newPrefix) await retagTabs({ store, run: options.run, ...(options.window ? { window: options.window } : {}) });
   }
 }

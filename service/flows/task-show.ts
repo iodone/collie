@@ -13,8 +13,11 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { liveProjection } from "./task-list.ts";
 import { explainsWait, waitReason } from "./task-wait.ts";
+import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 
 export type ShowOptions = {
+  /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
+  window?: Window;
   root: StoreRoot;
   settings: Json;
   folder?: string;
@@ -44,7 +47,6 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
   // Decide before opening: opening a list corrects it.
   const path = storePath(options.root, loc.folder).path;
   const data = existsSync(path) ? readList(path) : null;
-  if (data && !data.prefix) return { ok: false, reason: "a list without an id prefix renames its tabs" };
 
   const store = openStore(options.root, loc);
   let committed = false;
@@ -69,5 +71,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
     return { ok: true, view };
   } finally {
     store.close(committed);
+    // A list that just got its prefix says so on its running tasks' tabs.
+    if (committed && store.newPrefix) await retagTabs({ store, run: options.run, ...(options.window ? { window: options.window } : {}) });
   }
 }
