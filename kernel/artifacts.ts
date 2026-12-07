@@ -6,6 +6,9 @@ import { pyJson } from "./launch-argv.ts";
 
 export type Json = Record<string, any>;
 
+/** A custom artifact's picture, as the window last showed it (kept beside that version's files). */
+export const PICTURE = ".window.png";
+
 /** A kept version's folder in the store: the last KEEP of an artifact's versions stay. */
 export const KEEP = 20;
 export const MAX_FILES = 200;

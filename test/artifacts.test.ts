@@ -500,3 +500,54 @@ exit 0
       .toBe(theirs(["note", "art-2", "--text", "Hello"], s));
   });
 });
+
+describe("collie artifact picture", () => {
+  /** A custom panel's version, which is what a picture is for. */
+  function custom(box: Sandbox): void {
+    writeFileSync(join(box.store, "game.json"), JSON.stringify({
+      version: 1, folder: join(box.base, "game"), kind: "folder", name: "game", slug: "game",
+      artifacts: [{
+        id: "art-3", title: "Game", version: 1, folder: join(box.base, "game"), publisher: "t1", task: null,
+        at: 1_763_664_030_000, created: 1_763_664_000_000, versions: [{ v: 1, at: 1_763_664_030_000 }], files: ["main.js"],
+      }],
+    }));
+    mkdirSync(join(box.files, "art-3", "v1"), { recursive: true });
+    writeFileSync(join(box.files, "art-3", "v1", "main.js"), "export default class Artifact {}\n");
+  }
+
+  test("the window's picture of a custom version is kept beside its files", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    custom(mineBox);
+    custom(theirsBox);
+    for (const box of [mineBox, theirsBox]) {
+      writeFileSync(join(box.base, "shot.png"), "a picture\n");
+    }
+    const mineOut = await mine(["picture", "art-3", "--version", "1", "--image", join(mineBox.base, "shot.png"), "--json"], mineBox);
+    const theirsOut = theirs(["picture", "art-3", "--version", "1", "--image", join(theirsBox.base, "shot.png"), "--json"], theirsBox);
+    const normalise = (text: string): string => text.replace(/"picture": \d+/g, '"picture": 0');
+    expect(normalise(mineOut)).toBe(normalise(theirsOut));
+    for (const box of [mineBox, theirsBox]) {
+      expect(readFileSync(join(box.files, "art-3", "v1", ".window.png"), "utf8")).toBe("a picture\n");
+      const version = JSON.parse(readFileSync(join(box.store, "game.json"), "utf8")).artifacts[0].versions[0];
+      expect(version.kind).toBe("custom");
+      expect(typeof version.picture).toBe("number");
+    }
+    expect(await mine(["picture", "art-3", "--version", "1", "--image", join(mineBox.base, "shot.png")], mineBox))
+      .toBe("Kept the picture of art-3 v1.\n");
+  });
+
+  test("a recipe needs no picture, and a version that is not kept has none", async () => {
+    const s = sandbox();
+    custom(s);
+    writeFileSync(join(s.base, "shot.png"), "a picture\n");
+    expect(await mine(["picture", "art-1", "--version", "2", "--image", join(s.base, "shot.png")], s)
+      .catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["picture", "art-1", "--version", "2", "--image", join(s.base, "shot.png")], s));
+    expect(await mine(["picture", "art-3", "--version", "9", "--image", join(s.base, "shot.png")], s)
+      .catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["picture", "art-3", "--version", "9", "--image", join(s.base, "shot.png")], s));
+    expect(await mine(["picture", "art-3", "--version", "1"], s).catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["picture", "art-3", "--version", "1"], s));
+  });
+});
