@@ -743,10 +743,10 @@ export default class InboxSettings extends View {
   scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
     const copy = this.copyButton(t, `${prefix}-space-copy`, picked?.id ?? "");
     return v_flex().gap(6).pb(8).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().gap(8).pt(10).items_center()
+      .child(h_flex().relative().w_full().gap(8).pt(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
-        .child(this.spaceControl(t, `${prefix}-scope`, picked, open, false, onToggle)))
-      .when(open, (el) => el.child(this.spaceList(t, `${prefix}-scope`, list, picked, false, onPick)))
+        .child(this.spaceControl(t, `${prefix}-scope`, picked, open, false, onToggle))
+        .when(open, (el) => el.child(this.overlayList(this.spaceList(t, `${prefix}-scope`, list, picked, false, onPick)))))
       .child(h_flex().w_full().gap(16).py(4).items_center()
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Space id", { size: TEXT.body, color: t.foreground })))
@@ -905,7 +905,7 @@ export default class InboxSettings extends View {
     const menu = coord.data.menus[agent] ?? { models: [] };
     const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
     const open = this.modelMenu === role;
-    return v_flex().gap(6)
+    return v_flex().relative()
       .child(h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((e, cx) => {
@@ -916,8 +916,8 @@ export default class InboxSettings extends View {
         .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
           .child(current?.name ?? coord.sel.model ?? "CLI default"))
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
-        .border_1().border_color(t.border).bg(t.popover)
+      .when(open, (el) => el.child(this.overlayList(v_flex().w_full().p(4).rounded(RADIUS.card)
+        .border_1().border_color(t.border).bg(t.popover).shadow_lg()
         .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
         .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
           check: item.id === coord.sel.model,
@@ -926,7 +926,7 @@ export default class InboxSettings extends View {
             this.modelMenu = null;
             cx.notify();
           },
-        })))));
+        }))))));
   }
 
   syncModelChoices(cx) {
@@ -1032,20 +1032,25 @@ export default class InboxSettings extends View {
   scopeHeader(t) {
     const { list, picked, remote, machine } = this.scopeState();
     return v_flex()
-      .child(h_flex().w_full().gap(8).pt(10).items_center()
+      .child(h_flex().relative().w_full().gap(8).pt(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
         .child(this.spaceControl(t, "workspace-scope", picked, this.scopeMenuOpen, true,
           () => { this.scopeMenuOpen = !this.scopeMenuOpen; }))
         .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
-          .text_size(TEXT.id).text_color(t.dim).child(copyable(`${machine} · read-only`, { size: TEXT.id, color: t.dim })))))
-      .when(this.scopeMenuOpen, (el) => el.child(this.spaceList(t, "workspace-scope", list, picked, true,
-        (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); })))
+          .text_size(TEXT.id).text_color(t.dim).child(copyable(`${machine} · read-only`, { size: TEXT.id, color: t.dim }))))
+        .when(this.scopeMenuOpen, (el) => el.child(this.overlayList(this.spaceList(t, "workspace-scope", list, picked, true,
+          (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); })))))
       .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
           : "Every space, unless it sets its own."))
         .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
           .text_color(t.dim).truncate().child(picked.folder))));
+  }
+
+  /** A list that covers what is under it: the row keeps its height, the list hangs off its bottom. */
+  overlayList(list) {
+    return div().absolute().top_full().left_0().right_0().child(list);
   }
 
   /** The closed Space control, as the file picker draws its own. */
@@ -1060,23 +1065,13 @@ export default class InboxSettings extends View {
 
   /** The expanded list: one row per Space, the picked one checked. */
   spaceList(t, prefix, list, picked, withEverywhere, onPick) {
-    return v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+    return v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover).shadow_lg()
       .when(withEverywhere, (rows) => rows.child(menuRow(`${prefix}-everywhere`, "Everywhere", {
         check: !picked, onClick: (_e, cx) => onPick(null, cx),
       })))
       .children(list.map((space) => menuRow(`${prefix}-${space.id}`, space.name ?? space.id, {
         hint: space.machine ?? null, check: space.id === picked?.id, onClick: (_e, cx) => onPick(space.id, cx),
       })));
-  }
-
-  /** The Workspace page's "Applies to": the control in its row, the list under it. */
-  scopeMenu(t, list, picked) {
-    const open = this.scopeMenuOpen;
-    const onToggle = () => { this.scopeMenuOpen = !open; };
-    const onPick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
-    return v_flex().gap(6)
-      .child(this.spaceControl(t, "workspace-scope", picked, open, true, onToggle))
-      .when(open, (el) => el.child(this.spaceList(t, "workspace-scope", list, picked, true, onPick)));
   }
 
   /** The four Task fields, each with the value in force and the layer that holds it. */
@@ -1555,19 +1550,19 @@ export default class InboxSettings extends View {
     const title = kind === "roles" ? "Roles" : "Playbooks";
     const open = this.menu === key;
     return v_flex().gap(6).py(10).border_b(1).border_color(t.border)
-      .child(h_flex().gap(10).items_center()
+      .child(h_flex().relative().gap(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
         .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(this.definitionDirectory(kind)))
         .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, c) => { c.stop_propagation(); this.menu = open ? null : key; c.notify(); })
           .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-        .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
-        .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
-          this.openDefinition(kind, file, c); c.notify();
-        } })))));
+        .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) }))
+        .when(open, (el) => el.child(this.overlayList(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+          .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
+          .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
+            this.openDefinition(kind, file, c); c.notify();
+          } })))))));
   }
 
   definitionPage(t, kind, cx) {
