@@ -272,6 +272,20 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
     if (continuation && proposal.run?.task_ref == null) throw new Error("continuation requires run.task_ref");
     if (continuation && spawns.length) throw new Error("continuation cannot spawn_task; continue the existing Task");
+    // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
+    const staleRefs = stale.map((item) => item.task_ref);
+    const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
+    if (staleRefs.length && !continuesStale && !outputRequest) {
+      request = buildRequest(dispatch, at, job.id, "system", {
+        kind: "question",
+        prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        task_ref: null,
+      });
+      const asked = { decision: null, request, message: naturalMessage };
+      assertValid(asked, "urn:collie:coordinator-result:v1");
+      ledger.append("request", request);
+      return asked;
+    }
     const target = proposal.supersedes_ref
       ? ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;
