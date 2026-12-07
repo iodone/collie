@@ -904,7 +904,8 @@ def task_command(args) -> int:
     public = public_task_commands()
     if any(word in ("-h", "--help") for word in args.rest):
         argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
-        subprocess.run([sys.executable, str(task_adapter(args.root)), *argv, "--help"], check=True)
+        # The adapter is a program (bin/collie-task), not a Python module: run it as one.
+        subprocess.run([str(task_adapter(args.root)), *argv, "--help"], check=True)
         return 0
     if not args.rest or args.rest[0] not in public:
         raise InstallError("collie task supports only " + "/".join(public))
@@ -936,7 +937,7 @@ def artifact_command(args) -> int:
 def adapter_command(args, command, verbs) -> int:
     if not args.rest or args.rest[0] not in verbs:
         raise InstallError(f"collie {command} supports only " + "/".join(verbs))
-    result = subprocess.run([sys.executable, str(task_adapter(Path.home())), *args.rest])
+    result = subprocess.run([str(task_adapter(Path.home())), *args.rest])
     return result.returncode
 
 

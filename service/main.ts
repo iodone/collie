@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -51,6 +51,8 @@ import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
 import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
+import { askedCommand, ownCommand } from "../kernel/allow.ts";
+import { askCard } from "../plugins/herdr/ask.ts";
 import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
@@ -799,6 +801,23 @@ export class CollieService {
       ...(input.folder !== undefined ? { folder: input.folder } : {}),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(),
     });
+  }
+
+  /** Codex's PermissionRequest hook (`collie-task _allow --command <entry>`): this launch's own
+   *  commands are allowed at once; anything else goes to the chat's card, and without one's
+   *  answer Codex asks the person as usual. `out` is what the hook prints. */
+  async allow(input: { raw: string; command: string }): Promise<{ out: string }> {
+    let data: Json = {};
+    try { data = JSON.parse(input.raw || "{}"); } catch { return { out: "" }; }
+    if (process.env.HERDR_TASK_HOOK_LOG) {
+      try { appendFileSync(process.env.HERDR_TASK_HOOK_LOG, `${JSON.stringify(data)}\n`); } catch { /* not writable */ }
+    }
+    const home = process.env.HOME ?? "";
+    const appHome = process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app");
+    if (ownCommand(askedCommand(data), Bun.which("herdr-browser"))) {
+      return { out: JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) };
+    }
+    return { out: await askCard(input.raw, { appHome }) };
   }
 
   /** `restore-spaces [backup|latest]`: what a backup would recreate; a dry run, nothing changed. */

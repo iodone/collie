@@ -15,8 +15,12 @@ import unittest
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
+# bin/collie-task is a program now (it answers from the service, and falls back to the vendored
+# command), so it is run as one; the other helpers are still Python.
+BUN = shutil.which("bun") or "bun"
+# The sandbox PATH has to hold the interpreters the installed entries run under.
+BUN_DIR = os.path.dirname(BUN)
 CLI = REPO / "bin/collie"
-BUN = shutil.which("bun")
 
 
 def sha256(path):
@@ -78,9 +82,11 @@ class InstallTest(unittest.TestCase):
         for mod in (layout_mods(layout) | set(addons["needs"])) - own_mods:
             (self.root / ".config/herdr-app/mods" / mod).mkdir(parents=True, exist_ok=True)
 
-    def run_cli(self, *args, source=None, expected=0, input_text=None):
+    def run_cli(self, *args, source=None, expected=0, input_text=None, path=None):
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.home), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        # The real bun comes first: the installed entries run under it (the fake one only stands in
+        # for the installer's dependency check).
+        environment.update({"HOME": str(self.home), "PATH": path or f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
             [sys.executable, str((source or self.source) / "bin/collie"), *map(str, args)],
             text=True,
@@ -97,8 +103,8 @@ class InstallTest(unittest.TestCase):
         )
         return result
 
-    def install(self, *extra, expected=0):
-        return self.run_cli("install", "--root", self.root, "--yes", *extra, expected=expected)
+    def install(self, *extra, expected=0, path=None):
+        return self.run_cli("install", "--root", self.root, "--yes", *extra, expected=expected, path=path)
 
     def test_fresh_install_manifest_and_doctor_are_green(self):
         self.install()
@@ -148,7 +154,7 @@ class InstallTest(unittest.TestCase):
     def test_installed_query_helpers_resolve_the_shared_transport(self):
         self.install()
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for name, args in (("collie-inbox", []), ("collie-receipts", ["list", "--json"])):
             result = subprocess.run(
                 [sys.executable, str(self.root / ".config/herdr-app/bin" / name), *args],
@@ -161,16 +167,16 @@ class InstallTest(unittest.TestCase):
         self.install()
         task = self.root / ".config/herdr-app/bin/collie-task"
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for command in ("add", "list", "show", "start", "status", "ready", "accept", "done"):
             result = subprocess.run(
-                [sys.executable, str(task), command, "--help"],
+                [BUN, str(task), command, "--help"],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertEqual(result.returncode, 0, msg=f"{command}:\n{result.stdout}\n{result.stderr}")
         for command in ("merge", "fix", "review", "review-more", "reviewed", "verified", "reopen", "plan", "resume"):
             result = subprocess.run(
-                [sys.executable, str(task), command, "--help"],
+                [BUN, str(task), command, "--help"],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertEqual(result.returncode, 2, msg=f"removed command {command} is still registered")
@@ -179,7 +185,7 @@ class InstallTest(unittest.TestCase):
         self.install()
         helper = self.root / ".local/bin/collie"
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
             [sys.executable, str(helper), "task", "list", "--help"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
@@ -191,7 +197,7 @@ class InstallTest(unittest.TestCase):
         self.install()
         reply = self.root / ".local/bin/collie"
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
             [sys.executable, str(reply), "reply", "--root", str(self.root), "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
@@ -205,7 +211,7 @@ class InstallTest(unittest.TestCase):
         protocol = self.root / ".local/share/collie/protocol/task-commands.json"
         self.assertTrue(protocol.is_file())
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
             [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
@@ -225,7 +231,7 @@ class InstallTest(unittest.TestCase):
     def test_installed_task_help_uses_the_installed_adapter(self):
         self.install()
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for command in ("list", "ready"):
             result = subprocess.run(
                 [sys.executable, str(self.root / ".local/bin/collie"), "task", command, "--help"],
@@ -240,7 +246,7 @@ class InstallTest(unittest.TestCase):
         protocol = self.root / ".local/share/collie/protocol/task-commands.json"
         protocol.write_text("{")
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
             [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
@@ -314,7 +320,7 @@ class InstallTest(unittest.TestCase):
 
     def test_install_sh_and_dry_run(self):
         environment = os.environ.copy()
-        environment.update({"HOME": str(self.home), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
+        environment.update({"HOME": str(self.home), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         dry = subprocess.run(
             [str(self.source / "install.sh"), "--root", str(self.root), "--dry-run"],
             capture_output=True,
@@ -393,7 +399,8 @@ class InstallTest(unittest.TestCase):
 
     def test_missing_dependency_stops_before_writes(self):
         (self.fake_bin / "bun").unlink()
-        result = self.install(expected=2)
+        # No bun at all on this PATH: not the fake one, and not the real one standing in for it.
+        result = self.install(expected=2, path=f"{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin")
         self.assertIn("missing dependency", result.stderr)
         self.assertFalse((self.root / ".config/herdr-app/installed.collie.json").exists())
         self.assertFalse((self.root / ".config/herdr-core").exists())

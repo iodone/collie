@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
+# bin/collie-task is a program now (it answers from the service, and falls back to the vendored
+# command), so it is run as one.
+BUN = shutil.which("bun") or "bun"
+# The sandbox PATH has to hold the interpreters the installed entries run under.
+BUN_DIR = os.path.dirname(BUN)
 CLI = REPO / "bin/collie-task"
 PUBLIC_CLI = REPO / "bin/collie"
 VENDOR = REPO / "vendor/herdr-task"
@@ -53,7 +59,7 @@ else:
             "HERDR_TASK_STORE": str(self.base / "legacy-tasks"),
             "HERDR_TASK_SETTINGS": str(self.base / "legacy-settings.json"),
             "HERDR_TASK_TEMPLATES": str(self.base / "legacy-templates"),
-            "PATH": f"{self.fake_bin}:/usr/bin:/bin",
+            "PATH": f"{self.fake_bin}:{os.path.dirname(sys.executable)}:{BUN_DIR}:/usr/bin:/bin",
             "PYTHONDONTWRITEBYTECODE": "1",
         })
 
@@ -62,7 +68,7 @@ else:
 
     def run_cli(self, *args, expected=0, environment=None):
         result = subprocess.run(
-            [sys.executable, str(CLI), *map(str, args)],
+            [BUN, str(CLI), *map(str, args)],
             text=True, capture_output=True, env=environment or self.environment, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, expected, msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
@@ -154,7 +160,7 @@ else:
         environment.update({
             "HOME": str(home), "HERDR_TASK_STORE": str(legacy_store),
             "HERDR_TASK_SETTINGS": str(legacy_settings), "HERDR_TASK_TEMPLATES": str(legacy_templates),
-            "PATH": f"{self.fake_bin}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
+            "PATH": f"{self.fake_bin}:{os.path.dirname(sys.executable)}:{BUN_DIR}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
         })
         for name in ("COLLIE_TASK_STORE", "COLLIE_TASK_SETTINGS", "COLLIE_TASK_TEMPLATES"):
             environment.pop(name, None)
