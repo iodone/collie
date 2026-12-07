@@ -102,7 +102,6 @@ export default class InboxSettings extends View {
     this.newSource = InputState.new({ placeholder: "source name" });
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
-    this.appKeys = {};
     this.copied = null;
     // Push filters by Space too, and both pages end in a code box holding the real request.
     this.pushSpace = null;
@@ -493,7 +492,7 @@ export default class InboxSettings extends View {
       name = "app_1";
       for (let n = 1; apps[name]; n += 1) name = `app_${n + 1}`;
     }
-    this.appKeys[name] = key;
+    this.rememberKey(name, key);
     this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
     this.saveIngress({ app: name, value: { key, space } }, cx);
     this.newApp.set_value("");
@@ -503,7 +502,7 @@ export default class InboxSettings extends View {
   removeApp(name, cx) {
     const apps = { ...(this.ingressState.apps ?? {}) };
     delete apps[name];
-    delete this.appKeys[name];
+    this.forgetKey(name);
     this.ingressState = { ...this.ingressState, apps };
     this.saveIngress({ app: name, value: null }, cx);
     cx.notify();
@@ -626,7 +625,7 @@ export default class InboxSettings extends View {
   }
 
   appRow(t, name, app, record = null) {
-    const key = this.appKeys[name] ?? null;
+    const key = this.appKeys()[name] ?? null;
     const counts = record?.counts ?? {};
     const rest = record
       ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
@@ -1049,9 +1048,28 @@ export default class InboxSettings extends View {
       .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim));
   }
 
+  /** Keys this page minted, in the window's shared state: opening a popup must not lose them. */
+  appKeys() {
+    const all = shared("settings.appKeys");
+    return all && typeof all === "object" ? all : {};
+  }
+
+  rememberKey(name, key) {
+    setShared("settings.appKeys", { ...this.appKeys(), [name]: key });
+  }
+
+  forgetKey(name) {
+    const next = { ...this.appKeys() };
+    delete next[name];
+    setShared("settings.appKeys", next);
+  }
+
   /** A dropdown is a popup: it covers the page instead of living in it. */
   openMenu(spec) {
-    openOverlay({ mod: "collie-settings", kind: "popup", width: 260, height: Math.min(340, 16 + spec.rows.length * 31), props: { menu: spec } });
+    openOverlay({
+      mod: "collie-settings", kind: "popup", frame: "none", at: "pointer",
+      width: 260, height: Math.min(340, spec.rows.length * 32 + 8), props: { menu: spec },
+    });
   }
 
   /** The popup says what was picked through shared state; the page applies it on its next render. */
