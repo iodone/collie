@@ -213,6 +213,7 @@ describe("service-owned Task commands", () => {
       await service.taskCommand(args).catch(() => null);
       expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
     }
+    // Without a task store the service has no port for it: the vendored command answers, with JSON.
     await service.switchTask({ task: "MIER-34" });
     expect(store.calls.at(-1)).toEqual(["switch", "MIER-34", "--json"]);
   });

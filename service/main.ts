@@ -37,6 +37,9 @@ import { statusTask } from "./flows/task-status.ts";
 import { readyTask } from "./flows/task-ready.ts";
 import { completeTask, releaseTask } from "./flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
+import { rmTask } from "./flows/task-rm.ts";
+import { configTask } from "./flows/task-config.ts";
+import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
@@ -809,6 +812,48 @@ export class CollieService {
         ...(ported.started ? { terminal: ported.started.terminal, space: ported.started.space, parent: ported.started.parent, resumed: ported.started.resumed } : {}),
       } as Json;
     }
+    if (command === "rm" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await rmTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "config" && this.#options.taskStore) {
+      const prefix = argValue(rest, "--prefix");
+      const ported = await configTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ...(prefix === undefined ? {} : { prefix }),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "switch" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const settings = readSettings(settingsPath());
+      const home = process.env.HOME ?? "";
+      const ported = await switchTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings,
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        run: this.#run(),
+        machine: machineOf(settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+        home,
+        ...switchFlagsFromArgv(rest),
+      });
+      if (ported.ok) {
+        return {
+          ...ported.view, terminal: ported.started.terminal, space: ported.started.space,
+          parent: ported.started.parent, resumed: ported.started.resumed, ended: ported.ended,
+        } as Json;
+      }
+    }
     if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
       const done = argValue(rest, "--done");
       const ported = await statusTask({
@@ -898,6 +943,10 @@ export class CollieService {
       return { receipt, decision: completed.decision ?? decision, result: completed };
     }
 
+    // Only accepting and dropping are Decisions; any other command is answered above, or by the
+    // vendored command, and must never fall into the archive reply.
+    if (command !== "accept" && command !== "done") return run(forwarded);
+
     const receipt = this.ledger.receipts.findLast((item) => item.task?.id === ref);
     const outcome = await this.reply({
       space: decision.space, task_ref: ref,
@@ -927,9 +976,8 @@ export class CollieService {
 
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const args = ["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])];
-    return run(args.includes("--json") ? args : [...args, "--json"]);
+    // The window asks with the command line's own flags; the service answers the command.
+    return this.taskCommand(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
   }
 
   async #liveTerminals(): Promise<Json[]> {

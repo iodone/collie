@@ -1,0 +1,41 @@
+{
+  "name": "remove-a-task",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 3, \"tasks\": [{\"id\": 1, \"title\": \"Goes away\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 2, \"title\": \"Waits\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": [\"FOLD-1\", \"FOLD-3\"]}, {\"id\": 3, \"title\": \"Other\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "rm",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "show",
+        "2",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "rm",
+        "9",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {}
+    }
+  ]
+}
