@@ -243,11 +243,11 @@ export class CollieService {
     return (this.#options.now ?? (() => new Date()))().toISOString();
   }
 
-  #outcomePath(kind: "reply" | "commit", turnId: string): string {
+  #outcomePath(kind: "reply" | "commit" | "ticket", turnId: string): string {
     return join(this.stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
   }
 
-  #readOutcome(kind: "reply" | "commit", turnId: string): Json | null {
+  #readOutcome(kind: "reply" | "commit" | "ticket", turnId: string): Json | null {
     try { return JSON.parse(readFileSync(this.#outcomePath(kind, turnId), "utf8")); }
     catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
@@ -255,7 +255,7 @@ export class CollieService {
     }
   }
 
-  #writeOutcome(kind: "reply" | "commit", turnId: string, outcome: Json): void {
+  #writeOutcome(kind: "reply" | "commit" | "ticket", turnId: string, outcome: Json): void {
     const path = this.#outcomePath(kind, turnId);
     mkdirSync(dirname(path), { recursive: true });
     const temporary = `${path}.${process.pid}.tmp`;
@@ -848,7 +848,7 @@ export class CollieService {
    * kernel builds the Decision itself. No second LLM round, so a human message cannot
    * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
    */
-  async createTicket(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string }): Promise<Json> {
+  async createTicket(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string; key?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const title = input.title;
@@ -859,6 +859,20 @@ export class CollieService {
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     const folder = this.#repoDir(space, input.repodir);
     const playbook = this.collaboration.playbook(input.playbook ?? this.collaboration.defaultPlaybook(kind));
+    // A ticket is raised once per key: a caller that retries after a timeout gets the ticket it
+    // already raised, never a second one.
+    const key = input.key;
+    if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key))) throw new Error("invalid key");
+    if (key) {
+      const done = this.#readOutcome("ticket", key);
+      if (done) return { ...done, deduped: true };
+      const raised = this.ledger.messages.find((item) => item.type === "human.ticket_requested" && item.key === `human:ticket:${key}`);
+      if (raised) {
+        const caseOf = this.ledger.cases.findLast((item) => item.message?.ref === raised.id);
+        const decision = caseOf ? this.ledger.decisions.findLast((item) => item.case_ref === caseOf.id) : null;
+        return { decision_id: decision?.id ?? null, ticket_ref: decision?.run?.task_ref ?? null, deduped: true };
+      }
+    }
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
@@ -867,7 +881,7 @@ export class CollieService {
     const dataRef = join(directory, `${id}.md`);
     writeFileSync(dataRef, brief, { mode: 0o600 });
     const message = humanMessage({
-      id, space, key: `human:ticket:${id}`, type: "human.ticket_requested", title,
+      id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, type: "human.ticket_requested", title,
       dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       ...(input.repodir ? { repodir: folder } : {}),
     });
@@ -899,7 +913,9 @@ export class CollieService {
     });
     const executed = await this.#executeResult(result, dispatch);
     this.#projectQueue();
-    return { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
+    const outcome = { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
+    if (key) this.#writeOutcome("ticket", key, outcome);
+    return outcome;
   }
 
   /** Persist and execute one Chat CoordinatorResult; independent Questions need no Decision. */

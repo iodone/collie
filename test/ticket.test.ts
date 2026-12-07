@@ -281,6 +281,26 @@ describe("project-aware ticket", () => {
     expect(add).toContain(`playbook=review@${service.collaboration.playbook("review").version}`);
   });
 
+  test("the same key raises the ticket once, however often it is retried", async () => {
+    const dir = scratch();
+    const agent = fakeAgent();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: dir } } });
+
+    const first = await service.createTicket({ space: "collie", title: "Once", brief: "review it", kind: "review", key: "retry-1" });
+    const again = await service.createTicket({ space: "collie", title: "Once", brief: "review it", kind: "review", key: "retry-1" });
+
+    expect(first.deduped).toBeUndefined();
+    expect(again.deduped).toBe(true);
+    expect(again.decision_id).toBe(first.decision_id);
+    expect(service.ledger.messages.filter((message) => message.type === "human.ticket_requested")).toHaveLength(1);
+    expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
+
+    // A different key is a different ticket.
+    await service.createTicket({ space: "collie", title: "Twice", brief: "review it", kind: "review", key: "retry-2" });
+    expect(service.ledger.messages.filter((message) => message.type === "human.ticket_requested")).toHaveLength(2);
+    expect(() => service.createTicket({ space: "collie", title: "x", brief: "y", key: "bad key" })).toThrow("invalid key");
+  });
+
   test("a repository directory that is not there is rejected before spawning", async () => {
     const dir = scratch();
     const agent = fakeAgent();

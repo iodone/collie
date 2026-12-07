@@ -883,6 +883,23 @@ def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None 
     return data
 
 
+def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: Path | None = None, attempts: int = 3) -> dict:
+    """POST a payload that is safe to repeat (it carries a key or a turn_id), retrying a timeout.
+
+    A read timeout is not a failure: the service may well have finished. Retrying is safe because
+    the payload says which request it is, so the second attempt returns the first one's result."""
+    last: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return _service_post(root, route, payload, state_dir)
+        except InstallError as exc:
+            if "timed out" not in str(exc) and "Timeout" not in str(exc):
+                raise
+            last = exc
+            time.sleep(1 + attempt)
+    raise last if last else InstallError("collie service did not answer")
+
+
 def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
     state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
     socket_path = state / "service.sock"
@@ -1017,12 +1034,12 @@ def ticket_create(args) -> int:
     else:
         path = Path(source)
         brief = path.read_text() if path.is_file() else source
-    payload = {"space": space, "title": title, "brief": brief, "kind": args.kind}
+    payload = {"space": space, "title": title, "brief": brief, "kind": args.kind, "key": args.key or f"cli-{os.urandom(8).hex()}"}
     if args.repodir:
         payload["repodir"] = args.repodir
     if args.playbook:
         payload["playbook"] = args.playbook
-    result = _service_post(args.root, "/ticket", payload, args.state_dir)
+    result = _service_post_idempotent(args.root, "/ticket", payload, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1036,7 +1053,7 @@ def coordinator_commit(args) -> int:
     payload = {"space": args.space, "result": result, "turn_id": args.turn_id}
     if args.repodir:
         payload["repodir"] = args.repodir
-    response = _service_post(args.root, "/coordinator/result", payload, args.state_dir)
+    response = _service_post_idempotent(args.root, "/coordinator/result", payload, args.state_dir)
     print(json.dumps(response, ensure_ascii=False))
     return 0
 
@@ -1049,7 +1066,7 @@ def reply(args) -> int:
     ):
         if value is not None:
             payload[key] = value
-    result = _service_post(args.root, "/reply", payload, args.state_dir)
+    result = _service_post_idempotent(args.root, "/reply", payload, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1291,6 +1308,7 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--state-dir", type=Path)
     create.add_argument("--space", required=True)
     create.add_argument("--repodir", help="repository directory the Task runs in (default: the Space's folder)")
+    create.add_argument("--key", help="idempotency key: the same key raises the ticket once, however often it is retried")
     create.add_argument("--playbook", help="playbook name from the role/playbook registry")
     create.add_argument("--title", required=True)
     create.add_argument("--brief", required=True)
