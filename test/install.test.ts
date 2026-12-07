@@ -1,0 +1,397 @@
+// The installer, end to end: a source checkout, a temporary HOME, a fake herdr-task/bun/git on PATH.
+// The same cases the Python suite ran, now without Python anywhere in them (the vendored command
+// the installed entry falls back to still runs under the machine's python).
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+const REPO = resolve(import.meta.dir, "..");
+const BUN = process.execPath;
+const BUN_DIR = dirname(BUN);
+const PYTHON_DIR = dirname(Bun.which("python3") ?? "/usr/bin/python3");
+let base = "";
+let home = "";
+let root = "";
+let source = "";
+let fakeBin = "";
+
+const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+const isFile = (path: string): boolean => { try { return statSync(path).isFile(); } catch { return false; } };
+const isDir = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
+const executable = (path: string): boolean => { try { return (statSync(path).mode & 0o100) !== 0; } catch { return false; } };
+const readJson = (path: string): any => JSON.parse(readFileSync(path, "utf8"));
+
+function layoutMods(value: any): Set<string> {
+  const found = new Set<string>();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "mod" && typeof child === "string") found.add(child);
+      else for (const mod of layoutMods(child)) found.add(mod);
+    }
+  } else if (Array.isArray(value)) {
+    for (const child of value) for (const mod of layoutMods(child)) found.add(mod);
+  }
+  return found;
+}
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "collie-test-"));
+  home = join(base, "home");
+  root = join(base, "root");
+  source = join(base, "source");
+  fakeBin = join(base, "fake-bin");
+  // the source checkout
+  mkdirSync(source, { recursive: true });
+  for (const directory of ["bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol", "vendor"]) {
+    if (existsSync(join(REPO, directory))) cpSync(join(REPO, directory), join(source, directory), { recursive: true });
+  }
+  cpSync(join(REPO, "addons.json"), join(source, "addons.json"));
+  cpSync(join(REPO, "install.sh"), join(source, "install.sh"));
+  for (const mod of readJson(join(source, "addons.json")).mods) {
+    const target = join(source, "mods", mod, "main.js");
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, `export const mod = ${JSON.stringify(mod)};\n`);
+  }
+  // the dependencies the installer looks for
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "herdr-task"), "#!/bin/sh\necho 'herdr-task 3.1.33'\n");
+  chmodSync(join(fakeBin, "herdr-task"), 0o755);
+  for (const name of ["bun", "git"]) {
+    writeFileSync(join(fakeBin, name), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(fakeBin, name), 0o755);
+  }
+  const shepherdr = join(root, ".config/herdr-app/data/shepherdr/installed.json");
+  mkdirSync(dirname(shepherdr), { recursive: true });
+  writeFileSync(shepherdr, JSON.stringify({ version: "3.1.33" }));
+  const own = new Set<string>(readJson(join(source, "addons.json")).mods);
+  const layout = readJson(join(source, "layouts/collie.json"));
+  for (const mod of [...layoutMods(layout), ...Object.keys(readJson(join(source, "addons.json")).needs ?? {})]) {
+    if (!own.has(mod)) mkdirSync(join(root, ".config/herdr-app/mods", mod), { recursive: true });
+  }
+});
+
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const sandboxPath = (): string => `${BUN_DIR}:${fakeBin}:${PYTHON_DIR}:/usr/bin:/bin`;
+
+type Result = { code: number; out: string; err: string };
+
+async function spawn(args: string[], options: { env?: Record<string, string>; input?: string; cwd?: string } = {}): Promise<Result> {
+  const child = Bun.spawn(args, {
+    stdin: new TextEncoder().encode(options.input ?? ""), stdout: "pipe", stderr: "pipe",
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: { ...process.env as Record<string, string>, ...(options.env ?? {}) },
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  return { code, out, err };
+}
+
+async function runCli(args: string[], options: { source?: string; expected?: number; input?: string; path?: string } = {}): Promise<Result> {
+  const result = await spawn([BUN, join(options.source ?? source, "bin/collie"), ...args], {
+    input: options.input,
+    env: {
+      HOME: home,
+      // bun keeps a cache of its own under HOME; that is the interpreter's, not the installer's.
+      XDG_CACHE_HOME: join(base, "cache"),
+      PATH: options.path ?? sandboxPath(),
+    },
+  });
+  expect({ code: result.code, err: result.err }).toEqual({ code: options.expected ?? 0, err: result.err });
+  return result;
+}
+
+const install = (extra: string[] = [], options: { expected?: number; path?: string } = {}): Promise<Result> =>
+  runCli(["install", "--root", root, "--yes", ...extra], options);
+
+describe("the installer", () => {
+  test("a fresh install's manifest and doctor are green", async () => {
+    await install();
+    const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.source).toBe(resolve(source));
+    expect(Object.keys(manifest.files).length).toBeGreaterThan(5);
+    for (const [relative, expected] of Object.entries(manifest.files as Record<string, string>)) {
+      expect(sha256(join(root, relative))).toBe(expected);
+    }
+    for (const role of ["coordinator.md", "driver.md"]) {
+      expect(isFile(join(root, ".config/herdr-core/templates", role))).toBe(true);
+    }
+    for (const role of ["reviewer.md", "verifier.md"]) {
+      expect(isFile(join(root, ".config/collie/roles", role))).toBe(true);
+    }
+    expect(readdirSync(join(root, ".config/collie/playbooks")).filter((name) => name.endsWith(".md")).length).toBeGreaterThan(0);
+    expect(existsSync(join(root, ".config/herdr-core/templates/assistant.md"))).toBe(false);
+    expect(existsSync(join(root, ".config/herdr-core/templates/dev"))).toBe(false);
+    expect(isFile(join(root, ".local/bin/collie"))).toBe(true);
+    const helper = join(root, ".local/bin/collie-sync");
+    expect(isFile(helper)).toBe(true);
+    expect(executable(helper)).toBe(true);
+    const secret = join(root, ".local/bin/collie-secret");
+    expect(isFile(secret)).toBe(true);
+    expect(executable(secret)).toBe(true);
+    expect(isFile(join(root, ".config/herdr-app/bin/collie-secret"))).toBe(true);
+    expect(isFile(join(root, ".local/share/collie/service/main.ts"))).toBe(true);
+    expect(isFile(join(root, ".local/share/collie/protocol/invariants.mjs"))).toBe(true);
+    expect(existsSync(join(root, ".local/bin/collie-receipts"))).toBe(false);
+    expect(executable(join(root, ".config/herdr-app/bin/collie-receipts"))).toBe(true);
+    expect(existsSync(join(root, ".local/bin/collie-inbox"))).toBe(false);
+    expect(executable(join(root, ".config/herdr-app/bin/collie-inbox"))).toBe(true);
+    expect(existsSync(join(root, ".config/herdr-app/bin/collie_service.py"))).toBe(false);
+    expect(existsSync(join(root, ".local/bin/collie-task"))).toBe(false);
+    const entry = join(root, ".config/herdr-app/bin/collie");
+    expect(isFile(entry)).toBe(true);
+    expect(executable(entry)).toBe(true);
+    expect(isFile(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/store.py"))).toBe(true);
+    expect(existsSync(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/github.py"))).toBe(false);
+    expect(existsSync(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/ghnews.py"))).toBe(false);
+    expect(readFileSync(join(root, ".local/state/collie/ruleset.json"))).toEqual(readFileSync(join(source, "protocol/fixtures/ruleset.json")));
+    expect(existsSync(home)).toBe(false);
+    const result = await runCli(["doctor", "--root", root]);
+    expect(result.out).toContain("doctor: all checks passed");
+  }, 30_000);
+
+  test("the installed query helpers resolve the shared transport", async () => {
+    await install();
+    const env = { HOME: root, PATH: sandboxPath() };
+    for (const [name, args] of [["collie-inbox", []], ["collie-receipts", ["list", "--json"]]] as const) {
+      const result = await spawn([BUN, join(root, ".config/herdr-app/bin", name), ...args], { env });
+      expect(result.err).not.toContain("ModuleNotFoundError");
+      expect(result.err).toMatch(/can't reach collie service|collie service is not running/);
+    }
+  }, 30_000);
+
+  test("the installed task lifecycle commands, and the ones that are gone", async () => {
+    await install();
+    const entry = join(root, ".config/herdr-app/bin/collie");
+    const env = { HOME: root, PATH: sandboxPath() };
+    for (const command of ["add", "list", "show", "start", "status", "ready", "accept", "done"]) {
+      const result = await spawn([BUN, entry, "task", command, "--help"], { env });
+      expect({ command, code: result.code }).toEqual({ command, code: 0 });
+    }
+    for (const command of ["merge", "fix", "review", "review-more", "reviewed", "verified", "reopen", "plan", "resume"]) {
+      const result = await spawn([BUN, entry, "task", command, "--help"], { env });
+      expect({ command, code: result.code }).toEqual({ command, code: 2 });
+    }
+  }, 30_000);
+
+  test("the installed task CLI loads without the source tree", async () => {
+    await install();
+    const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--help"], { env: { HOME: root, PATH: sandboxPath() } });
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("list");
+  }, 30_000);
+
+  test("the installed reply CLI loads without the source tree", async () => {
+    await install();
+    const result = await spawn([BUN, join(root, ".local/bin/collie"), "reply", "--root", root,
+      "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"], { env: { HOME: root, PATH: sandboxPath() } });
+    expect(result.code).not.toBe(0);
+    expect(result.err).toMatch(/can't reach collie service|collie service is not running/);
+    expect(result.err).not.toContain("Cannot find module");
+  }, 30_000);
+
+  test("the installed task CLI finds the protocol, and says when it is missing", async () => {
+    await install();
+    const protocol = join(root, ".local/share/collie/protocol/task-commands.json");
+    expect(isFile(protocol)).toBe(true);
+    const env = { HOME: root, PATH: sandboxPath() };
+    const found = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--json"], { env });
+    expect(found.err).not.toContain("FileNotFoundError");
+    expect(found.err).toContain("collie service is not running");
+    unlinkSync(protocol);
+    const missing = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--json"], { env });
+    expect(missing.code).not.toBe(0);
+    expect(missing.err).not.toContain("Traceback");
+    expect(missing.err).toContain("task command protocol is not installed");
+  }, 30_000);
+
+  test("the installed task help uses the vendored command's", async () => {
+    await install();
+    for (const command of ["list", "ready"]) {
+      const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", command, "--help"], { env: { HOME: root, PATH: sandboxPath() } });
+      expect({ command, code: result.code }).toEqual({ command, code: 0 });
+      expect(result.out).toContain("usage:");
+      expect(result.err).not.toContain("Traceback");
+    }
+  }, 30_000);
+
+  test("an invalid task protocol is reported, not crashed on", async () => {
+    await install();
+    writeFileSync(join(root, ".local/share/collie/protocol/task-commands.json"), "{");
+    const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--json"], { env: { HOME: root, PATH: sandboxPath() } });
+    expect(result.code).toBe(2);
+    expect(result.err).toContain("cannot read task command protocol");
+    expect(result.err).not.toContain("Traceback");
+  }, 30_000);
+
+  test("service start keeps an isolated root offline", async () => {
+    // An install into another HOME never touches this machine's service, and never waits for one.
+    await install();
+    const result = await runCli(["service", "start", "--root", root]);
+    expect(result.err).toContain("belongs to");
+  }, 30_000);
+
+  test("the installed background service starts", async () => {
+    await install();
+    const state = join(root, ".local/state/collie");
+    const child = Bun.spawn([BUN, join(root, ".local/share/collie/service/main.ts")], {
+      stdout: "pipe", stderr: "pipe",
+      env: { ...process.env as Record<string, string>, HOME: root, HERDR_INBOX_STATE: state, HERDR_INBOX_RULESET: join(state, "ruleset.json") },
+    });
+    let early: { out: string; err: string } | null = null;
+    const exited = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(2000).then(() => false),
+    ]);
+    if (exited) early = { out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() };
+    child.kill();
+    const err = early ? early.err : await new Response(child.stderr).text();
+    if (early) throw new Error(`service exited early (${child.exitCode})\n${early.out}\n${early.err}`);
+    expect(err).toContain("collie service ready");
+    expect(isDir(join(state, "incoming"))).toBe(true);
+  }, 30_000);
+
+  test("install.sh and --dry-run change nothing", async () => {
+    const dry = await spawn([join(source, "install.sh"), "--root", root, "--dry-run"], { env: { HOME: home, PATH: sandboxPath() } });
+    expect({ code: dry.code, err: dry.err }).toEqual({ code: 0, err: dry.err });
+    expect(existsSync(join(root, ".config/herdr-app/installed.collie.json"))).toBe(false);
+    expect(existsSync(join(root, ".config/herdr-core"))).toBe(false);
+    await install();
+  }, 30_000);
+
+  test("update replaces an unmodified file and keeps a backup", async () => {
+    await install();
+    const relative = ".config/herdr-app/layouts/collie.json";
+    const target = join(root, relative);
+    const original = readFileSync(target);
+    const layout = readJson(join(source, "layouts/collie.json"));
+    layout.title = "v2";
+    writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(layout));
+    await runCli(["update", "--root", root, "--yes"]);
+    expect(readJson(target).title).toBe("v2");
+    const backups = join(root, ".config/herdr-app/.collie-backup");
+    const saved = existsSync(backups)
+      ? readdirSync(backups).map((stamp) => join(backups, stamp, "layouts/collie.json")).filter(isFile)
+      : [];
+    expect(saved.some((path) => readFileSync(path).equals(original))).toBe(true);
+    expect(readJson(join(root, ".config/herdr-app/installed.collie.json")).files[relative]).toBe(sha256(target));
+  }, 30_000);
+
+  test("a modified file gets a .new and doctor fails", async () => {
+    await install();
+    const target = join(root, ".config/herdr-app/layouts/collie.json");
+    const local = readJson(target);
+    local.local = true;
+    writeFileSync(target, JSON.stringify(local));
+    const incoming = readJson(join(source, "layouts/collie.json"));
+    incoming.title = "upstream";
+    writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(incoming));
+    await runCli(["update", "--root", root, "--yes"], { expected: 1 });
+    expect(readJson(target).local).toBe(true);
+    expect(readJson(join(root, ".config/herdr-app/layouts/collie.json.new")).title).toBe("upstream");
+    const result = await runCli(["doctor", "--root", root], { expected: 1 });
+    expect(result.out).toContain("pending update");
+  }, 30_000);
+
+  test("an unmanaged conflict needs --adopt, and is backed up", async () => {
+    const target = join(root, ".config/herdr-app/layouts/collie.json");
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, '{"mine": true}\n');
+    await install([], { expected: 2 });
+    expect(readJson(target)).toEqual({ mine: true });
+    await install(["--adopt"]);
+    const backups = join(root, ".config/herdr-app/.collie-backup");
+    const saved = existsSync(backups)
+      ? readdirSync(backups).map((stamp) => join(backups, stamp, "layouts/collie.json")).filter(isFile)
+      : [];
+    expect(saved.some((path) => JSON.stringify(readJson(path)) === JSON.stringify({ mine: true }))).toBe(true);
+  }, 30_000);
+
+  test("keys: keep and ours", async () => {
+    const addonsPath = join(source, "addons.json");
+    const addons = readJson(addonsPath);
+    addons.keys = { "ctrl-shift-l": "layout inbox" };
+    writeFileSync(addonsPath, JSON.stringify(addons));
+    const keys = join(root, ".config/herdr-app/keys.json");
+    writeFileSync(keys, JSON.stringify({ "ctrl-shift-l": "mine", existing: 1 }));
+    await install(["--keys", "keep"]);
+    expect(readJson(keys)["ctrl-shift-l"]).toBe("mine");
+    await runCli(["update", "--root", root, "--yes", "--keys", "ours"]);
+    expect(readJson(keys)).toEqual({ "ctrl-shift-l": "layout inbox", existing: 1 });
+  }, 30_000);
+
+  test("keys: ask requires and accepts an explicit choice", async () => {
+    const addonsPath = join(source, "addons.json");
+    const addons = readJson(addonsPath);
+    addons.keys = { "ctrl-shift-l": "layout inbox" };
+    writeFileSync(addonsPath, JSON.stringify(addons));
+    const keys = join(root, ".config/herdr-app/keys.json");
+    writeFileSync(keys, JSON.stringify({ "ctrl-shift-l": "mine" }));
+    await install([], { expected: 2 });
+    expect(readJson(keys)["ctrl-shift-l"]).toBe("mine");
+    await runCli(["install", "--root", root], { input: "o\ny\n" });
+    expect(readJson(keys)["ctrl-shift-l"]).toBe("layout inbox");
+  }, 30_000);
+
+  test("a missing dependency stops before any write", async () => {
+    unlinkSync(join(fakeBin, "bun"));
+    // No bun at all on this PATH: not the fake one, and not the real one standing in for it.
+    const result = await install([], { expected: 2, path: `${fakeBin}:${PYTHON_DIR}:/usr/bin:/bin` });
+    expect(result.err).toContain("missing dependency");
+    expect(existsSync(join(root, ".config/herdr-app/installed.collie.json"))).toBe(false);
+    expect(existsSync(join(root, ".config/herdr-core"))).toBe(false);
+  }, 30_000);
+
+  test("uninstall removes clean files and preserves modified ones", async () => {
+    await install();
+    const layout = join(root, ".config/herdr-app/layouts/collie.json");
+    const template = join(root, ".config/herdr-core/templates/coordinator.md");
+    writeFileSync(template, "local notes\n");
+    await runCli(["uninstall", "--root", root, "--dry-run"]);
+    expect(existsSync(layout)).toBe(true);
+    await runCli(["uninstall", "--root", root, "--yes"]);
+    expect(existsSync(layout)).toBe(false);
+    expect(readFileSync(template, "utf8")).toBe("local notes\n");
+    const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/coordinator.md");
+    expect(existsSync(join(root, ".local/state/collie"))).toBe(true);
+  }, 30_000);
+
+  test("install replaces the old shepherdr chat hooks", async () => {
+    const path = join(root, ".claude/settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [
+        { type: "command", command: "sh '/Users/x/.config/herdr-app/mods/chat/session-note.sh'", timeout: 10 },
+        { type: "command", command: "echo keep", timeout: 1 },
+      ] }] },
+    }));
+    await install();
+    const data = readJson(path);
+    const commands = data.hooks.SessionStart.flatMap((entry: any) => (entry.hooks ?? []).map((hook: any) => hook.command ?? ""));
+    expect(commands.some((command: string) => command.includes("/mods/chat/session-note.sh"))).toBe(false);
+    expect(commands.some((command: string) => command.includes("/mods/collie-chat/session-note.sh"))).toBe(true);
+    expect(commands).toContain("echo keep");
+  }, 30_000);
+
+  test("collie-sync: check, dry-run and copy", async () => {
+    const library = join(source, "lib/shared.js");
+    mkdirSync(dirname(library), { recursive: true });
+    writeFileSync(library, "export const value = 1;\n");
+    const copies = join(source, "lib/COPIES");
+    writeFileSync(copies, `${readFileSync(copies, "utf8")}shared.js: collie-inbox\n`);
+    const env = { HOME: home };
+    const command = [BUN, join(source, "bin/collie-sync"), "--root", source];
+    expect((await spawn([...command, "--check"], { env })).code).toBe(1);
+    expect((await spawn([...command, "--dry-run"], { env })).code).toBe(0);
+    const copied = join(source, "mods/collie-inbox/lib/shared.js");
+    expect(existsSync(copied)).toBe(false);
+    expect((await spawn(command, { env })).code).toBe(0);
+    expect(readFileSync(copied, "utf8")).toBe(readFileSync(library, "utf8"));
+    expect((await spawn([...command, "--check"], { env })).code).toBe(0);
+  }, 30_000);
+});
