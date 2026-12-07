@@ -1,0 +1,159 @@
+// A whole task lifecycle on a machine with no Python at all: the entries, the service and the
+// tools it calls are all that is on PATH, and a python that would leave a mark if it were ever
+// started. Plus the same answer through --on, as another machine's collie gives it.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import type { Server } from "node:net";
+import { CollieService } from "../service/main.ts";
+import { startAnswerServer } from "../service/answer-server.ts";
+
+const REPO = resolve(import.meta.dir, "..");
+const CLI = join(REPO, "bin", "collie");
+const base = mkdtempSync(join(tmpdir(), "collie-nopython-"));
+const home = join(base, "home");
+const state = join(home, ".local", "state", "collie");
+const folder = join(base, "project");
+const bin = join(base, "bin");
+const mark = join(base, "python-was-started");
+const pathBefore = process.env.PATH ?? "";
+const homeBefore = process.env.HOME;
+let server: Server;
+
+beforeAll(async () => {
+  mkdirSync(state, { recursive: true });
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(folder, "README.md"), "a project\n");
+  // A core that answers what a task's lifecycle asks of it, and an app that is there.
+  writeFileSync(join(bin, "hc"), `#!/bin/sh
+case "$1" in
+  ls) case "$*" in
+        *--label*) echo '{"terminals":[]}' ;;
+        *) echo '{"terminals":[{"address":"t1","state":"live","agent":"claude","labels":{"herdr.role":"coordinator","herdr.space":"collie","herdr.tab":"tab1"}}]}' ;;
+      esac ;;
+  get) echo '{"address":"'"$2"'","state":"live","labels":{"herdr.role":"coordinator"}}' ;;
+  run) echo '{"address":"t9"}' ;;
+  *) : ;;
+esac
+exit 0
+`);
+  writeFileSync(join(bin, "herdr-app"), "#!/bin/sh\nexit 0\n");
+  // A python that would leave a mark: nothing may start it.
+  for (const name of ["python3", "python", "python3.14"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n: > ${JSON.stringify(mark)}\nexit 1\n`);
+  }
+  for (const name of ["hc", "herdr-app", "python3", "python", "python3.14"]) chmodSync(join(bin, name), 0o755);
+  // The service is this machine's: its HOME, state dir and PATH are the sandbox's, and its CLI is
+  // where an install puts it (here, this checkout's). bun is the runtime; python is not here.
+  process.env.COLLIE_CLI = CLI;
+  process.env.HOME = home;
+  process.env.COLLIE_STATE_DIR = state;
+  process.env.COLLIE_ARTIFACTS_HOME = join(home, ".local", "share", "collie", "artifacts");
+  process.env.PATH = `${dirname(process.execPath)}:${bin}`;
+  const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
+  const service = new CollieService({
+    stateDir: state, ruleset, configDir: join(home, ".config", "collie"), workspaces: {},
+    taskStore: { dir: join(home, ".local", "share", "collie", "tasks") },
+  });
+  server = startAnswerServer(service, join(state, "service.sock"));
+  await new Promise((ready) => server.once("listening", ready));
+});
+
+afterAll(() => {
+  delete process.env.COLLIE_CLI;
+  delete process.env.COLLIE_STATE_DIR;
+  delete process.env.COLLIE_ARTIFACTS_HOME;
+  process.env.PATH = pathBefore;
+  if (homeBefore === undefined) delete process.env.HOME; else process.env.HOME = homeBefore;
+  server?.close();
+  rmSync(base, { recursive: true, force: true });
+});
+
+/** The CLI as a machine without python runs it: only this directory is on PATH. */
+async function cli(args: string[]): Promise<{ code: number; out: string; err: string }> {
+  const child = Bun.spawn([process.execPath, CLI, ...args], {
+    cwd: folder,
+    env: {
+      HOME: home, PATH: bin, COLLIE_STATE_DIR: state, XDG_CACHE_HOME: join(base, "cache"),
+      COLLIE_ARTIFACTS_HOME: join(home, ".local", "share", "collie", "artifacts"),
+      COLLIE_TASK_TEMPLATES: join(REPO, "templates"),
+    },
+    stdout: "pipe", stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  return { code, out, err };
+}
+
+const task = async (args: string[]): Promise<any> => {
+  const result = await cli(["task", ...args, "--json"]);
+  expect(result.err).toBe("");
+  expect(result.code).toBe(0);
+  return JSON.parse(result.out);
+};
+
+describe("a machine with no python", () => {
+  test("a task goes from add to ready through the service", async () => {
+    const added = await task(["add", "Prepare release", "--prompt", "Ship it", "--folder", folder, "--space", "collie"]);
+    expect(added.ref).toBeTruthy();
+    const ref = added.ref as string;
+
+    expect((await task(["show", ref, "--folder", folder])).state).toBe("todo");
+    expect((await task(["list", "--folder", folder])).tasks.map((row: any) => row.ref)).toContain(ref);
+
+    await task(["start", ref, "--folder", folder, "--space", "collie"]);
+    // It joins the queue; the service's own tick starts it when there is room.
+    const ticked = await cli(["service", "tick"]);
+    expect(ticked.err).toBe("");
+    expect(ticked.code).toBe(0);
+    expect((await task(["show", ref, "--folder", folder])).state).toBe("running");
+
+    // A status without the agent's own report is refused in words, not handed to an interpreter.
+    const status = await cli(["task", "status", ref, "--folder", folder]);
+    expect(status.code).not.toBe(0);
+    expect(status.err).toContain("Say what you're doing");
+
+    // A task's proof is an artifact; this one is published here, through the same service.
+    const proofDir = join(base, "proof");
+    mkdirSync(proofDir, { recursive: true });
+    writeFileSync(join(proofDir, "recipe.json"), JSON.stringify({
+      recipe: 1, blocks: [{ type: "text", md: "**92%** of lines are covered." }],
+    }));
+    const published = await cli(["artifact", "publish", proofDir, "--title", "Coverage", "--folder", folder, "--json"]);
+    expect(published.err).toBe("");
+    const proof = JSON.parse(published.out).id as string;
+    expect(proof).toBeTruthy();
+
+    await task(["ready", ref, "--folder", folder, "--summary", "It ships.",
+      "--details", "Ran the suite; all green.", "--proof", proof]);
+    expect((await task(["show", ref, "--folder", folder])).state).toBe("ready");
+
+    await task(["accept", ref, "--folder", folder]);
+    expect((await task(["show", ref, "--folder", folder])).state).toBe("done");
+
+    // Nothing in the lifecycle reached for an interpreter.
+    expect(existsSync(mark)).toBe(false);
+  }, 30_000);
+
+  test("--on asks that machine's own collie, and it answers the same", async () => {
+    // A core that runs the far machine's collie here, as hc exec would.
+    writeFileSync(join(bin, "hc"), `#!/bin/sh
+if [ "$1" = "exec" ]; then
+  shift 5
+  HOME=${JSON.stringify(home)} COLLIE_STATE_DIR=${JSON.stringify(state)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"
+fi
+exit 0
+`);
+    chmodSync(join(bin, "hc"), 0o755);
+    const remote = await cli(["--on", "vm", "task", "list", "--folder", folder, "--json"]);
+    expect(remote.err).toBe("");
+    expect(remote.code).toBe(0);
+    const local = await cli(["task", "list", "--folder", folder, "--json"]);
+    expect(JSON.parse(remote.out)).toEqual(JSON.parse(local.out));
+    expect(existsSync(mark)).toBe(false);
+  }, 30_000);
+});
