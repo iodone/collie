@@ -99,7 +99,16 @@ describe("service-owned Task commands", () => {
       agent: {
         run: async (args) => {
           calls.push(args);
-          if (args[0] === "list") return [{ folder: "/repo", tasks: [{ id: 1, key: "store#1", ref: "COLL-1", state: "running" }] }];
+          // The adapter refuses a flag it does not know, the way argparse does.
+          const accepted = new Set(["list", "--all", "--slim", "--json"]);
+          const unknown = args.filter((arg) => !accepted.has(arg));
+          if (unknown.length) throw new Error(`collie-task: error: unrecognized arguments: ${unknown.join(" ")}`);
+          if (args[0] === "list") {
+            return [{ folder: "/repo", tasks: [
+              { id: 1, key: "store#1", ref: "COLL-1", state: "running" },
+              { id: 2, key: "store#2", ref: "COLL-2", state: "done" },
+            ] }];
+          }
           return {};
         },
       },
@@ -110,11 +119,13 @@ describe("service-owned Task commands", () => {
             return JSON.stringify({ terminals: [
               { address: "t1", state: "live" }, { address: "t2", state: "live" },
               { address: "t3", state: "finished" }, { address: "vm/t4", state: "live" },
+              { address: "t5", state: "live" },
             ] });
           }
           if (args[0] === "get") {
             const labels: Record<string, Record<string, string>> = {
               t1: { "herdr.task": "store#1" }, t2: { "herdr.task": "gone#9" }, "vm/t4": { "herdr.task": "gone#8" },
+              t5: { "herdr.task": "store#2" },
             };
             return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
           }
@@ -125,8 +136,8 @@ describe("service-owned Task commands", () => {
 
     expect(await service.reapOrphanTerminals()).toEqual(["t2"]);
     expect(calls.filter((call) => call[0] === "hc" && call[1] === "kill")).toEqual([["hc", "kill", "t2"]]);
-    // An archived Task is hidden from the default list and still owns its terminals.
-    expect(calls.filter((call) => call[0] === "list").map((call) => call.at(-1))).toEqual(["--json", "--archived"]);
+    // One list, and it already carries every state: a done Task still owns its terminal (t5).
+    expect(calls.filter((call) => call[0] === "list")).toEqual([["list", "--all", "--slim", "--json"]]);
   });
 
   test("no live Task terminal means the reaper never asks the adapter", async () => {
