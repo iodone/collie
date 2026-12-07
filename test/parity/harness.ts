@@ -31,6 +31,7 @@ const VENDOR = join(REPO, "bin/collie-task");
 const FAKE_HC = join(REPO, "test/parity/fake-hc.py");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
+const BUN = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout?.trim() || "bun";
 // A launcher records the interpreter it really ran, which is not always the one on PATH.
 const PYTHON_REAL = spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || "";
 // The fake itself and the harness's own bookkeeping are not effects of a command.
@@ -242,7 +243,8 @@ function filesUnder(root: string, folder: string): Record<string, string> {
 }
 
 export const vendorRun: StepRunner = (argv, box) => {
-  const run = spawnSync(PYTHON, [VENDOR, ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
+  // The entry as the world runs it: bin/collie-task is a program, not a Python module any more.
+  const run = spawnSync(BUN, [VENDOR, ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
   if (run.error) throw new Error(`collie-task ${argv.join(" ")} did not start: ${run.error.message}`);
   return { status: run.status ?? -1, stdout: run.stdout ?? "" };
 };
