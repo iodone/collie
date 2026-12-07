@@ -1235,12 +1235,11 @@ export class CollieService {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const runtime = this.#options.runtime?.run ?? defaultRuntimeRunner;
     const known = new Set<string>();
-    // An archived Task is hidden from the default list and still owns its terminals.
-    for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {
-      const groups = await run(args);
-      for (const group of Array.isArray(groups) ? groups : [groups]) {
-        for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
-      }
+    // One list is the whole truth: the adapter returns every Task in every state, done included,
+    // so a terminal whose Task is done is never mistaken for an orphan.
+    const groups = await run(["list", "--all", "--slim", "--json"]);
+    for (const group of Array.isArray(groups) ? groups : [groups]) {
+      for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
     }
     const reaped: string[] = [];
     for (const terminal of terminals) {
