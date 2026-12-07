@@ -441,7 +441,7 @@ class InstallTest(unittest.TestCase):
         copies.write_text(copies.read_text() + "shared.js: collie-inbox\n")
         environment = os.environ.copy()
         environment["HOME"] = str(self.home)
-        command = [sys.executable, str(self.source / "bin/collie-sync"), "--root", str(self.source)]
+        command = [BUN, str(self.source / "bin/collie-sync"), "--root", str(self.source)]
         check = subprocess.run(command + ["--check"], capture_output=True, env=environment, check=False)
         self.assertEqual(check.returncode, 1)
         dry = subprocess.run(command + ["--dry-run"], capture_output=True, env=environment, check=False)

@@ -1,181 +1,208 @@
-#!/usr/bin/env python3
-"""Keep each mod's copies of shared modules equal to their one source.
+#!/usr/bin/env bun
+// Keep each mod's copies of shared modules equal to their one source.
+//
+// A mod can only import files inside its own folder (Herdr refuses symlinks and ../ paths that
+// resolve outside it), so a module several mods use is copied into each. `lib/<file>` is the source;
+// `lib/COPIES` names the mods that carry a copy. Edit `lib/<file>`, never a copy, then run this.
+// A name `core/<file>` is shared headless code: its source is `core/<file>` beside `lib/`, and each
+// mod's copy is `mods/<mod>/core/<file>`.
+//
+//   bin/collie-sync                 copy every listed source into its mods
+//   bin/collie-sync --check         change nothing; exit 1 if any copy differs
+//   bin/collie-sync --dry-run       print what would change; write nothing
+//   bin/collie-sync --from <copy>   a copy was edited by hand: make it the source, then sync
+//
+// A copy that differs from both its source and what this last wrote there (`lib/.last/`) was edited
+// by hand: it is never overwritten; the run fails and names it (keep its change with `--from`, or
+// move the change into the source). A fresh checkout has no `lib/.last`: what git last committed of
+// the source stands in for it (a copy equal to that is ours, not hand-edited).
 
-A mod can only import files inside its own folder (Herdr refuses symlinks and ../ paths that
-resolve outside it), so a module several mods use is copied into each. `lib/<file>` is the source;
-`lib/COPIES` names the mods that carry a copy. Edit `lib/<file>`, never a copy, then run this.
-A name `core/<file>` is shared headless code: its source is `core/<file>` beside `lib/`, and each
-mod's copy is `mods/<mod>/core/<file>`.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-  bin/collie-sync                 copy every listed source into its mods
-  bin/collie-sync --check         change nothing; exit 1 if any copy differs
-  bin/collie-sync --dry-run       print what would change; write nothing
-  bin/collie-sync --from <copy>   a copy was edited by hand: make it the source, then sync
+const isDir = (path: string): boolean => {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+};
 
-A copy that differs from both its source and what this last wrote there (`lib/.last/`) was edited
-by hand: it is never overwritten; the run fails and names it (keep its change with `--from`, or
-move the change into the source). A fresh checkout has no `lib/.last`: what git last committed of
-the source stands in for it (a copy equal to that is ours, not hand-edited).
-"""
-import argparse
-import os
-import shutil
-import subprocess
-import sys
-from pathlib import Path
-from typing import Dict, List, Optional
+const real = (path: string): string => {
+  try { return realpathSync(path); } catch { return resolve(path); }
+};
 
+const expandUser = (path: string): string => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 
-def default_root() -> Path:
-    checkout = Path(__file__).resolve().parent.parent
-    if (checkout / "lib/COPIES").is_file() and (checkout / "mods").is_dir():
-        return checkout
-    return Path.home() / ".config/herdr-app"
+function defaultRoot(): string {
+  const checkout = resolve(import.meta.dir, "..");
+  if (existsSync(join(checkout, "lib", "COPIES")) && isDir(join(checkout, "mods"))) return checkout;
+  return join(homedir(), ".config", "herdr-app");
+}
 
+function read(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw error;
+  }
+}
 
-def read(path: Path) -> Optional[bytes]:
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
+function write(path: string, data: Buffer): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = join(dirname(path), `.${basename(path)}.sync-${process.pid}`);
+  try {
+    writeFileSync(temporary, data);
+    renameSync(temporary, path);
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary);
+  }
+}
 
+/** `core/<file>` and `design/<file>` live beside `lib/`; everything else is a `lib/` file. */
+const source = (root: string, name: string): string =>
+  (name.startsWith("core/") || name.startsWith("design/") ? join(root, name) : join(root, "lib", name));
 
-def write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.sync-{os.getpid()}")
-    try:
-        temporary.write_bytes(data)
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+/** design/<file> and lib/<file> -> mods/<mod>/lib/<file>; core/<file> -> core/<file>. */
+const target = (root: string, mod: string, name: string): string =>
+  join(root, "mods", mod, name.startsWith("core/") ? name : join("lib", basename(name)));
 
+/** What git last committed of a source: what a fresh checkout's copies are compared against. */
+function committed(root: string, name: string): Buffer | null {
+  const rel = relative(root, source(root, name));
+  try {
+    const result = Bun.spawnSync(["git", "-C", root, "show", `HEAD:${rel}`], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
+    return result.exitCode === 0 ? result.stdout : null;
+  } catch {
+    return null;
+  }
+}
 
-class Sync:
-    def __init__(self, root: Path):
-        self.root = root
-        self.lib = root / "lib"
-        self.mods = root / "mods"
-        self.last = self.lib / ".last"
+function copies(root: string): Map<string, string[]> {
+  const table = new Map<string, string[]>();
+  for (const raw of readFileSync(join(root, "lib", "COPIES"), "utf8").split("\n")) {
+    const line = raw.split("#", 1)[0].trim();
+    if (!line) continue;
+    const at = line.indexOf(":");
+    if (at < 0) throw new Error(`lib/COPIES: "${line}" isn't "<file>: <mod> <mod>"`);
+    table.set(line.slice(0, at).trim(), line.slice(at + 1).split(/\s+/).filter(Boolean));
+  }
+  return table;
+}
 
-    def source(self, name: str) -> Path:
-        return self.root / name if name.startswith(("core/", "design/")) else self.lib / name
+function promote(root: string, copy: string, table: Map<string, string[]>): void {
+  const resolved = real(copy);
+  const rel = relative(root, resolved);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    console.error(`collie-sync: ${resolved} is outside ${root}`);
+    process.exit(1);
+  }
+  for (const [name, mods] of table) {
+    const mod = mods.find((candidate) => real(target(root, candidate, name)) === resolved);
+    if (mod !== undefined) {
+      copyFileSync(resolved, source(root, name));
+      console.log(`${relative(root, source(root, name))} <- ${relative(root, target(root, mod, name))}`);
+      return;
+    }
+  }
+  console.error(`collie-sync: ${rel} is not a copy listed in lib/COPIES`);
+  process.exit(1);
+}
 
-    def target(self, mod: str, name: str) -> Path:
-        # design/<file> and lib/<file> -> mods/<mod>/lib/<file>; core/<file> -> core/<file>.
-        return self.mods / mod / (name if name.startswith("core/") else f"lib/{Path(name).name}")
+const firstLine = (data: Buffer): Buffer => {
+  const at = data.indexOf(10);
+  return at < 0 ? data : data.subarray(0, at);
+};
 
-    def committed(self, name: str) -> Optional[bytes]:
-        relative = self.source(name).relative_to(self.root)
-        try:
-            result = subprocess.run(
-                ["git", "-C", str(self.root), "show", f"HEAD:{relative}"],
-                capture_output=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return result.stdout if result.returncode == 0 else None
+const USAGE = `usage: collie-sync [-h] [--root ROOT] [--check | --dry-run] [--from FROM_COPY]`;
 
-    def copies(self) -> Dict[str, List[str]]:
-        copies: Dict[str, List[str]] = {}
-        with (self.lib / "COPIES").open() as stream:
-            for line in stream:
-                line = line.split("#", 1)[0].strip()
-                if not line:
-                    continue
-                name, mods = line.split(":", 1)
-                copies[name.strip()] = mods.split()
-        return copies
+function parserError(message: string): never {
+  console.error(USAGE);
+  console.error(`collie-sync: error: ${message}`);
+  process.exit(2);
+}
 
-    def promote(self, copy: Path, table: Dict[str, List[str]]) -> None:
-        copy = copy.resolve()
-        try:
-            relative = copy.relative_to(self.root)
-        except ValueError:
-            raise SystemExit(f"collie-sync: {copy} is outside {self.root}")
-        for name, mods in table.items():
-            if mod_name := next((candidate for candidate in mods if self.target(candidate, name).resolve() == copy), None):
-                shutil.copyfile(copy, self.source(name))
-                print(f"{self.source(name).relative_to(self.root)} <- {self.target(mod_name, name).relative_to(self.root)}")
-                return
-        raise SystemExit(f"collie-sync: {relative} is not a copy listed in lib/COPIES")
+function main(argv: string[]): number {
+  let root: string | null = null;
+  let check = false;
+  let dryRun = false;
+  let from: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--root") root = argv[++i] ?? parserError("--root needs a path");
+    else if (arg === "--check") check = true;
+    else if (arg === "--dry-run") dryRun = true;
+    else if (arg === "--from") from = argv[++i] ?? parserError("--from needs a copy");
+    else if (arg === "-h" || arg === "--help") { console.log(USAGE); return 0; }
+    else parserError(`unrecognized arguments: ${arg}`);
+  }
+  if (check && dryRun) parserError("argument --dry-run: not allowed with argument --check");
 
+  const rootPath = real(expandUser(root ?? defaultRoot()));
+  const lib = join(rootPath, "lib");
+  const mods = join(rootPath, "mods");
+  const last = join(lib, ".last");
+  if (!existsSync(join(lib, "COPIES"))) parserError(`${join(lib, "COPIES")} is missing`);
+  if (!isDir(mods)) parserError(`${mods} is missing`);
+  const table = copies(rootPath);
+  if (from) promote(rootPath, from, table);
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=default_root(), help="checkout or installed herdr-app root")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="change nothing; exit 1 if a copy differs")
-    mode.add_argument("--dry-run", action="store_true", help="print what would change; write nothing")
-    parser.add_argument("--from", dest="from_copy", type=Path, help="promote a hand-edited copy to the source")
-    args = parser.parse_args(argv)
+  const bad: string[] = [];
+  const made: string[] = [];
+  let changed = 0;
+  for (const [name, modList] of table) {
+    const src = source(rootPath, name);
+    const sourceData = read(src);
+    if (sourceData === null) {
+      bad.push(`${relative(rootPath, src)} is missing`);
+      continue;
+    }
+    let lastData = read(join(last, name));
+    if (lastData === null) lastData = committed(rootPath, name);
+    for (const mod of modList) {
+      const path = target(rootPath, mod, name);
+      const rel = relative(rootPath, path);
+      if (!isDir(join(mods, mod))) {
+        bad.push(`${rel}: mods/${mod} is gone (remove it from lib/COPIES)`);
+        continue;
+      }
+      const have = read(path);
+      if (have !== null && have.equals(sourceData)) continue;
+      changed += 1;
+      if (check) {
+        bad.push(`${rel} differs from ${relative(rootPath, src)}`);
+      } else if (dryRun) {
+        console.log(`would sync ${relative(rootPath, src)} -> ${rel}`);
+      } else if (have === null || (lastData !== null && have.equals(lastData))) {
+        write(path, sourceData);
+        made.push(rel);
+      } else {
+        bad.push(`${rel} was edited by hand: keep it with \`bin/collie-sync --from ${rel}\`, `
+          + `or move the change into ${relative(rootPath, src)}`);
+      }
+    }
+    if (!check && !dryRun) write(join(last, name), sourceData);
+    // A copy in a mod that lib/COPIES does not list, with the same first line, is stale.
+    const head = firstLine(sourceData);
+    for (const mod of readdirSync(mods).filter((entry) => isDir(join(mods, entry))).sort()) {
+      const path = target(rootPath, mod, name);
+      if (!modList.includes(mod) && firstLine(read(path) ?? Buffer.alloc(0)).equals(head)) {
+        bad.push(`${relative(rootPath, path)} looks like a copy of ${relative(rootPath, src)}: add ${mod} to lib/COPIES`);
+      }
+    }
+  }
 
-    root = args.root.expanduser().resolve()
-    sync = Sync(root)
-    if not (sync.lib / "COPIES").is_file():
-        parser.error(f"{sync.lib / 'COPIES'} is missing")
-    if not sync.mods.is_dir():
-        parser.error(f"{sync.mods} is missing")
-    table = sync.copies()
-    if args.from_copy:
-        sync.promote(args.from_copy, table)
+  for (const rel of made) console.log(`synced ${rel}`);
+  if (bad.length) {
+    console.error(`collie-sync: ${check ? "copies out of sync" : "not synced"}:`);
+    for (const item of bad) console.error(`  ${item}`);
+    return 1;
+  }
+  if (check) {
+    const total = [...table.values()].reduce((count, mods) => count + mods.length, 0);
+    console.log(`collie-sync: all ${total} copies match lib/ and core/`);
+  } else if (!dryRun) {
+    console.log(`collie-sync: ${changed} change(s)`);
+  }
+  return 0;
+}
 
-    bad: List[str] = []
-    made: List[str] = []
-    changed = 0
-    for name, mods in table.items():
-        source = read(sync.source(name))
-        if source is None:
-            bad.append(f"{sync.source(name).relative_to(root)} is missing")
-            continue
-        last = read(sync.last / name)
-        if last is None:
-            last = sync.committed(name)
-        for mod in mods:
-            path = sync.target(mod, name)
-            rel = path.relative_to(root)
-            if not (sync.mods / mod).is_dir():
-                bad.append(f"{rel}: mods/{mod} is gone (remove it from lib/COPIES)")
-                continue
-            have = read(path)
-            if have == source:
-                continue
-            changed += 1
-            if args.check:
-                bad.append(f"{rel} differs from {sync.source(name).relative_to(root)}")
-            elif args.dry_run:
-                print(f"would sync {sync.source(name).relative_to(root)} -> {rel}")
-            elif have is None or have == last:
-                write(path, source)
-                made.append(str(rel))
-            else:
-                bad.append(
-                    f"{rel} was edited by hand: keep it with `bin/collie-sync --from {rel}`, "
-                    f"or move the change into {sync.source(name).relative_to(root)}"
-                )
-        if not args.check and not args.dry_run:
-            write(sync.last / name, source)
-        # A copy in a mod that lib/COPIES does not list, with the same first line, is stale.
-        head = source.split(b"\n", 1)[0]
-        for mod in sorted(p.name for p in sync.mods.iterdir() if p.is_dir()):
-            path = sync.target(mod, name)
-            if mod not in mods and (read(path) or b"").split(b"\n", 1)[0] == head:
-                bad.append(f"{path.relative_to(root)} looks like a copy of {sync.source(name).relative_to(root)}: add {mod} to lib/COPIES")
-
-    for rel in made:
-        print(f"synced {rel}")
-    if bad:
-        print("collie-sync: " + ("copies out of sync" if args.check else "not synced") + ":", file=sys.stderr)
-        for item in bad:
-            print(f"  {item}", file=sys.stderr)
-        return 1
-    if args.check:
-        print(f"collie-sync: all {sum(len(mods) for mods in table.values())} copies match lib/ and core/")
-    elif not args.dry_run:
-        print(f"collie-sync: {changed} change(s)")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+process.exit(main(process.argv.slice(2)));
