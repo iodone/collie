@@ -54,11 +54,12 @@ def public_task_commands() -> list[str]:
 
 
 def task_adapter(root: Path) -> Path:
-    source_path = SOURCE / "bin/collie-task"
-    installed_path = target_path(root, APP / "bin/collie-task")
+    """The entry itself: it answers from the service and hands the rest to the vendored command."""
+    source_path = SOURCE / "bin/collie"
+    installed_path = target_path(root, APP / "bin/collie")
     path = source_path if source_path.is_file() else installed_path
     if not path.is_file():
-        raise InstallError(f"collie task adapter is not installed; expected {source_path} or {installed_path}")
+        raise InstallError(f"collie is not installed; expected {source_path} or {installed_path}")
     return path
 
 
@@ -148,7 +149,7 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
     ruleset = source / "protocol/fixtures/ruleset.json"
     if ruleset.is_file():
         files[(STATE / "ruleset.json").as_posix()] = ruleset
-    for name in ("collie", "collie-install", "collie-sync", "collie-task", "collie-receipts", "collie-inbox", "collie-secret"):
+    for name in ("collie", "collie-install", "collie-sync", "collie-receipts", "collie-inbox", "collie-secret"):
         path = source / "bin" / name
         if path.is_file():
             files[(APP / "bin" / name).as_posix()] = path
@@ -216,9 +217,9 @@ def dependency_errors(root: Path, source: Path) -> list[str]:
             errors.append(f"missing dependency `{command}`; install bun and git first")
     bundled = source / "vendor/herdr-task"
     if not (bundled / "herdr_task/cli.py").is_file():
-        errors.append(f"missing dependency `collie-task`; no vendored herdr_task package at {bundled}")
-    if not (source / "bin/collie-task").is_file():
-        errors.append(f"missing dependency `collie-task`; no wrapper at {source / 'bin/collie-task'}")
+        errors.append(f"missing dependency `task package`; no vendored herdr_task package at {bundled}")
+    if not (source / "bin/collie").is_file():
+        errors.append(f"missing dependency `collie`; no entry at {source / 'bin/collie'}")
     addons = read_json(source / "addons.json")
     needs = addons.get("needs", {})
     if isinstance(needs, list):
@@ -535,7 +536,7 @@ def doctor(args) -> int:
     for error in dependency_failures:
         check(False, error)
     if not dependency_failures:
-        check(True, "bundled collie-task, bun and git")
+        check(True, "bundled task package, bun and git")
     source = Path(manifest.get("source", ""))
     check(source.is_dir(), f"source checkout exists: {source}")
     check((root / STATE).is_dir(), f"state directory exists: {root / STATE}")
@@ -904,8 +905,8 @@ def task_command(args) -> int:
     public = public_task_commands()
     if any(word in ("-h", "--help") for word in args.rest):
         argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
-        # The adapter is a program (bin/collie-task), not a Python module: run it as one.
-        subprocess.run([str(task_adapter(args.root)), *argv, "--help"], check=True)
+        # The entry is a program, not a Python module: run it as one.
+        subprocess.run([str(task_adapter(args.root)), "vendored", *argv, "--help"], check=True)
         return 0
     if not args.rest or args.rest[0] not in public:
         raise InstallError("collie task supports only " + "/".join(public))
@@ -937,7 +938,7 @@ def artifact_command(args) -> int:
 def adapter_command(args, command, verbs) -> int:
     if not args.rest or args.rest[0] not in verbs:
         raise InstallError(f"collie {command} supports only " + "/".join(verbs))
-    result = subprocess.run([str(task_adapter(Path.home())), *args.rest])
+    result = subprocess.run([str(task_adapter(Path.home())), "vendored", *args.rest])
     return result.returncode
 
 

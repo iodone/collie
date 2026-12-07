@@ -27,7 +27,7 @@ export type Trace = {
 };
 
 const REPO = join(new URL("./", import.meta.url).pathname, "../..");
-const VENDOR = join(REPO, "bin/collie-task");
+const VENDOR = join(REPO, "bin/collie");
 const FAKE_HC = join(REPO, "test/parity/fake-hc.py");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
@@ -247,9 +247,9 @@ function filesUnder(root: string, folder: string): Record<string, string> {
 }
 
 export const vendorRun: StepRunner = (argv, box) => {
-  // The entry as the world runs it: bin/collie-task is a program, not a Python module any more.
-  const run = spawnSync(BUN, [VENDOR, ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
-  if (run.error) throw new Error(`collie-task ${argv.join(" ")} did not start: ${run.error.message}`);
+  // The vendored task layer, as the entry hands it over.
+  const run = spawnSync(BUN, [VENDOR, "vendored", ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
+  if (run.error) throw new Error(`collie vendored ${argv.join(" ")} did not start: ${run.error.message}`);
   return { status: run.status ?? -1, stdout: run.stdout ?? "" };
 };
 

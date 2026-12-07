@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 // collie: the command line. What the service answers, it asks the service over its Unix socket;
-// what installs Collie on a machine is the installer beside it (collie-install, still Python).
+// what installs Collie on a machine is the installer beside it (collie-install, still Python), and
+// what the service does not answer is the vendored task layer's (`collie vendored`).
 //
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
-// collie-task: a POST or GET on the service's socket, under the state directory's service.sock.
+// A POST or GET on the service's socket, under the state directory's service.sock.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -75,14 +76,25 @@ const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`);
 
 // ---- what runs beside this entry ---------------------------------------------------------------
 
-function taskAdapter(root: string): string {
-  const sourcePath = join(SOURCE, "bin", "collie-task");
-  const installedPath = join(root, APP, "bin", "collie-task");
-  const path = existsSync(sourcePath) ? sourcePath : installedPath;
-  if (!existsSync(path)) {
-    throw new InstallError(`collie task adapter is not installed; expected ${sourcePath} or ${installedPath}`);
+/** The vendored task layer, as its own wrapper ran it: $COLLIE_TASK_VENDOR, ../vendor/herdr-task
+ *  beside a source checkout, then ~/.local/share/collie/vendor/herdr-task. */
+function vendored(argv: string[], stdin?: string): number {
+  const root = [
+    process.env.COLLIE_TASK_VENDOR,
+    resolve(SOURCE, "vendor", "herdr-task"),
+    join(homedir(), RUNTIME, "vendor", "herdr-task"),
+  ].filter((path): path is string => Boolean(path)).find((path) => existsSync(join(path, "herdr_task", "cli.py")));
+  if (!root) {
+    throw new InstallError("cannot find the vendored herdr_task package; set COLLIE_TASK_VENDOR to the folder that contains herdr_task/.");
   }
-  return path;
+  const child = Bun.spawnSync(["python3", "-c",
+    "import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['COLLIE_TASK_VENDOR_ROOT']); "
+    + "from herdr_task.cli import main; sys.exit(main())",
+    ...argv], {
+    ...(stdin === undefined ? { stdin: "inherit" as const } : { stdin: new TextEncoder().encode(stdin) }),
+    stdout: "inherit", stderr: "inherit", env: { ...process.env, COLLIE_TASK_VENDOR_ROOT: root },
+  });
+  return child.exitCode ?? 1;
 }
 
 function publicTaskCommands(): string[] {
@@ -171,9 +183,9 @@ function fileOrText(source: string): string {
 async function taskCommand(root: string, state: string | undefined, rest: string[]): Promise<number> {
   const publicCommands = publicTaskCommands();
   if (rest.some((word) => word === "-h" || word === "--help")) {
-    const argv = rest[0] && publicCommands.includes(rest[0]) ? [rest[0]] : [];
-    // The adapter is a program (bin/collie-task), not a Python module: run it as one.
-    const code = spawn(taskAdapter(root), [...argv, "--help"]);
+    // The vendored command's own help, for the verb asked (so one it no longer has says so).
+    const argv = rest.filter((word) => word !== "-h" && word !== "--help");
+    const code = vendored([...argv, "--help"]);
     if (code !== 0) throw new InstallError(`collie task ${argv.join(" ")} --help failed`);
     return 0;
   }
@@ -206,7 +218,7 @@ async function artifactCommand(root: string, state: string | undefined, flags: R
 
 function adapterCommand(command: string, verbs: string[], rest: string[]): number {
   if (!rest.length || !verbs.includes(rest[0])) throw new InstallError(`collie ${command} supports only ${verbs.join("/")}`);
-  return spawn(taskAdapter(homedir()), rest);
+  return vendored(rest);
 }
 
 function secretCommand(rest: string[]): number {
@@ -486,7 +498,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case "secret": return secretCommand(rest);
     // What the service does not answer itself is the vendored task layer's.
-    case "vendored": return spawn(taskAdapter(homedir()), rest);
+    case "vendored": return vendored(rest);
     // The vendored tick's passes are the service's own now; what it still does is close a task's
     // browser, so it is only asked when one exists here. (The task entry falls back to it.)
     case "tick": {
@@ -497,7 +509,7 @@ async function main(argv: string[]): Promise<number> {
         say(`${JSON.stringify({})}\n`);
         return 0;
       }
-      return spawn(taskAdapter(homedir()), ["tick", ...rest]);
+      return vendored(["tick", ...rest]);
     }
     case "roles": return rolesCommand(homedir(), undefined, rest);
     case "ticket": return ticketCommand(homedir(), undefined, rest);
