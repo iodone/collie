@@ -42,6 +42,7 @@ import { configTask } from "./flows/task-config.ts";
 import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
+import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
@@ -1014,6 +1015,25 @@ export class CollieService {
     return reaped;
   }
 
+  /** The queue pass's own report, when the service ran it. */
+  async #queueReport(): Promise<Json> {
+    if (!this.#options.taskStore) return {};
+    const settings = readSettings(settingsPath());
+    const home = process.env.HOME ?? "";
+    const ported = await tickRunnable({
+      root: storeRoot(this.#options.taskStore.dir),
+      settings,
+      now: Date.now(),
+      run: this.#run(),
+      home,
+      machine: machineOf(settings, process.env),
+      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+      machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
+    }).catch(() => ({ ok: false as const, reason: "declined" }));
+    return ported.ok ? ported.report : {};
+  }
+
   /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
   async watchTasks(): Promise<Json> {
     if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
@@ -1036,22 +1056,25 @@ export class CollieService {
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room. What it cannot answer (a dependency on another machine, no machine limits) is the
     // vendored tick's, which then runs that pass too.
-    let ownsQueue = false;
+    const queueReport = await this.#queueReport();
+    const ownsQueue = Object.keys(queueReport).length > 0;
+    // The passes over finished work are the service's own; the vendored tick still runs the ones
+    // that are not ported yet (revive, retry, news, browser), and repeats these harmlessly.
+    const report: Json = { ...queueReport };
     if (this.#options.taskStore) {
-      const settings = readSettings(settingsPath());
-      const home = process.env.HOME ?? "";
-      const ported = await tickRunnable({
+      const pass = {
         root: storeRoot(this.#options.taskStore.dir),
-        settings,
+        settings: readSettings(settingsPath()),
         now: Date.now(),
         run: this.#run(),
-        home,
-        machine: machineOf(settings, process.env),
-        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
-        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
-        machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
-      }).catch((error) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
-      ownsQueue = ported.ok;
+        home: process.env.HOME ?? "",
+        report,
+      };
+      for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
+        await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
+      }
+      await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
+        .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
     }
     const result = await run(["tick", "--json", ...(ownsQueue ? ["--no-store"] : [])]);
     const live = await this.#liveTerminals().catch(() => []);
@@ -1071,7 +1094,7 @@ export class CollieService {
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
-    return { ...result, reaped };
+    return { ...result, ...report, reaped };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {

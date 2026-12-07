@@ -23,6 +23,7 @@ import { tickRunnable } from "../service/flows/task-tick.ts";
 import { rmTask } from "../service/flows/task-rm.ts";
 import { configTask } from "../service/flows/task-config.ts";
 import { switchTask } from "../service/flows/task-switch.ts";
+import { archiveAfterMs, archivePass, endDonePass, lostLogsPass, memoryGuard } from "../service/flows/task-passes.ts";
 import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -1471,6 +1472,139 @@ describe("the commands a person runs on a list", () => {
         root, settings: {}, folder, ref: "1", run, machine, templates: join(root.dir, "templates"),
         worktreesRoot: join(root.dir, "worktrees"), home: join(root.dir, "home"),
       })).rejects.toThrow("FOLD-1 is todo; only running or ready tasks can switch agents.");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("the tick's passes over finished work", () => {
+  const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
+  const pass = (root: StoreRoot, folder: string, terminals: Record<string, Json>, over: Json = {}) => {
+    const calls: { args: string[]; env?: Json; unset?: string[] }[] = [];
+    const run: RuntimeRunner = async (_file, args, options) => {
+      calls.push({ args, ...(options?.env ? { env: options.env } : {}), ...(options?.unset ? { unset: options.unset } : {}) });
+      if (args[0] === "ls") return JSON.stringify({ terminals: Object.values(terminals) });
+      if (args[0] === "get") return JSON.stringify(terminals[args[1]] ?? { address: args[1], state: "gone" });
+      return "{}";
+    };
+    return {
+      calls,
+      options: { root, settings: {}, now: NOW, run, home: join(root.dir, "home"), ...over },
+    };
+  };
+  const agent = (address: string, over: Json = {}): Json => ({
+    address, state: "live", foreground: { name: "claude" }, status: { state: "idle" },
+    labels: { "herdr.task": "{{key}}", ...(over.labels ?? {}) }, parent: "t9", ...over,
+  });
+  const seedDone = (root: StoreRoot, folder: string, over: Json = {}): void => {
+    seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+      state: "done", started_at: 1, done_at: NOW - 120_000, done_by: "human",
+      agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }], ...over,
+    })] });
+  };
+
+  test("a Done task's idle agents end, asked as their parent", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seedDone(root, folder);
+      const terminal = { ...agent("t1"), labels: { "herdr.task": key } };
+      const { calls, options } = pass(root, folder, { t1: terminal });
+      const ended = await endDonePass(options);
+      expect(ended).toEqual(["t1"]);
+      // Ended as its parent, so no "exited" note is typed into the Assistant; then removed.
+      expect(calls.filter((call) => call.args[0] === "kill")).toEqual([{ args: ["kill", "t1"], env: { HC_TERMINAL_ID: "t9" }, unset: ["HC_TERMINAL_ID"] }]);
+      expect(calls.some((call) => call.args[0] === "rm" && call.args[1] === "t1")).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a Done task keeps an agent that is still working, and one within its grace", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seedDone(root, folder);
+      const working = { ...agent("t1", { status: { state: "working" } }), labels: { "herdr.task": key } };
+      expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
+      // A coordinator, and the terminal that asked, are never ended.
+      const coordinator = { ...agent("t2", { labels: { "herdr.task": key, "herdr.role": "coordinator" } }) };
+      expect(await endDonePass(pass(root, folder, { t2: coordinator }).options)).toEqual([]);
+      // A task that only just became Done waits for its news to go out first.
+      seedDone(root, folder, { done_at: NOW - 1000 });
+      expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
+      // Nothing left of it: the pass says so, once.
+      seedDone(root, folder);
+      await endDonePass(pass(root, folder, {}).options);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].ended_at).toBe(NOW);
+      expect(await endDonePass(pass(root, folder, {}).options)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an ended agent's log is looked for once, by its session when it has one", async () => {
+    const { root, folder, dir } = sandbox();
+    const home = mkdtempSync(join(tmpdir(), "collie-lost-"));
+    try {
+      mkdirSync(join(home, ".claude", "projects", "-repo"), { recursive: true });
+      writeFileSync(join(home, ".claude", "projects", "-repo", "sess-7.jsonl"), "{}\n");
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "done", done_at: NOW, agents: [
+          { address: "t1", agent: "claude", argv: ["claude"], at: 1, ended: NOW, session: "sess-7" },
+          { address: "t2", agent: "claude", argv: ["claude"], at: 1, ended: NOW },
+        ],
+      })] });
+      const { options } = pass(root, folder, {}, { home });
+      expect(await lostLogsPass(options)).toEqual(["FOLD-1"]);
+      const agents = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents;
+      expect([agents[0].log, agents[0].log_looked]).toEqual([join(home, ".claude", "projects", "-repo", "sess-7.jsonl"), NOW]);
+      // The one with no session and no log to find is marked as looked for, and not looked for again.
+      expect([agents[1].log, agents[1].log_looked]).toEqual([undefined, NOW]);
+      expect(await lostLogsPass(options)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a Done task is archived after its folder's days, and comes back when its agent works again", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      const settings = { everywhere: { tasks: { archive_after: "7 days" } } };
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ state: "done", done_at: NOW - 8 * 86_400_000 }),
+        task({ id: 2, state: "done", done_at: NOW - 8 * 86_400_000, archived: NOW - 86_400_000 }),
+      ] });
+      const first = await archivePass(pass(root, folder, {}, { settings }).options);
+      expect(first.archived).toEqual(["FOLD-1"]);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].archived).toBe(NOW);
+      // Its agent works again: it comes back.
+      const busy = { ...agent("t2", { status: { state: "working" } }), labels: { "herdr.task": `${slugOf(root, folder)}#2` } };
+      const second = await archivePass(pass(root, folder, { t2: busy }, { settings }).options);
+      expect(second.unarchived).toEqual(["FOLD-2"]);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[1].archived).toBeUndefined();
+      // Off, or not a number of days: never.
+      expect([archiveAfterMs(0), archiveAfterMs("off"), archiveAfterMs(null), archiveAfterMs("soon")]).toEqual([null, null, null, null]);
+      expect(archiveAfterMs("7")).toBe(7 * 86_400_000);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a machine out of memory ends idle agents of Done tasks and tells the person once", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      seedDone(root, folder);
+      const terminal = { ...agent("t1"), labels: { "herdr.task": key } };
+      const { calls, options } = pass(root, folder, { t1: terminal, "herdr-automations": { address: "herdr-automations", state: "live" } }, {
+        storeDir: root.dir,
+        sample: () => ({ at: NOW, cores: 8, load: 1, cpu: 12, mem_total: 1, mem_used: 1, memory: 92, disk: 10, disks: [] }),
+      });
+      await memoryGuard(options);
+      const label = calls.find((call) => call.args[0] === "label");
+      expect(label?.args[2]).toContain("herdr.alert=");
+      expect(label?.args[2]).toContain("Memory at 92%");
+      expect(calls.some((call) => call.args[0] === "kill")).toBe(true);
+      // Room again: the guard file goes, and nothing more is said.
+      const calm = pass(root, folder, {}, {
+        storeDir: root.dir,
+        sample: () => ({ at: NOW, cores: 8, load: 1, cpu: 12, mem_total: 1, mem_used: 1, memory: 40, disk: 10, disks: [] }),
+      });
+      await memoryGuard(calm.options);
+      expect(existsSync(join(root.dir, ".memory-guard.json"))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

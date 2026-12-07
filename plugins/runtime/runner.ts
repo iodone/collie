@@ -7,14 +7,19 @@ const execFileAsync = promisify(execFile);
 
 type Json = Record<string, any>;
 
-export type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
+export type RuntimeRunner = (file: string, args: string[], options?: {
+  cwd?: string; env?: Record<string, string>; unset?: string[];
+}) => Promise<string>;
 
 export const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
   try {
     const { stdout } = await execFileAsync(file, args, {
       maxBuffer: 4 * 1024 * 1024,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
+      ...(options?.env || options?.unset ? {
+        env: Object.fromEntries(Object.entries({ ...process.env, ...(options.env ?? {}) })
+          .filter(([key]) => !(options.unset ?? []).includes(key))),
+      } : {}),
     });
     return stdout;
   } catch (error) {
