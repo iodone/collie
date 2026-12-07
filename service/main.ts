@@ -210,7 +210,7 @@ export class CollieService {
 
   async inboxSnapshot(): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const groups = await run(["list", "--all", "--json", "--slim"]);
+    const groups = await this.#listAll();
     this.#projectQueue(groups);
     const queue = this.#queueFacts();
     return {
@@ -352,8 +352,7 @@ export class CollieService {
       const completed = await this.acceptReceipt(decision.id, persistedReceipt, folder);
       return completed.decision ?? decision;
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const current = await run(["show", taskRef, "--folder", folder, "--json"]);
+    const current = await this.#showTask(taskRef, folder);
     const stopped = current.state === "running"
       && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
@@ -736,8 +735,33 @@ export class CollieService {
   }
 
   async #showTask(ref: string, folder?: string): Promise<Json> {
+    if (this.#options.taskStore) {
+      const ported = await showTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder,
+        ref,
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
+  }
+
+  /** Every list, slim, as the Inbox reads them. */
+  async #listAll(): Promise<Json> {
+    if (this.#options.taskStore) {
+      const ported = await listTasks({
+        root: storeRoot(this.#options.taskStore.dir),
+        all: true,
+        slim: true,
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.groups as Json;
+    }
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    return run(["list", "--all", "--json", "--slim"]);
   }
 
   async taskCommand(args: string[]): Promise<Json> {
@@ -1163,7 +1187,7 @@ export class CollieService {
       if (command === "start") throw error;
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
-        const task = await run(["show", taskRef, "--folder", folder, "--json"]);
+        const task = await this.#showTask(taskRef, folder);
         if (task?.state === "done") return task;
         if (typeof task?.error === "string" && task.error.includes(`No task ${taskRef}`)) {
           return { ref: taskRef, state: "done", missing: true };
