@@ -14,6 +14,7 @@ import { readyTask } from "../../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../../service/flows/task-complete.ts";
 import { startFlagsFromArgv, startTask } from "../../service/flows/task-start.ts";
 import { machineOf } from "../../plugins/herdr/launch.ts";
+import { machineHold } from "../../plugins/machine/sample.ts";
 import type { StepRunner } from "./harness.ts";
 
 const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
@@ -95,6 +96,8 @@ export const serviceRun: StepRunner = async (argv, box) => {
         // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
         machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
         worktreesRoot: box.env.COLLIE_WORKTREES,
+        // The same machine the vendored command samples: its hold file sits beside this sandbox's store.
+        machineHold: () => machineHold({ settings, home: box.env.HOME ?? "", storeDir: box.env.COLLIE_TASK_STORE }),
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
       return {

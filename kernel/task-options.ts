@@ -99,6 +99,17 @@ export function workerPick(input: Layered & { task: Json; agent?: string }): Jso
   return pick;
 }
 
+/** An argv given on the command line (--argv), as the vendored command takes it. */
+export function agentArgvFrom(json: string): string[] {
+  let given: unknown;
+  try { given = JSON.parse(json); } catch { throw new Error("--argv must be a JSON list"); }
+  if (!Array.isArray(given) || given.length === 0) throw new Error("--argv must be a JSON list");
+  const argv = given.map(String);
+  // Codex runs its commands outside hc without --no-daemon.
+  if (agentKey(argv) === "codex" && !argv.includes("--no-daemon")) argv.push("--no-daemon");
+  return argv;
+}
+
 /** A task's agent when nobody gave an argv. */
 export function workerArgv(input: Layered & { task: Json; agent?: string }): string[] {
   const pick = workerPick(input);
