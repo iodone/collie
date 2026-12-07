@@ -90,9 +90,10 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
-    this.newApp = InputState.new({ placeholder: "app name" });
+    this.newApp = InputState.new({ placeholder: "name this app" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.appKeys = {};
+    this.copied = null;
     // Push filters by Space too, and both pages end in a code box holding the real request.
     this.pushSpace = null;
     this.pushScopeOpen = false;
@@ -497,6 +498,21 @@ export default class InboxSettings extends View {
     cx.notify();
   }
 
+  /** Copy, and say so: the icon becomes a check and the word shows for a moment. */
+  copy(text, id, cx) {
+    cx.write_to_clipboard(text);
+    this.copied = id;
+    cx.timer.after(1200, (cx) => { if (this.copied === id) { this.copied = null; cx.notify(); } });
+  }
+
+  copyButton(t, id, text) {
+    const done = this.copied === id;
+    return h_flex().gap(4).items_center()
+      .when(done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child("copied")))
+      .child(this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
+        (cx) => this.copy(text, id, cx)));
+  }
+
   /** One icon action in a row: no label, no dialog. */
   iconButton(t, id, icon, act) {
     return div().id(id).size(H.sm).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
@@ -595,19 +611,17 @@ export default class InboxSettings extends View {
   appRow(t, name, app, record = null) {
     const key = this.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
-    const facts = [
-      "sk *******",
-      record
-        ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
-        : "nothing sent yet",
-    ].join(" · ");
+    const facts = ["sk *******"];
+    if (record) {
+      facts.push(`last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`);
+    }
+    const line = facts.join(" · ");
     return h_flex().w_full().gap(8).py(8).border_b(1).border_color(t.border).items_center()
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).truncate().child(name))
-        .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(facts))
+        .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(line))
         .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).truncate().child(`error: ${record.last_error}`))))
-      .when(Boolean(key), (el) => el.child(this.iconButton(t, `app-copy-${name}`, "mods/collie-chrome/copy.svg",
-        (cx) => cx.write_to_clipboard(key))))
+      .when(Boolean(key), (el) => el.child(this.copyButton(t, `app-copy-${name}`, key)))
       .child(this.iconButton(t, `app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
   }
 
@@ -618,13 +632,12 @@ export default class InboxSettings extends View {
       .child(div().text_size(TEXT.label).text_color(t.dim).child(note))
       .child(div().w_full().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
         .child(Textarea.new(state).w_full().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground)))
-      .child(h_flex().gap(8).items_center()
-        .child(button(`${id}-copy`, "Copy", { kind: "secondary", onClick: (_e, cx) => { cx.write_to_clipboard(text); cx.notify(); } })));
+      .child(h_flex().gap(8).items_center().child(this.copyButton(t, `${id}-copy`, text)));
   }
 
   /** The Space a page filters by, and its id: one group, one rule under it. */
   scopeGroup(t, prefix, list, picked, open, onToggle, onPick) {
-    const copy = this.iconButton(t, `${prefix}-space-copy`, "mods/collie-chrome/copy.svg", (cx) => cx.write_to_clipboard(picked.id));
+    const copy = this.copyButton(t, `${prefix}-space-copy`, picked?.id ?? "");
     return v_flex().border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).pt(10).pb(6).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
@@ -1198,7 +1211,7 @@ export default class InboxSettings extends View {
       .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child("这个 Space 还没有 app。")))
       .children(apps.map(([name, app]) => this.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().pt(8).items_center().gap(8)
-        .child(div().w(180).child(Input.new(this.newApp)))
+        .child(div().w(180).child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
         .child(button("ingress-add-app", "New", { kind: "secondary", onClick: (_e, cx) => this.createApp(cx) }))
         .when(Boolean(this.appError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`))))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));

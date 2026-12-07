@@ -466,7 +466,8 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("alpha");
     expect(shown).toContain("im-bridge");
     expect(shown.some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes("Space sp6b67"))).toBe(false);
+    // An app that has sent nothing says nothing about it.
+    expect(shown.some((text) => typeof text === "string" && text.includes("nothing sent"))).toBe(false);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
     // Only two actions per app: copy (when this page holds the key) and remove.
     expect(byId("app-remove-im-bridge")).not.toBeNull();
@@ -510,6 +511,8 @@ describe("Settings › Connections", () => {
     expect(texts().some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
     await click("app-copy-im-bridge-2");
     expect(copied.at(-1)).toBe(created.value.key);
+    texts();
+    expect(texts().some((text) => text === "copied")).toBe(true);
 
     // Remove is immediate: one write, no confirmation.
     await click("app-remove-im-bridge-2");
