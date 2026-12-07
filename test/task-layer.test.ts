@@ -23,7 +23,7 @@ import { tickRunnable } from "../service/flows/task-tick.ts";
 import { rmTask } from "../service/flows/task-rm.ts";
 import { configTask } from "../service/flows/task-config.ts";
 import { switchTask } from "../service/flows/task-switch.ts";
-import { archiveAfterMs, archivePass, endDonePass, lostLogsPass, memoryGuard } from "../service/flows/task-passes.ts";
+import { archiveAfterMs, archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "../service/flows/task-passes.ts";
 import { baseArgv, lostMessage, resumeArgv, revivePass, shellLine, taskRef } from "../service/flows/task-revive.ts";
 import { holdLimits, holdReason, machineLimits } from "../kernel/machine.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
@@ -1490,7 +1490,14 @@ describe("the tick's passes over finished work", () => {
     const calls: { args: string[]; env?: Json; unset?: string[] }[] = [];
     const run: RuntimeRunner = async (_file, args, options) => {
       calls.push({ args, ...(options?.env ? { env: options.env } : {}), ...(options?.unset ? { unset: options.unset } : {}) });
-      if (args[0] === "ls") return JSON.stringify({ terminals: Object.values(terminals) });
+      if (args[0] === "ls") {
+        // hc ls --label <name>=<value> lists only the terminals that carry it.
+        const at = args.indexOf("--label");
+        const wanted = at >= 0 ? args[at + 1] : null;
+        const [name, value] = wanted ? wanted.split("=") : [null, null];
+        const listed = Object.values(terminals).filter((terminal) => !name || (terminal.labels ?? {})[name] === value);
+        return JSON.stringify({ terminals: listed });
+      }
       if (args[0] === "get") return JSON.stringify(terminals[args[1]] ?? { address: args[1], state: "gone" });
       return "{}";
     };
@@ -1591,18 +1598,35 @@ describe("the tick's passes over finished work", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("the vendored scheduler is ended when an older install still runs one", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const live = pass(root, folder, { "herdr-automations": { address: "herdr-automations", state: "live" } });
+      expect(await stopSchedulerPass(live.options)).toBe(true);
+      expect(live.calls.some((call) => call.args[0] === "kill" && call.args[1] === "herdr-automations")).toBe(true);
+      expect(live.calls.some((call) => call.args[0] === "rm" && call.args[1] === "herdr-automations")).toBe(true);
+      // None running: nothing is asked of hc beyond the one read.
+      const none = pass(root, folder, {});
+      expect(await stopSchedulerPass(none.options)).toBe(false);
+      expect(none.calls.some((call) => call.args[0] === "kill")).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a machine out of memory ends idle agents of Done tasks and tells the person once", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const key = `${slugOf(root, folder)}#1`;
       seedDone(root, folder);
       const terminal = { ...agent("t1"), labels: { "herdr.task": key } };
-      const { calls, options } = pass(root, folder, { t1: terminal, "herdr-automations": { address: "herdr-automations", state: "live" } }, {
+      // No scheduler runs any more: the alert goes on this machine's live Coordinator.
+      const coordinator = { address: "t9", state: "live", labels: { "herdr.role": "coordinator" } };
+      const { calls, options } = pass(root, folder, { t1: terminal, t9: coordinator }, {
         storeDir: root.dir,
         sample: () => ({ at: NOW, cores: 8, load: 1, cpu: 12, mem_total: 1, mem_used: 1, memory: 92, disk: 10, disks: [] }),
       });
       await memoryGuard(options);
       const label = calls.find((call) => call.args[0] === "label");
+      expect(label?.args[1]).toBe("t9");
       expect(label?.args[2]).toContain("herdr.alert=");
       expect(label?.args[2]).toContain("Memory at 92%");
       expect(calls.some((call) => call.args[0] === "kill")).toBe(true);

@@ -16,6 +16,8 @@ const DONE_GRACE_MS = 60_000;
 const DONE_WORKING_MS = 15 * 60_000;
 const GUARD_MEMORY = 85;
 const GUARD_ALERT_EVERY_MS = 30 * 60_000;
+/** The vendored command's own scheduler, once: the service is the scheduler now, and this is the
+ *  terminal an older install may still have running. */
 const SCHEDULER = "herdr-automations";
 
 export type PassOptions = {
@@ -188,6 +190,47 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
   return { archived, unarchived };
 }
 
+
+/** Ends the vendored command's scheduler if an older install still runs one: every pass it used to
+ *  do runs in the service's tick. Returns true when one was ended. */
+export async function stopSchedulerPass(options: { run: RuntimeRunner; report?: PassReport }): Promise<boolean> {
+  let scheduler: Json = {};
+  try {
+    scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]) || "{}");
+  } catch {
+    return false;
+  }
+  if (scheduler.state !== "live") return false;
+  for (const verb of ["kill", "rm"]) {
+    try {
+      await options.run("hc", [verb, SCHEDULER], { unset: ["HC_TERMINAL_ID"] });
+    } catch { /* it is gone already */ }
+  }
+  if (options.report) options.report.scheduler_ended = SCHEDULER;
+  return true;
+}
+
+/** The terminals an alert can be put on now that no scheduler runs: this machine's live
+ *  Coordinators, the surfaces the person is working at. */
+async function alertCarriers(run: RuntimeRunner): Promise<string[]> {
+  let terminals: Json[] = [];
+  try {
+    terminals = JSON.parse(await run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const terminal of terminals) {
+    const address = String(terminal.address ?? "");
+    if (!address || address.includes("/") || terminal.state !== "live") continue;
+    try {
+      const labels = JSON.parse(await run("hc", ["get", address, "--json"]) || "{}").labels ?? {};
+      if (labels[LABELS.role] === "coordinator") out.push(address);
+    } catch { /* it ended meanwhile */ }
+  }
+  return out;
+}
+
 /** Past GUARD_MEMORY% memory in use, before oomd ends everything: idle agents of Done tasks end
  *  first, then the person is told. */
 export async function memoryGuard(options: PassOptions & { storeDir: string; report?: PassReport }): Promise<void> {
@@ -205,11 +248,13 @@ export async function memoryGuard(options: PassOptions & { storeDir: string; rep
   if (ended.length > 0) sample = read();
   report.memory_guard = { memory: sample.memory, ended };
   if (sample.memory <= GUARD_MEMORY || options.now - (guard.alerted || 0) < GUARD_ALERT_EVERY_MS) return;
-  const scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]) || "{}");
-  if (scheduler.state !== "live") return;
   const terminals = JSON.parse(await options.run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
   const agents = terminals.filter((terminal: Json) => !String(terminal.address).includes("/")
     && terminal.agent && !["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh"].includes(String(terminal.agent))).length;
+  // No scheduler runs any more: the alert goes on this machine's live Coordinators, which every
+  // Herdr client shows at once (the label `collie alert` sets on its own terminal).
+  const carriers = await alertCarriers(options.run);
+  if (!carriers.length) return;
   const alert = {
     id: Math.random().toString(16).slice(2, 10),
     at: options.now,
@@ -219,10 +264,16 @@ export async function memoryGuard(options: PassOptions & { storeDir: string; rep
     about: true,
     task: options.settings.here || "This computer",
   };
-  try {
-    await options.run("hc", ["label", SCHEDULER, `${LABELS.alert}=${pyJson(alert, { compact: true, ascii: false })}`]);
+  let carried = false;
+  for (const address of carriers) {
+    try {
+      await options.run("hc", ["label", address, `${LABELS.alert}=${pyJson(alert, { compact: true, ascii: false })}`]);
+      carried = true;
+    } catch { /* that terminal ended */ }
+  }
+  if (carried) {
     guard.alerted = options.now;
     report.memory_guard.alert = alert.title;
-  } catch { /* the scheduler went away */ }
+  }
   await Bun.write(guardPath, JSON.stringify(guard));
 }
