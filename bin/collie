@@ -443,6 +443,13 @@ const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,servic
 Offline, manifest-driven installer for the collie add-on.`;
 
 async function main(argv: string[]): Promise<number> {
+  // --on <machine>: that machine's own collie answers, as the task entry forwarded it.
+  if (argv[0] === "--on" && argv[1]) {
+    const child = Bun.spawn(["hc", "exec", "--on", argv[1], "--", "collie", ...argv.slice(2)], {
+      stdin: "inherit", stdout: "inherit", stderr: "inherit", env: process.env,
+    });
+    return await child.exited;
+  }
   const command = argv[0];
   if (!command || command === "-h" || command === "--help") {
     say(`${USAGE}\n`);

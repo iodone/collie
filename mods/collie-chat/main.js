@@ -149,9 +149,9 @@ const ICONS = { copy: "copy", reply: "reply", rewind: "rewind", fork: "git-fork"
 // Reaction pills: this wide and tall (inside the ACT row, so they sit on the icons' center line
 // without towering over them), this far apart; and the gap between them and the smiley.
 const PILL = 46, PILL_H = 20, PILL_GAP = 4, PILL_EDGE = 6;
-// A task's id as shown and typed: collie-task's PREFIX-n (`ref`, e.g. HAT-1), else #n.
+// A task's id as shown and typed: collie's PREFIX-n (`ref`, e.g. HAT-1), else #n.
 const taskRef = (x) => (x?.ref ? String(x.ref) : `#${x?.id}`);
-// collie-task's status, as core/mentions.js TASK_RANK orders tasks
+// collie's status, as core/mentions.js TASK_RANK orders tasks
 const SECTION_DOT = { needs: "need", need: "need", working: "work", work: "work", ready: "ready", todo: "todo", done: "done" };
 // Task chips under a message: this wide, this far apart.
 const TASK = 170, TASK_GAP = 6;
@@ -214,7 +214,7 @@ export default class Chat extends View {
     // a subagent's row. The same conversation, box and cards, but only a view: it never claims
     // the worker's herdr.chat, never gives it a pane, and leaving it leaves the worker running.
     this.thread = P?.thread === true;
-    // A task whose agent ended: its conversation from that agent's own log, kept by collie-task
+    // A task whose agent ended: its conversation from that agent's own log, kept by collie
     // ({ path, kind }), and the task ({ machine, folder, slug, id }) for its Resume.
     this.endedLog = this.thread ? P?.log ?? null : null;
     this.taskKey = this.thread ? P?.key ?? null : null;
@@ -409,7 +409,7 @@ export default class Chat extends View {
       const rows = [...this.helpers(), ...this.jobs()];
       if (this.status() === "working" || rows.some((r) => Date.now() - (r.at ?? 0) < 61000) || (rows.length && ticks % 30 === 0)) cx.notify();
     });
-    // An Assistant's chat keeps its tasks current for their news lines (newsLines()): collie-task's own
+    // An Assistant's chat keeps its tasks current for their news lines (newsLines()): collie's own
     // statuses, the same as the Inbox's and the news it sends.
     cx.timer.every(8000, (cx) => {
       if (!this.assistant() || this.tasksLoading) return;
@@ -576,7 +576,7 @@ export default class Chat extends View {
 
   // While the box holds unsent words, its agent's terminal says so (herdr.typing=<ms>, again each
   // minute while they stay, removed once they're sent or cleared): Herdr's news and other
-  // automatic messages wait for them (collie-task's news.py, HERD-71).
+  // automatic messages wait for them (collie's news.py, HERD-71).
   markTyping(on) {
     const addr = this.phase === "ended" ? null : this.addr, at = Date.now(), was = this.typing;
     if (on && addr && was?.addr === addr && at - was.at < 60000) return;
@@ -940,7 +940,7 @@ export default class Chat extends View {
   // (a task's worker) gets the new agent typed into that shell: the same terminal, labels and
   // task. One whose terminal ended starts again the way the model picker restarts (agent.js).
   async lostSession(t, kind, fresh, cx) {
-    // A task's worker: its task's id (collie-task names its agents hat-4-fix-login).
+    // A task's worker: its task's id (collie names its agents hat-4-fix-login).
     const named = /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/.exec(t.name ?? "");
     const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.[LABELS.task] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
     // An Assistant's role is in its first message (its template): it gets that again.
@@ -956,7 +956,7 @@ export default class Chat extends View {
       } else {
         const pane = this.myPane();
         if (!mine || !pane) return;
-        // collie-task would resume the same gone session again: its task starts it anew.
+        // collie would resume the same gone session again: its task starts it anew.
         if (t.labels?.[LABELS.task]) throw new Error("ask the Coordinator to resume its task.");
         this.swapping = true;
         const next = await agent.restart(t, { argv: [...fresh, msg], resume: true, base: fresh }, pane);
@@ -1485,7 +1485,7 @@ export default class Chat extends View {
       const sp = mentions.match(this.reach?.spaces ?? [], h.toLowerCase()).map((x) => ({ space: x, name: `#${x.name}`, about: x.route ? x.machine : "This machine", key: `space-${x.id}` }));
       if (sp.length) return sp;
     }
-    // "@" at the end: the tasks on this agent's machine (collie-task), by ID or title; a pick names
+    // "@" at the end: the tasks on this agent's machine (collie), by ID or title; a pick names
     // the exact one (its folder when not this one's).
     const at = mentions.typingTask(v);
     if (at !== null) {
@@ -1822,7 +1822,7 @@ export default class Chat extends View {
 
   // ---- spaces (#shop) -------------------------------------------------------------------------
 
-  // The spaces the agent's machine reaches, from its collie-task reach map (what tell-assistant
+  // The spaces the agent's machine reaches, from its collie reach map (what tell-assistant
   // follows); none there yet: the spaces on its own machine.
   async loadReach() {
     const r = await exec("sh", ["-c", mentions.REACH_FILE], { on: this.machine }).catch(() => null);
@@ -1855,7 +1855,7 @@ export default class Chat extends View {
 
   // ---- tasks (#4) -----------------------------------------------------------------------------
 
-  // This folder's tasks, where the agent works (collie-task; on its machine for a remote agent).
+  // This folder's tasks, where the agent works (collie; on its machine for a remote agent).
   // Archived ones too (list leaves them out unless --archived): a mention still finds them.
   async loadTasks() {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
@@ -1867,7 +1867,7 @@ export default class Chat extends View {
     if (now) this.tasks = [...now, ...(tasks(old) ?? [])];
   }
 
-  // The tasks a message mentions: by their id (HAT-1, from collie-task's `ref`) or as #4.
+  // The tasks a message mentions: by their id (HAT-1, from collie's `ref`) or as #4.
   mentioned(text) {
     const t = String(text ?? "");
     // Every message asks on every render: kept per text until the task list changes (HERD-94).
@@ -1899,7 +1899,7 @@ export default class Chat extends View {
     return l[LABELS.coordinatorSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
   }
 
-  // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
+  // Every folder's tasks on its machine (collie task list --all): a space's tasks can be in any
   // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
     const r = await exec(COLLIE(), ["task", ...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
@@ -2275,8 +2275,8 @@ export default class Chat extends View {
     });
   }
 
-  // A task's chat: collie-task switch starts its worker again on the pick, in the same session
-  // when the CLI stays the same (else with a handover), and ends the old one. Only collie-task
+  // A task's chat: collie task switch starts its worker again on the pick, in the same session
+  // when the CLI stays the same (else with a handover), and ends the old one. Only collie
   // starts it, so it never gets a pane, a tab or herdr.chat (the parked sweep would end it);
   // and the Inbox's ticket follows the new worker, as after Resume.
   switchTask(pick, cx) {
@@ -2293,7 +2293,7 @@ export default class Chat extends View {
         const built = agent.argvFor(pick, { agent: this.kind, argv: t.foreground?.argv ?? [] });
         const on = k?.machine ?? this.machine;
         this.swapping = true;
-        const r = await exec(`${appHome()}/bin/collie-task`, [...(on ? ["--on", on] : []), "switch", ref, "--folder", folder,
+        const r = await exec(`${appHome()}/bin/collie`, [...(on ? ["--on", on] : []), "service", "switch", ref, "--folder", folder,
           "--argv", JSON.stringify(built.base), "--json"]);
         let out = null;
         try { out = JSON.parse(r.stdout || "null"); } catch {}
@@ -2310,7 +2310,7 @@ export default class Chat extends View {
     });
   }
 
-  // A finished or stopped task's Resume: collie-task resume starts its agent again on its session
+  // A finished or stopped task's Resume: collie task resume starts its agent again on its session
   // (a handoff when that's gone); the Inbox's ticket then follows the new agent.
   resumeTask(cx) {
     const k = this.taskKey;
@@ -2629,7 +2629,7 @@ export default class Chat extends View {
 
   // A user message the person didn't type, in words for its quiet row, else null: the session's
   // first message when the agent was started from a template (a coordinator), as a handoff, or
-  // for a task (collie-task); and any message another agent sent with hc.
+  // for a task (collie); and any message another agent sent with hc.
   brief(x, i, first = 0) {
     // core/chat-view.js: the web app's chat labels them the same way. first: where the session's
     // first message is (firstUser()).

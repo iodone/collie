@@ -67,7 +67,7 @@ export function startInbox(cx) {
     }
   });
   cx.spawn(async () => { await readTasks().catch(() => {}); });
-  // Agents' alerts (collie-task alert): labels, so no program to run; a look each second.
+  // Agents' alerts (collie alert): labels, so no program to run; a look each second.
   cx.timer.every(1000, () => agentAlerts());
   cx.timer.every(20000, (cx) => cx.spawn(async () => { await readTasks().catch(() => {}); }));
   // A thread asked for (shared "collie-chat.threadreq") that no coordinator chat took within 1.5 s
@@ -132,7 +132,7 @@ async function alert(a) {
 
 // ---- agents' alerts --------------------------------------------------------------------------
 
-// `collie-task alert "<title>" --body "<why>"` (as Shepherdr's `collie alert`): the agent's own
+// `collie alert "<title>" --body "<why>"` (as Shepherdr's `collie alert`): the agent's own
 // terminal gets the core label herdr.alert = { id, at, title, body, task?, about? }, which every
 // Herdr client sees at once. Each new one: the blocked sound and a toast, a click on it goes to
 // the agent (its chat, or its terminal when it has no pane). A task's agent, or an alert about a task
@@ -204,7 +204,7 @@ async function readTasksNow() {
   await readRetries();
 }
 
-// Assistants (coordinators) here that their provider kept cutting off (collie-task tick's
+// Assistants (coordinators) here that their provider kept cutting off (collie tick's
 // .retries.json): an item each, and once a toast.
 const told = new Set();
 async function readRetries() {
@@ -255,7 +255,7 @@ export function items() {
 export const count = () => items().length;
 
 // The tab an item is in, for the red counts on tabs and spaces: its agent's (where its chat
-// shows it, else its pane), or its task's. Task agents have no tab (collie-task runs them with no
+// shows it, else its pane), or its task's. Task agents have no tab (collie runs them with no
 // pane, as hc children of the space's coordinator): theirs is their parent's, else their space's
 // coordinator's (labels herdr.task.space, or a task's space).
 export function tabOf(item, depth = 0) {

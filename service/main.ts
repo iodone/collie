@@ -417,7 +417,7 @@ export class CollieService {
     const driverProfile = this.#roleProfile("driver", roleSettings);
     const rule = {
       to: {
-        kind: "herdr_task", space: decision.space,
+        kind: "task", space: decision.space,
         ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
@@ -627,7 +627,7 @@ export class CollieService {
   }
 
   /**
-   * Repair entry: a `collie-task` exists but has no Decision (the coordinator used the task
+   * Repair entry: a task entry exists but has no Decision (the coordinator used the task
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
@@ -784,7 +784,7 @@ export class CollieService {
   }
 
   /** What an agent's new session is told (collie-chat's SessionStart hook asks
-   *  `collie-task _session-note <terminal>`): an Assistant's settings block and the Reactions
+   *  `collie _session-note <terminal>`): an Assistant's settings block and the Reactions
    *  guide, any other agent's Reactions words; "" outside Herdr. */
   async sessionNote(terminal: string): Promise<string> {
     if (!this.#options.taskStore) return "";
@@ -807,7 +807,7 @@ export class CollieService {
     });
   }
 
-  /** Codex's PermissionRequest hook (`collie-task _allow --command <entry>`): this launch's own
+  /** Codex's PermissionRequest hook (`collie _allow --command <entry>`): this launch's own
    *  commands are allowed at once; anything else goes to the chat's card, and without one's
    *  answer Codex asks the person as usual. `out` is what the hook prints. */
   async allow(input: { raw: string; command: string }): Promise<{ out: string }> {
@@ -887,7 +887,7 @@ export class CollieService {
     return result.feed ?? result.rows ?? { ...result.view, text: result.text };
   }
 
-  /** Every live Assistant on every machine reachable from here (`collie-task assistants`). */
+  /** Every live Assistant on every machine reachable from here (`collie assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
       root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
@@ -897,7 +897,7 @@ export class CollieService {
   }
 
   /** A message to another Assistant, here or on a machine reachable from here
-   *  (`collie-task tell-assistant <target> <text>`). */
+   *  (`collie tell-assistant <target> <text>`). */
   async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
       target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir), run: this.#run(),
@@ -906,7 +906,7 @@ export class CollieService {
     });
   }
 
-  /** The reach map from here (`collie-task reach`): what this machine reaches, and through what. */
+  /** The reach map from here (`collie reach`): what this machine reaches, and through what. */
   async reach(input: { refresh?: boolean } = {}): Promise<Json> {
     return reachView(await reach({
       root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
@@ -914,7 +914,7 @@ export class CollieService {
     }));
   }
 
-  /** This machine's own node of the reach map, checked now (`collie-task _probe`): what another
+  /** This machine's own node of the reach map, checked now (`collie _probe`): what another
    *  machine's probe asks for through a link. */
   async reachProbe(input: { depth?: number; seen?: string[]; timeout?: number } = {}): Promise<Json> {
     return probeNode({

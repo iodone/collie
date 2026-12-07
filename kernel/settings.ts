@@ -1,4 +1,4 @@
-// The person's settings, layered the way the vendored collie-task reads them: Everywhere's, then
+// The person's settings, layered the way the vendored task layer reads them: Everywhere's, then
 // this machine's, then the override of the space working in the folder. Pure: the file's contents
 // and the folder are passed in.
 

@@ -92,7 +92,7 @@ const receiptId = () => `rc_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const taskRef = (result: Json): string => {
   const ref = result.ref;
   if (typeof ref !== "string" || !ref.trim() || ref.length > 240) {
-    throw new Error("collie-task add --json returned no canonical task ref");
+    throw new Error("collie task add --json returned no canonical task ref");
   }
   return ref;
 };
@@ -103,7 +103,7 @@ function spawnAction(decision: Json): Json {
   const spawn = actions[0].spawn;
   if (!spawn) throw new Error("spawn_task action has no spawn payload");
   if (typeof spawn.title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(spawn.title)) {
-    throw new Error("spawn.title is not a safe collie-task title");
+    throw new Error("spawn.title is not a safe task title");
   }
   if (typeof spawn.brief_ref !== "string" || !/^\/[^\s]+$/.test(spawn.brief_ref)) {
     throw new Error("spawn.brief_ref must be an absolute path");
@@ -119,8 +119,8 @@ export async function spawnHerdrTask(
   const run = options.run ?? defaultRunner;
   const spawn = spawnAction(decision);
   const configuredFolder = rule.to?.cwd?.path;
-  if (rule.to?.kind !== "herdr_task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
-    throw new Error("herdr agent requires a herdr_task rule with a git cwd");
+  if (rule.to?.kind !== "task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
+    throw new Error("herdr agent requires a task rule with a git cwd");
   }
   const folder = configuredFolder.startsWith("~/") ? `${homedir()}${configuredFolder.slice(1)}` : configuredFolder;
   const space = rule.to.space ?? decision.space;
@@ -167,7 +167,7 @@ export async function waitForHerdrReceipt(
     const state = view.state;
     if (state !== "ready") {
       if (state === "done") throw new Error("task reached done before a ready receipt was collected");
-      if (typeof state !== "string") throw new Error("collie-task show returned no state");
+      if (typeof state !== "string") throw new Error("collie task show returned no state");
       previousState = state;
       if (poll + 1 < maxPolls) await sleep(interval);
       continue;
