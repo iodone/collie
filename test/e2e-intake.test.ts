@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer, startIngressServer } from "../service/answer-server.ts";
+import { startApiServer } from "../service/answer-server.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
@@ -22,27 +22,22 @@ function scratch(): string {
   return dir;
 }
 
-/** The local command socket plus the HTTP ingress API the CLI posts to. */
-async function serve(service: CollieService, dir: string): Promise<{ socket: string; key: string }> {
-  const socket = join(dir, "service.sock");
-  const local = startAnswerServer(service, socket);
-  servers.push(local);
-  const api = startIngressServer(service, 0, "127.0.0.1");
+/** The one HTTP API the CLI talks to, and an app key it may use. */
+async function serve(service: CollieService, dir: string): Promise<{ dir: string; key: string }> {
+  const api = startApiServer(service, 0, "127.0.0.1");
   servers.push(api);
-  for (const server of [local, api]) {
-    if (!server.listening) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  }
+  if (!api.listening) await new Promise<void>((resolve) => api.once("listening", () => resolve()));
   const port = (api.address() as any).port;
-  writeFileSync(join(dir, "ingress-listener.json"), JSON.stringify({ host: "127.0.0.1", port }));
+  writeFileSync(join(dir, "api.json"), JSON.stringify({ host: "127.0.0.1", port }));
   const app = service.createApp({ name: "native-e2e", space: "system-weaver" });
-  return { socket, key: app.key };
+  return { dir, key: app.key };
 }
 
-function nativeIntake(running: { socket: string; key: string }, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
+function nativeIntake(running: { dir: string; key: string }, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const child = Bun.spawn([
       python, join(root, "bin", "collie"), "intake", "event",
-      "--state-dir", join(running.socket, ".."), "--token", running.key, "--file", "-",
+      "--state-dir", running.dir, "--token", running.key, "--file", "-",
     ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     child.stdin.write(JSON.stringify(envelope));
     child.stdin.end();

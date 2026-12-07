@@ -593,17 +593,15 @@ def doctor(args) -> int:
             check((app_root(root) / "mods" / mod).is_dir(), f"layout mod `{mod}` is installed")
     except InstallError as exc:
         check(False, str(exc))
-    listener_path = target_path(root, STATE / "ingress-listener.json")
-    socket_path = target_path(root, STATE / "service.sock")
+    api_path = target_path(root, STATE / "api.json")
     try:
-        listener = read_json(listener_path) if listener_path.is_file() else None
-        if listener:
-            print(f"INFO ingress API: http://{listener['host']}:{listener['port']}")
-        elif socket_path.exists():
-            # An upgrade in flight: the running service predates the ingress API. Restart it.
-            print("WARN ingress API: the running service has not opened it yet; restart the service")
+        api = read_json(api_path) if api_path.is_file() else None
+        if api:
+            print(f"INFO collie API: http://{api['host']}:{api['port']}")
+            if api["host"] not in ("127.0.0.1", "::1", "localhost"):
+                print("WARN collie API is not on loopback: its command routes are reachable from the network")
         else:
-            print("INFO ingress API: starts with the service")
+            print("INFO collie API: starts with the service")
     except InstallError as exc:
         check(False, str(exc))
     sources_path = target_path(root, CONFIG / "sources.json")
@@ -740,33 +738,11 @@ def service_uninstall(args) -> int:
     return 0
 
 def service_health(root: Path):
-    socket_path = target_path(root, STATE / "service.sock")
-    if not socket_path.exists():
-        return False, {"error": f"collie service is not running (no socket at {socket_path})"}
-    import socket
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(3)
+    url = _api_url(root)
     try:
-        client.connect(str(socket_path))
-        client.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        chunks = []
-        while True:
-            chunk = client.recv(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-    except OSError as exc:
-        return False, {"error": f"collie service did not answer: {exc}"}
-    finally:
-        client.close()
-    raw = b"".join(chunks)
-    head, _, body = raw.partition(b"\r\n\r\n")
-    if b" 200 " not in head.split(b"\r\n", 1)[0]:
-        return False, {"error": f"collie service health failed: {head.decode(errors='replace')}"}
-    try:
-        return True, json.loads(body or b"{}")
-    except ValueError:
-        return False, {"error": "collie service returned invalid JSON"}
+        return True, _api_request("GET", url, "/health")
+    except InstallError as exc:
+        return False, {"error": str(exc)}
 
 
 def service_start(args) -> int:
@@ -881,39 +857,48 @@ def uninstall(args) -> int:
     return 0
 
 
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path):
-        super().__init__("localhost", timeout=20)
-        self.socket_path = socket_path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(120)
-        self.sock.connect(str(self.socket_path))
-
-
-def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+def _api_url(root: Path, state_dir: Path | None = None) -> str:
+    """Where the collie API listens: the service writes it, the environment can override it."""
+    override = os.environ.get("COLLIE_API_URL")
+    if override:
+        return override.rstrip("/")
     state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    body = json.dumps(payload).encode("utf-8")
+    path = state / "api.json"
+    if path.exists():
+        try:
+            api = json.loads(path.read_text())
+            return f"http://{api['host']}:{api['port']}"
+        except (ValueError, KeyError):
+            pass
+    # No guessing a port: a stray default would talk to whatever else listens there.
+    raise InstallError(f"the collie API is not running (no api.json at {path}; start the service or set COLLIE_API_URL)")
+
+
+def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None) -> dict:
+    parsed = urlparse(url)
+    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
     try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("POST", route, body=body, headers={"content-type": "application/json", "connection": "close", **(headers or {})})
+        connection.request(method, route, body=body, headers={"connection": "close", **(headers or {})})
         response = connection.getresponse()
         raw = response.read()
         status = response.status
-        connection.close()
     except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
+        raise InstallError(f"can't reach the collie API at {url}: {exc}") from exc
+    finally:
+        connection.close()
     try:
         data = json.loads(raw.decode("utf-8") or "{}")
     except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
+        raise InstallError("collie API returned invalid JSON") from exc
     if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
+        raise InstallError(str(data.get("error") or f"collie API returned {status}"))
     return data
+
+
+def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+    url = _api_url(root, state_dir)
+    body = json.dumps(payload).encode("utf-8")
+    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})})
 
 
 def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: Path | None = None, attempts: int = 3) -> dict:
@@ -933,65 +918,8 @@ def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: P
     raise last if last else InstallError("collie service did not answer")
 
 
-def _ingress_url(root: Path, state_dir: Path | None = None) -> str:
-    """Where the ingress API listens: the service writes it, the environment can override it."""
-    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    path = state / "ingress-listener.json"
-    if path.exists():
-        try:
-            listener = json.loads(path.read_text())
-            return f"http://{listener['host']}:{listener['port']}"
-        except (ValueError, KeyError):
-            pass
-    return f"http://{os.environ.get('COLLIE_INGRESS_HOST', '127.0.0.1')}:{os.environ.get('COLLIE_INGRESS_PORT', '8787')}"
-
-
-def _ingress_post(url: str, payload: dict, key: str) -> dict:
-    """POST one Event to the ingress API. Every call carries an app key; there is no local shortcut."""
-    parsed = urlparse(url)
-    body = json.dumps(payload).encode("utf-8")
-    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
-    try:
-        connection.request("POST", parsed.path or "/v1/ingress", body=body, headers={
-            "content-type": "application/json", "authorization": f"Bearer {key}", "connection": "close",
-        })
-        response = connection.getresponse()
-        raw = response.read()
-        status = response.status
-    except OSError as exc:
-        raise InstallError(f"can't reach the collie ingress API at {url}: {exc}") from exc
-    finally:
-        connection.close()
-    try:
-        data = json.loads(raw.decode("utf-8") or "{}")
-    except ValueError as exc:
-        raise InstallError("collie ingress returned invalid JSON") from exc
-    if status != 200:
-        raise InstallError(str(data.get("error") or f"collie ingress returned {status}"))
-    return data
-
-
 def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
-    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("GET", route, headers={"connection": "close"})
-        response = connection.getresponse()
-        raw = response.read()
-        status = response.status
-        connection.close()
-    except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
-    try:
-        data = json.loads(raw.decode("utf-8") or "{}")
-    except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
-    if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
-    return data
+    return _api_request("GET", _api_url(root, state_dir), route)
 
 
 def task_command(args) -> int:
@@ -1298,7 +1226,7 @@ def intake_event(args) -> int:
     token = args.token or (os.environ.get(args.token_env) if args.token_env else None)
     if not token:
         raise InstallError("an app key is required: --token or --token-env (collie app create <name> --space <id>)")
-    result = _ingress_post(_ingress_url(args.root, args.state_dir), event, token)
+    result = _service_post(args.root, "/v1/ingress", event, args.state_dir, {"authorization": f"Bearer {token}"})
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

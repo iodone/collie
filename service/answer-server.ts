@@ -35,8 +35,8 @@ function health(service: CollieService, startedAt: number): Json {
 
 type Json = Record<string, any>;
 
-/** The local surface: the CLI's command routes on the Unix socket. Events never arrive here. */
-export function serviceHandler(service: CollieService) {
+/** One HTTP API: the CLI's command routes, plus the ingress route that needs an app key. */
+export function apiHandler(service: CollieService) {
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
@@ -66,6 +66,8 @@ export function serviceHandler(service: CollieService) {
         const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
         return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });
       }
+      if (request.method === "POST" && url === "/v1/ingress") return await ingress(service, request, response);
+
       if (request.method !== "POST") return send(response, 404, { error: "not found" });
 
       const body = await readBody(request);
@@ -108,50 +110,31 @@ export function serviceHandler(service: CollieService) {
 }
 
 /**
- * The ingress surface, over HTTP only: an app key is required, and an app may only file into its
- * own Space. There is no local-socket path for events — a caller is a caller.
+ * Events arrive over HTTP with an app key, and an app may only file into its own Space. There is
+ * no other way in: no socket, no trusted local caller.
  */
-export function ingressHandler(service: CollieService) {
-  const startedAt = Date.now();
-  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    const url = (request.url ?? "").split("?")[0];
-    try {
-      if (request.method === "GET" && url === "/health") return send(response, 200, health(service, startedAt));
-      if (request.method === "GET" && url.startsWith("/v1/events/")) {
-        const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
-        return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });
-      }
-      if (request.method !== "POST" || url !== "/v1/ingress") return send(response, 404, { error: "not found" });
-
-      const config = loadIngressConfig(service.configDir);
-      const auth = appAuth(config, request.headers.authorization);
-      if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
-      const app = config.apps[auth.app];
-      const input = JSON.parse((await readBody(request)) || "{}");
-      const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
-      const foreign = named.filter((space: string) => space !== app.space);
-      try {
-        if (!app.space) throw new Error(`app ${auth.app} has no Space to file into`);
-        if (foreign.length) throw new Error(`app ${auth.app} may only file into ${app.space}, not ${foreign.join(", ")}`);
-        const eventInput = named.length ? input : { ...input, space_candidates: [app.space] };
-        const result = await service.handleEvent(service.intake(eventInput));
-        service.recordAppActivity(auth.app, result.status);
-        return send(response, 200, result);
-      } catch (error) {
-        service.recordAppActivity(auth.app, "refused", String(error instanceof Error ? error.message : error));
-        throw error;
-      }
-    } catch (error) {
-      send(response, 400, { error: error instanceof Error ? error.message : String(error) });
-    }
-  };
+async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const config = loadIngressConfig(service.configDir);
+  const auth = appAuth(config, request.headers.authorization);
+  if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
+  const app = config.apps[auth.app];
+  const input = JSON.parse((await readBody(request)) || "{}");
+  const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
+  const foreign = named.filter((space: string) => space !== app.space);
+  try {
+    if (!app.space) throw new Error(`app ${auth.app} has no Space to file into`);
+    if (foreign.length) throw new Error(`app ${auth.app} may only file into ${app.space}, not ${foreign.join(", ")}`);
+    const eventInput = named.length ? input : { ...input, space_candidates: [app.space] };
+    const result = await service.handleEvent(service.intake(eventInput));
+    service.recordAppActivity(auth.app, result.status);
+    return send(response, 200, result);
+  } catch (error) {
+    service.recordAppActivity(auth.app, "refused", String(error instanceof Error ? error.message : error));
+    return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
-export function startAnswerServer(service: CollieService, socketPath: string) {
-  return createServer(serviceHandler(service)).listen(socketPath);
-}
-
-/** The ingress API: HTTP, always on. Clients call this; nothing posts events to the Unix socket. */
-export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  return createServer(ingressHandler(service)).listen(port, host);
+/** The one server: HTTP, always on. */
+export function startApiServer(service: CollieService, port: number, host = "127.0.0.1") {
+  return createServer(apiHandler(service)).listen(port, host);
 }

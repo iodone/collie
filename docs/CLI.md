@@ -18,7 +18,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 
 ```text
 --root <dir>       隔离的 HOME，用于测试安装
---state-dir <dir>  Ledger / queue / socket 所在目录
+--state-dir <dir>  Ledger / queue / api.json 所在目录
 ```
 
 默认 `--root` 是当前 HOME，默认 state 是 `~/.local/state/collie`。
@@ -362,7 +362,7 @@ collie coordinator restart <terminal>
 - 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
-- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Unix socket 只有本地命令路由，不收事件。每次调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401。
+- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。
 - `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 轮询拉取，`collie source poll` 手动触发一次。
 - 当前格式只支持不可变 Decision / Request / Reply 和四态 Task。旧 Decision `open / waiting / settled`、`Decision.settled`、Decision 内嵌 ask / Request / Card、持久化 Card answer 及旧 Decision 生命周期命令格式均不受支持；没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是启用当前版本前的运维操作，不属于本命令面。
 

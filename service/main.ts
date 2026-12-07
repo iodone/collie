@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -11,7 +11,7 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { startApiServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
@@ -1888,17 +1888,20 @@ if (import.meta.main) {
   });
   // Collie reads its own workspaces.json; keep it current from Herdr's core API before serving.
   await service.refreshSpaces();
-  const socketPath = join(stateDir, "service.sock");
-  if (existsSync(socketPath)) unlinkSync(socketPath);
-  startAnswerServer(service, socketPath);
-  // Ingress is HTTP, always on: an app key is required, so nothing is trusted for being local.
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 8787);
-  const ingressHost = process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1";
-  const ingress = startIngressServer(service, ingressPort, ingressHost);
-  ingress.on("error", (error: Error) => console.error(`collie ingress could not listen on ${ingressHost}:${ingressPort}: ${error.message}`));
-  service.listener = { host: ingressHost, port: ingressPort };
-  writeFileSync(join(stateDir, "ingress-listener.json"), `${JSON.stringify({ host: ingressHost, port: ingressPort, at: Date.now() })}\n`, { mode: 0o600 });
-  console.error(`collie ingress listening on http://${ingressHost}:${ingressPort}`);
+  // A socket from an older build is not an API any more: drop it so nothing keeps looking for one.
+  rmSync(join(stateDir, "service.sock"), { force: true });
+  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
+  // writes where it listens, so the CLI and the Settings page can find it.
+  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
+  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const api = startApiServer(service, apiPort, apiHost);
+  api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
+  service.listener = { host: apiHost, port: apiPort };
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now() })}\n`, { mode: 0o600 });
+  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
+  }
+  console.error(`collie API listening on http://${apiHost}:${apiPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {
