@@ -740,7 +740,7 @@ export default class InboxSettings extends View {
     return v_flex().gap(8)
       .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Example request", { size: TEXT.body, color: t.foreground })))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(note, { color: t.dim })))
-      .child(div().relative().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
+      .child(div().relative().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.raised).p(8)
         .child(Editor.new(state).w_full().h_full())
         .child(div().absolute().top(2).right(2).child(this.copyIcon(t, `${id}-copy`, text))));
   }
@@ -913,7 +913,7 @@ export default class InboxSettings extends View {
     const open = this.modelMenu === role;
     return v_flex().gap(6)
       .child(h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+        .border_1().border_color(t.input).bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((e, cx) => {
           cx.stop_propagation();
           this.modelMenu = open ? null : role;
@@ -1057,7 +1057,7 @@ export default class InboxSettings extends View {
   /** The closed Space control, as the file picker draws its own. */
   spaceControl(t, prefix, picked, open, withEverywhere, onToggle) {
     return h_flex().id(`${prefix}-pick`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-      .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+      .border_1().border_color(t.input).bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); onToggle(); cx.notify(); })
       .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim)
         .child(copyable(picked ? picked.name ?? picked.id : withEverywhere ? "Everywhere" : "Pick a Space", { color: picked ? t.foreground : t.dim })))
@@ -1510,7 +1510,7 @@ export default class InboxSettings extends View {
       .when(active === "runner", (el) => el.child(v_flex().pt(12).pb(20)
         .child(this.runnerRows(t, doc.roleId))))
       .when(active === "prompt", (el) => el.child(v_flex().pt(12).pb(20)
-        .child(div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).p(8)
+        .child(div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.raised).p(8)
           .child(Textarea.new(this.fileEditor).w_full().h(440).text_size(TEXT.body)))))
       .when(this.definitionError, (el) => el.child(div().pt(2).text_size(TEXT.label).text_color(t.ansi1).child(this.definitionError)));
   }
@@ -1564,7 +1564,7 @@ export default class InboxSettings extends View {
       .child(h_flex().gap(10).items_center()
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
         .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(this.definitionDirectory(kind)))
-        .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).cursor_pointer()
+        .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.raised).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, c) => { c.stop_propagation(); this.menu = open ? null : key; c.notify(); })
           .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
