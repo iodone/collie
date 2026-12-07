@@ -1632,7 +1632,7 @@ export default class InboxSettings extends View {
           .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1 }))))))
       .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0());
     const card = v_flex().id("collie-settings").track_focus(this.handle).w_full().h_full().max_h(900).min_h(0)
-      .rounded(12).border_1().border_color(t.border).bg(t.background).shadow_lg().overflow_hidden()
+      .rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg().overflow_hidden()
       .on_click((_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => { if (e.key === "escape") this.close(); })
       .child(tabs)
