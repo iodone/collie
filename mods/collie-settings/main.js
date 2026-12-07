@@ -1,8 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, TextView, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
+import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
+import { TEXT, RADIUS, H, button, copyable, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
@@ -58,20 +58,12 @@ const SOURCE_WORD = {
   space: "This Space",
 };
 
-let textSeq = 0;
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
-const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
 /** Text a person can select and copy. Every label on these pages goes through it. */
-const copyable = (value, { size = TEXT.label, color = null, mono = false } = {}) => {
-  let el = TextView.html(`settings-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
-    .selectable(true).text_size(size);
-  if (color) el = el.text_color(color);
-  return mono ? el.font_family("JetBrains Mono") : el;
-};
 
 export default class InboxSettings extends View {
   init(_props, cx) {
     this.appKeys = {};
+    this.rotateApp = null;
     this.tab = "collaboration";
     this.section = "coordinator";
     // What the service's snapshot says about the Collaboration and Ingress tabs.
@@ -166,7 +158,7 @@ export default class InboxSettings extends View {
     }
   }
 
-  saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child("Saved") : null; }
+  saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child(copyable("Saved", { size: TEXT.label })) : null; }
 
   queueSave(key, task, cx) {
     // One spawn per write, and the task is handed that spawn's cx: the click's cx is gone by the
@@ -544,6 +536,41 @@ export default class InboxSettings extends View {
       .child(svg(icon).size(14));
   }
 
+  /** The key action on an app row: copy the key this page holds, or offer to mint a new one. */
+  appKeyAction(t, name, key) {
+    return key
+      ? this.copyButton(t, `app-copy-${name}`, key)
+      : this.iconButton(t, `app-copy-${name}`, "mods/collie-chrome/copy.svg", (cx) => { this.rotateApp = name; cx.notify(); });
+  }
+
+  /** Collie keeps a hash, so an old key cannot be shown again: minting a new one is the only way. */
+  rotateDialog(t) {
+    const name = this.rotateApp;
+    return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
+      .child(v_flex().id("rotate-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
+        .on_click((_e, c) => c.stop_propagation())
+        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground)
+          .child(copyable(`重新生成 ${name} 的 key？`, { size: TEXT.title, color: t.foreground })))
+        .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
+          .child(copyable("Collie 只保存 key 的 hash，旧的 key 取不回来。重新生成后旧 key 立即失效，正在使用它的接入会收到 401。", { size: TEXT.label, color: t.muted })))
+        .child(div().h(8))
+        .child(dialogFooter({
+          onCancel: (_e, cx) => { this.rotateApp = null; cx.notify(); },
+          primary: { id: "rotate-confirm-yes", label: "重新生成", kind: "danger", onClick: (_e, cx) => this.rotateKey(name, cx) },
+        })));
+  }
+
+  rotateKey(name, cx) {
+    let key;
+    try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); this.rotateApp = null; cx.notify(); return; }
+    const apps = { ...(this.ingressState.apps ?? {}) };
+    this.appKeys[name] = key;
+    this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { ...(apps[name] ?? {}), key_prefix: key.slice(0, 16) } } };
+    this.rotateApp = null;
+    this.saveIngress({ app: name, value: { key } }, cx);
+    cx.notify();
+  }
+
   /** A section of a page: the title, its rows, and New. */
   sectionLabel(t, title, right = null) {
     return h_flex().w_full().pt(14).pb(4).items_center().gap(8)
@@ -619,8 +646,8 @@ export default class InboxSettings extends View {
         .child(this.iconButton(t, `source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
       .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
       .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
-        .child(`→ this Space: ${routed.join(", ") || "—"} (${how})`)))
-      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)))
+        .child(copyable(`→ this Space: ${routed.join(", ") || "—"} (${how})`, { size: TEXT.label, color: t.dim }))))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
       .when(Boolean(inputs), (el) => el
         .child(this.field(t, "Connection", inputs.connection, "the name of a connection above"))
         .child(this.field(t, "Kinds", inputs.kinds, "merge_request, issue"))
@@ -642,7 +669,7 @@ export default class InboxSettings extends View {
         .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
         .child(h_flex().gap(6).items_center()
           .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("sk-************", { color: t.dim, mono: true })))
-          .when(Boolean(key), (el) => el.child(this.copyButton(t, `app-copy-${name}`, key)))
+          .child(this.appKeyAction(t, name, key))
           .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
         .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
       .child(this.iconButton(t, `app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
@@ -684,10 +711,10 @@ export default class InboxSettings extends View {
   /** What a person has to do outside Collie before a connection can read anything. */
   connectionGuide(t) {
     return v_flex().w_full().gap(6).py(10)
-      .child(div().text_size(TEXT.body).text_color(t.foreground).child("How to connect a GitLab instance"))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child("1. In GitLab, create a read-only token with the read_api scope."))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child("2. Put it in Collie's vault: collie secret set <name>. The page shows names, never values; collie secret list shows what exists."))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child("3. Add the connection below (API base URL + that name), then a source (repositories, kinds, interval, Space mapping) and press Poll now."));
+      .child(div().text_size(TEXT.body).text_color(t.foreground).child(copyable("How to connect a GitLab instance", { size: TEXT.body, color: t.foreground })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("1. In GitLab, create a read-only token with the read_api scope.", { size: TEXT.label, color: t.dim })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("2. Put it in Collie's vault: collie secret set <name>. The page shows names, never values; collie secret list shows what exists.", { size: TEXT.label, color: t.dim })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("3. Add the connection below (API base URL + that name), then a source (repositories, kinds, interval, Space mapping) and press Poll now.", { size: TEXT.label, color: t.dim })));
   }
 
   spaceHint() {
@@ -723,8 +750,8 @@ export default class InboxSettings extends View {
         .child(this.iconButton(t, `source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
       .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
       .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
-        .child(`→ this Space: ${routed.join(", ") || "—"} (${how})`)))
-      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)))
+        .child(copyable(`→ this Space: ${routed.join(", ") || "—"} (${how})`, { size: TEXT.label, color: t.dim }))))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
       .when(Boolean(inputs), (el) => el
         .child(this.field(t, "Connection", inputs.connection, "the name of a connection above"))
         .child(this.field(t, "Kinds", inputs.kinds, "merge_request, issue"))
@@ -877,13 +904,13 @@ export default class InboxSettings extends View {
     } : null;
     if (!text) return v_flex();
     const list = (items) => v_flex().gap(3).children(items.map((item) => h_flex().gap(6).items_start()
-      .child(div().w(8).flex_none().text_size(TEXT.label).text_color(t.dim).child("•"))
+      .child(div().w(8).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("•", { size: TEXT.label, color: t.dim })))
       .child(div().flex_1().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(item))));
     return v_flex().pb(12).gap(6)
       .child(div().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(text.purpose))
-      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child("它负责"))
+      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child(copyable("它负责", { size: TEXT.label, color: t.foreground })))
         .child(list(text.duties)))
-      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child("它不负责"))
+      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child(copyable("它不负责", { size: TEXT.label, color: t.foreground })))
         .child(list(text.not)));
   }
 
@@ -906,7 +933,7 @@ export default class InboxSettings extends View {
 
   modelControl(t, role, coord) {
     if (this.modelError) return div().text_size(TEXT.label).text_color(t.ansi1).child(this.modelError);
-    if (!coord) return div().text_size(TEXT.label).text_color(t.dim).child("Loading agents…");
+    if (!coord) return div().text_size(TEXT.label).text_color(t.dim).child(copyable("Loading agents…", { size: TEXT.label, color: t.dim }));
     const agent = coord.sel.agent;
     const menu = coord.data.menus[agent] ?? { models: [] };
     const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
@@ -924,7 +951,7 @@ export default class InboxSettings extends View {
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
         .border_1().border_color(t.border).bg(t.popover)
-        .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
+        .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child(copyable("No models.", { size: TEXT.label, color: t.dim }))))
         .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
           check: item.id === coord.sel.model,
           onClick: (_e, cx) => {
@@ -1135,7 +1162,7 @@ export default class InboxSettings extends View {
     if (this.workspaceError) {
       return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
     }
-    if (!this.workspace) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    if (!this.workspace) return div().py(12).text_size(TEXT.label).text_color(t.dim).child(copyable("Loading settings…", { size: TEXT.label, color: t.dim }));
     return this.workspace;
   }
 
@@ -1143,10 +1170,10 @@ export default class InboxSettings extends View {
   provenance(t, { id, resolved, setWord, remote, onReset }) {
     const own = Boolean(resolved?.own);
     const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
-    if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`);
+    if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(copyable(`Inherited from ${source}`, { size: TEXT.label, color: t.dim }));
     if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(setWord);
     return h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
-      .child(`${setWord} ·`)
+      .child(copyable(`${setWord} ·`, { size: TEXT.label, color: t.dim }))
       .child(link(`${id}-reset`, "Reset", (_e, cx) => onReset(cx)));
   }
 
@@ -1173,7 +1200,7 @@ export default class InboxSettings extends View {
       const message = String(error?.message ?? error);
       this.pageLog(`machines render failed: ${message}`);
       return v_flex().py(12).gap(6)
-        .child(div().text_size(TEXT.body).text_color(t.ansi1).child("The Machines page could not be drawn."))
+        .child(div().text_size(TEXT.body).text_color(t.ansi1).child(copyable("The Machines page could not be drawn.", { size: TEXT.body, color: t.ansi1 })))
         .child(div().text_size(TEXT.label).text_color(t.dim).child(message));
     }
   }
@@ -1181,11 +1208,11 @@ export default class InboxSettings extends View {
   machinesBody(t) {
     const remote = Boolean(this.machines?.pushed_from);
     return v_flex()
-      .child(div().pt(4).pb(10).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
+      .child(div().pt(4).pb(10).text_size(TEXT.label).line_height("17px").text_color(t.dim).child(copyable("The same for every space.", { size: TEXT.label, color: t.dim })))
       .child(this.heading(t, "Machines"))
-      .child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("When new tasks wait, on every machine"))
+      .child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim).child(copyable("When new tasks wait, on every machine", { size: TEXT.label, color: t.dim })))
       .when(remote, (el) => el.child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim)
-        .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`)))
+        .child(copyable(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`, { size: TEXT.label, color: t.dim }))))
       .child(this.machineBody(t, remote));
   }
 
@@ -1195,7 +1222,7 @@ export default class InboxSettings extends View {
       return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.machinesError);
     }
     const view = this.machines;
-    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
+    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child(copyable("Loading settings…", { size: TEXT.label, color: t.dim }));
     const limits = view.limits ?? {};
     const setWord = "Set for Everywhere";
     return v_flex()
@@ -1244,11 +1271,11 @@ export default class InboxSettings extends View {
     const head = v_flex().pt(18)
       .child(this.heading(t, "This computer"))
       .child(h_flex().w_full().py(10).items_center().justify_between()
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Health"))
-        .child(div().text_size(TEXT.label).text_color(t.dim).child("Read just now")));
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Health", { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("Read just now", { size: TEXT.label, color: t.dim }))));
     if (!health) {
       return v_flex().child(head)
-        .child(div().pb(10).text_size(TEXT.label).text_color(t.dim).child("Health unavailable"));
+        .child(div().pb(10).text_size(TEXT.label).text_color(t.dim).child(copyable("Health unavailable", { size: TEXT.label, color: t.dim })));
     }
     const gb = (bytes) => (Number(bytes) / 1024 ** 3).toFixed(1);
     const disks = Array.isArray(health.disks) ? health.disks : [];
@@ -1258,7 +1285,7 @@ export default class InboxSettings extends View {
         .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(label))
         .child(div().flex_1().h(6).rounded(3).bg(t.raised)
           .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.min(100, Math.max(0, Number(pct) || 0))}%`)))
-        .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(`${pct}%`)))
+        .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(copyable(`${pct}%`, { size: TEXT.body, color: t.foreground }))))
       .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(detail));
     return v_flex().child(head)
       .child(meter("CPU", health.cpu, `Load ${health.load} on ${health.cores} cores`))
@@ -1270,11 +1297,11 @@ export default class InboxSettings extends View {
     return v_flex()
       .child(this.heading(t, "Diagnostics", "Paths and service state; runtime data is not editable here."))
       .child(this.row(t, "Config directory", "Coordinator, roles, ingress and workspace configuration.",
-        div().text_size(TEXT.label).text_color(t.dim).child("~/.config/collie")))
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim }))))
       .child(this.row(t, "State directory", "Ledger, queue, ingress snapshot, pending notifications and sockets.",
-        div().text_size(TEXT.label).text_color(t.dim).child("~/.local/state/collie")))
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim }))))
       .child(this.row(t, "Event ingress", "Native POST /v1/ingress; external events are read from connections, never pushed.",
-        div().text_size(TEXT.label).text_color(t.dim).child("service.sock")));
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("service.sock", { size: TEXT.label, color: t.dim }))));
   }
 
   /** Pull: what Collie reads, grouped by the Space it reads into. */
@@ -1358,11 +1385,11 @@ export default class InboxSettings extends View {
       .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("System"))
+      .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
       .child(item("coordinator", "Coordinator"))
       .child(item("driver", "Driver"))
       .child(div().h(1).mx(8).my(6).bg(t.border))
-      .child(div().px(8).pt(2).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("User"))
+      .child(div().px(8).pt(2).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("User", { size: TEXT.label, color: t.dim })))
       .child(item("roles", "Roles"))
       .child(item("playbooks", "Playbooks"));
   }
@@ -1405,10 +1432,29 @@ export default class InboxSettings extends View {
   }
 
   // New is one file: a valid template is written, the service reloads it, and the whole file opens.
+  /** A role or playbook file is written by the service; this page only queues it. */
+  writeDefinition(payload, done, cx) {
+    this.queueSave("definitions", async (cx) => {
+      const path = await this.queueWrites([{ kind: "definition", ...payload }]);
+      this.reloadWhenApplied(cx, async (cx) => {
+        try {
+          await done(cx);
+          this.definitionError = null;
+        } catch (error) { this.definitionError = String(error?.message ?? error); }
+        this.flashSaved(cx);
+        cx.notify();
+      }, 20, path);
+    }, cx);
+  }
+
+  flashSaved(cx) {
+    this.savedAt = Date.now();
+    cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+  }
+
   createNewDefinition(kind, cx) {
     cx.spawn(async (cx) => {
       try {
-        const dir = configDirectory(home(), kind);
         const base = kind === "roles" ? "role" : "playbook";
         const taken = new Set((kind === "roles" ? this.roles : this.playbooks).map((item) => item.name));
         let n = 1, id = `${base}-${n}`, path = definitionFile(home(), kind, id);
@@ -1417,16 +1463,12 @@ export default class InboxSettings extends View {
           id = `${base}-${n}`;
           path = definitionFile(home(), kind, id);
         }
-        await exec("mkdir", ["-p", dir]);
-        await writeTextFile(path, kind === "roles" ? blankRoleText(id) : blankPlaybookText(id), null);
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
-        await this.load();
-        this.viewTab = kind === "roles" ? "runner" : "prompt";
-        this.confirmDelete = false;
-        this.openDefinition(kind, path, cx);
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+        this.writeDefinition({ file: kind, name: `${id}.md`, create: true, text: kind === "roles" ? blankRoleText(id) : blankPlaybookText(id) }, async (cx) => {
+          await this.load();
+          this.viewTab = kind === "roles" ? "runner" : "prompt";
+          this.confirmDelete = false;
+          this.openDefinition(kind, path, cx);
+        }, cx);
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       cx.notify();
     });
@@ -1450,23 +1492,13 @@ export default class InboxSettings extends View {
     const doc = this.doc;
     if (!doc) return;
     this.confirmDelete = false;
-    cx.spawn(async (cx) => {
-      try {
-        const removed = await exec("rm", [doc.file]);
-        if (removed.code !== 0) throw new Error((removed.stderr || removed.stdout || "delete failed").trim());
-        this.doc = null;
-        delete this.picks[doc.kind];
-        this.fileEditor.set_value("");
-        this.fileNameInput.set_value("");
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
-        await this.load();
-        this.definitionError = null;
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-      } catch (error) { this.definitionError = String(error?.message ?? error); }
-      cx.notify();
-    });
+    this.writeDefinition({ file: doc.kind, name: this.fileName(doc.file), text: null }, async (cx) => {
+      this.doc = null;
+      delete this.picks[doc.kind];
+      this.fileEditor.set_value("");
+      this.fileNameInput.set_value("");
+      await this.load();
+    }, cx);
   }
 
   deleteConfirm(t, cx) {
@@ -1477,9 +1509,9 @@ export default class InboxSettings extends View {
       .on_click((_e, c) => { c.stop_propagation(); this.confirmDelete = false; c.notify(); })
       .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
         .on_click((_e, c) => c.stop_propagation())
-        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Delete ${noun}?`))
+        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable(`Delete ${noun}?`, { size: TEXT.title, color: t.foreground })))
         .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
-          .child(`This removes ${this.fileName(doc.file)} from ~/.config/collie/${doc.kind}. It cannot be undone.`))
+          .child(copyable(`This removes ${this.fileName(doc.file)} from ~/.config/collie/${doc.kind}. It cannot be undone.`, { size: TEXT.label, color: t.muted })))
         .child(div().h(8))
         .child(dialogFooter({
           onCancel: (_e, cx) => { this.confirmDelete = false; cx.notify(); },
@@ -1490,7 +1522,7 @@ export default class InboxSettings extends View {
   definitionEditor(t, kind, cx) {
     const doc = this.doc;
     if (!doc || doc.kind !== kind) return v_flex().pt(14).text_size(TEXT.label).text_color(t.dim)
-      .child(`选择一个 ${kind === "roles" ? "role" : "playbook"}，或新建一个。`);
+      .child(copyable(`选择一个 ${kind === "roles" ? "role" : "playbook"}，或新建一个。`, { size: TEXT.label, color: t.dim }));
     const showRunner = kind === "roles" && Boolean(doc.roleId) && this.viewTab !== "prompt";
     const active = showRunner ? "runner" : "prompt";
     return v_flex().w_full().pt(14).gap(10)
@@ -1521,38 +1553,23 @@ export default class InboxSettings extends View {
     const text = this.fileEditor.value();
     let name = this.fileNameInput.content().text.trim();
     if (name && !name.endsWith(".md")) name += ".md";
-    cx.spawn(async (cx) => {
-      try {
-        if (!text.trim()) throw new Error("文件不能为空");
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(name) || name.includes("..")) {
-          throw new Error("文件名只能包含字母、数字、点、-、_，并以 .md 结尾");
-        }
-        const dir = doc.file.slice(0, doc.file.lastIndexOf("/"));
-        let file = doc.file;
-        const next = `${dir}/${name}`;
-        if (next !== file) {
-          if (await readTextFile(next) !== null) throw new Error(`${name} already exists`);
-          await exec("mv", [file, next]);
-          file = next;
-          // The move happened; keep the editor pointed at it even if the following write fails.
-          this.doc = { ...this.doc, file };
-          this.picks[doc.kind] = file;
-        }
-        await writeTextFile(file, text, doc.original);
-        this.doc = { ...this.doc, file, original: text };
-        this.fileNameInput.set_value(name);
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
-        await this.load();
-        const role = doc.kind === "roles" ? this.roles.find((item) => item.file === file) : null;
-        this.doc = { ...this.doc, roleId: role?.name ?? null };
-        if (role) this.syncRunner(role.name);
-        this.definitionError = null;
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
-      } catch (error) { this.definitionError = String(error?.message ?? error); }
+    if (!text.trim()) { this.definitionError = "文件不能为空"; cx.notify(); return; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(name) || name.includes("..")) {
+      this.definitionError = "文件名只能包含字母、数字、点、-、_，并以 .md 结尾";
       cx.notify();
-    });
+      return;
+    }
+    const from = this.fileName(doc.file);
+    const file = `${doc.file.slice(0, doc.file.lastIndexOf("/"))}/${name}`;
+    this.writeDefinition({ file: doc.kind, name, ...(from === name ? {} : { from }), text }, async (cx) => {
+      this.doc = { ...this.doc, file, original: text };
+      this.picks[doc.kind] = file;
+      this.fileNameInput.set_value(name);
+      await this.load();
+      const role = doc.kind === "roles" ? this.roles.find((item) => item.file === file) : null;
+      this.doc = { ...this.doc, roleId: role?.name ?? null };
+      if (role) this.syncRunner(role.name);
+    }, cx);
   }
 
   filePicker(t, kind, files, cx) {
@@ -1570,7 +1587,7 @@ export default class InboxSettings extends View {
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
         .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })))
       .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
+        .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child(copyable("没有可显示的文件。", { size: TEXT.label, color: t.dim }))))
         .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
           this.openDefinition(kind, file, c); c.notify();
         } })))));
@@ -1625,7 +1642,7 @@ export default class InboxSettings extends View {
     const t = theme();
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
-      .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Collie"))
+      .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable("Collie", { size: TEXT.title, color: t.foreground })))
       .child(this.topTab(t, "collaboration", "协作模式"))
       .child(this.topTab(t, "ingress", "Ingress"))
       .child(this.topTab(t, "workspace", "工作区"))
@@ -1635,7 +1652,8 @@ export default class InboxSettings extends View {
         .child(div().px(28).py(22)
           .child(this.body(t))
           .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1 }))))))
-      .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0());
+      .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0())
+      .when(Boolean(this.rotateApp), (el) => el.child(this.rotateDialog(t)));
     const card = v_flex().id("collie-settings").track_focus(this.handle).w_full().h_full().max_h(900).min_h(0)
       .rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg().overflow_hidden()
       .on_click((_e, cx) => cx.stop_propagation())

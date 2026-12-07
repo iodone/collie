@@ -77,7 +77,8 @@ describe("mounted git worktrees", () => {
         run: () => { throw new Error("must not close"); }, closeOverlay: () => {}, theme: () => ({}), settings: () => ({}), appHome: () => "/app", notify: () => {}, spaces: () => [],
       }));
       mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}), svg: () => ({}) }));
-      mock.module("gpui-base", () => ({ v_flex: () => ({}), h_flex: () => ({}) }));
+      mock.module("gpui-base", () => ({
+  TextView: { html: (id, html) => ({ id, text: String(html).replace(/<[^>]*>/g, "") }), markdown: (id, md) => ({ id, text: md }) }, v_flex: () => ({}), h_flex: () => ({}) }));
       const { default: CloseSpace } = await import(${JSON.stringify(`${import.meta.dir}/../mods/collie-close-space/main.js`)});
       try { await new CloseSpace().cleanup(); } catch (error) { console.log(error.message); }
     `;

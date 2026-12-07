@@ -1052,6 +1052,42 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
 
+  test("a role or playbook file is written by the service: create, save, rename, delete", () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    const service = new CollieService({ stateDir: dir, ruleset, configDir });
+    const role = (id: string) => `---\nname: "${id}"\ndescription: "${id}"\nversion: 1\n---\n\n# ${id}\n`;
+    const file = (name: string) => join(configDir, "roles", name);
+
+    service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-1.md", create: true, text: role("role-1") });
+    expect(readFileSync(file("role-1.md"), "utf8")).toContain('name: "role-1"');
+    // Creating over an existing file is refused; saving over it is the point of a save.
+    expect(() => service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-1.md", create: true, text: role("role-1") }))
+      .toThrow("already exists");
+    service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-1.md", text: role("role-1").replace("# role-1", "# edited") });
+    expect(readFileSync(file("role-1.md"), "utf8")).toContain("# edited");
+
+    // A rename writes the new name and takes the old file away; it will not overwrite another file.
+    service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-2.md", create: true, text: role("role-2") });
+    expect(() => service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-2.md", from: "role-1.md", text: role("role-1") }))
+      .toThrow("already exists");
+    service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-3.md", from: "role-1.md", text: role("role-3") });
+    expect(existsSync(file("role-1.md"))).toBe(false);
+    expect(readFileSync(file("role-3.md"), "utf8")).toContain('name: "role-3"');
+
+    // Deleting takes the file away; deleting it twice says so instead of failing silently.
+    service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-3.md", text: null });
+    expect(existsSync(file("role-3.md"))).toBe(false);
+    expect(() => service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "role-3.md", text: null }))
+      .toThrow("does not exist");
+
+    // The name cannot leave the directory, and the kind is one of the two the service reads.
+    expect(() => service.writeWorkspaceSetting({ kind: "definition", file: "roles", name: "../escape.md", text: role("x") }))
+      .toThrow("a definition name");
+    expect(() => service.writeWorkspaceSetting({ kind: "definition", file: "other", name: "x.md", text: role("x") }))
+      .toThrow("roles or playbooks");
+  });
+
   test("a write naming another machine's Space is refused, and this machine's passes", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");

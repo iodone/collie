@@ -484,9 +484,18 @@ describe("Settings › Connections", () => {
     // An app that has sent nothing says nothing about it.
     expect(shown.some((text) => typeof text === "string" && text.includes("nothing sent"))).toBe(false);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
-    // Only two actions per app: copy (when this page holds the key) and remove.
+    // Two actions per app: the key action and remove. The key action is always there; for an app
+    // whose key this page never held it offers to mint a new one.
     expect(byId("app-remove-im-bridge")).not.toBeNull();
-    expect(byId("app-copy-im-bridge")).toBeNull();
+    expect(byId("app-copy-im-bridge")).not.toBeNull();
+    await click("app-copy-im-bridge");
+    expect(byId("rotate-confirm")).not.toBeNull();
+    expect(texts().some((text) => typeof text === "string" && text.includes("旧的 key 取不回来"))).toBe(true);
+    await click("rotate-confirm-yes");
+    expect(byId("rotate-confirm")).toBeNull();
+    const rotated = queued().at(-1);
+    expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
+    expect(rotated.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
     expect(byId("push-space-copy")).not.toBeNull();
     expect(byId("ingress-add-app")).not.toBeNull();
     expect(byId("app-key-dialog")).toBeNull();

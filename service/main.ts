@@ -247,6 +247,32 @@ export class CollieService {
     this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
   }
 
+  /** A role or playbook file under the config directory: the page queues it, the service writes it. */
+  writeDefinition(input: { file?: string; name?: string; from?: string; text?: string | null; create?: boolean }): Json {
+    const dir = input.file === "roles" || input.file === "playbooks" ? input.file : null;
+    if (!dir) throw new Error("a definition needs file: roles or playbooks");
+    const valid = (value: unknown): value is string =>
+      typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(value) && !value.includes("..");
+    if (!valid(input.name)) throw new Error("a definition name is letters, digits, . _ or -, and ends with .md");
+    const root = join(this.collaboration.configDir, dir);
+    const target = join(root, input.name);
+    const from = valid(input.from) && input.from !== input.name ? join(root, input.from) : null;
+    if (input.text === null) {
+      if (!existsSync(target)) throw new Error(`${input.name} does not exist`);
+      unlinkSync(target);
+    } else {
+      if (typeof input.text !== "string" || !input.text.trim()) throw new Error("a definition needs text");
+      if ((input.create || from) && existsSync(target)) throw new Error(`${input.name} already exists`);
+      if (from && !existsSync(from)) throw new Error(`${input.from} does not exist`);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(target, input.text);
+      if (from) unlinkSync(from);
+    }
+    this.collaboration.reload();
+    void this.refreshSettingsSnapshot();
+    return this.collaboration.snapshot();
+  }
+
   /** Settings writes role/playbook files, then asks the running service to read them again. */
   reloadCollaboration(): Json {
     this.collaboration.reload();
@@ -799,6 +825,7 @@ export class CollieService {
   }): Json {
     // Ingress connections, sources and clients are not layered: they are one file's three maps.
     if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null });
+    if (input.kind === "definition") return this.writeDefinition(input as { file?: string; name?: string; from?: string; text?: string | null; create?: boolean });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };

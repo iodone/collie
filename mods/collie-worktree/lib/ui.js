@@ -4,7 +4,7 @@
 // Shared: the source is lib/ui.js; bin/collie-sync copies it into each mod in lib/COPIES.
 // Edit lib/ui.js, never a mod's copy, then run bin/collie-sync.
 import { div, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, TextView } from "gpui-base";
 import { settings, theme, notify, spaces } from "herdr";
 import { H, TEXT, RADIUS, STATUS } from "./tokens.js";
 export { H, TEXT, RADIUS } from "./tokens.js";
@@ -20,6 +20,20 @@ export const amber = () => status("working");
 // Text on a red, green or amber fill: white on light's deep fills, black on dark's bright ones
 // (Shepherdr's AttentionBadge).
 export const onStatus = () => status("onStatus");
+
+// Copyable text ----------------------------------------------------------------
+// Every word a mod draws goes through this: a TextView, so it can be selected and copied.
+// A TextView does not inherit its parent's colour, so the colour is always passed.
+let textSeq = 0;
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
+export function copyable(value, { size = TEXT.label, color = null, mono = false } = {}) {
+  if (typeof value !== "string") return value;
+  let el = TextView.html(`ui-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
+    .selectable(true).text_size(size);
+  if (color) el = el.text_color(color);
+  return mono ? el.font_family("JetBrains Mono") : el;
+}
 
 // Hover and pointer --------------------------------------------------------
 // Only what a click does something on gets the pointer and a hover; everything else gets
@@ -42,6 +56,7 @@ export function button(id, label, { kind = "secondary", size = "sm", icon = null
   const iconSize = lg ? 16 : xs ? 12 : 14;
   const pad = lg ? 12 : xs ? 6 : 8;
   const live = !disabled && Boolean(onClick);
+  const color = kind === "primary" ? t.solid_foreground : kind === "danger" ? t.blocked : kind === "plain" ? t.muted : t.foreground;
   return h_flex().id(id).h(h).flex_none().gap(6).items_center().rounded(RADIUS.control).whitespace_nowrap()
     .text_size(lg ? TEXT.body : TEXT.label).font_medium()
     // An icon's side is padded like its top, so it sits square in the corner.
@@ -55,7 +70,7 @@ export function button(id, label, { kind = "secondary", size = "sm", icon = null
     .when(disabled, (el) => el.opacity(0.5))
     .when(live, (el) => el.cursor_pointer().on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); }))
     .when(Boolean(icon), (el) => el.child(svg(icon).size(iconSize).flex_none()))
-    .child(label);
+    .child(copyable(label, { size: lg ? TEXT.body : TEXT.label, color }));
 }
 
 // A quiet text link (card headers, "Show all"): muted, foreground on hover, sized to its words.
@@ -64,7 +79,7 @@ export function link(id, label, onClick) {
   return div().id(id).flex_none().whitespace_nowrap().text_size(TEXT.label).text_color(t.muted).cursor_pointer()
     .hover((s) => s.text_color(t.foreground))
     .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); })
-    .child(label);
+    .child(copyable(label, { size: TEXT.label, color: t.muted }));
 }
 
 // Switch ---------------------------------------------------------------------
@@ -100,7 +115,7 @@ export function segmented(id, options, value, onPick, { size = "sm", disabled = 
         .when(!on && !o?.disabled, (el) => el.text_color(t.muted))
         .when(!on && !off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((e, cx) => { cx.stop_propagation(); onPick(v, e, cx); cx.notify(); }))
-        .child(label);
+        .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : o?.disabled ? t.dim : t.muted }));
     }));
 }
 
@@ -117,8 +132,8 @@ export function menuRow(id, label, { icon = null, hint = null, check = null, dan
       .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); }))
     .child(div().size(16).flex_none().flex().items_center().justify_center()
       .when(Boolean(icon), (el) => el.child(svg(icon).size(16).text_color(danger ? red() : t.muted))))
-    .child(div().flex_1().min_w(0).truncate().child(label))
-    .when(Boolean(hint), (el) => el.child(div().flex_none().pl(8).text_size(TEXT.label).text_color(t.dim).child(hint)))
+    .child(div().flex_1().min_w(0).truncate().child(copyable(label, { size: TEXT.body, color: disabled ? t.dim : danger ? red() : t.foreground })))
+    .when(Boolean(hint), (el) => el.child(div().flex_none().pl(8).text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { size: TEXT.label, color: t.dim }))))
     .when(check !== null, (el) => el.child(div().size(16).flex_none()
       .when(check, (el) => el.child(svg("mods/collie-chrome/check.svg").size(16).text_color(t.foreground)))));
 }
@@ -129,7 +144,7 @@ export function menuRow(id, label, { icon = null, hint = null, check = null, dan
 export function heading(text, right = null) {
   const t = theme();
   return h_flex().h(28).flex_none().gap(8).items_center().justify_between().text_size(TEXT.label).font_medium().text_color(t.dim)
-    .child(div().min_w(0).truncate().child(text))
+    .child(div().min_w(0).truncate().child(copyable(text, { size: TEXT.label, color: t.dim })))
     .when(Boolean(right), (el) => el.child(div().flex_none().child(right)));
 }
 
@@ -138,7 +153,7 @@ export function heading(text, right = null) {
 export function cardHeader(title, actions = []) {
   const t = theme();
   return h_flex().w_full().flex_none().gap(12).items_center()
-    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
     .when(actions.length > 0, (el) => el.child(h_flex().flex_none().gap(12).items_center().children(actions)));
 }
 
@@ -148,7 +163,7 @@ export function cardHeader(title, actions = []) {
 export function dialogFooter({ onCancel, primary, cancelLabel = "Cancel", note = "", error = false }) {
   const t = theme();
   return h_flex().h(H.lg).w_full().flex_none().gap(8).items_center()
-    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(note || ""))
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(copyable(note || "", { size: TEXT.label, color: error ? red() : t.dim })))
     .child(button("dialog-cancel", cancelLabel, { kind: "secondary", size: "lg", onClick: onCancel }))
     .when(Boolean(primary), (el) => el.child(button(primary.id ?? "dialog-primary", primary.label,
       { kind: primary.kind ?? "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
@@ -162,7 +177,7 @@ export function dialogFooter({ onCancel, primary, cancelLabel = "Cancel", note =
 // number of pixels tall, so they centre; a lone "1" is narrow with its flag on the left, so it
 // moves right a pixel to look centred.
 export function countBadge(need, ready, line) {
-  const num = (n) => div().line_height("16px").when(n === 1, (el) => el.ml(1)).child(n > 9 ? "9+" : String(n));
+  const num = (n) => div().line_height("16px").when(n === 1, (el) => el.ml(1)).child(copyable(n > 9 ? "9+" : String(n), { size: TEXT.id, color: onStatus() }));
   const part = (n, bg) => div().h(16).flex().items_center().justify_center().bg(bg).child(num(n));
   const badge = h_flex().h(16).flex_none().text_color(onStatus()).text_size(TEXT.id).font_semibold();
   if (need > 0 && ready > 0)
