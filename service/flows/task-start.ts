@@ -10,7 +10,7 @@ import { brief } from "../../kernel/task-brief.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { fit } from "../../kernel/task-status.ts";
 import { viewTask } from "../../kernel/task.ts";
-import { workerArgv } from "../../kernel/task-options.ts";
+import { agentArgvFrom, workerArgv } from "../../kernel/task-options.ts";
 import { startsWords, whenFrom } from "../../kernel/when.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { launchAgent, parentFor, roleInstructions, type LaunchMachine } from "../../plugins/herdr/launch.ts";
@@ -32,6 +32,8 @@ export type StartOptions = {
   templates: string; machine: LaunchMachine;
   /** Where a task's worktree is made. */
   worktreesRoot: string;
+  /** Why new tasks wait on this machine now, or null; a caller that cannot say declines. */
+  machineHold?: (() => string | null) | null;
   /** The task's browser line in a brief, when it has one. */
   browserLine?: string;
 };
@@ -62,7 +64,6 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
   const now = options.now ?? Date.now();
   const decline = (reason: string): StartResult => ({ ok: false, reason });
   if (flags.branch !== undefined) return decline("--branch names a task's branch");
-  if (flags.argv !== undefined) return decline("--argv is a command line the vendored command builds");
   // The command line refuses both at once before the task layer runs; so does this, by leaving it.
   if (flags.at !== undefined && flags.in !== undefined) return decline("--at and --in together are the command line's refusal");
 
@@ -86,7 +87,10 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
   const listed = await liveOfTask(options.run, key, since);
   const existing: Json[] = [];
   for (const agent of listed.agents) existing.push(await detail(options.run, agent));
-  if (existing.some(agentRunning)) return decline("an agent is at work on it");
+  const atWorkNow = existing.filter(agentRunning);
+  if (atWorkNow.length > 0) {
+    throw new Error(`${read.ref(task)} is already running (${atWorkNow[0].address}). Use switch to replace it.`);
+  }
 
   const store = openStore(options.root, loc);
   let committed = false;
@@ -107,10 +111,13 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
 
     const layers = { settings: options.settings, folder: loc.folder, space };
     const worktrees = loc.kind === "repo" && settingsFor(settingsLayers(layers)).tasks?.worktrees !== false;
-    let argv = flags.agent
-      ? workerArgv({ ...layers, task: current, agent: flags.agent })
-      : (Array.isArray(queue.argv) && queue.argv.length > 0 ? queue.argv.map(String) : workerArgv({ ...layers, task: current }));
+    let argv = flags.argv !== undefined
+      ? agentArgvFrom(flags.argv)
+      : flags.agent
+        ? workerArgv({ ...layers, task: current, agent: flags.agent })
+        : (Array.isArray(queue.argv) && queue.argv.length > 0 ? queue.argv.map(String) : workerArgv({ ...layers, task: current }));
     const parent = flags.parent ?? queue.parent ?? null;
+    const plan = { argv, space, parent, ...(flags.argv !== undefined ? { custom: true } : {}) };
 
     if (scheduling) {
       if (flags.here) current.mode = "here";
@@ -119,7 +126,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
         throw new Error(`${store.ref(current)} has already started; only a todo task can be scheduled.`);
       }
       current.scheduled_for = at;
-      current.queue = { argv, space, parent };
+      current.queue = plan;
       delete current.queued_at;
       delete current.held;
       store.dirty = true;
@@ -140,22 +147,30 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       } catch (error) {
         return decline(error instanceof Error ? error.message : String(error));
       }
-      if (!reason) return decline("whether it can start now is the vendored command's");
-      current.queued_at = now;
-      delete current.scheduled_for;
-      current.queue = { argv, space, parent };
-      store.dirty = true;
-      const view = viewTask({
-        identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
-        task: current, agents: [], running: [], known: false, now, mutable: false,
-      });
-      committed = true;
-      return { ok: true, view, reason };
+      if (!reason) {
+        // Nothing in its list holds it: whether the machine has room is the last question.
+        if (!options.machineHold) return decline("whether this machine has room is the vendored command's");
+        reason = options.machineHold();
+      }
+      if (!reason) {
+        // Nothing holds it at all: it starts, below.
+      } else {
+        current.queued_at = now;
+        delete current.scheduled_for;
+        current.queue = plan;
+        store.dirty = true;
+        const view = viewTask({
+          identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
+          task: current, agents: [], running: [], known: false, now, mutable: false,
+        });
+        committed = true;
+        return { ok: true, view, reason };
+      }
     }
 
-    // A launch: a todo task that says --now, or one already running (or ready) that starts again.
+    // A launch: a todo task nothing holds, or one already running (or ready) that starts again.
     const again = current.state === "running" || current.state === "ready";
-    if (!again && (!flags.now || current.state !== "todo")) return decline("whether it can start now is the vendored command's");
+    if (!again && current.state !== "todo") return decline("only a todo, running or ready task can start");
     const cwd = folderFor({
       run: git, task: current, main: loc.folder, kind: loc.kind, ref: store.ref(current),
       settings: options.settings, space, worktreesRoot: options.worktreesRoot,

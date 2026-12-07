@@ -744,7 +744,9 @@ describe("ported start: what a start decides before an agent exists", () => {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1, agents: [lastAgent()] })] });
       const working = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "claude" }, status: { state: "working" } }];
       const busy: RuntimeRunner = async (_file, args) => (args[0] === "ls" ? JSON.stringify({ terminals: working }) : args[0] === "get" ? JSON.stringify(working[0]) : "{}");
-      expect((await startTask(options(root, folder, { flags: {}, run: busy }))).ok).toBe(false);
+      // An agent at work on it is refused, in the vendored command's words.
+      await expect(startTask(options(root, folder, { flags: {}, run: busy })))
+        .rejects.toThrow("FOLD-1 is already running (t1). Use switch to replace it.");
 
       // An old agent that is no longer working is ended once the new one has started.
       const idle = [{ address: "t1", state: "live", labels: { "herdr.task": key }, foreground: { name: "zsh" }, status: { state: "idle" } }];
@@ -819,19 +821,63 @@ describe("ported start: what a start decides before an agent exists", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("--argv is the command line the task runs, and the plan says it is custom", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedStates(root, folder);
+      const result = await startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", argv: '["codex","--sandbox","read-only"]' } }));
+      expect(result.ok).toBe(true);
+      // Codex runs its commands outside hc without --no-daemon: the flag is added.
+      expect(stored(root, folder).queue).toEqual({ argv: ["codex", "--sandbox", "read-only", "--no-daemon"], space: "alpha", parent: null, custom: true });
+      await expect(startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", argv: "not json" } })))
+        .rejects.toThrow("--argv must be a JSON list");
+      await expect(startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", argv: "[]" } })))
+        .rejects.toThrow("--argv must be a JSON list");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a todo task nothing in its list holds asks the machine, and starts when it has room", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+        if (args[0] === "get") return JSON.stringify({ state: "gone" });
+        if (args[0] === "run") return JSON.stringify({ address: "t1" });
+        return "{}";
+      };
+      // The machine has no room: the task waits, with that as the reason.
+      const held = await startTask(options(root, folder, { flags: {}, run, machineHold: () => "This computer's memory is 92% full" }));
+      expect(held.ok).toBe(true);
+      if (held.ok) expect(held.reason).toBe("This computer's memory is 92% full");
+      expect(stored(root, folder).state).toBe("todo");
+
+      // With room, and no --now needed: it starts.
+      const started = await startTask(options(root, folder, { flags: {}, run, machineHold: () => null }));
+      expect(started.ok).toBe(true);
+      if (started.ok) expect(started.started?.terminal).toBe("t1");
+      expect(stored(root, folder).state).toBe("running");
+      // Without an answer to give, a todo task's start goes back to the vendored command.
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      expect((await startTask(options(root, folder, { flags: {}, run }))).ok).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("what this port does not answer goes back to the vendored command, with the list as it was", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seedStates(root, folder);
       const before = readFileSync(storePath(root, folder).path, "utf8");
-      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }, { at: "2030-01-02 09:00", branch: "ABC-1" },
-        { at: "2030-01-02 09:00", argv: '["claude"]' }]) {
+      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }, { at: "2030-01-02 09:00", branch: "ABC-1" }]) {
         const result = await startTask(options(root, folder, { flags }));
         expect(result.ok).toBe(false);
       }
       // An agent at work, and a task with no Space to start in, are the vendored command's too.
+      // An agent at work on it is refused, not handed back.
       const live = [{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude" } }];
-      expect((await startTask(options(root, folder, { run: hc(live) }))).ok).toBe(false);
+      await expect(startTask(options(root, folder, { run: hc(live) }))).rejects.toThrow(/is already running/);
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ space: null })] });
       const noSpace = readFileSync(storePath(root, folder).path, "utf8");
       expect((await startTask(options(root, folder))).ok).toBe(false);
