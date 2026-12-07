@@ -255,10 +255,11 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
+| **Event**         | `/v1/ingress`（native client），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
-- `/v1/ingress` 和 `/v1/in/<source>` 是仅有的两个对外 ingress contract；human Message 不走它们。
+- `/v1/ingress` 是唯一的对外 ingress contract；human Message 不走它。
+- 外部系统的事件由 service **拉取**，没有 vendor webhook 入站面：轮询按 source 的 `every` 触发，读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即 `duplicate`，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 写独立的 Question Request 让人确认，不静默选边，也不伪造 Decision。
 - Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie coordinator commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
 - Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
@@ -816,7 +817,7 @@ user config
 
 运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task add / list / show / edit / start / status / ready / accept / done` 全部经 service 转发到内部 Task adapter，调用方不得直连 adapter 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有这九个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
-`collie-task` 和 `mods/collie-artifacts/runtime/artifact_adapter.py` 是 service 的私有 runtime adapters，tick / revive / scheduler 等内部能力不进入公开契约。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
+`collie-task` 和 `mods/collie-artifacts/runtime/artifact_adapter.py` 是 service 的私有 runtime adapters，tick / revive / scheduler 等内部能力不进入公开契约。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`；外部系统的事件由 service 按 source 轮询拉取（`collie source poll` 可手动触发一次）。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界，连接的 token 只以引用名出现在 `sources.json`。
 
 ### 9.5 Coordinator 的 CLI 能力面
 
@@ -847,14 +848,15 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
 | 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
-`collie ticket create` / `collie coordinator commit` 不是 ingress；它们只从本地 Unix socket 调用 service。TCP ingress 只暴露 `/v1/ingress` 和 `/v1/in/<source>`。
+`collie ticket create` / `collie coordinator commit` 不是 ingress；它们只从本地 Unix socket 调用 service。TCP ingress 只暴露 `/v1/ingress` 与 `/health`。
 
 ### 9.6 Event 投递序列
 
 ```mermaid
 sequenceDiagram
-  participant C as Native client / vendor / collie intake event
-  participant A as Source adapter
+  participant C as Native client / collie intake event
+  participant X as External API (GitLab)
+  participant P as service/poll.ts
   participant S as CollieService
   participant I as Ingress
   participant K as coordinate
@@ -864,10 +866,11 @@ sequenceDiagram
   alt native Event
     C->>S: POST /v1/ingress
     S->>S: intakeEvent(event)
-  else vendor webhook
-    C->>S: POST /v1/in/{source}
-    S->>A: sourceEvent(source, payload)
-    A-->>S: Event
+  else polled source
+    S->>P: pollSources() on tick
+    P->>X: GET /projects/:id/merge_requests?updated_after=…
+    X-->>P: objects
+    P-->>S: Events (key = object@updated_at)
   end
   S->>I: ingest(event)
   I-->>S: dispatch(space)
@@ -928,7 +931,8 @@ Collie 的状态分三类，不混在同一个文件里：
 | `queue.json` | service | Task 和 pending Request 的 Inbox 用户态投影 | 是，service 启动时从 Ledger 与 Task store 重写 |
 | `ingress.json` | service / `Ingress` | 去重、归并 lane、事件代表快照 | 运行态；用于重启后继续去重 |
 | `intake/ev_*.json` | `service/intake.ts` | generic intake 的 Event 正文 | 外部数据，不重建 |
-| `event-bodies/ev_*.md` | source adapter | vendor webhook 归一后的 Event 正文 | 外部数据，不重建 |
+| `event-bodies/ev_*.md` | `service/poll.ts` / native client | 归一后的 Event 正文 | 外部数据，不重建 |
+| `poll.json` | service | 每个 source 的上次轮询、计数与最近错误 | 运行态；丢了只是少一次计数 |
 | `tickets/msg_*.md` | `createTicket` | human ticket 的 brief 正文 | 人提供的输入 |
 | `turns/msg_*.json` | `commitCoordinatorResult` | Coordinator chat 提交的 CoordinatorResult 输入 | 人/agent 提供的输入 |
 | `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |

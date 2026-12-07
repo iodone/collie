@@ -111,7 +111,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 - **shepherdr**：一个 add-on 加一个常驻 service。3.1.33 还是「Herdr-window 安装」——它的 mods、artifacts add-on、layout、hooks 都在 `~/.config/herdr-app` 里；3.2.33 改成只留 service 和 web app，窗口里那些视图换成一个「Shepherdr lives in the web app」的提示。
 - **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（unix socket）和自己 vendor 的 task adapter。
 
-所以两边都 vendor 了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task` 和 `~/.local/share/collie/vendor/herdr-task/herdr_task`。升 shepherdr 不会改 collie 的那份；会冲突的是 `~/.config/herdr-app` 和 `~/.config/herdr-core/templates` 这两块。
+所以两边都 vendor 了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task` 和 `~/.local/share/collie/vendor/herdr-task/herdr_task`。升 shepherdr 不会改 collie 的那份；会冲突的是 `~/.config/herdr-app` 这一块（collie 的角色提示词装在它自己的 `~/.local/share/collie/templates/`，不再写 `~/.config/herdr-core/templates`）。
 
 ---
 

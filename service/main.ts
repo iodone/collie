@@ -13,6 +13,8 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
+import { credentialOf, loadIngressConfig } from "./ingress-config.ts";
+import { emptyPollRecord, parseEvery, pollSource, readPollState, writePollState, type Fetcher } from "./poll.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
@@ -88,6 +90,8 @@ export interface CollieServiceOptions {
    * for the Settings window to find them. Defaults to the state dir. */
   settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
+  /** How a source is read; tests hand in their own fetch instead of the network. */
+  poll?: { fetchItems?: Fetcher };
 }
 
 const argValue = (args: string[], name: string): string | undefined => {
@@ -164,13 +168,13 @@ export class CollieService {
     };
   }
 
-  /** Ingress sources and clients as the page shows them. */
+  /** Connections, sources and clients as the page shows them, with what polling has seen. */
   ingressView(): Json {
     try {
-      const parsed = JSON.parse(readFileSync(join(this.configDir, "sources.json"), "utf8"));
-      return { sources: asMap(parsed.sources), clients: asMap(parsed.clients) };
+      const config = loadIngressConfig(this.configDir);
+      return { connections: config.connections, sources: config.sources, clients: config.clients, poll: readPollState(this.stateDir) };
     } catch {
-      return { sources: {}, clients: {} };
+      return { connections: {}, sources: {}, clients: {}, poll: {} };
     }
   }
 
@@ -218,7 +222,8 @@ export class CollieService {
       const item = input as Json;
       keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
       try {
-        await this.writeWorkspaceSetting(item);
+        if (item.kind === "ingress" && typeof item.poll === "string") await this.pollSources(item.poll);
+        else await this.writeWorkspaceSetting(item);
       } catch (failure) {
         error = error ?? String(failure instanceof Error ? failure.message : failure);
       }
@@ -623,7 +628,7 @@ export class CollieService {
   /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
    * (null removes it) and the service merges just that entry, so a change made meanwhile is not
    * overwritten by a map the page read earlier. */
-  writeIngressConfig(input: { source?: string; client?: string; value?: Json | null }): Json {
+  writeIngressConfig(input: { connection?: string; source?: string; client?: string; value?: Json | null }): Json {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
@@ -631,16 +636,75 @@ export class CollieService {
     } catch {
       // No file yet, or one that is not JSON: it starts empty.
     }
-    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
-    const next: Json = { ...current, sources: { ...asMap(current.sources) }, clients: { ...asMap(current.clients) } };
-    const group = input.source !== undefined ? next.sources : input.client !== undefined ? next.clients : null;
-    const name = input.source ?? input.client;
+    const next: Json = {
+      ...current,
+      connections: { ...asMap(current.connections) },
+      sources: { ...asMap(current.sources) },
+      clients: { ...asMap(current.clients) },
+    };
+    const group = input.connection !== undefined ? next.connections
+      : input.source !== undefined ? next.sources
+      : input.client !== undefined ? next.clients
+      : null;
+    const name = input.connection ?? input.source ?? input.client;
     if (group && name) {
       if (input.value === null || input.value === undefined) delete group[name];
       else group[name] = input.value;
     }
     this.#writeJson(path, next);
     return next;
+  }
+
+  /**
+   * Read every source that is due, or the one named. Nothing is remembered between polls except
+   * the counts the page shows: a repeated object is dropped by Ingress on `source + key`, so a
+   * missed poll heals itself on the next one.
+   */
+  async pollSources(force?: string): Promise<Json> {
+    const config = loadIngressConfig(this.configDir);
+    const state = readPollState(this.stateDir);
+    const now = (this.#options.now ?? (() => new Date()))();
+    const polled: Json = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      if (source.enabled === false) continue;
+      if (force && force !== name) continue;
+      const record = state[name] ?? emptyPollRecord();
+      const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(source.every);
+      if (!force && !due) continue;
+      record.last_polled_at = now.toISOString();
+      const connection = config.connections[source.connection ?? ""];
+      const token = connection ? credentialOf(connection) : "";
+      if (!connection || connection.enabled === false || !token) {
+        record.last_error = !connection || connection.enabled === false
+          ? `source names no enabled connection (${source.connection ?? "none"})`
+          : `connection ${source.connection} has no token in the vault (token_ref)`;
+        state[name] = record;
+        polled[name] = { error: record.last_error };
+        continue;
+      }
+      const result = await pollSource({
+        connection, source, token, stateDir: this.stateDir, now, fetchItems: this.#options.poll?.fetchItems,
+      });
+      for (const repo of result.refused) {
+        this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
+      }
+      for (const event of result.events) {
+        try {
+          const outcome = await this.handleEvent(event);
+          const status = outcome.status as keyof typeof record.counts;
+          if (status in record.counts) record.counts[status] += 1;
+          record.last_event_at = event.received_at;
+        } catch (error) {
+          result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      record.counts.refused += result.refused.length;
+      record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      state[name] = record;
+      polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
+    }
+    writePollState(this.stateDir, state);
+    return { polled };
   }
 
   /**
@@ -653,8 +717,8 @@ export class CollieService {
     kind: string; role?: string; key?: string; value?: unknown;
     source?: string; client?: string;
   }): Json {
-    // Ingress sources and clients are not layered: they are one file's two maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input as { source?: string; client?: string; value?: Json | null });
+    // Ingress connections, sources and clients are not layered: they are one file's three maps.
+    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; client?: string; value?: Json | null });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
@@ -1281,6 +1345,8 @@ export class CollieService {
   async tickTasks(): Promise<Json> {
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
+    // External events are read, never pushed: a source that is due is polled here.
+    await this.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`));
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // A tick touches every store on this machine: it gets each space's
     // already-resolved task-store settings, picked by exact id, instead of reading a file.

@@ -123,7 +123,7 @@ describe("Coordinator invocation errors", () => {
 });
 
 describe("TCP ingress surface", () => {
-  test("TCP listener exposes only /v1/ingress and /v1/in/<source>", async () => {
+  test("TCP listener exposes only /v1/ingress and /health", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
@@ -136,6 +136,8 @@ describe("TCP ingress surface", () => {
     });
     expect((await post("/ticket")).status).toBe(404);
     expect((await post("/coordinator/result")).status).toBe(404);
+    // There is no vendor webhook surface: external events are read, not pushed.
+    expect((await post("/v1/in/gitlab")).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
     expect((await post("/v1/ingress")).status).toBe(401);
   });
@@ -168,7 +170,7 @@ describe("Service-owned Task command transport", () => {
 });
 
 describe("Native event ingress", () => {
-  test("only /v1/ingress and /v1/in/<source> are public ingress contracts", async () => {
+  test("only /v1/ingress is a public ingress contract", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
@@ -176,7 +178,7 @@ describe("Native event ingress", () => {
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
-    for (const path of ["/message", "/request"]) {
+    for (const path of ["/message", "/request", "/v1/in/gitlab"]) {
       const response = await post(socket, { space: "collie", goal: "status?" }, path);
       expect(response.status).toBe(404);
     }
@@ -223,9 +225,14 @@ describe("HTTP delivery and authenticated client space", () => {
   test("authenticated client space defaults only Events without an explicit space", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-client-space-"));
     paths.push(dir);
+    const vault = mkdtempSync(join(tmpdir(), "collie-client-vault-"));
+    paths.push(vault);
+    writeFileSync(join(vault, "vault.json"), JSON.stringify({ version: 1, secrets: { "ingress-token": "secret" } }));
     writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      clients: { automation: { token: "secret", space: "configured" } },
+      clients: { automation: { token_ref: "ingress-token", space: "configured" } },
     }));
+    const previousVault = process.env.COLLIE_SECRETS_HOME;
+    process.env.COLLIE_SECRETS_HOME = vault;
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
@@ -241,30 +248,41 @@ describe("HTTP delivery and authenticated client space", () => {
     const preserved = await post(socket, explicit, "/v1/ingress", { authorization: "Bearer secret" });
     expect(preserved.status).toBe(200);
     expect(preserved.body.event.space_candidates).toEqual(["explicit"]);
+    if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
   });
 });
 
-describe("Source adapter ingress", () => {
-  test("POST /v1/in/gitlab verifies the source secret and adapts the payload", async () => {
+describe("Pull source ingress", () => {
+  test("POST /source/poll reads one source now and lands its Events", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-source-http-"));
-    paths.push(dir);
+    const vault = mkdtempSync(join(tmpdir(), "collie-source-vault-"));
+    paths.push(dir, vault);
+    writeFileSync(join(vault, "vault.json"), JSON.stringify({ version: 1, secrets: { "gitlab-readonly": "tok" } }));
     writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      sources: { gitlab: { adapter: "gitlab", secret: "secret", space_map: { "olap/miergo": "spf57" } } },
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
+      sources: { "miergo-mrs": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"], states: ["opened"], every: "60s", space_map: { "olap/miergo": "spf57" } } },
     }));
-    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const previousVault = process.env.COLLIE_SECRETS_HOME;
+    process.env.COLLIE_SECRETS_HOME = vault;
+    const item = {
+      iid: 169, title: "ALTER operator/clientId", state: "opened",
+      web_url: "https://git.n.xiaomi.com/olap/miergo/-/merge_requests/169",
+      created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
+    };
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore },
+      poll: { fetchItems: async () => [item] },
+    });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
-    const payload = {
-      object_kind: "merge_request",
-      project: { path_with_namespace: "olap/miergo", web_url: "https://git.n.xiaomi.com/olap/miergo" },
-      object_attributes: { iid: 169, title: "ALTER operator/clientId", url: "https://git.n.xiaomi.com/olap/miergo/-/merge_requests/169", action: "update" },
-    };
-    const response = await post(socket, payload, "/v1/in/gitlab", { "x-gitlab-token": "secret", "x-gitlab-event-uuid": "uuid-1" });
+    const response = await post(socket, { name: "miergo-mrs" }, "/source/poll");
     expect(response.status).toBe(200);
-    expect(response.body.event).toMatchObject({ source: "gitlab", object: { kind: "mr", id: "mr!169" } });
-    expect(response.body.event.space_candidates).toEqual(["spf57"]);
+    expect(response.body.polled["miergo-mrs"]).toMatchObject({ events: 1, refused: 0, errors: [] });
+    expect(service.ledger.events[0]).toMatchObject({ source: "gitlab", object: { kind: "mr", id: "olap/miergo!169" } });
+    expect(service.ledger.events[0].space_candidates).toEqual(["spf57"]);
+    if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
   });
 
   test("GET /v1/events/:id returns event and Decision history", async () => {

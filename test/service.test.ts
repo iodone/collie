@@ -1184,19 +1184,28 @@ describe("every configuration write goes through the service", () => {
       stateDir: dir, ruleset, configDir: dir, runtime: { run: async () => "{}" },
     });
     service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "collie" },
+      layer: "everywhere", kind: "ingress", connection: "gitlab-internal",
+      value: { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" },
     });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
-      .toEqual({ sources: { gitlab: { adapter: "gitlab", space: "collie" } }, clients: {} });
-    // One named entry at a time: a client added now does not replace the source added before.
+      .toEqual({
+        connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
+        sources: {}, clients: {},
+      });
+    // One named entry at a time: a source added now does not replace the connection added before.
+    service.writeWorkspaceSetting({
+      layer: "everywhere", kind: "ingress", source: "miergo-mrs",
+      value: { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" },
+    });
     service.writeWorkspaceSetting({
       layer: "everywhere", kind: "ingress", client: "laptop", value: { space: "collie" },
     });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"))).toEqual({
-      sources: { gitlab: { adapter: "gitlab", space: "collie" } },
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
+      sources: { "miergo-mrs": { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" } },
       clients: { laptop: { space: "collie" } },
     });
-    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "gitlab", value: null });
+    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "miergo-mrs", value: null });
     expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
 
     writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
@@ -1274,8 +1283,10 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
+      connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       clients: { native: { token_env: "COLLIE_TOKEN" } },
+      poll: {},
     });
   });
 });

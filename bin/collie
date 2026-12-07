@@ -593,6 +593,22 @@ def doctor(args) -> int:
             check((app_root(root) / "mods" / mod).is_dir(), f"layout mod `{mod}` is installed")
     except InstallError as exc:
         check(False, str(exc))
+    sources_path = target_path(root, CONFIG / "sources.json")
+    try:
+        config = read_json(sources_path) if sources_path.is_file() else {}
+        connections = config.get("connections") or {}
+        sources = config.get("sources") or {}
+        poll_path = target_path(root, STATE / "poll.json")
+        poll = (read_json(poll_path) if poll_path.is_file() else {}).get("sources") or {}
+        enabled = [name for name, value in sources.items() if (value or {}).get("enabled") is not False]
+        broken = [name for name in enabled if not connections.get((sources.get(name) or {}).get("connection") or "")]
+        check(not broken, "every enabled source names an existing connection" + ("" if not broken else ": " + ", ".join(broken)))
+        for name in enabled:
+            record = poll.get(name) or {}
+            error = record.get("last_error")
+            print(f"INFO source {name}: last poll {record.get('last_polled_at') or 'never'}" + (f" · {error}" if error else ""))
+    except InstallError as exc:
+        check(False, str(exc))
     if failures:
         print(f"doctor: {len(failures)} check(s) failed")
         return 1
@@ -1021,6 +1037,27 @@ def roles_reload(args) -> int:
     return 0
 
 
+def source_poll(args) -> int:
+    payload = {"name": args.name} if args.name else {}
+    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def source_list(args) -> int:
+    root = args.root.expanduser().resolve()
+    config_path = target_path(root, CONFIG / "sources.json")
+    config = read_json(config_path) if config_path.is_file() else {}
+    state_path = target_path(root, STATE / "poll.json")
+    poll = read_json(state_path) if state_path.is_file() else {}
+    print(json.dumps({
+        "connections": config.get("connections") or {},
+        "sources": config.get("sources") or {},
+        "poll": poll.get("sources") or {},
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def spaces_command(args) -> int:
     result = _service_get(args.root, "/spaces", args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
@@ -1376,6 +1413,17 @@ def parser() -> argparse.ArgumentParser:
     retry.add_argument("--state-dir", type=Path)
     retry.add_argument("--message", required=True)
     retry.set_defaults(function=coordinator_retry)
+    source = sub.add_parser("source", help="the external event sources Collie reads (pull only)")
+    source_sub = source.add_subparsers(dest="source_command", required=True)
+    source_poll_command = source_sub.add_parser("poll", help="read one source now, or every source that is due")
+    source_poll_command.add_argument("name", nargs="?", help="source name; omit to poll every source that is due")
+    source_poll_command.add_argument("--root", type=Path, default=Path.home())
+    source_poll_command.add_argument("--state-dir", type=Path)
+    source_poll_command.set_defaults(function=source_poll)
+    source_list_command = source_sub.add_parser("list", help="connections, sources, and what polling has seen")
+    source_list_command.add_argument("--root", type=Path, default=Path.home())
+    source_list_command.add_argument("--state-dir", type=Path)
+    source_list_command.set_defaults(function=source_list)
     command = sub.add_parser("uninstall")
     common(command)
     command.set_defaults(function=uninstall)

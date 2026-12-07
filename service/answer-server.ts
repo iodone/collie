@@ -1,12 +1,11 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CollieService } from "./main.ts";
-import { clientAuth, loadIngressConfig, secretOf } from "./ingress-config.ts";
-import { sourceEvent, verifySource } from "./sources.ts";
+import { clientAuth, loadIngressConfig } from "./ingress-config.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -28,14 +27,14 @@ function readBody(request: IncomingMessage): Promise<string> {
 }
 
 /** One HTTP surface for the Unix socket and the optional ingress listener. */
-export function serviceHandler(service: CollieService, { requireClientAuth = false, requireSecrets = false, ingressOnly = false }: { requireClientAuth?: boolean; requireSecrets?: boolean; ingressOnly?: boolean } = {}) {
+export function serviceHandler(service: CollieService, { requireClientAuth = false, ingressOnly = false }: { requireClientAuth?: boolean; ingressOnly?: boolean } = {}) {
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
-    // The TCP ingress listener exposes only the two external ingress contracts. Local
-    // command routes (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
-    if (ingressOnly && url !== "/v1/ingress" && !url.startsWith("/v1/in/") && url !== "/health") {
+    // The TCP ingress listener exposes only the native Event contract. Local command routes
+    // (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
+    if (ingressOnly && url !== "/v1/ingress" && url !== "/health") {
       return send(response, 404, { error: "not found" });
     }
     let input: Record<string, any> = {};
@@ -90,18 +89,11 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       const body = await readBody(request);
       input = JSON.parse(body || "{}");
 
-      if (url.startsWith("/v1/in/")) {
-        const name = decodeURIComponent(url.slice("/v1/in/".length));
-        const config = loadIngressConfig(service.configDir);
-        const source = config.sources?.[name];
-        if (!source || source.enabled === false) return send(response, 404, { error: "source not configured" });
-        const adapter = source.adapter ?? name;
-        if ((requireSecrets && !secretOf(source)) || !verifySource(adapter, request.headers, body, secretOf(source))) return send(response, 401, { error: "bad source signature" });
-        const event = sourceEvent(adapter, source, request.headers, body, service.stateDir);
-        return send(response, 200, await service.handleEvent(event));
+      if (!routes.includes(url)) return send(response, 404, { error: "not found" });
+      if (url === "/source/poll") {
+        return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
       }
 
-      if (!routes.includes(url)) return send(response, 404, { error: "not found" });
       if (url === "/v1/ingress") {
         const config = loadIngressConfig(service.configDir);
         // A local socket with no configured clients is trusted; any remote listener must configure a client token.
@@ -151,5 +143,5 @@ export function startAnswerServer(service: CollieService, socketPath: string) {
 
 /** Optional TCP ingress; intended for clients that cannot reach the local Unix socket. */
 export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  return createServer(serviceHandler(service, { requireClientAuth: true, requireSecrets: true, ingressOnly: true })).listen(port, host);
+  return createServer(serviceHandler(service, { requireClientAuth: true, ingressOnly: true })).listen(port, host);
 }

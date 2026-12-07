@@ -39,6 +39,8 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 | `collie decision deliver` | 重试仍具 current valid Approval Request 和结构化 final Reply 授权的 `emit_command` |
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
 | `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
+| `collie source poll [name]` | 立刻读一个 source（或所有到点的 source）；外部事件只走轮询，没有 webhook 入站面 |
+| `collie source list` | 连接、source 与轮询计数 / 最近错误 |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service status` | 只查 service 健康 |
 | `collie service install/start/stop/uninstall` | 管理 service 生命周期 |
@@ -359,7 +361,7 @@ collie coordinator restart <terminal>
 - 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
-- 对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`；`collie intake event` 是 native client 的 CLI 包装。
+- 对外 ingress 只有 `/v1/ingress`；`collie intake event` 是 native client 的 CLI 包装。外部系统的事件由 service 轮询拉取，`collie source poll` 手动触发一次。
 - 当前格式只支持不可变 Decision / Request / Reply 和四态 Task。旧 Decision `open / waiting / settled`、`Decision.settled`、Decision 内嵌 ask / Request / Card、持久化 Card answer 及旧 Decision 生命周期命令格式均不受支持；没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是启用当前版本前的运维操作，不属于本命令面。
 
 ## 9. 相关文档

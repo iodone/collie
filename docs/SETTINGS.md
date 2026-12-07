@@ -189,9 +189,9 @@ Machines
 
 页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：
 
-- **读**：`$HOME/.local/state/collie/settings-snapshot.json`。service 在启动、每次写入之后和每 15s tick 都会重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（sources / clients），以及上一次写入的回执 `last_write`。页面用文件 API 读它——Herdr 窗口里的 `exec` 对这个页面不返回，所以读不能依赖 `collie settings …`；页面自己不打开任何配置文件。
+- **读**：`$HOME/.local/state/collie/settings-snapshot.json`。service 在启动、每次写入之后和每 15s tick 都会重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（connections / sources / clients，以及每个 source 的轮询状态 `poll`），以及上一次写入的回执 `last_write`。页面用文件 API 读它——Herdr 窗口里的 `exec` 对这个页面不返回，所以读不能依赖 `collie settings …`；页面自己不打开任何配置文件。
 - **写**：页面把请求写进 `$HOME/.local/state/collie/settings-write.json`（一条或多条，按顺序），service 下一次 tick 应用它并刷新快照，页面随后重读。CLI 的 `collie settings workspace` / `collie settings machines` / `collie settings write` 仍然可用，只是不再是页面的通道。
-- **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（Ingress 源与 client）。窗口不再直接读写这三个文件；原来的 `lib/inbox-settings.js`（路径拼装 + 按层合并）已整体删除。
+- **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（连接、source 与 client）。窗口不再直接读写这三个文件；原来的 `lib/inbox-settings.js`（路径拼装 + 按层合并）已整体删除。
 - **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接读写，保存后调用 `collie roles reload`。
 - 排错：`$HOME/.local/state/collie/settings-page.log` 记录页面走了哪条路、读到了什么。
 
@@ -272,3 +272,17 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 运行时消费：service 用唯一解析器按 Space 解析一次，把 task-store 键作为显式参数（`--task-store`）传给 Task 适配器，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段。适配器不再自己解析这些键。配置按 spawn 读取，不需要重启 service。
 
 已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省与恢复 fallback，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
+
+---
+
+## 10. 连接页面（Ingress）
+
+连接页面配置外部事件来源。外部事件只由 service **拉取**：没有 webhook 入站面，也没有需要公网可达的端点。
+
+- **Connections**：一个外部系统在哪里、用哪把钥匙打开。字段是 `provider`（首期 `gitlab`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
+- **Sources**：在这条连接上读什么、多久读一次、每个仓库归哪个 Space。字段是 `connection`、`kinds`（`merge_request` / `issue`）、`repos`、`states`（`opened` / `closed` / `all`）、`every`（`60s` / `2m`）、默认 `space` 与 `space_map`（repo → space）。
+- **Native clients**：已经说 Collie Event 契约的客户端，走 `/v1/ingress`，用 `token_ref`（vault）或 `token_env` 认证。
+
+轮询语义：每轮读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。未映射的仓库被拒绝并通知，不静默丢。
+
+页面上每条 source 显示上次轮询时间、accepted / merged / duplicate / refused 计数与最近错误，并有 `Poll now`（写进 `settings-write.json`，service 在下一个 tick 执行）。`collie source poll [name]` 与 `collie source list` 是同一能力的 CLI；`collie doctor` 会报出每条 source 的上次轮询与错误。
