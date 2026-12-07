@@ -31,7 +31,7 @@ describe("herdr label schema", () => {
       for (const path of sourcesUnder(join(REPO, dir))) {
         if (path.endsWith("kernel/labels.ts") || path.includes("/tests/") || path.endsWith(".test.ts") || path.endsWith(".test.js")) continue;
         for (const [, literal] of readFileSync(path, "utf8").matchAll(/"(herdr\.[a-z.]+)"/g)) {
-          if (!DECLARED.has(literal)) undeclared.push(`${path.replace(REPO, "")}: ${literal}`);
+          if (!DECLARED.has(literal) && !NOT_LABELS.has(literal)) undeclared.push(`${path.replace(REPO, "")}: ${literal}`);
         }
       }
     }

@@ -446,8 +446,17 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
   });
 
-  test("Artifact commands use private local and remote service adapters", async () => {
+  test("Artifact reads are the service's own; writes still go to the mod's adapter", async () => {
     const calls: { file: string; args: string[]; cwd?: string; env?: Record<string, string> }[] = [];
+    const home = scratch();
+    const folder = join(home, "project");
+    const store = join(home, "artifacts");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, "project.json"), JSON.stringify({
+      version: 1, folder, kind: "folder", name: "project", slug: "project",
+      artifacts: [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }],
+    }));
     const service = new CollieService({
       stateDir: scratch(), ruleset,
       runtime: { run: async (file, args, options) => {
@@ -455,15 +464,29 @@ describe("service-owned Task commands", () => {
         return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";
       } },
     });
-    const local = await service.artifactCommand(["list", "--json"], "/caller", { HC_TERMINAL_ID: "t90" });
-    expect(local.text).toBe("{\"id\":\"art-1\"}");
-    expect(calls[0].cwd).toBe("/caller");
-    expect(calls[0].env).toEqual({ HC_TERMINAL_ID: "t90" });
-    expect(calls[0].args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
+    // The store's slug is a folder's path under the person's home: the sandbox is that home.
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      // What only reads the store is answered here, in the service's own words.
+      const local = await service.artifactCommand(["list", "--json"], folder, { COLLIE_ARTIFACTS_HOME: store });
+      expect(local.text).toContain('"id": "art-1"');
+      expect(calls.some((call) => call.file === "python3")).toBe(false);
 
-    const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
-    expect(remote.text).toBe("{\"artifacts\":[]}");
-    expect(calls.at(-1)).toEqual({ file: "hc", args: ["exec", "--on", "vm", "--", "collie", "artifact", "list", "--json"] });
+      // What writes it is still the mod's runtime adapter, with the caller's own environment.
+      const published = await service.artifactCommand(["publish", "dir"], folder, { HC_TERMINAL_ID: "t90" });
+      expect(published.text).toBe("{\"id\":\"art-1\"}");
+      expect(calls.at(-1)!.file).toBe("python3");
+      expect(calls.at(-1)!.args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
+      expect(calls.at(-1)!.cwd).toBe(folder);
+      expect(calls.at(-1)!.env).toEqual({ HC_TERMINAL_ID: "t90" });
+
+      const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
+      expect(remote.text).toBe("{\"artifacts\":[]}");
+      expect(calls.at(-1)).toEqual({ file: "hc", args: ["exec", "--on", "vm", "--", "collie", "artifact", "list", "--json"] });
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
   });
 
   test("tickTasks schedules locally and through remote services", async () => {
