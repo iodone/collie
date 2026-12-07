@@ -526,8 +526,14 @@ export default class InboxSettings extends View {
     const done = this.copied === id;
     return h_flex().gap(4).items_center()
       .when(done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child(copyable("copied", { size: TEXT.id, color: t.dim }))))
-      .child(this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
-        (cx) => this.copy(text, id, cx)));
+      .child(this.copyIcon(t, id, text));
+  }
+
+  /** The same action without a word, for an editor's top-right corner. */
+  copyIcon(t, id, text) {
+    const done = this.copied === id;
+    return this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
+      (cx) => this.copy(text, id, cx));
   }
 
   /** One icon action in a row: no label, no dialog. */
@@ -734,9 +740,9 @@ export default class InboxSettings extends View {
     return v_flex().gap(8)
       .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Example request", { size: TEXT.body, color: t.foreground })))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(note, { color: t.dim })))
-      .child(div().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
-        .child(Editor.new(state).w_full().h_full()))
-      .child(h_flex().gap(8).items_center().child(this.copyButton(t, `${id}-copy`, text)));
+      .child(div().relative().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
+        .child(Editor.new(state).w_full().h_full())
+        .child(div().absolute().top(2).right(2).child(this.copyIcon(t, `${id}-copy`, text))));
   }
 
   /** The Space a page filters by, and its id: the control in its row, the list under it, one rule below. */
@@ -917,7 +923,7 @@ export default class InboxSettings extends View {
           .child(current?.name ?? coord.sel.model ?? "CLI default"))
         .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
       .when(open, (el) => el.child(this.overlayList(v_flex().w_full().p(4).rounded(RADIUS.card)
-        .border_1().border_color(t.border).bg(t.popover).shadow_lg()
+        .border_1().border_color(t.border).bg(t.background).shadow_lg()
         .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
         .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
           check: item.id === coord.sel.model,
@@ -1065,7 +1071,7 @@ export default class InboxSettings extends View {
 
   /** The expanded list: one row per Space, the picked one checked. */
   spaceList(t, prefix, list, picked, withEverywhere, onPick) {
-    return v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+    return v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.background).shadow_lg()
       .when(withEverywhere, (rows) => rows.child(menuRow(`${prefix}-everywhere`, "Everywhere", {
         check: !picked, onClick: (_e, cx) => onPick(null, cx),
       })))
@@ -1464,7 +1470,7 @@ export default class InboxSettings extends View {
     const noun = doc.kind === "roles" ? "role" : "playbook";
     return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
       .on_click((_e, c) => { c.stop_propagation(); this.confirmDelete = false; c.notify(); })
-      .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
+      .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.background).p(18).gap(8)
         .on_click((_e, c) => c.stop_propagation())
         .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Delete ${noun}?`))
         .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
@@ -1558,7 +1564,7 @@ export default class InboxSettings extends View {
           .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
           .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
         .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) }))
-        .when(open, (el) => el.child(this.overlayList(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+        .when(open, (el) => el.child(this.overlayList(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.background).shadow_lg()
           .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
           .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
             this.openDefinition(kind, file, c); c.notify();
@@ -1626,7 +1632,7 @@ export default class InboxSettings extends View {
           .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1 }))))))
       .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0());
     const card = v_flex().id("collie-settings").track_focus(this.handle).w_full().h_full().max_h(900).min_h(0)
-      .rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg().overflow_hidden()
+      .rounded(12).border_1().border_color(t.border).bg(t.background).shadow_lg().overflow_hidden()
       .on_click((_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => { if (e.key === "escape") this.close(); })
       .child(tabs)
