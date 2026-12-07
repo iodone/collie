@@ -45,6 +45,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
+import { homeCommand, homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
@@ -798,6 +799,18 @@ export class CollieService {
     });
   }
 
+  /** `home show|report|pass`: what the home Assistant asks, and one round now. */
+  async homeCommand(args: string[]): Promise<Json> {
+    const home = process.env.HOME ?? "";
+    const result = await homeCommand({
+      args, root: storeRoot(this.#options.taskStore?.dir), cfg: readSettings(settingsPath()), home,
+      appHome: join(home, ".config", "herdr-app"),
+      worktrees: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    });
+    return { ...result.view, text: result.text };
+  }
+
   /** `autopilot progress|complete|check`: what an Assistant on Autopilot saves, and a schedule
    *  checked without saving. (Switching it on or off, and its settings, stay the vendored
    *  command's until their slice.) */
@@ -1217,6 +1230,11 @@ export class CollieService {
       await autopilotPass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
       }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
+      await homePass({
+        root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+        appHome: join(pass.home, ".config", "herdr-app"),
+        worktrees: process.env.COLLIE_WORKTREES ?? join(pass.home, ".local", "share", "collie", "worktrees"),
+      }).catch((error) => console.error(`collie home failed: ${error instanceof Error ? error.message : error}`));
       await automationsRound({
         root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         machine: machineOf(pass.settings, process.env),
