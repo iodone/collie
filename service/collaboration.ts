@@ -1,5 +1,4 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 export type CollaborationRole = {
@@ -30,10 +29,11 @@ const sourceDefaults = (() => {
 })();
 
 function systemDir(): string {
-  const installed = join(homedir(), ".config", "herdr-core", "templates");
-  return existsSync(join(sourceTemplates, "coordinator.md")) ? sourceTemplates
-    : existsSync(join(installed, "coordinator.md")) ? installed
-    : sourceTemplates;
+  // The system role prompts ship with the runtime, and that is the one place they are read from.
+  if (!existsSync(join(sourceTemplates, "coordinator.md"))) {
+    throw new Error(`collie templates are missing at ${sourceTemplates}; reinstall collie`);
+  }
+  return sourceTemplates;
 }
 
 type Definition<T> = { value: T; body: string; file: string };

@@ -134,7 +134,7 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
         : url === "/reply"
           ? await service.reply(input)
         : url === "/ticket"
-          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
+          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })
           : url === "/ticket/adopt"
             ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind })
             : await service.deliver(input.decisionId);

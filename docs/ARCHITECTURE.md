@@ -327,7 +327,7 @@ Coordinator 的上下文分两层。
 **1. 静态指令：从 prompt 文件加载**
 
 ```text
-~/.config/herdr-core/templates/coordinator.md
+~/.local/share/collie/templates/coordinator.md
 ```
 
 包含职责、Decision 契约、动作约束、默认 playbook 映射、人的边界。不是动态数据。
@@ -792,7 +792,7 @@ body 是交给 driver 的编排 prompt。review / verify 的顺序、role agent 
 ```text
 system fixed
   ~/.config/herdr-core/templates/coordinator.md
-  ~/.config/herdr-core/templates/driver.md
+  ~/.local/share/collie/templates/driver.md
 
 user config
   ~/.config/collie/roles/*.md
@@ -969,7 +969,7 @@ sources.json
 workspaces.json
 ```
 
-system role prompt 在 `~/.config/herdr-core/templates/`；布局和 Herdr 自身状态在 `~/.config/herdr-app/`。
+system role prompt 在 `~/.local/share/collie/templates/`；布局和 Herdr 自身状态在 `~/.config/herdr-app/`。
 
 #### Work 状态不落盘
 

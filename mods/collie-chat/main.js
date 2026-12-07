@@ -72,6 +72,10 @@ const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex" };
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 // The role templates' folder on the machine a command runs on (sh -c prefix: $dir).
 const TEMPLATE = 'dir="$HOME/.config/herdr-core/templates"; ';
+// Collie's own system role prompts ship with its runtime; every other template is Herdr's. A one-off
+// start is still written to Herdr's store, because that is where hc run resolves a template by name.
+const RUNTIME_TEMPLATES = 'dir="$HOME/.local/share/collie/templates"; ';
+const SYSTEM_ROLES = new Set(["coordinator", "driver"]);
 // Whether a machine's layout is here now (it's connected); this computer always is.
 const online = (machine) => !machine || machines().find((m) => m.name === machine)?.layout === "ready";
 const same = (a, b) => norm(a) === norm(b);
@@ -943,7 +947,7 @@ export default class Chat extends View {
     const named = /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/.exec(t.name ?? "");
     const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.["herdr.task"] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
     // An Assistant's role is in its first message (its template): it gets that again.
-    const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.config/herdr-core/templates/coordinator.md`).catch(() => null) : null;
+    const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.local/share/collie/templates/coordinator.md`).catch(() => null) : null;
     const msg = lostMessage({ ref, template });
     const mine = t.address === this.addr;
     if (mine) { this.note = { id: `note-${Date.now()}`, text: WORDS.sessionGone }; cx.notify(); }
@@ -1610,7 +1614,8 @@ export default class Chat extends View {
         const b64 = (a) => typeof Buffer !== "undefined"
           ? Buffer.from(String(a), "utf8").toString("base64")
           : btoa(unescape(encodeURIComponent(String(a))));
-        const src = (await exec("sh", ["-c", TEMPLATE + 'cat "$dir/$1.md"', "x", template], on).catch(() => null))?.stdout ?? "";
+        const base = SYSTEM_ROLES.has(template) ? RUNTIME_TEMPLATES : TEMPLATE;
+        const src = (await exec("sh", ["-c", base + 'cat "$dir/$1.md"', "x", template], on).catch(() => null))?.stdout ?? "";
         const head = /^---\n([\s\S]*?)\n---\n?/.exec(src);
         const rawBody = head ? src.slice(head[0].length) : src;
         // The CLI skill is part of the Coordinator's runtime contract. Load it here, not by

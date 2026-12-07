@@ -109,12 +109,12 @@ class InstallTest(unittest.TestCase):
         for relative, expected in manifest["files"].items():
             self.assertEqual(sha256(self.root / relative), expected)
         for role in ("coordinator.md", "driver.md"):
-            self.assertTrue((self.root / ".config/herdr-core/templates" / role).is_file())
+            self.assertTrue((self.root / ".local/share/collie/templates" / role).is_file())
         for role in ("reviewer.md", "verifier.md"):
             self.assertTrue((self.root / ".config/collie/roles" / role).is_file())
         self.assertGreater(len(list((self.root / ".config/collie/playbooks").glob("*.md"))), 0)
-        self.assertFalse((self.root / ".config/herdr-core/templates/assistant.md").exists())
-        self.assertFalse((self.root / ".config/herdr-core/templates/dev").exists())
+        self.assertFalse((self.root / ".local/share/collie/templates/assistant.md").exists())
+        self.assertFalse((self.root / ".local/share/collie/templates/dev").exists())
         self.assertTrue((self.root / ".local/bin/collie").is_file())
         helper = self.root / ".local/bin/collie-sync"
         self.assertTrue(helper.is_file())
@@ -424,7 +424,7 @@ class InstallTest(unittest.TestCase):
     def test_uninstall_removes_clean_files_and_preserves_modified(self):
         self.install()
         layout = self.root / ".config/herdr-app/layouts/collie.json"
-        template = self.root / ".config/herdr-core/templates/coordinator.md"
+        template = self.root / ".local/share/collie/templates/coordinator.md"
         template.write_text("local notes\n")
         self.run_cli("uninstall", "--root", self.root, "--dry-run")
         self.assertTrue(layout.exists())
@@ -432,7 +432,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(layout.exists())
         self.assertEqual(template.read_text(), "local notes\n")
         manifest = json.loads((self.root / ".config/herdr-app/installed.collie.json").read_text())
-        self.assertIn(".config/herdr-core/templates/coordinator.md", manifest["files"])
+        self.assertIn(".local/share/collie/templates/coordinator.md", manifest["files"])
         self.assertTrue((self.root / ".local/state/collie").exists())
 
     def test_install_replaces_old_shep_chat_hooks(self):
