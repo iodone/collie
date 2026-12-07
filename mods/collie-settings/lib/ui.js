@@ -4,7 +4,7 @@
 // Shared: the source is lib/ui.js; bin/collie-sync copies it into each mod in lib/COPIES.
 // Edit lib/ui.js, never a mod's copy, then run bin/collie-sync.
 import { div, svg } from "gpui-kit";
-import { h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, Input, TextView } from "gpui-base";
 import { settings, theme, notify, spaces } from "herdr";
 import { H, TEXT, RADIUS, STATUS } from "./tokens.js";
 export { H, TEXT, RADIUS } from "./tokens.js";
@@ -250,4 +250,37 @@ export function plainError(e) {
   if (/permission denied|EACCES/i.test(s)) return "Herdr isn't allowed to do that there.";
   s = s[0].toUpperCase() + s.slice(1);
   return /[.!?…]$/.test(s) ? s : `${s}.`;
+}
+
+export function settingRow(title, about, control, under = null) {
+  const t = theme();
+    return v_flex().w_full().gap(10).py(12).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().gap(16).items_center()
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+          .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(copyable(about, { color: t.dim })))
+          .when(Boolean(under), (el) => el.child(under)))
+        .child(div().flex_none().child(control)));
+}
+
+export function field(label, state, hint = null) {
+  const t = theme();
+    return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(label, { color: t.dim })))
+      .child(div().w(320).child(Input.new(state)))
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { color: t.dim }))));
+}
+
+export function pageHeading(title, about = null) {
+  const t = theme();
+    return v_flex().pb(8).gap(4)
+      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable(title, { size: TEXT.title, color: t.foreground })))
+      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(about, { color: t.dim }))));
+}
+
+  /** A section of a page: the title, its rows, and New. */
+export function sectionLabel(title, right = null) {
+  const t = theme();
+    return h_flex().w_full().pt(14).pb(4).items_center().gap(8)
+      .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+      .when(Boolean(right), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(right, { color: t.dim }))));
 }
