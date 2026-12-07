@@ -248,7 +248,12 @@ describe("ported show", () => {
     try {
       seedTwo(root, folder);
       const options = { root, settings: {}, folder, run: hc() };
-      expect(await showTask({ ...options, ref: "1", evidence: true })).toEqual({ ok: false, reason: "--evidence reads commits, changed files and checks" });
+      // --evidence is answered: a folder without git says so, with the delivery's words.
+      const withEvidence = await showTask({ ...options, ref: "1", evidence: true });
+      expect(withEvidence.ok).toBe(true);
+      if (withEvidence.ok) {
+        expect(withEvidence.view.evidence).toMatchObject({ git: false, commits: { count: 0, list: [] }, diff: null });
+      }
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];
       expect(await showTask({ ...options, ref: "1", run: hc(blocked) })).toEqual({ ok: false, reason: "a blocked agent's question is read from its log" });
@@ -1233,17 +1238,47 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a dependency on another machine is asked there, and its answer kept for a minute", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, depends_on: ["vm:ABC-1"], queue: { argv: ["claude"], space: "alpha", parent: null } })] });
+      const asked: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        asked.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+        if (args[0] === "get") return JSON.stringify({ state: "gone" });
+        // The dependency is still running over there, so this task keeps waiting.
+        if (args[0] === "exec") return JSON.stringify({ state: "running" });
+        if (args[0] === "run") return JSON.stringify({ address: "t1" });
+        return "{}";
+      };
+      const { options } = tick(root, folder, { run });
+      const first = await tickRunnable(options);
+      expect(first.ok).toBe(true);
+      if (first.ok) expect(first.report.started).toEqual([]);
+      expect(asked.some((call) => call[0] === "exec" && call.includes("--on") && call.includes("vm"))).toBe(true);
+      // The answer is kept: a second pass a moment later does not ask again.
+      const before = asked.filter((call) => call[0] === "exec").length;
+      await tickRunnable({ ...options, now: NOW + 1000 });
+      expect(asked.filter((call) => call[0] === "exec").length).toBe(before);
+      // A minute later it asks again.
+      await tickRunnable({ ...options, now: NOW + 61_000 });
+      expect(asked.filter((call) => call[0] === "exec").length).toBe(before + 1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("what it cannot answer goes back to the vendored tick", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } })] });
       // No machine answer at all.
       expect((await tickRunnable(tick(root, folder, { machineHold: null }).options)).ok).toBe(false);
-      // A dependency on another machine.
+      // A dependency on another machine that cannot be asked: it is unknown, so the task waits.
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, depends_on: ["vm:ABC-1"], queue: { argv: ["claude"], space: "alpha", parent: null } })] });
       const foreign = await tickRunnable(tick(root, folder).options);
-      expect(foreign.ok).toBe(false);
-      if (!foreign.ok) expect(foreign.reason).toContain("vm");
+      expect(foreign.ok).toBe(true);
+      if (foreign.ok) expect(foreign.report.started).toEqual([]);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].state).toBe("todo");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -1297,6 +1332,61 @@ describe("a list that just got its prefix", () => {
       // Without a window nothing is renamed, and the pairs are left for the machine that has one.
       const left = await retagTabs({ store: openStore(root, locate(root, folder), false), run, window: noWindow });
       expect(left).toEqual([{ tab: "tab-7", name: "Driver@FOLD-1 First" }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("what an Accept card shows", () => {
+  const repo = (): { dir: string; main: string } => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-evidence-"));
+    const main = join(dir, "folder");
+    mkdirSync(main, { recursive: true });
+    const env = { ...process.env, GIT_AUTHOR_NAME: "C", GIT_AUTHOR_EMAIL: "c@example.com", GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "C", GIT_COMMITTER_EMAIL: "c@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00" };
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", main], { env });
+    writeFileSync(join(main, "a.txt"), "one\n");
+    Bun.spawnSync(["git", "-C", main, "add", "a.txt"], { env });
+    Bun.spawnSync(["git", "-C", main, "commit", "-q", "-m", "first"], { env });
+    return { dir, main };
+  };
+
+  test("a worktree task's card is its branch past its base", async () => {
+    const { dir, main } = repo();
+    const root = storeRoot(join(dir, "tasks"));
+    mkdirSync(root.dir, { recursive: true });
+    try {
+      const env = { ...process.env, GIT_AUTHOR_NAME: "C", GIT_AUTHOR_EMAIL: "c@example.com", GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "C", GIT_COMMITTER_EMAIL: "c@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00" };
+      Bun.spawnSync(["git", "-C", main, "checkout", "-q", "-b", "task/1-x"], { env });
+      writeFileSync(join(main, "a.txt"), "one\ntwo\n");
+      writeFileSync(join(main, "b.txt"), "new\n");
+      Bun.spawnSync(["git", "-C", main, "add", "a.txt", "b.txt"], { env });
+      Bun.spawnSync(["git", "-C", main, "commit", "-q", "-m", "the work"], { env });
+      seed(root, main, { version: 1, folder: main, kind: "repo", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        mode: "worktree", branch: "task/1-x", base: "main", summary: "Delivered", details: "- checked",
+      })] });
+      const shown = await showTask({ root, settings: {}, folder: main, ref: "1", evidence: true, run: hc() });
+      expect(shown.ok).toBe(true);
+      if (!shown.ok) return;
+      const evidence = shown.view.evidence;
+      expect([evidence.git, evidence.scope]).toEqual([true, "task/1-x into main"]);
+      expect(evidence.commits.count).toBe(1);
+      expect(evidence.commits.list[0].subject).toBe("the work");
+      expect(evidence.diff).toMatchObject({ files: 2, added: 2, removed: 0 });
+      expect([evidence.summary, evidence.details]).toEqual(["Delivered", "- checked"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task in the folder itself shows the commits made while it worked", async () => {
+    const { dir, main } = repo();
+    const root = storeRoot(join(dir, "tasks"));
+    mkdirSync(root.dir, { recursive: true });
+    try {
+      seed(root, main, { version: 1, folder: main, kind: "repo", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "ready", started_at: Date.now() - 60_000, ready_at: Date.now() - 30_000,
+      })] });
+      const shown = await showTask({ root, settings: {}, folder: main, ref: "1", evidence: true, run: hc() });
+      expect(shown.ok).toBe(true);
+      if (!shown.ok) return;
+      expect(shown.view.evidence.scope).toBe("committed here while it worked");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
