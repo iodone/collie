@@ -29,10 +29,8 @@ export interface SpawnedTask {
 export const defaultHerdrRunner: TaskRunner = async (args) => {
   try {
     // What the service does not answer itself is the vendored task layer's: `collie vendored` hands
-    // it over. The tick goes through `collie tick`, which asks for it only when a task browser is
-    // there to close.
-    const [verb, ...rest] = args;
-    const argv = verb === "tick" ? ["tick", ...rest] : ["vendored", ...args];
+    // it over.
+    const argv = ["vendored", ...args];
     const { stdout } = await execFileAsync(process.env.COLLIE_CLI ?? join(homedir(), ".config", "herdr-app", "bin", "collie"),
       argv, { maxBuffer: 4 * 1024 * 1024 });
     return JSON.parse(stdout);

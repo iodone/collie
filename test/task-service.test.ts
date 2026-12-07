@@ -171,7 +171,8 @@ describe("service-owned Task commands", () => {
 
     const result = await service.tickTasks();
     expect(result.reaped).toEqual(["t2"]);
-    expect(calls).toContainEqual(["--on", "vm", "tick", "--json"]);
+    // The far machine's own service ticks itself: nothing is left for a vendored tick.
+    expect(calls).toContainEqual(["--on", "vm", "service", "tick"]);
   });
 
   test("list is answered by the ported task layer only when a store root is given", async () => {
@@ -502,8 +503,9 @@ describe("service-owned Task commands", () => {
       },
     });
     await service.tickTasks();
-    expect(store.calls[0]).toEqual(["tick", "--json"]);
-    expect(store.calls).toContainEqual(["--on", "vm", "tick", "--json"]);
+    // Every pass the vendored tick ran is the service's own now, so it is not asked for at all.
+    expect(store.calls.some((call) => call[0] === "tick")).toBe(false);
+    expect(store.calls).toContainEqual(["--on", "vm", "service", "tick"]);
   });
 
   test("list and show stay read-only without creating Decisions", async () => {

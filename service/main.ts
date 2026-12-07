@@ -45,6 +45,7 @@ import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
+import { browserPass } from "./flows/browser.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
 import { artifactRead } from "./flows/artifacts.ts";
@@ -1342,8 +1343,13 @@ export class CollieService {
         .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
       await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
         .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
+      await browserPass({
+        home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
+        store: this.#options.taskStore.dir,
+      }).catch((error) => console.error(`collie browser pass failed: ${error instanceof Error ? error.message : error}`));
     }
-    const result = await run(["tick", "--json", ...(ownsQueue ? ["--no-store"] : [])]);
+    // Every pass the vendored tick ran is this service's own now; nothing is left for it to do.
+    const result: Json = {};
     const live = await this.#liveTerminals().catch(() => []);
     // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();
@@ -1354,7 +1360,8 @@ export class CollieService {
         machines.add(address.split("/")[0]);
       }
     }
-    for (const machine of machines) await run(["--on", machine, "tick", "--json"]);
+    // Another machine's own service ticks itself.
+    for (const machine of machines) await run(["--on", machine, "service", "tick"]);
     // Reaping must never keep receipts from being reconciled.
     const reaped = await this.reapOrphanTerminals(live).catch((error) => {
       console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
