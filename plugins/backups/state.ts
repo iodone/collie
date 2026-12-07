@@ -81,11 +81,15 @@ export async function backupPass(input: {
   const dir = join(input.appHome, "data", "backups");
   // Only where the window lives, and only in the account's own environment.
   if (!existsSync(join(input.appHome, "mods")) || input.notReal) return null;
-  // The vendored scheduler keeps its own .last.json (its digest is of its own JSON words); while
-  // both run, this one keeps its own, so neither reads the other's hash as a change.
-  const lastPath = join(dir, ".last.service.json");
+  // No scheduler runs any more, so this is the one .last.json. A machine that still has the
+  // service's old .last.service.json (written while both ran) is read from there, once.
+  const lastPath = join(dir, ".last.json");
   let last: Json = {};
-  try { last = JSON.parse(readFileSync(lastPath, "utf8")); } catch { last = {}; }
+  try {
+    last = JSON.parse(readFileSync(lastPath, "utf8"));
+  } catch {
+    try { last = JSON.parse(readFileSync(join(dir, ".last.service.json"), "utf8")); } catch { last = {}; }
+  }
   if (!input.force && input.now - (last.at || 0) < BACKUP_EVERY_MS) return null;
   const files = await backupNow(input);
   const digest = createHash("sha1").update(JSON.stringify(Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))))).digest("hex");

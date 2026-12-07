@@ -79,7 +79,7 @@ describe("a backup of every machine's spaces", () => {
       const second = await backupPass({ ...options, now: NOW + 20 * 60_000 });
       expect(second).not.toBe(first);
       expect(backups(appHome)).toEqual(["2023-11-14T22-13-20Z", "2023-11-14T22-33-20Z"]);
-      expect(JSON.parse(readFileSync(join(appHome, "data", "backups", ".last.service.json"), "utf8"))).toMatchObject({ at: NOW + 20 * 60_000, saved: "2023-11-14T22-33-20Z" });
+      expect(JSON.parse(readFileSync(join(appHome, "data", "backups", ".last.json"), "utf8"))).toMatchObject({ at: NOW + 20 * 60_000, saved: "2023-11-14T22-33-20Z" });
       // Only the newest 48 moments stay.
       for (let n = 2; n < 52; n++) {
         spaces = [{ id: `sp${n}` }];

@@ -42,7 +42,7 @@ import { configTask } from "./flows/task-config.ts";
 import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
-import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
+import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
 import { artifactRead, serviceAnswers } from "./flows/artifacts.ts";
@@ -1299,6 +1299,8 @@ export class CollieService {
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
       }
+      await stopSchedulerPass({ run: pass.run, report })
+        .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
       await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
         .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
     }
