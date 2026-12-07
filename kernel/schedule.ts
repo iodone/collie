@@ -88,8 +88,9 @@ export function daysWords(days: number[]): string {
   return days.map((day) => DAYS[day][0].toUpperCase() + DAYS[day].slice(1)).join(", ");
 }
 
-/** What sets it off, for people: "Weekdays at 9:00", "When a task is ready". */
-export function triggerWords(input: { every?: Rule | null; on?: string[] }): string {
+/** What sets it off, for people: "Weekdays at 9:00", "When a task is ready", "When a task is
+ *  ready in vm-b:/srv/app (nightly build)". */
+export function triggerWords(input: { every?: Rule | null; on?: string[]; from?: string | null; match?: string | null }): string {
   const parts: string[] = [];
   const rule = input.every;
   if (rule && rule.kind === "once") {
@@ -113,7 +114,9 @@ export function triggerWords(input: { every?: Rule | null; on?: string[] }): str
     parts.push(every);
   }
   if (input.on?.length) {
-    const words = input.on.map((event) => EVENT_WORDS[event]).join(" or ");
+    let words = input.on.map((event) => EVENT_WORDS[event]).join(" or ");
+    if (input.from) words += ` in ${input.from}`;
+    if (input.match) words += ` (${input.match})`;
     parts.push(`${parts.length ? "when " : "When "}${words}`);
   }
   return parts.length > 0 ? parts.join(", ") : "Never";

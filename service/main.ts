@@ -43,6 +43,7 @@ import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
 import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
+import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
@@ -796,6 +797,20 @@ export class CollieService {
     });
   }
 
+  /** `auto ...`: a folder's saved task that a time or an event adds again. */
+  async autoCommand(args: string[]): Promise<Json> {
+    const settings = readSettings(settingsPath());
+    const home = process.env.HOME ?? "";
+    const result = await autoCommand({
+      args, root: storeRoot(this.#options.taskStore?.dir), settings, home,
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+      machine: machineOf(settings, process.env),
+      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+    });
+    return result.feed ?? result.rows ?? { ...result.view, text: result.text };
+  }
+
   /** Every live Assistant on every machine reachable from here (`collie-task assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
@@ -1180,6 +1195,12 @@ export class CollieService {
       }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
       await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
         .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
+      await automationsRound({
+        root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+        machine: machineOf(pass.settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+      }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
       await backupPass({
         appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
         notReal: notReal(),
