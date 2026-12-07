@@ -8,7 +8,8 @@ import { startAnswerServer } from "../service/answer-server.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
-const python = Bun.which("python3") ?? "python3";
+// bin/collie is a program now: the service commands it answers are asked of the service.
+const bun = process.execPath;
 const paths: string[] = [];
 const servers: Server[] = [];
 afterEach(() => {
@@ -35,7 +36,7 @@ function serve(service: CollieService, dir: string): Promise<string> {
 function nativeIntake(socket: string, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const child = Bun.spawn([
-      python, join(root, "bin", "collie"), "intake", "event",
+      bun, join(root, "bin", "collie"), "intake", "event",
       "--state-dir", join(socket, ".."), "--space", "system-weaver", "--file", "-",
     ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     child.stdin.write(JSON.stringify(envelope));

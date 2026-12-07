@@ -57,7 +57,7 @@ describe("CoordinatorResult and Reply command transport", () => {
     if (!server.listening) await once(server, "listening");
     const run = async (args: string[]) => {
       const child = Bun.spawn([
-        Bun.which("python3") ?? "python3", new URL("../bin/collie", import.meta.url).pathname, ...args,
+        process.execPath, new URL("../bin/collie", import.meta.url).pathname, ...args,
       ], { stdout: "pipe", stderr: "pipe" });
       const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
       expect([exitCode, stderr]).toEqual([0, ""]);

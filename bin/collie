@@ -1,1352 +1,461 @@
-#!/usr/bin/env python3
-"""Offline, manifest-driven installer for the collie add-on."""
+#!/usr/bin/env bun
+// collie: the command line. What the service answers, it asks the service over its Unix socket;
+// what installs Collie on a machine is the installer beside it (collie-install, still Python).
+//
+// Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
+// collie-task: a POST or GET on the service's socket, under the state directory's service.sock.
 
-from __future__ import annotations
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 
-import argparse
-import base64
-import datetime as dt
-import hashlib
-import http.client
-import json
-import os
-from pathlib import Path
-import re
-import shlex
-import shutil
-import socket
-import stat
-import subprocess
-import sys
-import tempfile
-import time
-from urllib.parse import urlencode
+const SOURCE = resolve(import.meta.dir, "..");
+const APP = ".config/herdr-app";
+const STATE = ".local/state/collie";
+const RUNTIME = ".local/share/collie";
+const HELPERS = ".local/bin";
 
-NAME = "collie"
-APP = Path(".config/herdr-app")
-CORE = Path(".config/herdr-core")
-STATE = Path(".local/state/collie")
-CONFIG = Path(".config/collie")
-RUNTIME = Path(".local/share/collie")
-HELPERS = Path(".local/bin")
-SOURCE = Path(__file__).resolve().parent.parent
-# Herdr ships these; collie's layout may name them but must not install or doctor them.
-HERDR_MODS = {"pane", "spaces", "workspace-chrome", "workspace-status"}
+class InstallError extends Error {}
+class UsageError extends Error {}
 
+const expandUser = (path: string): string => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 
-class InstallError(Exception):
-    pass
+/** The commands that install or control the service itself: the installer's own. */
+const INSTALLER = new Set(["install", "update", "doctor", "uninstall"]);
+const INSTALLER_SERVICE = new Set(["install", "uninstall", "start", "stop"]);
 
+// ---- the service's socket ---------------------------------------------------------------------
 
-def public_task_commands() -> list[str]:
-    source_path = SOURCE / "protocol/task-commands.json"
-    runtime_path = Path.home() / RUNTIME / "protocol/task-commands.json"
-    path = source_path if source_path.is_file() else runtime_path
-    if not path.is_file():
-        raise InstallError(
-            f"task command protocol is not installed; expected {source_path} or {runtime_path}"
-        )
-    try:
-        with path.open(encoding="utf-8") as stream:
-            return json.load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise InstallError(f"cannot read task command protocol {path}: {exc}") from exc
+function stateDir(root: string, flag?: string): string {
+  const chosen = flag ?? process.env.COLLIE_STATE_DIR;
+  return chosen ? resolve(expandUser(chosen)) : join(root, STATE);
+}
 
+async function request(root: string, method: "POST" | "GET", route: string, state: string | undefined, payload?: unknown, headers?: Record<string, string>): Promise<any> {
+  const socket = join(stateDir(root, state), "service.sock");
+  if (!existsSync(socket)) throw new InstallError(`collie service is not running (no socket at ${socket})`);
+  let response: Response;
+  try {
+    response = await fetch(`http://localhost${route}`, {
+      method,
+      headers: { connection: "close", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...(headers ?? {}) },
+      ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
+      unix: socket,
+    });
+  } catch (error) {
+    throw new InstallError(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const raw = await response.text();
+  let data: any;
+  try {
+    data = JSON.parse(raw || "{}");
+  } catch {
+    throw new InstallError("collie service returned invalid JSON");
+  }
+  if (response.status !== 200) throw new InstallError(String(data?.error ?? `collie service returned ${response.status}`));
+  return data;
+}
 
-def task_adapter(root: Path) -> Path:
-    source_path = SOURCE / "bin/collie-task"
-    installed_path = target_path(root, APP / "bin/collie-task")
-    path = source_path if source_path.is_file() else installed_path
-    if not path.is_file():
-        raise InstallError(f"collie task adapter is not installed; expected {source_path} or {installed_path}")
-    return path
+const post = (root: string, route: string, payload: unknown, state?: string, headers?: Record<string, string>) =>
+  request(root, "POST", route, state, payload, headers);
+const get = (root: string, route: string, state?: string) => request(root, "GET", route, state);
 
+/** Python's json.dumps(..., sort_keys=True): every object's keys in order, at every depth. */
+function sortedJson(value: unknown, indent?: number): string {
+  const sort = (part: any): any => {
+    if (Array.isArray(part)) return part.map(sort);
+    if (part && typeof part === "object") return Object.fromEntries(Object.keys(part).sort().map((key) => [key, sort(part[key])]));
+    return part;
+  };
+  return JSON.stringify(sort(value), null, indent);
+}
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+const say = (text: string): void => { process.stdout.write(text); };
+const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`); };
 
+// ---- what runs beside this entry ---------------------------------------------------------------
 
-def read_json(path: Path):
-    try:
-        with path.open(encoding="utf-8") as stream:
-            return json.load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise InstallError(f"cannot read JSON {path}: {exc}") from exc
+function taskAdapter(root: string): string {
+  const sourcePath = join(SOURCE, "bin", "collie-task");
+  const installedPath = join(root, APP, "bin", "collie-task");
+  const path = existsSync(sourcePath) ? sourcePath : installedPath;
+  if (!existsSync(path)) {
+    throw new InstallError(`collie task adapter is not installed; expected ${sourcePath} or ${installedPath}`);
+  }
+  return path;
+}
 
+function publicTaskCommands(): string[] {
+  const sourcePath = join(SOURCE, "protocol", "task-commands.json");
+  const runtimePath = join(homedir(), RUNTIME, "protocol", "task-commands.json");
+  const path = existsSync(sourcePath) ? sourcePath : runtimePath;
+  if (!existsSync(path)) {
+    throw new InstallError(`task command protocol is not installed; expected ${sourcePath} or ${runtimePath}`);
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new InstallError(`cannot read task command protocol ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
-def app_root(root: Path) -> Path:
-    return root / APP
+function installerPath(root: string): string {
+  const beside = join(import.meta.dir, "collie-install");
+  const candidates = [beside, join(root, APP, "bin", "collie-install"), join(SOURCE, "bin", "collie-install")];
+  const found = candidates.find((path) => existsSync(path));
+  if (!found) throw new InstallError(`collie installer is not installed; expected ${candidates.join(" or ")}`);
+  return found;
+}
 
+function spawn(file: string, args: string[]): number {
+  const result = Bun.spawnSync([file, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  if (result.exitCode === null) return 1;
+  return result.exitCode;
+}
 
-def target_path(root: Path, rel: str | Path) -> Path:
-    relative = Path(rel)
-    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
-        raise InstallError(f"unsafe installation path: {relative}")
-    path = root
-    for part in relative.parts:
-        path = path / part
-        if path.is_symlink():
-            raise InstallError(f"refusing to follow symlink in installation root: {path}")
-    return path
+// ---- the command line -------------------------------------------------------------------------
 
+type Spec = { value?: string[]; boolean?: string[] };
+type Parsed = { flags: Record<string, string | true>; words: string[] };
 
-def validate_root(root: Path) -> None:
-    for relative in (APP, CORE, STATE, RUNTIME, HELPERS):
-        target_path(root, relative)
+function parseArgs(args: string[], spec: Spec): Parsed {
+  const value = new Set(spec.value ?? []);
+  const bool = new Set(spec.boolean ?? []);
+  const flags: Record<string, string | true> = {};
+  const words: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("--")) { words.push(arg); continue; }
+    if (value.has(arg)) flags[arg.slice(2)] = args[++i] ?? "";
+    else if (bool.has(arg)) flags[arg.slice(2)] = true;
+    else throw new UsageError(`unrecognized arguments: ${arg}`);
+  }
+  return { flags, words };
+}
 
+/** The commands that pass everything after their options on: the words are the subcommand's own. */
+function leading(args: string[], options: string[]): { flags: Record<string, string | true>; rest: string[] } {
+  const flags: Record<string, string | true> = {};
+  let at = 0;
+  for (; at < args.length; at++) {
+    const arg = args[at];
+    if (!arg.startsWith("--") || !options.includes(arg)) break;
+    if (arg === "--version") flags.version = true;
+    else flags[arg.slice(2)] = args[++at] ?? "";
+  }
+  return { flags, rest: args.slice(at) };
+}
 
-def manifest_path(root: Path) -> Path:
-    return target_path(root, APP / "installed.collie.json")
+const text = (flags: Record<string, string | true>, name: string): string | undefined =>
+  (typeof flags[name] === "string" ? flags[name] as string : undefined);
 
+const rootOf = (flags: Record<string, string | true>): string => resolve(expandUser(text(flags, "root") ?? homedir()));
 
-def load_manifest(root: Path, required: bool = False) -> dict:
-    path = manifest_path(root)
-    if not path.exists():
-        if required:
-            raise InstallError(f"not installed at {root}; missing {path}")
-        return {"schema": 1, "name": NAME, "files": {}, "modes": {}, "owned_keys": {}}
-    data = read_json(path)
-    if data.get("name") != NAME or not isinstance(data.get("files"), dict):
-        raise InstallError(f"{path} is not a {NAME} manifest; refusing to modify it")
-    return data
+function required(flags: Record<string, string | true>, name: string): string {
+  const value = text(flags, name);
+  if (value === undefined || value === "") throw new UsageError(`the following arguments are required: --${name}`);
+  return value;
+}
 
+async function stdinText(): Promise<string> {
+  return await Bun.stdin.text();
+}
 
-def source_files(source: Path, root: Path) -> dict[str, Path]:
-    """Return home-relative destinations without enumerating individual mods."""
-    files: dict[str, Path] = {}
+function fileOrText(source: string): string {
+  if (source === "-") throw new InstallError("stdin is read by the caller");
+  return existsSync(source) ? readFileSync(source, "utf8") : source;
+}
 
-    def add_tree(directory: str, destination: Path) -> None:
-        base = source / directory
-        if not base.is_dir():
-            return
-        for path in sorted(base.rglob("*")):
-            if path.is_file() and not path.is_symlink() and "__pycache__" not in path.parts and ".last" not in path.parts and path.suffix != ".pyc":
-                rel = path.relative_to(base)
-                files[(destination / rel).as_posix()] = path
+// ---- the commands -----------------------------------------------------------------------------
 
-    for directory in ("layouts", "mods", "lib", "core", "design"):
-        add_tree(directory, APP / directory)
-    for directory in ("kernel", "plugins", "service", "protocol", "vendor", "core"):
-        add_tree(directory, RUNTIME / directory)
-    for name in ("coordinator.md", "driver.md"):
-        path = source / "templates" / name
-        if path.is_file():
-            files[(CORE / "templates" / name).as_posix()] = path
-    for name in ("reviewer.md", "verifier.md"):
-        path = source / "defaults/roles" / name
-        if path.is_file():
-            files[(CONFIG / "roles" / name).as_posix()] = path
-    for path in sorted((source / "defaults/playbooks").glob("*.md")):
-        files[(CONFIG / "playbooks" / path.name).as_posix()] = path
-    skill = source / "skills/cli/SKILL.md"
-    if skill.is_file():
-        files[(CONFIG / "skills/cli/SKILL.md").as_posix()] = skill
-    ruleset = source / "protocol/fixtures/ruleset.json"
-    if ruleset.is_file():
-        files[(STATE / "ruleset.json").as_posix()] = ruleset
-    for name in ("collie", "collie-sync", "collie-task", "collie-receipts", "collie-inbox", "collie-secret"):
-        path = source / "bin" / name
-        if path.is_file():
-            files[(APP / "bin" / name).as_posix()] = path
-    for name in ("collie", "collie-sync", "collie-secret"):
-        helper = source / "bin" / name
-        if helper.is_file():
-            files[(HELPERS / name).as_posix()] = helper
-    addon = source / "addons.json"
-    if not addon.is_file():
-        raise InstallError(f"missing {addon}")
-    files[(APP / "lib" / "addons" / f"{NAME}.json").as_posix()] = addon
-    return files
+async function taskCommand(root: string, state: string | undefined, rest: string[]): Promise<number> {
+  const publicCommands = publicTaskCommands();
+  if (rest.some((word) => word === "-h" || word === "--help")) {
+    const argv = rest[0] && publicCommands.includes(rest[0]) ? [rest[0]] : [];
+    // The adapter is a program (bin/collie-task), not a Python module: run it as one.
+    const code = spawn(taskAdapter(root), [...argv, "--help"]);
+    if (code !== 0) throw new InstallError(`collie task ${argv.join(" ")} --help failed`);
+    return 0;
+  }
+  if (!rest.length || !publicCommands.includes(rest[0])) {
+    throw new InstallError(`collie task supports only ${publicCommands.join("/")}`);
+  }
+  const argv = [...rest];
+  if (!argv.includes("--folder") && !argv.includes("--all") && !argv.includes("--on")) argv.push("--folder", process.cwd());
+  printJson(await post(root, "/task", { argv }, state));
+  return 0;
+}
 
+async function artifactCommand(root: string, state: string | undefined, flags: Record<string, string | true>, rest: string[]): Promise<number> {
+  const argv = flags.version === true ? ["--version", ...rest] : [...rest];
+  if (!argv.length) throw new InstallError("collie artifact requires a subcommand");
+  const env: Record<string, string> = {};
+  for (const key of ["HC_TERMINAL_ID", "HERDR_BROWSER_TASK", "HC_LIVE", "HC_CAPTURE", "COLLIE_TASK_STORE", "COLLIE_ARTIFACTS_HOME", "PATH"]) {
+    if (process.env[key] !== undefined) env[key] = process.env[key] as string;
+  }
+  const result = await post(root, "/artifact", { argv, cwd: process.cwd(), env }, state);
+  say(String(result.text ?? ""));
+  return 0;
+}
 
-def atomic_write(path: Path, data: bytes, mode: int = 0o644) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+function adapterCommand(command: string, verbs: string[], rest: string[]): number {
+  if (!rest.length || !verbs.includes(rest[0])) throw new InstallError(`collie ${command} supports only ${verbs.join("/")}`);
+  return spawn(taskAdapter(homedir()), rest);
+}
 
+function secretCommand(rest: string[]): number {
+  const publicVerbs = ["ask", "run", "list", "set", "rm", "names", "init"];
+  if (!rest.length || !publicVerbs.includes(rest[0])) throw new InstallError(`collie secret supports only ${publicVerbs.join("/")}`);
+  return spawn(join(SOURCE, "bin", "collie-secret"), rest);
+}
 
-def write_json(path: Path, data, mode: int = 0o644) -> None:
-    atomic_write(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode(), mode)
+async function rolesCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub !== "list" && sub !== "reload") throw new UsageError("collie roles takes list or reload");
+  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
+  const base = rootOf(flags);
+  const dir = text(flags, "state-dir") ?? state;
+  printJson(sub === "list" ? await get(base, "/v1/collaboration", dir) : await post(base, "/v1/collaboration/reload", {}, dir));
+  return 0;
+}
 
+async function ticketCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "create") {
+    const { flags } = parseArgs(args.slice(1), {
+      value: ["--root", "--state-dir", "--space", "--project", "--playbook", "--title", "--brief", "--kind"],
+    });
+    const base = rootOf(flags);
+    const source = required(flags, "brief");
+    const brief = source === "-" ? await stdinText() : fileOrText(source);
+    const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
+    if (text(flags, "project") !== undefined) payload.project = text(flags, "project");
+    if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
+    printJson(await post(base, "/ticket", payload, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "adopt") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--task", "--folder", "--kind"] });
+    const base = rootOf(flags);
+    printJson(await post(base, "/ticket/adopt", {
+      space: required(flags, "space"), task_ref: required(flags, "task"), folder: required(flags, "folder"),
+      kind: text(flags, "kind") ?? "build",
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "show") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision", "--ticket"] });
+    const base = rootOf(flags);
+    const query = new URLSearchParams();
+    if (text(flags, "decision")) query.set("decision", text(flags, "decision") as string);
+    if (text(flags, "ticket")) query.set("ticket", text(flags, "ticket") as string);
+    printJson(await get(base, `/ticket/show?${query.toString()}`, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie ticket takes create, adopt or show");
+}
 
-def backup_name(rel: str) -> Path:
-    path = Path(rel)
-    try:
-        return path.relative_to(APP)
-    except ValueError:
-        return Path("external") / path
+async function intakeCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  if (args[0] !== "event") throw new UsageError("collie intake takes event");
+  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--file", "--space", "--token", "--token-env"] });
+  const base = rootOf(flags);
+  const file = text(flags, "file") ?? "-";
+  const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
+  let event: any;
+  try {
+    event = JSON.parse(raw);
+  } catch (error) {
+    throw new InstallError(`invalid event JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (text(flags, "space")) event.space_candidates = [text(flags, "space")];
+  const token = text(flags, "token") ?? (text(flags, "token-env") ? process.env[text(flags, "token-env") as string] : undefined);
+  printJson(await post(base, "/v1/ingress", event, text(flags, "state-dir") ?? state, token ? { authorization: `Bearer ${token}` } : undefined));
+  return 0;
+}
 
+async function replyCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const { flags } = parseArgs(args, {
+    value: ["--root", "--state-dir", "--space", "--request-id", "--task", "--receipt", "--option", "--message", "--turn-id", "--snooze"],
+  });
+  const base = rootOf(flags);
+  const payload: Record<string, unknown> = { message: text(flags, "message") ?? "", turn_id: required(flags, "turn-id") };
+  for (const [key, flag] of [["space", "space"], ["request_id", "request-id"], ["task_ref", "task"], ["receipt_ref", "receipt"], ["option", "option"], ["snooze_until", "snooze"]] as const) {
+    if (text(flags, flag) !== undefined) payload[key] = text(flags, flag);
+  }
+  printJson(await post(base, "/reply", payload, text(flags, "state-dir") ?? state));
+  return 0;
+}
 
-class Backups:
-    def __init__(self, root: Path, dry_run: bool):
-        self.directory = app_root(root) / ".collie-backup" / dt.datetime.now(
-            dt.timezone.utc
-        ).strftime("%Y%m%dT%H%M%S%fZ")
-        self.dry_run = dry_run
+async function decisionCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  if (args[0] !== "deliver") throw new UsageError("collie decision takes deliver");
+  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision"] });
+  const base = rootOf(flags);
+  printJson(await post(base, "/deliver", { decisionId: required(flags, "decision") }, text(flags, "state-dir") ?? state));
+  return 0;
+}
 
-    def save(self, root: Path, rel: str) -> None:
-        source = root / rel
-        if not source.is_file():
-            return
-        destination = self.directory / backup_name(rel)
-        target_path(root, destination.relative_to(root))
-        print(f"backup {source} -> {destination}")
-        if not self.dry_run:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-
-
-def dependency_errors(root: Path, source: Path) -> list[str]:
-    errors = []
-    for command in ("bun", "git"):
-        if not shutil.which(command):
-            errors.append(f"missing dependency `{command}`; install bun and git first")
-    bundled = source / "vendor/herdr-task"
-    if not (bundled / "herdr_task/cli.py").is_file():
-        errors.append(f"missing dependency `collie-task`; no vendored herdr_task package at {bundled}")
-    if not (source / "bin/collie-task").is_file():
-        errors.append(f"missing dependency `collie-task`; no wrapper at {source / 'bin/collie-task'}")
-    addons = read_json(source / "addons.json")
-    needs = addons.get("needs", {})
-    if isinstance(needs, list):
-        needs = {name: "" for name in needs}
-    if not isinstance(needs, dict):
-        raise InstallError("addons.json `needs` must be an object or list")
-    for mod, requirement in needs.items():
-        if not (app_root(root) / "mods" / mod).is_dir():
-            errors.append(f"missing required mod `{mod}` at {app_root(root) / 'mods' / mod}")
-    return errors
-
-
-def confirm(message: str, yes: bool) -> None:
-    if yes:
-        return
-    try:
-        answer = input(f"{message} [y/N] ").strip().lower()
-    except EOFError as exc:
-        raise InstallError("confirmation required; rerun with --yes") from exc
-    if answer not in ("y", "yes"):
-        raise InstallError("cancelled")
-
-
-def key_plan(root: Path, source: Path, policy: str, yes: bool) -> tuple[dict, dict, bool]:
-    path = target_path(root, APP / "keys.json")
-    existing = read_json(path) if path.is_file() else {}
-    desired = read_json(source / "addons.json").get("keys", {})
-    if not isinstance(existing, dict) or not isinstance(desired, dict):
-        raise InstallError("keys.json and addons.json `keys` must be objects")
-    merged = dict(existing)
-    owned = {}
-    changed = False
-    for key, value in desired.items():
-        if key not in existing:
-            merged[key] = value
-            owned[key] = value
-            changed = True
-        elif existing[key] == value:
-            owned[key] = value
-        else:
-            choice = policy
-            if choice == "ask":
-                if yes:
-                    raise InstallError(f"key `{key}` conflicts; choose --keys keep or --keys ours")
-                try:
-                    choice = {"k": "keep", "o": "ours"}.get(
-                        input(f"key `{key}` exists; [k]eep or [o]urs? ").strip().lower(), ""
-                    )
-                except EOFError as exc:
-                    raise InstallError("key conflict needs a choice") from exc
-                if not choice:
-                    raise InstallError("key conflict needs `k` or `o`")
-            if choice == "ours":
-                merged[key] = value
-                owned[key] = value
-                changed = True
-    return merged, owned, changed
-
-
-def build_plan(root: Path, source: Path, adopt: bool):
-    old = load_manifest(root)
-    files = source_files(source, root)
-    old_files = old.get("files", {})
-    plans = []
-    for rel, origin in sorted(files.items()):
-        target = target_path(root, rel)
-        incoming = sha256(origin)
-        previous = old_files.get(rel)
-        if not target.exists():
-            action = "install"
-        else:
-            if not target.is_file():
-                raise InstallError(f"target is not a regular file: {target}")
-            current = sha256(target)
-            if current == incoming:
-                action = "unchanged"
-            elif previous and current == previous:
-                action = "replace"
-            elif previous:
-                action = "modified"
-            elif adopt:
-                action = "adopt"
-            else:
-                raise InstallError(f"unmanaged file differs: {target}; use --adopt to take ownership")
-        plans.append({"rel": rel, "source": origin, "sha256": incoming, "action": action})
-    for rel, previous in sorted(old_files.items()):
-        if rel in files:
-            continue
-        target = target_path(root, rel)
-        action = "remove"
-        if target.exists() and (not target.is_file() or sha256(target) != previous):
-            action = "stale-modified"
-        plans.append({"rel": rel, "source": None, "sha256": previous, "action": action})
-    return old, plans
-
-
-def print_plan(root: Path, plans: list[dict]) -> None:
-    for item in plans:
-        suffix = " (kept; incoming is .new)" if item["action"] == "modified" else ""
-        print(f"{item['action']:15} {target_path(root, item['rel'])}{suffix}")
-
-
-
-HOOK_FILES = (".claude/settings.json", ".codex/hooks.json")
-# collie-chat's hooks: the permission card (a permission, question or plan answered on the agent's
-# chat), and the note a session starts with (how reactions travel, an Assistant's settings).
-CHAT_HOOKS = (("PermissionRequest", "ask-hook.sh", 1800), ("SessionStart", "session-note.sh", 10))
-
-
-def add_hooks(root: Path) -> list[list[str]]:
-    """Point Claude/Codex at collie-chat's hooks, once: its permission card and its session note."""
-    done: list[list[str]] = []
-    for relative in HOOK_FILES:
-        path = target_path(root, relative)
-        if not path.parent.is_dir():
-            continue
-        try:
-            data = json.loads(path.read_text()) if path.exists() else {}
-        except ValueError:
-            print(f"hooks: {path} is not valid JSON; left alone", file=sys.stderr)
-            continue
-        changed = False
-        for event, script, timeout in CHAT_HOOKS:
-            command = f"sh '{app_root(root)}/mods/collie-chat/{script}'"
-            entries = data.setdefault("hooks", {}).setdefault(event, [])
-            done.append([relative, event, command])
-            # Drop the same hook written by an older Shepherdr install (mods/chat/<script>).
-            kept = []
-            for entry in entries:
-                hooks = entry.get("hooks", [])
-                live = [h for h in hooks if f"/mods/chat/{script}" not in h.get("command", "")]
-                if len(live) != len(hooks):
-                    changed = True
-                    if live:
-                        entry["hooks"] = live
-                        kept.append(entry)
-                else:
-                    kept.append(entry)
-            entries[:] = kept
-            if any(script in hook.get("command", "") for entry in entries for hook in entry.get("hooks", [])):
-                continue
-            entries.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
-            changed = True
-        if changed:
-            if path.exists():
-                Backups(root, False).save(root, relative)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, (json.dumps(data, indent=2) + "\n").encode())
-            if relative.startswith(".codex"):
-                print("hooks: Codex asks once to trust its new hook; approve it in its Hooks screen")
-    return done
-
-
-def remove_hooks(root: Path, dry_run: bool) -> None:
-    scripts = [script for _, script, _ in CHAT_HOOKS]
-    for relative in HOOK_FILES:
-        path = target_path(root, relative)
-        if not path.exists():
-            continue
-        try:
-            data = json.loads(path.read_text())
-        except ValueError:
-            continue
-        changed = False
-        for event, entries in list((data.get("hooks") or {}).items()):
-            kept = [entry for entry in entries
-                    if not any(f"/mods/collie-chat/{script}" in hook.get("command", "") for script in scripts for hook in entry.get("hooks", []))]
-            if len(kept) != len(entries):
-                changed = True
-                if kept:
-                    data["hooks"][event] = kept
-                else:
-                    del data["hooks"][event]
-        if changed:
-            print(f"remove hook     {path}")
-            if not dry_run:
-                Backups(root, False).save(root, relative)
-                if data.get("hooks"):
-                    atomic_write(path, (json.dumps(data, indent=2) + "\n").encode())
-                else:
-                    path.unlink()
-
-
-def install(args, source_override: Path | None = None) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    source = (source_override or SOURCE).expanduser().resolve()
-    errors = dependency_errors(root, source)
-    if errors:
-        raise InstallError("dependency check failed:\n  " + "\n  ".join(errors))
-    old, plans = build_plan(root, source, args.adopt)
-    merged_keys, owned_keys, keys_changed = key_plan(root, source, args.keys, args.yes)
-    print(f"source: {source}\nroot:   {root}")
-    print_plan(root, plans)
-    if keys_changed:
-        print(f"update keys     {app_root(root) / 'keys.json'}")
-    if args.dry_run:
-        print("dry-run: no files changed")
-        return 0
-    confirm(f"Install {sum(p['action'] != 'unchanged' for p in plans)} planned file changes?", args.yes)
-    backups = Backups(root, False)
-    manifest = {
-        "schema": 1,
-        "name": NAME,
-        "version": read_json(source / "addons.json").get("version", "0.0.0"),
-        "source": str(source),
-        "files": {},
-        "modes": {},
-        "owned_keys": owned_keys,
+async function coordinatorCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "commit") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--project", "--file", "--turn-id"] });
+    const base = rootOf(flags);
+    const file = text(flags, "file") ?? "-";
+    const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
+    let result: any;
+    try {
+      result = JSON.parse(raw);
+    } catch (error) {
+      throw new InstallError(`invalid CoordinatorResult JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
-    for item in plans:
-        rel = item["rel"]
-        target = target_path(root, rel)
-        action = item["action"]
-        if action == "stale-modified":
-            manifest["files"][rel] = item["sha256"]
-            if rel in old.get("modes", {}):
-                manifest["modes"][rel] = old["modes"][rel]
-            continue
-        if action == "remove":
-            backups.save(root, rel)
-            if target.exists():
-                target.unlink()
-            continue
-        origin = item["source"]
-        mode = stat.S_IMODE(origin.stat().st_mode)
-        manifest["files"][rel] = item["sha256"]
-        manifest["modes"][rel] = mode
-        if action in ("replace", "adopt", "remove"):
-            backups.save(root, rel)
-        if action == "modified":
-            new = target.with_name(target.name + ".new")
-            atomic_write(new, origin.read_bytes(), mode)
-        elif action != "unchanged":
-            atomic_write(target, origin.read_bytes(), mode)
-        elif target.stat().st_mode & 0o777 != mode:
-            target.chmod(mode)
-    if keys_changed:
-        backups.save(root, (APP / "keys.json").as_posix())
-        write_json(app_root(root) / "keys.json", merged_keys)
-    manifest["hooks"] = add_hooks(root)
-    if manifest_path(root).exists():
-        backups.save(root, manifest_path(root).relative_to(root).as_posix())
-    target_path(root, STATE).mkdir(parents=True, exist_ok=True, mode=0o700)
-    write_json(manifest_path(root), manifest)
-    print(f"manifest: {manifest_path(root)}")
-    return doctor(args)
-
-
-def update(args) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    installed = load_manifest(root, required=True)
-    source = installed.get("source")
-    if not source or not Path(source).is_dir():
-        raise InstallError(f"original source checkout is unavailable: {source!r}")
-    return install(args, Path(source))
-
-
-def layout_mods(value) -> set[str]:
-    found = set()
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if key == "mod" and isinstance(child, str):
-                found.add(child)
-            else:
-                found.update(layout_mods(child))
-    elif isinstance(value, list):
-        for child in value:
-            found.update(layout_mods(child))
-    return found
-
-
-def without_dynamic_terminals(value):
-    """A layout's runtime terminal blocks (ticket/helper) are added by mods, not source."""
-    if isinstance(value, list):
-        return [without_dynamic_terminals(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if isinstance(value.get("content"), dict) and (
-        "terminal" in value["content"] or value["content"].get("agent") == "focused"
-    ):
-        return None
-    out = {}
-    for key, item in value.items():
-        if key == "children" and isinstance(item, list):
-            out[key] = [clean for child in item if (clean := without_dynamic_terminals(child)) is not None]
-        else:
-            out[key] = without_dynamic_terminals(item)
-    return out
-
-
-def doctor(args) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    failures = []
-
-    def check(ok: bool, message: str) -> None:
-        print(f"{'OK  ' if ok else 'FAIL'} {message}")
-        if not ok:
-            failures.append(message)
-
-    try:
-        manifest = load_manifest(root, required=True)
-        check(True, "manifest is readable")
-    except InstallError as exc:
-        check(False, str(exc))
-        print("doctor: 1 check failed")
-        return 1
-    try:
-        dependency_failures = dependency_errors(root, Path(manifest.get("source", SOURCE)))
-    except InstallError as exc:
-        dependency_failures = [str(exc)]
-    for error in dependency_failures:
-        check(False, error)
-    if not dependency_failures:
-        check(True, "bundled collie-task, bun and git")
-    source = Path(manifest.get("source", ""))
-    check(source.is_dir(), f"source checkout exists: {source}")
-    check((root / STATE).is_dir(), f"state directory exists: {root / STATE}")
-    check(target_path(root, RUNTIME / "service/main.ts").is_file(), "background service entry is installed")
-    check(
-        target_path(root, RUNTIME / "vendor/herdr-task/herdr_task/cli.py").is_file(),
-        "vendored task package is installed",
-    )
-    try:
-        read_json(target_path(root, STATE / "ruleset.json"))
-        check(True, "initial ruleset is valid JSON")
-    except InstallError as exc:
-        check(False, str(exc))
-    source = Path(manifest.get("source", ""))
-    for rel, expected in sorted(manifest.get("files", {}).items()):
-        path = target_path(root, rel)
-        if not path.is_file():
-            check(False, f"missing {path}")
-        elif rel.startswith(".config/herdr-app/layouts/"):
-            # Mods add terminal blocks to a layout at runtime (ticket Terminal, helper pane).
-            # Compare the authored layout, not those generated blocks.
-            current = read_json(path)
-            authored_path = source / rel.replace(".config/herdr-app/", "", 1)
-            authored = read_json(authored_path) if authored_path.is_file() else None
-            layout_ok = without_dynamic_terminals(current) == without_dynamic_terminals(authored)
-            check(layout_ok, f"layout structure {rel}")
-            pending = path.with_name(path.name + ".new")
-            if pending.exists() and not layout_ok:
-                check(False, f"pending update requires review: {pending}")
-            continue
-        elif sha256(path) != expected:
-            check(False, f"modified {path}")
-        else:
-            check(True, rel)
-        pending = path.with_name(path.name + ".new")
-        if pending.exists():
-            check(False, f"pending update requires review: {pending}")
-    for rel, mode in manifest.get("modes", {}).items():
-        path = target_path(root, rel)
-        if mode & stat.S_IXUSR and path.is_file():
-            check(os.access(path, os.X_OK), f"executable {path}")
-    addons_path = app_root(root) / "lib/addons" / f"{NAME}.json"
-    try:
-        read_json(addons_path)
-        check(True, "add-on metadata is valid JSON")
-        layout = read_json(app_root(root) / "layouts/collie.json")
-        for mod in sorted(layout_mods(layout) - HERDR_MODS):
-            check((app_root(root) / "mods" / mod).is_dir(), f"layout mod `{mod}` is installed")
-    except InstallError as exc:
-        check(False, str(exc))
-    if failures:
-        print(f"doctor: {len(failures)} check(s) failed")
-        return 1
-    print("doctor: all checks passed")
-    return 0
-
-
-def remove_empty_parents(path: Path, stop: Path, preserve: Path) -> None:
-    while path != stop and path != preserve and path.is_dir():
-        try:
-            path.rmdir()
-        except OSError:
-            break
-        path = path.parent
-
-
-
-def service_unit(root: Path, bun: str, main: Path) -> tuple[Path, str]:
-    state = target_path(root, STATE)
-    log = state / "service.log"
-    if sys.platform == "darwin":
-        label = "dev.collie.service"
-        path = Path("Library/LaunchAgents") / f"{label}.plist"
-        path_text = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>{label}</string>
-  <key>ProgramArguments</key><array><string>{bun}</string><string>{main}</string></array>
-  <key>EnvironmentVariables</key><dict>
-    <key>HOME</key><string>{root}</string>
-    <key>HERDR_INBOX_STATE</key><string>{state}</string>
-    <key>PATH</key><string>{root}/.local/bin:{root}/.config/herdr-app/bin:{Path(bun).parent}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>{log}</string>
-  <key>StandardErrorPath</key><string>{log}</string>
-</dict></plist>
-"""
-    else:
-        path = Path(".config/systemd/user/collie.service")
-        path_text = f"""[Unit]
-Description=Collie background service
-After=network-online.target
-
-[Service]
-ExecStart={bun} {main}
-Environment=HOME={root}
-Environment=HERDR_INBOX_STATE={state}
-Environment=PATH={root}/.local/bin:{root}/.config/herdr-app/bin:{Path(bun).parent}:/usr/local/bin:/usr/bin:/bin
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-"""
-    return path, path_text
-
-
-def service_control(root: Path, action: str) -> int:
-    if root != Path.home():
-        print(f"collie service unit belongs to {root}; run {action} in that HOME", file=sys.stderr)
-        return 0
-    if sys.platform == "darwin":
-        label = f"gui/{os.getuid()}/dev.collie.service"
-        command = ["launchctl", "kickstart", "-k", label] if action == "start" else ["launchctl", "bootout", label]
-    else:
-        command = ["systemctl", "--user", action, "collie.service"]
-    result = subprocess.run(command)
-    return result.returncode
-
-
-def service_install(args) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    bun = shutil.which("bun")
-    if not bun:
-        raise InstallError("bun is required for collie service")
-    main = target_path(root, RUNTIME / "service/main.ts")
-    if not main.is_file():
-        raise InstallError(f"missing service entry: {main}")
-    relative, text = service_unit(root, bun, main)
-    path = target_path(root, relative)
-    if args.dry_run:
-        print(f"would write {path}")
-        return 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, text.encode(), 0o644)
-    print(path)
-    if root != Path.home():
-        return 0
-    if sys.platform == "darwin":
-        target = f"gui/{os.getuid()}"
-        subprocess.run(["launchctl", "bootout", f"{target}/dev.collie.service"], capture_output=True)
-        return subprocess.run(["launchctl", "bootstrap", target, str(path)]).returncode
-    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
-    return subprocess.run(["systemctl", "--user", "enable", "--now", "collie.service"]).returncode
-
-
-def service_uninstall(args) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    bun = shutil.which("bun") or "bun"
-    main = target_path(root, RUNTIME / "service/main.ts")
-    relative, _ = service_unit(root, bun, main)
-    path = target_path(root, relative)
-    if root == Path.home():
-        service_control(root, "stop")
-    if path.exists() and not args.dry_run:
-        path.unlink()
-    print(path)
-    return 0
-
-def service_health(root: Path):
-    socket_path = target_path(root, STATE / "service.sock")
-    if not socket_path.exists():
-        return False, {"error": f"collie service is not running (no socket at {socket_path})"}
-    import socket
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(3)
-    try:
-        client.connect(str(socket_path))
-        client.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        chunks = []
-        while True:
-            chunk = client.recv(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-    except OSError as exc:
-        return False, {"error": f"collie service did not answer: {exc}"}
-    finally:
-        client.close()
-    raw = b"".join(chunks)
-    head, _, body = raw.partition(b"\r\n\r\n")
-    if b" 200 " not in head.split(b"\r\n", 1)[0]:
-        return False, {"error": f"collie service health failed: {head.decode(errors='replace')}"}
-    try:
-        return True, json.loads(body or b"{}")
-    except ValueError:
-        return False, {"error": "collie service returned invalid JSON"}
-
-
-def service_start(args) -> int:
-    root = args.root.expanduser().resolve()
-    result = service_control(root, "start")
-    if result:
-        return result
-    if root != Path.home():
-        return 0
-    deadline = time.monotonic() + 10
-    health = service_health(root)
-    while not health[0] and time.monotonic() < deadline:
-        time.sleep(0.2)
-        health = service_health(root)
-    if not health[0]:
-        raise InstallError(f"service did not become ready: {health[1].get('error')}")
-    completed = subprocess.run(
-        [sys.executable, str(target_path(root, HELPERS / "collie")), "task", "--root", str(root), "list", "--json"],
-        capture_output=True, text=True, timeout=20,
-    )
-    if completed.returncode:
-        raise InstallError(f"installed collie task list --json failed: {completed.stderr.strip() or completed.stdout.strip()}")
-    try:
-        json.loads(completed.stdout)
-    except ValueError as exc:
-        raise InstallError("installed collie task list --json returned invalid JSON") from exc
-    return 0
-
-
-def service_tick(args) -> int:
-    result = _service_post(args.root.expanduser().resolve(), "/task/tick", {})
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def service_switch(args) -> int:
-    if not args.rest:
-        raise InstallError("collie service switch requires a canonical Task ref")
-    result = _service_post(args.root.expanduser().resolve(), "/task/switch", {
-        "task": args.rest[0], "argv": args.rest[1:],
-    })
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def service_stop(args) -> int:
-    return service_control(args.root.expanduser().resolve(), "stop")
-
-
-def service_status(args) -> int:
-    root = args.root.expanduser().resolve()
-    ok, result = service_health(root)
-    if not ok:
-        print(result["error"], file=sys.stderr)
-        return 1
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0
-
-
-def status(args) -> int:
-    result = _service_get(args.root.expanduser().resolve(), "/status")
-    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
-    return 0
-
-
-def uninstall(args) -> int:
-    root = args.root.expanduser().resolve()
-    validate_root(root)
-    manifest = load_manifest(root, required=True)
-    if not args.dry_run:
-        confirm("Uninstall collie?", args.yes)
-    remaining = {}
-    for rel, expected in sorted(manifest.get("files", {}).items()):
-        path = target_path(root, rel)
-        if path.exists() and (not path.is_file() or sha256(path) != expected):
-            print(f"keep modified   {path}")
-            remaining[rel] = expected
-            continue
-        print(f"remove          {path}")
-        if not args.dry_run and path.exists():
-            path.unlink()
-            remove_empty_parents(path.parent, root, target_path(root, STATE))
-        pending = path.with_name(path.name + ".new")
-        if pending.exists():
-            print(f"remove pending  {pending}")
-            if not args.dry_run:
-                pending.unlink()
-    keys_path = target_path(root, APP / "keys.json")
-    keys = read_json(keys_path) if keys_path.is_file() else {}
-    keys_changed = False
-    for key, value in manifest.get("owned_keys", {}).items():
-        if keys.get(key) == value:
-            print(f"remove key      {key}")
-            if not args.dry_run:
-                del keys[key]
-                keys_changed = True
-    remove_hooks(root, args.dry_run)
-    if args.dry_run:
-        print("dry-run: no files changed")
-        return 0
-    if keys_changed:
-        write_json(keys_path, keys)
-    if remaining:
-        manifest["files"] = remaining
-        manifest["modes"] = {key: value for key, value in manifest.get("modes", {}).items() if key in remaining}
-        manifest["owned_keys"] = {}
-        write_json(manifest_path(root), manifest)
-        print("modified files remain; backups and state were not removed")
-    else:
-        manifest_path(root).unlink(missing_ok=True)
-        print("uninstalled; backups and state were not removed")
-    return 0
-
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path):
-        super().__init__("localhost", timeout=20)
-        self.socket_path = socket_path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(120)
-        self.sock.connect(str(self.socket_path))
-
-
-def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
-    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    body = json.dumps(payload).encode("utf-8")
-    try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("POST", route, body=body, headers={"content-type": "application/json", "connection": "close", **(headers or {})})
-        response = connection.getresponse()
-        raw = response.read()
-        status = response.status
-        connection.close()
-    except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
-    try:
-        data = json.loads(raw.decode("utf-8") or "{}")
-    except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
-    if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
-    return data
-
-
-def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
-    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("GET", route, headers={"connection": "close"})
-        response = connection.getresponse()
-        raw = response.read()
-        status = response.status
-        connection.close()
-    except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
-    try:
-        data = json.loads(raw.decode("utf-8") or "{}")
-    except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
-    if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
-    return data
-
-
-def task_command(args) -> int:
-    """Forward the atomic Task surface to CollieService without a direct-adapter fallback."""
-    public = public_task_commands()
-    if any(word in ("-h", "--help") for word in args.rest):
-        argv = [args.rest[0]] if args.rest and args.rest[0] in public else []
-        # The adapter is a program (bin/collie-task), not a Python module: run it as one.
-        subprocess.run([str(task_adapter(args.root)), *argv, "--help"], check=True)
-        return 0
-    if not args.rest or args.rest[0] not in public:
-        raise InstallError("collie task supports only " + "/".join(public))
-    argv = list(args.rest)
-    if "--folder" not in argv and "--all" not in argv and "--on" not in argv:
-        argv += ["--folder", str(Path.cwd())]
-    result = _service_post(args.root, "/task", {"argv": argv}, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def artifact_command(args) -> int:
-    argv = list(args.rest)
-    if args.version:
-        argv = ["--version", *argv]
-    if not argv:
-        raise InstallError("collie artifact requires a subcommand")
-    result = _service_post(args.root, "/artifact", {
-        "argv": argv,
-        "cwd": str(Path.cwd()),
-        "env": {key: os.environ[key] for key in (
-            "HC_TERMINAL_ID", "HERDR_BROWSER_TASK", "HC_LIVE", "HC_CAPTURE", "COLLIE_TASK_STORE", "COLLIE_ARTIFACTS_HOME", "PATH",
-        ) if key in os.environ},
-    }, args.state_dir)
-    print(result.get("text", ""), end="")
-    return 0
-
-
-def adapter_command(args, command, verbs) -> int:
-    if not args.rest or args.rest[0] not in verbs:
-        raise InstallError(f"collie {command} supports only " + "/".join(verbs))
-    result = subprocess.run([str(task_adapter(Path.home())), *args.rest])
-    return result.returncode
-
-
-def alert_command(args) -> int:
-    return adapter_command(args, "alert", ["alert"])
-
-
-def feedback_command(args) -> int:
-    return adapter_command(args, "feedback", ["feedback"])
-
-
-def secret_command(args) -> int:
-    public = ("ask", "run", "list", "set", "rm", "names", "init")
-    if not args.rest or args.rest[0] not in public:
-        raise InstallError("collie secret supports only " + "/".join(public))
-    result = subprocess.run([sys.executable, str(SOURCE / "bin/collie-secret"), *args.rest])
-    return result.returncode
-
-
-def roles_list(args) -> int:
-    print(json.dumps(_service_get(args.root, "/v1/collaboration", args.state_dir), ensure_ascii=False))
-    return 0
-
-
-def roles_reload(args) -> int:
-    print(json.dumps(_service_post(args.root, "/v1/collaboration/reload", {}, args.state_dir), ensure_ascii=False))
-    return 0
-
-
-def ticket_create(args) -> int:
-    space, title, source = args.space, args.title, args.brief
-    if source == "-":
-        brief = sys.stdin.read()
-    else:
-        path = Path(source)
-        brief = path.read_text() if path.is_file() else source
-    payload = {"space": space, "title": title, "brief": brief, "kind": args.kind}
-    if args.project:
-        payload["project"] = args.project
-    if args.playbook:
-        payload["playbook"] = args.playbook
-    result = _service_post(args.root, "/ticket", payload, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def coordinator_commit(args) -> int:
-    raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
-    try:
-        result = json.loads(raw)
-    except ValueError as exc:
-        raise InstallError(f"invalid CoordinatorResult JSON: {exc}") from exc
-    response = _service_post(args.root, "/coordinator/result", {
-        "space": args.space, "project": args.project, "result": result, "turn_id": args.turn_id,
-    }, args.state_dir)
-    print(json.dumps(response, ensure_ascii=False))
-    return 0
-
-
-def reply(args) -> int:
-    payload = {"message": args.message if args.message is not None else "", "turn_id": args.turn_id}
-    for key, value in (
-        ("space", args.space), ("request_id", args.request_id), ("task_ref", args.task),
-        ("receipt_ref", args.receipt), ("option", args.option), ("snooze_until", args.snooze),
-    ):
-        if value is not None:
-            payload[key] = value
-    result = _service_post(args.root, "/reply", payload, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def decision_deliver(args) -> int:
-    result = _service_post(args.root, "/deliver", {"decisionId": args.decision}, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def coordinator_retry(args) -> int:
-    result = _service_post(args.root, "/coordinator/retry", {"message": args.message}, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def ticket_adopt(args) -> int:
-    result = _service_post(args.root, "/ticket/adopt", {
-        "space": args.space, "task_ref": args.task, "folder": args.folder, "kind": args.kind,
-    }, args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def ticket_show(args) -> int:
-    query = urlencode({key: value for key, value in (("decision", args.decision), ("ticket", args.ticket)) if value})
-    result = _service_get(args.root, f"/ticket/show?{query}", args.state_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-
-CLEAN_ENV = (
-    "for v in $(env | sed -nE 's/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_[A-Za-z0-9_]+)=.*/\\1/p' "
-    "| grep -vE '^CLAUDE_CODE_(USE|SKIP|DISABLE|ENABLE|MAX|OAUTH|CLIENT|API)_'); do unset \"$v\"; done;"
-)
-
-
-def _run(args, *, timeout=300, input_text=None):
-    try:
-        return subprocess.run(args, capture_output=True, text=True, input=input_text, timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise InstallError(f"cannot run {args[0]}: {exc}") from exc
-
-
-def _hc(*args, timeout=300, input_text=None, required=True):
-    result = _run(["hc", *map(str, args)], timeout=timeout, input_text=input_text)
-    if required and result.returncode != 0:
-        raise InstallError((result.stderr or result.stdout or f"hc {args[0]} failed").strip())
-    return result
-
-
-def _hc_json(*args):
-    result = _hc(*args)
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise InstallError(f"hc {args[0]} returned invalid JSON") from exc
-
-
-def _template(path: Path):
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    match = re.match(r"^---\n([\s\S]*?)\n---\n?", text)
-    if not match:
-        return "", text
-    command = ""
-    for line in match.group(1).splitlines():
-        if line.startswith("command:"):
-            command = line.split(":", 1)[1].strip()
-            break
-    return command, text[match.end():]
-
-
-def _find_log(info: dict, old: str, app: str, pid: str, created: int, cwd: str, home: Path) -> str | None:
-    if app == "claude-code" and pid:
-        try:
-            meta = json.loads((home / ".claude" / "sessions" / f"{pid}.json").read_text())
-            sid = meta.get("sessionId")
-            if sid:
-                found = list((home / ".claude" / "projects").rglob(f"{sid}.jsonl"))
-                if found:
-                    return str(found[0])
-        except (OSError, json.JSONDecodeError):
-            pass
-    if not created:
-        return None
-    roots = [home / ".claude" / "projects", home / ".codex" / "sessions",
-             home / ".pi" / "agent" / "sessions", home / ".local" / "share" / "opencode"]
-    candidates = []
-    for root in roots:
-        if not root.exists():
-            continue
-        for path in root.rglob("*"):
-            if path.is_file() and path.suffix in {".jsonl", ".json"}:
-                try:
-                    if path.stat().st_mtime >= created / 1000 - 1:
-                        if cwd.encode() in path.read_bytes():
-                            candidates.append((path.stat().st_mtime, path))
-                except OSError:
-                    pass
-    return str(max(candidates)[1]) if candidates else None
-
-
-
-def _resume_argv(argv):
-    """A resumed Claude session already has its system prompt; passing it again exits 129."""
-    out, skip = [], False
-    for value in argv:
-        if skip:
-            skip = False
-            continue
-        if value in {"--append-system-prompt", "--system-prompt"}:
-            skip = True
-            continue
-        if value.startswith("--append-system-prompt=") or value.startswith("--system-prompt="):
-            continue
-        out.append(value)
-    return out
-
-
-def coordinator_restart(args) -> int:
-    """Restart through the local service, or the remote service for a remote terminal."""
-    old = args.terminal
-    if "/" in old:
-        on, here = old.split("/", 1)
-        remote = ["hc", "exec", "--on", on, "--timeout", "300", "--", "collie", "coordinator", "restart", here]
-        if args.argv:
-            remote += ["--argv", args.argv]
-        if args.chat:
-            remote += ["--chat", args.chat]
-        if args.resume:
-            remote.append("--resume")
-        result = _run(remote, timeout=360)
-        if result.returncode != 0:
-            raise InstallError((result.stderr or result.stdout or f"{on} restart failed").strip())
-        new = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-        if not new:
-            raise InstallError(f"{on} returned no new terminal")
-        print(f"{on}/{new}")
-        return 0
-    payload = {"terminal": old}
-    if args.argv:
-        payload["argv"] = json.loads(args.argv)
-    if args.chat:
-        payload["chat"] = args.chat
-    if args.resume:
-        payload["resume"] = True
-    result = _service_post(args.root, "/coordinator/restart", payload, args.state_dir)
-    print(result["terminal"])
-    return 0
-
-
-
-def intake_event(args) -> int:
-    raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
-    try:
-        event = json.loads(raw)
-    except ValueError as exc:
-        raise InstallError(f"invalid event JSON: {exc}") from exc
-    if args.space:
-        event["space_candidates"] = [args.space]
-    token = args.token or (os.environ.get(args.token_env) if args.token_env else None)
-    result = _service_post(args.root, "/v1/ingress", event, args.state_dir,
-                           {"authorization": f"Bearer {token}"} if token else None)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog=NAME, description=__doc__)
-    sub = result.add_subparsers(dest="command", required=True)
-
-    def common(command, confirmation=True):
-        command.add_argument("--root", type=Path, default=Path.home(), help="isolated HOME (default: real HOME)")
-        command.add_argument("--dry-run", action="store_true")
-        if confirmation:
-            command.add_argument("--yes", action="store_true")
-
-    for name, function in (("install", install), ("update", update)):
-        command = sub.add_parser(name)
-        common(command)
-        command.add_argument("--adopt", action="store_true")
-        command.add_argument("--keys", choices=("ask", "keep", "ours"), default="ask")
-        command.set_defaults(function=function)
-    command = sub.add_parser("doctor")
-    command.add_argument("--root", type=Path, default=Path.home())
-    command.set_defaults(function=doctor)
-    command = sub.add_parser("status")
-    command.add_argument("--root", type=Path, default=Path.home())
-    command.set_defaults(function=status)
-    service = sub.add_parser("service")
-    service_sub = service.add_subparsers(dest="service_command", required=True)
-    status_command = service_sub.add_parser("status")
-    status_command.add_argument("--root", type=Path, default=Path.home())
-    status_command.set_defaults(function=service_status)
-    for name, function in (("install", service_install), ("uninstall", service_uninstall),
-                           ("start", service_start), ("stop", service_stop), ("tick", service_tick)):
-        command = service_sub.add_parser(name)
-        command.add_argument("--root", type=Path, default=Path.home())
-        command.add_argument("--dry-run", action="store_true")
-        command.set_defaults(function=function)
-    switch = service_sub.add_parser("switch")
-    switch.add_argument("--root", type=Path, default=Path.home())
-    switch.add_argument("rest", nargs=argparse.REMAINDER)
-    switch.set_defaults(function=service_switch)
-    task = sub.add_parser("task", help="atomic task commands (add, list, show, edit, start, status, ready, accept, done)")
-    task.add_argument("--root", type=Path, default=Path.home())
-    task.add_argument("--state-dir", type=Path)
-    task.add_argument("rest", nargs=argparse.REMAINDER)
-    task.set_defaults(function=task_command)
-
-    artifact = sub.add_parser("artifact")
-    artifact.add_argument("--root", type=Path, default=Path.home())
-    artifact.add_argument("--state-dir", type=Path)
-    artifact.add_argument("--version", action="store_true")
-    artifact.add_argument("rest", nargs=argparse.REMAINDER)
-    artifact.set_defaults(function=artifact_command)
-
-    for name, function in (("alert", alert_command), ("feedback", feedback_command)):
-        command = sub.add_parser(name)
-        command.add_argument("rest", nargs=argparse.REMAINDER)
-        command.set_defaults(function=function)
-
-    secret = sub.add_parser("secret")
-    secret.add_argument("rest", nargs=argparse.REMAINDER)
-    secret.set_defaults(function=secret_command)
-
-    roles = sub.add_parser("roles")
-    roles_sub = roles.add_subparsers(dest="roles_command", required=True)
-    roles_list_command = roles_sub.add_parser("list")
-    roles_list_command.add_argument("--root", type=Path, default=Path.home())
-    roles_list_command.add_argument("--state-dir", type=Path)
-    roles_list_command.set_defaults(function=roles_list)
-    roles_reload_command = roles_sub.add_parser("reload")
-    roles_reload_command.add_argument("--root", type=Path, default=Path.home())
-    roles_reload_command.add_argument("--state-dir", type=Path)
-    roles_reload_command.set_defaults(function=roles_reload)
-
-    ticket = sub.add_parser("ticket")
-    ticket_sub = ticket.add_subparsers(dest="ticket_command", required=True)
-    create = ticket_sub.add_parser("create")
-    create.add_argument("--root", type=Path, default=Path.home())
-    create.add_argument("--state-dir", type=Path)
-    create.add_argument("--space", required=True)
-    create.add_argument("--project", help="project folder under the space's projects directory")
-    create.add_argument("--playbook", help="playbook name from the role/playbook registry")
-    create.add_argument("--title", required=True)
-    create.add_argument("--brief", required=True)
-    create.add_argument("--kind", choices=("build", "review", "verify"), default="build")
-    create.set_defaults(function=ticket_create)
-    adopt = ticket_sub.add_parser("adopt")
-    adopt.add_argument("--root", type=Path, default=Path.home())
-    adopt.add_argument("--state-dir", type=Path)
-    adopt.add_argument("--space", required=True)
-    adopt.add_argument("--task", required=True)
-    adopt.add_argument("--folder", required=True)
-    adopt.add_argument("--kind", choices=("build", "review", "verify"), default="build")
-    adopt.set_defaults(function=ticket_adopt)
-    show = ticket_sub.add_parser("show")
-    show.add_argument("--root", type=Path, default=Path.home())
-    show.add_argument("--state-dir", type=Path)
-    show.add_argument("--decision")
-    show.add_argument("--ticket")
-    show.set_defaults(function=ticket_show)
-
-    intake = sub.add_parser("intake")
-    intake_sub = intake.add_subparsers(dest="intake_command", required=True)
-    intake_event_command = intake_sub.add_parser("event")
-    intake_event_command.add_argument("--root", type=Path, default=Path.home())
-    intake_event_command.add_argument("--state-dir", type=Path)
-    intake_event_command.add_argument("--file", default="-", help="Event JSON file, or - for stdin")
-    intake_event_command.add_argument("--space", help="set space_candidates to this space")
-    intake_event_command.add_argument("--token", help="native ingress bearer token")
-    intake_event_command.add_argument("--token-env", help="environment variable holding the ingress token")
-    intake_event_command.set_defaults(function=intake_event)
-
-    reply_command = sub.add_parser("reply")
-    reply_command.add_argument("--root", type=Path, default=Path.home())
-    reply_command.add_argument("--state-dir", type=Path)
-    reply_command.add_argument("--space")
-    reply_command.add_argument("--request-id")
-    reply_command.add_argument("--task")
-    reply_command.add_argument("--receipt")
-    reply_command.add_argument("--option")
-    reply_command.add_argument("--message")
-    reply_command.add_argument("--turn-id", required=True)
-    reply_command.add_argument("--snooze")
-    reply_command.set_defaults(function=reply)
-
-    decision = sub.add_parser("decision")
-    decision_sub = decision.add_subparsers(dest="decision_command", required=True)
-    deliver = decision_sub.add_parser("deliver")
-    deliver.add_argument("--root", type=Path, default=Path.home())
-    deliver.add_argument("--state-dir", type=Path)
-    deliver.add_argument("--decision", required=True)
-    deliver.set_defaults(function=decision_deliver)
-
-    coordinator = sub.add_parser("coordinator")
-    coordinator_sub = coordinator.add_subparsers(dest="coordinator_command", required=True)
-    commit = coordinator_sub.add_parser("commit")
-    commit.add_argument("--root", type=Path, default=Path.home())
-    commit.add_argument("--state-dir", type=Path)
-    commit.add_argument("--space", required=True)
-    commit.add_argument("--project")
-    commit.add_argument("--file", default="-")
-    commit.add_argument("--turn-id")
-    commit.set_defaults(function=coordinator_commit)
-    retry = coordinator_sub.add_parser("retry")
-    retry.add_argument("--root", type=Path, default=Path.home())
-    retry.add_argument("--state-dir", type=Path)
-    retry.add_argument("--message", required=True)
-    retry.set_defaults(function=coordinator_retry)
-    restart = coordinator_sub.add_parser("restart")
-    restart.add_argument("terminal")
-    restart.add_argument("--root", type=Path, default=Path.home())
-    restart.add_argument("--state-dir", type=Path)
-    restart.add_argument("--argv")
-    restart.add_argument("--chat")
-    restart.add_argument("--resume", action="store_true")
-    restart.set_defaults(function=coordinator_restart)
-
-    command = sub.add_parser("uninstall")
-    common(command)
-    command.set_defaults(function=uninstall)
-    return result
-
-
-def main(argv=None) -> int:
-    args = parser().parse_args(argv)
-    try:
-        return args.function(args)
-    except InstallError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("cancelled", file=sys.stderr)
-        return 130
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    printJson(await post(base, "/coordinator/result", {
+      space: required(flags, "space"), project: text(flags, "project") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "retry") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--message"] });
+    const base = rootOf(flags);
+    printJson(await post(base, "/coordinator/retry", { message: required(flags, "message") }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "restart") {
+    const { flags, words } = parseArgs(args.slice(1), {
+      value: ["--root", "--state-dir", "--argv", "--chat"], boolean: ["--resume"],
+    });
+    const base = rootOf(flags);
+    const old = words[0];
+    if (!old) throw new UsageError("the following arguments are required: terminal");
+    if (old.includes("/")) {
+      // A remote terminal: that machine's own collie restarts it.
+      const [on, here] = old.split("/", 2);
+      const remote = ["exec", "--on", on, "--timeout", "300", "--", "collie", "coordinator", "restart", here];
+      if (text(flags, "argv")) remote.push("--argv", text(flags, "argv") as string);
+      if (text(flags, "chat")) remote.push("--chat", text(flags, "chat") as string);
+      if (flags.resume === true) remote.push("--resume");
+      const result = Bun.spawnSync(["hc", ...remote], { stdout: "pipe", stderr: "pipe" });
+      if (result.exitCode !== 0) {
+        throw new InstallError((result.stderr.toString() || result.stdout.toString() || `${on} restart failed`).trim());
+      }
+      const lines = result.stdout.toString().trim().split("\n");
+      const terminal = lines.length ? lines[lines.length - 1].trim() : "";
+      if (!terminal) throw new InstallError(`${on} returned no new terminal`);
+      say(`${on}/${terminal}\n`);
+      return 0;
+    }
+    const payload: Record<string, unknown> = { terminal: old };
+    if (text(flags, "argv")) payload.argv = JSON.parse(text(flags, "argv") as string);
+    if (text(flags, "chat")) payload.chat = text(flags, "chat");
+    if (flags.resume === true) payload.resume = true;
+    const result = await post(base, "/coordinator/restart", payload, text(flags, "state-dir") ?? state);
+    say(`${result.terminal}\n`);
+    return 0;
+  }
+  throw new UsageError("collie coordinator takes commit, retry or restart");
+}
+
+async function serviceCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0] ?? "";
+  if (INSTALLER_SERVICE.has(sub)) return spawn("python3", [installerPath(root), "service", ...args]);
+  if (sub === "tick") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--dry-run"] });
+    const base = rootOf(flags);
+    printJson(await post(base, "/task/tick", {}, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "switch") {
+    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+    const base = rootOf(flags);
+    if (!rest.length) throw new InstallError("collie service switch requires a canonical Task ref");
+    printJson(await post(base, "/task/switch", { task: rest[0], argv: rest.slice(1) }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "status") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root"] });
+    const base = rootOf(flags);
+    const socket = join(stateDir(base, state), "service.sock");
+    if (!existsSync(socket)) {
+      process.stderr.write(`collie service is not running (no socket at ${socket})\n`);
+      return 1;
+    }
+    let response: Response;
+    try {
+      response = await fetch("http://localhost/health", { headers: { connection: "close" }, unix: socket, signal: AbortSignal.timeout(3000) });
+    } catch (error) {
+      process.stderr.write(`collie service did not answer: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+    if (response.status !== 200) {
+      process.stderr.write(`collie service health failed: ${response.status}\n`);
+      return 1;
+    }
+    let health: unknown;
+    try {
+      health = await response.json();
+    } catch {
+      process.stderr.write("collie service returned invalid JSON\n");
+      return 1;
+    }
+    say(`${sortedJson(health)}\n`);
+    return 0;
+  }
+  throw new UsageError("collie service takes install, uninstall, start, stop, tick, switch or status");
+}
+
+async function statusCommand(root: string, args: string[]): Promise<number> {
+  const { flags } = parseArgs(args, { value: ["--root"] });
+  const base = rootOf(flags);
+  say(`${sortedJson(await get(base, "/status"), 2)}\n`);
+  return 0;
+}
+
+const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator} ...
+
+Offline, manifest-driven installer for the collie add-on.`;
+
+async function main(argv: string[]): Promise<number> {
+  const command = argv[0];
+  if (!command || command === "-h" || command === "--help") {
+    say(`${USAGE}\n`);
+    return command ? 0 : 2;
+  }
+  const rest = argv.slice(1);
+  if (INSTALLER.has(command)) return spawn("python3", [installerPath(resolve(expandUser(homedir()))), ...argv]);
+
+  switch (command) {
+    case "task": {
+      const { flags, rest: words } = leading(rest, ["--root", "--state-dir"]);
+      return taskCommand(rootOf(flags), text(flags, "state-dir"), words);
+    }
+    case "artifact": {
+      const { flags, rest: words } = leading(rest, ["--root", "--state-dir", "--version"]);
+      return artifactCommand(rootOf(flags), text(flags, "state-dir"), flags, words);
+    }
+    case "alert": return adapterCommand("alert", ["alert"], rest);
+    case "feedback": return adapterCommand("feedback", ["feedback"], rest);
+    case "secret": return secretCommand(rest);
+    case "roles": return rolesCommand(homedir(), undefined, rest);
+    case "ticket": return ticketCommand(homedir(), undefined, rest);
+    case "intake": return intakeCommand(homedir(), undefined, rest);
+    case "reply": return replyCommand(homedir(), undefined, rest);
+    case "decision": return decisionCommand(homedir(), undefined, rest);
+    case "coordinator": return coordinatorCommand(homedir(), undefined, rest);
+    case "service": return serviceCommand(homedir(), undefined, rest);
+    case "status": return statusCommand(homedir(), rest);
+    default:
+      throw new UsageError(`argument command: invalid choice: '${command}'`);
+  }
+}
+
+try {
+  process.exit(await main(process.argv.slice(2)));
+} catch (error) {
+  if (error instanceof InstallError) {
+    process.stderr.write(`error: ${error.message}\n`);
+    process.exit(2);
+  }
+  if (error instanceof UsageError) {
+    process.stderr.write(`${USAGE}\ncollie: error: ${error.message}\n`);
+    process.exit(2);
+  }
+  throw error;
+}

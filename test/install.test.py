@@ -86,9 +86,14 @@ class InstallTest(unittest.TestCase):
         environment = os.environ.copy()
         # The real bun comes first: the installed entries run under it (the fake one only stands in
         # for the installer's dependency check).
-        environment.update({"HOME": str(self.home), "PATH": path or f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
+        environment.update({
+            "HOME": str(self.home),
+            # bun keeps a cache of its own under HOME; that is the interpreter's, not the installer's.
+            "XDG_CACHE_HOME": str(self.base / "cache"),
+            "PATH": path or f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin",
+        })
         result = subprocess.run(
-            [sys.executable, str((source or self.source) / "bin/collie"), *map(str, args)],
+            [BUN, str((source or self.source) / "bin/collie"), *map(str, args)],
             text=True,
             input=input_text,
             capture_output=True,
@@ -187,7 +192,7 @@ class InstallTest(unittest.TestCase):
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
-            [sys.executable, str(helper), "task", "list", "--help"],
+            [BUN, str(helper), "task", "list", "--help"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
@@ -199,7 +204,7 @@ class InstallTest(unittest.TestCase):
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
-            [sys.executable, str(reply), "reply", "--root", str(self.root), "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"],
+            [BUN, str(reply), "reply", "--root", str(self.root), "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotEqual(result.returncode, 0)
@@ -213,7 +218,7 @@ class InstallTest(unittest.TestCase):
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
-            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            [BUN, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotIn("FileNotFoundError", result.stderr)
@@ -221,7 +226,7 @@ class InstallTest(unittest.TestCase):
 
         protocol.unlink()
         result = subprocess.run(
-            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            [BUN, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotEqual(result.returncode, 0)
@@ -234,7 +239,7 @@ class InstallTest(unittest.TestCase):
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for command in ("list", "ready"):
             result = subprocess.run(
-                [sys.executable, str(self.root / ".local/bin/collie"), "task", command, "--help"],
+                [BUN, str(self.root / ".local/bin/collie"), "task", command, "--help"],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertEqual(result.returncode, 0, msg=f"{command}:\n{result.stdout}\n{result.stderr}")
@@ -248,7 +253,7 @@ class InstallTest(unittest.TestCase):
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         result = subprocess.run(
-            [sys.executable, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
+            [BUN, str(self.root / ".local/bin/collie"), "task", "list", "--json"],
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 2)
@@ -257,7 +262,7 @@ class InstallTest(unittest.TestCase):
 
     def load_cli(self):
         spec = importlib.util.spec_from_loader(
-            "collie_install_cli", SourceFileLoader("collie_install_cli", str(self.source / "bin/collie"))
+            "collie_install_cli", SourceFileLoader("collie_install_cli", str(self.source / "bin/collie-install"))
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
