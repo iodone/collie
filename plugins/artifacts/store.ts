@@ -172,7 +172,7 @@ export function guide(modDir: string): string {
 }
 
 /** A command's bytes and its exit code, without blocking the service while it runs. */
-async function spawn(file: string, args: string[], options: {
+export async function spawn(file: string, args: string[], options: {
   env?: Record<string, string | undefined>; stdin?: Uint8Array;
 } = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
   const child = Bun.spawn([file, ...args], {
@@ -586,4 +586,96 @@ export async function packVersion(input: { root: ArtifactsHome; art: Json }): Pr
   const tar = await spawn("tar", ["-C", dir, "-cf", "-", "."]);
   if (tar.code !== 0) throw new ArtifactError(tar.stderr.toString().trim() || "couldn't pack it");
   return tar.stdout;
+}
+
+// ---- the person's notes on an artifact -----------------------------------------------------------
+
+/** The notes folder, as a path a remote machine can write: relative to HOME when it is under it. */
+export function notesRel(root: ArtifactsHome): string {
+  const notes = real(join(root.store, "notes"));
+  return notes.startsWith(`${root.home}/`) ? relative(root.home, notes) : notes;
+}
+
+/** A day later they go. */
+export function pruneNotes(dir: string, now: number): void {
+  mkdirSync(dir, { recursive: true });
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    try {
+      if (statSync(path).mtimeMs < now - 86_400_000) rmSync(path, { force: true });
+    } catch { /* already gone */ }
+  }
+}
+
+/** The artifact's panel cut from a window shot (logical px rects), the spot outlined (area null:
+ *  just the panel). The shot is at the window's physical size: its scale is the shot's width over
+ *  the window's (window.json), snapped to a quarter. */
+export async function cropShot(input: {
+  shot: string; panel: number[]; area: number[] | null; out: string; app: string; env?: Record<string, string | undefined>;
+}): Promise<boolean> {
+  const identified = await spawn("magick", ["identify", "-format", "%w", input.shot], { env: input.env });
+  let scale: number;
+  try {
+    const shotWidth = Number.parseInt(identified.stdout.toString().trim(), 10);
+    const windowWidth = Number.parseFloat(String(JSON.parse(readFileSync(join(input.app, "window.json"), "utf8")).bounds[2]));
+    scale = Math.max(1, Math.round((shotWidth / windowWidth) * 4) / 4);
+    if (!Number.isFinite(scale)) return false;
+  } catch {
+    return false;
+  }
+  const [px, py, pw, ph] = input.panel.map((value) => Math.round(value * scale));
+  if (!input.area) {
+    const cropped = await spawn("magick", [input.shot, "-crop", `${pw}x${ph}+${px}+${py}`, "+repage", "-resize", "1600x1600>", input.out], { env: input.env });
+    return cropped.code === 0 && isFile(input.out);
+  }
+  const [ax, ay, aw, ah] = input.area.map((value, at) => (value - (at < 2 ? input.panel[at] : 0)) * scale);
+  const draw = aw < 8 * scale && ah < 8 * scale
+    ? `circle ${(ax + aw / 2).toFixed(0)},${(ay + ah / 2).toFixed(0)} ${(ax + aw / 2 + 14 * scale).toFixed(0)},${(ay + ah / 2).toFixed(0)}`
+    : `rectangle ${ax.toFixed(0)},${ay.toFixed(0)} ${(ax + aw).toFixed(0)},${(ay + ah).toFixed(0)}`;
+  const marked = await spawn("magick", [input.shot, "-crop", `${pw}x${ph}+${px}+${py}`, "+repage", "-fill", "none", "-stroke", "#2f81f7",
+    "-strokewidth", String(Math.max(2, Math.round(2 * scale))), "-draw", draw, input.out], { env: input.env });
+  return marked.code === 0 && isFile(input.out);
+}
+
+/** The live terminals on this machine. */
+export async function liveTerminals(env?: Record<string, string | undefined>): Promise<Set<string>> {
+  const listed = await spawn("hc", ["ls", "--json"], { env });
+  let data: any;
+  try {
+    data = JSON.parse(listed.stdout.toString());
+  } catch {
+    return new Set();
+  }
+  const rows = Array.isArray(data) ? data : (data?.terminals ?? []);
+  return new Set(rows.filter((row: Json) => (row.state ?? "live") === "live").map((row: Json) => String(row.address)));
+}
+
+/** The live driver of a task's canonical ref in this folder, or null. */
+export function taskWorker(input: { task?: string | null; folder: string; live: Set<string>; store: string }): string | null {
+  if (!input.task) return null;
+  let names: string[];
+  try { names = readdirSync(input.store).filter((name) => name.endsWith(".json")).sort(); } catch { return null; }
+  for (const name of names) {
+    let data: Json;
+    try { data = JSON.parse(readFileSync(join(input.store, name), "utf8")); } catch { continue; }
+    if (data.folder !== input.folder) continue;
+    const prefix = data.prefix;
+    const task = (data.tasks ?? []).find((row: Json) => prefix && row.id !== null && row.id !== undefined && `${prefix}-${row.id}` === input.task);
+    for (const agent of [...((task ?? {}).agents ?? [])].reverse()) {
+      if ([null, undefined, "driver", "worker"].includes(agent.role) && input.live.has(String(agent.address))) return String(agent.address);
+    }
+  }
+  return null;
+}
+
+/** A bound artifact goes to its live task driver; an unbound one goes to its live publisher. */
+export async function keeper(input: {
+  art: Json; folder: string; root: ArtifactsHome; env?: Record<string, string | undefined>;
+}): Promise<{ to: string; why: string }> {
+  const live = await liveTerminals(input.env);
+  const worker = taskWorker({ task: input.art.task, folder: input.folder, live, store: taskStore(input.env ?? {}, input.root.home) });
+  if (worker) return { to: worker, why: `works on ${input.art.task}` };
+  if (!input.art.task && live.has(String(input.art.publisher))) return { to: String(input.art.publisher), why: "made it" };
+  throw new ArtifactError("The agent that made this artifact has ended"
+    + (input.art.task ? `, and ${input.art.task} has no driver running` : "") + ".");
 }

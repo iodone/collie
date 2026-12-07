@@ -4,24 +4,25 @@
 // still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pyJson } from "../../kernel/launch-argv.ts";
 import {
-  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, pad, publicOf, pyText, SHOW, stamp, type Json,
+  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, publicOf, pyText, rectOf, SHOW, stamp, type Json,
 } from "../../kernel/artifacts.ts";
 import { NARROW, NOT_RECIPE, PROOF } from "../../kernel/artifact-spec.ts";
 import {
-  artifactsHome, checkArtifact, copyFiles, exportVersion, findAnywhere, findArtifact, gather, guide, listFiles,
-  localMod, locate, me, newArtifact, packVersion, pruneVersions, pullFrom, readStore, removeArtifact, storePath,
-  taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
+  artifactsHome, checkArtifact, copyFiles, cropShot, exportVersion, findAnywhere, findArtifact, gather, guide, keeper,
+  listFiles, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
+  removeArtifact, spawn, storePath, taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
 const COMMANDS = new Set([
-  "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull",
+  "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull", "note",
 ]);
 
 /** Whether the service answers this command line. */
@@ -36,7 +37,8 @@ export type ArtifactOptions = {
 
 type Parsed = { command: string; words: string[]; flags: Record<string, string | true> };
 
-const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction", "--title", "--id", "--task", "--note"]);
+const VALUE_FLAGS = new Set(["--folder", "--version", "--out", "--from", "--beside", "--direction", "--title", "--id", "--task", "--note",
+  "--text", "--spot", "--image", "--shot", "--panel", "--area"]);
 
 /** The command line as its command, its flags and its own words. */
 export function parseArtifactArgs(args: string[]): Parsed {
@@ -180,6 +182,70 @@ async function answer(
       ? await pullFrom({ root, id: ref, machine, version, env: input.env })
       : localMod({ root, id: ref, version });
     return json ? out(pyJson({ mod })) : out(mod);
+  }
+
+  if (command === "note") {
+    const ref = words[0];
+    if (!ref) throw new ArtifactError("an artifact's id is needed");
+    const text = typeof flags.text === "string" ? flags.text : "";
+    if (!text.trim()) throw new ArtifactError("--text is needed: what the person wrote");
+    const version = versionFlag(flags);
+    let image = typeof flags.image === "string" ? flags.image : null;
+    if (typeof flags.shot === "string") {
+      // A window shot is cut down to the panel with the spot outlined, and the shot itself goes.
+      const notes = join(root.store, "notes");
+      pruneNotes(notes, Date.now());
+      const out = join(notes, `${ref}-v${version ?? 0}-${Date.now()}.png`);
+      try {
+        if (typeof flags.panel === "string" && typeof flags.area === "string") {
+          const cut = await cropShot({
+            shot: flags.shot, panel: rectOf(flags.panel), area: rectOf(flags.area), out,
+            app: root.app, env: input.env,
+          });
+          if (cut) image = out;
+        }
+      } finally {
+        rmSync(flags.shot, { force: true });
+      }
+    }
+    const machine = typeof flags.from === "string" ? flags.from : null;
+    if (machine) {
+      // The machine that holds the artifact answers with its own collie, as pull --from does.
+      const args = ["note", ref, "--text", text, "--json",
+        ...(version ? ["--version", String(version)] : []),
+        ...(typeof flags.spot === "string" ? ["--spot", flags.spot] : [])];
+      if (image) {
+        const rel = join(notesRel(root), basename(image));
+        const written = await spawn("hc", ["file", "write", "--on", machine, rel], { stdin: readFileSync(image), env: input.env });
+        if (written.code === 0) args.push("--image", `~/${rel}`);
+      }
+      const answered = await spawn("hc", ["exec", "--on", machine, "--", "collie", "artifact", ...args], { env: input.env });
+      let out: Json;
+      try {
+        const lines = answered.stdout.toString().trim().split("\n");
+        out = JSON.parse(lines[lines.length - 1] ?? "");
+      } catch {
+        throw new ArtifactError(answered.stderr.toString().trim() || `Couldn't reach ${machine}.`);
+      }
+      if (out.error) throw new ArtifactError(String(out.error));
+      out.to = `${machine}/${out.to}`;
+      return json ? out(pyJson(out)) : out(`Sent to ${out.to}.`);
+    }
+    const loc = findAnywhere(root.store, ref);
+    const store = readStore({ store: root.store, loc, home: input.home });
+    const art = findArtifact(store, ref);
+    const seen = version ?? art.version;
+    const { to, why } = await keeper({ art, folder: loc.folder, root, env: input.env });
+    const body = noteBody({
+      id: art.id, title: art.title, version: seen, latest: art.version,
+      spot: typeof flags.spot === "string" ? flags.spot : null, text, image,
+    });
+    const sent = await spawn("hc", ["send", to, body], { env: input.env });
+    if (sent.code !== 0) {
+      throw new ArtifactError(sent.stderr.toString().trim() || sent.stdout.toString().trim() || `Couldn't send it to ${to}.`);
+    }
+    const answer = { to, why, version: seen, image };
+    return json ? out(pyJson(answer)) : out(`Sent to ${to} (${why}).`);
   }
 
   if (command === "open") {
