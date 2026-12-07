@@ -45,6 +45,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard } from "./flows/task-passes.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "./flows/autopilot.ts";
+import { feedbackCommand } from "./flows/feedback.ts";
 import { homeCommand, homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
@@ -797,6 +798,18 @@ export class CollieService {
       ...(input.folder !== undefined ? { folder: input.folder } : {}),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(),
     });
+  }
+
+  /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
+   *  its Coordinator offers it to the person and files it only on yes. */
+  async feedbackCommand(args: string[]): Promise<Json> {
+    const home = process.env.HOME ?? "";
+    const result = await feedbackCommand({
+      args, root: storeRoot(this.#options.taskStore?.dir), cfg: readSettings(settingsPath()), home,
+      appHome: join(home, ".config", "herdr-app"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    });
+    return { ...result.view, text: result.text };
   }
 
   /** `home show|report|pass`: what the home Assistant asks, and one round now. */
