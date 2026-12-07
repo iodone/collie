@@ -442,3 +442,61 @@ exit 0
     }
   });
 });
+
+describe("collie artifact note", () => {
+  /** An artifact nobody bound to a task: its note goes to the agent that made it. */
+  function unbound(box: Sandbox): void {
+    writeFileSync(join(box.store, "other.json"), JSON.stringify({
+      version: 1, folder: join(box.base, "other"), kind: "folder", name: "other", slug: "other",
+      artifacts: [{
+        id: "art-2", title: "Costs", version: 2, folder: join(box.base, "other"), publisher: "t1", task: null,
+        at: 1_763_664_030_000, created: 1_763_664_000_000,
+        versions: [{ v: 1, at: 1_763_664_000_000 }, { v: 2, at: 1_763_664_030_000 }], files: ["recipe.json"],
+      }],
+    }));
+  }
+
+  /** A core that records what it is sent, and answers ls with one live publisher. */
+  function core(box: Sandbox): string {
+    const log = join(box.base, "hc.log");
+    writeFileSync(join(box.bin, "hc"), `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+if [ "$1" = "ls" ]; then echo '{"terminals":[{"address":"t1","state":"live"}]}'; fi
+exit 0
+`);
+    chmodSync(join(box.bin, "hc"), 0o755);
+    return log;
+  }
+
+  test("a note goes to the agent that made the artifact", async () => {
+    const mineBox = sandbox();
+    const theirsBox = sandbox();
+    unbound(mineBox);
+    unbound(theirsBox);
+    const mineLog = core(mineBox);
+    const theirsLog = core(theirsBox);
+    expect(await mine(["note", "art-2", "--text", "Looks good", "--spot", "the chart", "--json"], mineBox))
+      .toBe(theirs(["note", "art-2", "--text", "Looks good", "--spot", "the chart", "--json"], theirsBox));
+    expect(JSON.parse(await mine(["note", "art-2", "--text", "Looks good", "--json"], mineBox)))
+      .toMatchObject({ to: "t1", why: "made it", version: 2, image: null });
+    // What was sent is the message the vendored command sends.
+    const sent = (log: string): string => readFileSync(log, "utf8").split("\n").find((line) => line.startsWith("send ")) ?? "";
+    expect(sent(mineLog).replaceAll(mineBox.folder, "FOLDER")).toBe(sent(theirsLog).replaceAll(theirsBox.folder, "FOLDER"));
+    expect(readFileSync(mineLog, "utf8")).toContain("Looks good");
+  });
+
+  test("a note on an older version says so, and one with no agent left is refused", async () => {
+    const s = sandbox();
+    unbound(s);
+    core(s);
+    // A version that is not the latest: the note says which one it was written on.
+    const older = await mine(["note", "art-2", "--text", "On the old one", "--version", "1", "--json"], s);
+    expect(JSON.parse(older)).toMatchObject({ version: 1 });
+    expect(readFileSync(join(s.base, "hc.log"), "utf8")).toContain("(Written on v1; the latest is v2.)");
+    // No live publisher any more: the note has nowhere to go.
+    writeFileSync(join(s.bin, "hc"), "#!/bin/sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\nexit 0\n");
+    chmodSync(join(s.bin, "hc"), 0o755);
+    expect(await mine(["note", "art-2", "--text", "Hello"], s).catch((error) => `error: ${error.message}`))
+      .toBe(theirs(["note", "art-2", "--text", "Hello"], s));
+  });
+});

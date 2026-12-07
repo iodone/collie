@@ -125,6 +125,31 @@ export default class Artifact extends View {
 }
 `;
 
+
+/** A person's note as it goes into an agent's message: no tags, and quotes that cannot close one. */
+export const attr = (value: unknown): string => String(value ?? "").replace(/[<>]/g, "").replaceAll('"', "\u201d");
+
+/** A rect as the viewer's Mark up writes it: "x,y,w,h" in the window's logical px. */
+export function rectOf(text: string): number[] {
+  const parts = text.split(",").map((part) => Number.parseFloat(part));
+  if (parts.length !== 4 || parts.some((part) => Number.isNaN(part))) {
+    throw new ArtifactError(`Not a rect (x,y,w,h): ${text}`);
+  }
+  return parts;
+}
+
+/** The message a note is sent as: what the person wrote, and what they were looking at. */
+export function noteBody(input: {
+  id: string; title: string; version: number; latest: number; spot?: string | null; text: string; image?: string | null;
+}): string {
+  const on = input.spot ? ` on="${attr(input.spot)}"` : "";
+  const lines = [input.text.trim()];
+  if (input.version !== input.latest) lines.push(`(Written on v${input.version}; the latest is v${input.latest}.)`);
+  if (input.image) lines.push(`The artifact as they saw it, the spot outlined in blue: ${input.image}`);
+  return `<hc from="artifact" id="${attr(input.id)}" version="${input.version}" title="${attr(input.title)}"${on}>\n`
+    + `${lines.join("\n\n")}\n</hc>`;
+}
+
 export class ArtifactError extends Error {}
 
 /** A folder's slug in Collie's store (the same rule as herdr-task). */
