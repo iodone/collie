@@ -3459,11 +3459,11 @@ export default class Chat extends View {
     if (this.pinned) this.stick = true;
   }
 
-  // The desktop's own file picker (pick-files.py, xdg-desktop-portal): the chosen files join
+  // The desktop's own file picker (pick-files, xdg-desktop-portal): the chosen files join
   // the message as tiles, as a drop or a paste makes them.
   pickFiles(cx) {
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'P=/usr/bin/python3; [ -x "$P" ] || P=python3; exec "$P" -I "$1"', "x", `${appHome()}/mods/collie-chat/pick-files.py`]).catch(() => null);
+      const r = await exec(process.execPath, [`${appHome()}/mods/collie-chat/pick-files`]).catch(() => null);
       const list = (r?.stdout ?? "").split("\n").filter(Boolean);
       if (r && r.code !== 0) this.error = "Couldn't open the file picker.";
       if (!list.length) { cx.notify(); return; }
