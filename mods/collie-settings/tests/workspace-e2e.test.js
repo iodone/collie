@@ -156,12 +156,26 @@ mock.module("gpui-kit", () => ({
   View: class {}, div: () => element("div"), svg: (path) => { const el = element("svg"); el[NODE].props.path = path; return el; },
   image: () => element("image"),
 }));
+const decodeHtml = (html) => String(html).replace(/<[^>]*>/g, "")
+  .replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 mock.module("gpui-base", () => ({
   v_flex: () => element("v_flex"), h_flex: () => element("h_flex"),
   Scrollbar: { vertical: (id) => { const el = element("scrollbar"); el[NODE].props.id = id; return el; } },
   InputState: field(), TextareaState: field(),
   Input: { new: (state) => { const el = element("input"); el[NODE].props.state = state; return el; } },
   Textarea: { new: (state) => { const el = element("textarea"); el[NODE].props.state = state; return el; } },
+  // Selectable text: the element carries the plain text, so the walk still sees it.
+  TextView: {
+    html: (id, html) => { const el = element("textview"); el[NODE].props.id = id; el[NODE].text = decodeHtml(html); return el; },
+    markdown: (id, markdown) => { const el = element("textview"); el[NODE].props.id = id; el[NODE].text = markdown; return el; },
+  },
+  EditorState: {
+    new: (options = {}) => {
+      let value = options.value ?? "";
+      return { value: () => value, set_value: (next) => { value = next; }, release: () => true };
+    },
+  },
+  Editor: { new: (state) => { const el = element("editor"); el[NODE].props.state = state; return el; } },
 }));
 
 const { default: InboxSettings } = await import("../main.js");
@@ -412,12 +426,12 @@ describe("Settings › Connections", () => {
     expect(byId("ingress-add-connection")).not.toBeNull();
     expect(shown).toContain("Space id");
     // The example request is the one the service will really send for this Space's source.
-    const request = view.pullExampleState.content().text;
+    const request = view.pullExampleState.value();
     expect(request).toContain("GET https://git.example.test/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=");
     expect(request).toContain("PRIVATE-TOKEN: <env: COLLIE_TEST_TOKEN>");
     await click("pull-example-tab-event");
     texts();
-    const event = view.pullExampleState.content().text;
+    const event = view.pullExampleState.value();
     expect(event).toContain('"space_candidates": ["alpha"]');
     expect(event).toContain('"key": "olap/miergo!<iid>@<updated_at>"');
     await click("pull-example-tab-request");
@@ -466,7 +480,7 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Space id");
     expect(shown).toContain("alpha");
     expect(shown).toContain("im-bridge");
-    expect(shown.some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
+    expect(shown.some((text) => typeof text === "string" && text.includes("sk-************"))).toBe(true);
     // An app that has sent nothing says nothing about it.
     expect(shown.some((text) => typeof text === "string" && text.includes("nothing sent"))).toBe(false);
     expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
@@ -478,13 +492,13 @@ describe("Settings › Connections", () => {
     expect(byId("app-key-dialog")).toBeNull();
 
     // The example is a code box holding the real request, not a caption.
-    const cli = view.exampleState.content().text;
+    const cli = view.exampleState.value();
     expect(cli).toContain("collie intake event --file event.json --token-env COLLIE_INGRESS_KEY");
     expect(cli).toContain('"space":"alpha"');
     expect(byId("push-example-copy")).not.toBeNull();
     await click("example-tab-http");
     texts();
-    expect(view.exampleState.content().text).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
+    expect(view.exampleState.value()).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
     await click("example-tab-cli");
     texts();
 
@@ -494,7 +508,7 @@ describe("Settings › Connections", () => {
     const beta = texts();
     expect(beta).not.toContain("im-bridge");
     expect(beta.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
-    expect(view.exampleState.content().text).toContain('"space":"beta"');
+    expect(view.exampleState.value()).toContain('"space":"beta"');
     await click("push-scope-pick");
     await click("push-scope-alpha");
     texts();
@@ -509,7 +523,7 @@ describe("Settings › Connections", () => {
     expect(created.value.space).toBe("alpha");
     expect(created.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
     expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(false);
-    expect(texts().some((text) => typeof text === "string" && text.includes("sk *******"))).toBe(true);
+    expect(texts().some((text) => typeof text === "string" && text.includes("sk-************"))).toBe(true);
     await click("app-copy-im-bridge-2");
     expect(copied.at(-1)).toBe(created.value.key);
     texts();

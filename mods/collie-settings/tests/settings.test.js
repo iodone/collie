@@ -14,6 +14,10 @@ mock.module("gpui-kit", () => ({ View: class {}, div: noop, svg: noop, image: no
 mock.module("gpui-base", () => ({
   v_flex: noop, h_flex: noop, Scrollbar: noop, InputState: class {}, Input: noop,
   TextareaState: class {}, Textarea: noop,
+  // The page's text is selectable and its example is a read-only editor; this test only imports it.
+  TextView: { html: () => ({ selectable: () => ({ text_size: () => ({ font_family: () => ({}) }) }) }), markdown: () => ({ selectable: () => ({ text_size: () => ({}) }) }) },
+  EditorState: { new: () => ({ value: () => "", set_value: noop, release: () => true }) },
+  Editor: { new: noop },
 }));
 
 const { default: InboxSettings } = await import("../main.js");

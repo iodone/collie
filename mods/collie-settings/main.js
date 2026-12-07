@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, TextView, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
@@ -58,6 +58,16 @@ const SOURCE_WORD = {
   space: "This Space",
 };
 
+let textSeq = 0;
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
+/** Text a person can select and copy. Every label on these pages goes through it. */
+const copyable = (value, { size = TEXT.label, color = null, mono = false } = {}) => {
+  const el = TextView.html(`settings-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
+    .selectable(true).text_size(size);
+  return mono ? el.font_family("JetBrains Mono") : el;
+};
+
 export default class InboxSettings extends View {
   init(_props, cx) {
     this.tab = "collaboration";
@@ -99,8 +109,9 @@ export default class InboxSettings extends View {
     this.pushScopeOpen = false;
     this.exampleTab = "cli";
     this.pullExampleTab = "request";
-    this.exampleState = TextareaState.new({ placeholder: "", rows: 12 });
-    this.pullExampleState = TextareaState.new({ placeholder: "", rows: 12 });
+    // The example is code: a read-only editor, so it can be read and copied but not edited.
+    this.exampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
+    this.pullExampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
     // An app files into one Space; its key is minted here and shown once.
     this.appSpace = null;
     this.appScopeOpen = false;
@@ -509,7 +520,7 @@ export default class InboxSettings extends View {
   copyButton(t, id, text) {
     const done = this.copied === id;
     return h_flex().gap(4).items_center()
-      .when(done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child("copied")))
+      .when(done, (el) => el.child(div().text_size(TEXT.id).text_color(t.dim).child(copyable("copied", { size: TEXT.id, color: t.dim }))))
       .child(this.iconButton(t, id, done ? "mods/collie-chrome/check.svg" : "mods/collie-chrome/copy.svg",
         (cx) => this.copy(text, id, cx)));
   }
@@ -525,8 +536,8 @@ export default class InboxSettings extends View {
   /** A section of a page: the title, its rows, and New. */
   sectionLabel(t, title, right = null) {
     return h_flex().w_full().pt(14).pb(4).items_center().gap(8)
-      .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
-      .when(Boolean(right), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(right)));
+      .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+      .when(Boolean(right), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(right, { color: t.dim }))));
   }
 
   pollNow(name, cx) {
@@ -550,9 +561,113 @@ export default class InboxSettings extends View {
   }
 
   field(t, label, state, hint = null) {
-    return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(label))
+    return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(label, { color: t.dim })))
       .child(div().w(320).child(Input.new(state)))
-      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(hint)));
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { color: t.dim }))));
+  }
+
+  /** What a person has to do outside Collie before a connection can read anything. */
+  connectionGuide(t) {
+    return v_flex().w_full().gap(6).py(10)
+      .child(div().text_size(TEXT.body).text_color(t.foreground).child(copyable("How to connect a GitLab instance", { size: TEXT.body, color: t.foreground })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("1. In GitLab, create a read-only token with the read_api scope.", { color: t.dim })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("2. Put it in Collie's vault: collie secret set <name>. The page shows names, never values; collie secret list shows what exists.", { color: t.dim })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("3. Add the connection below (API base URL + that name), then a source (repositories, kinds, interval, Space mapping) and press Poll now.", { color: t.dim })));
+  }
+
+  spaceHint() {
+    const ids = (spaces() ?? []).map((space) => space.id).filter(Boolean);
+    return ids.length ? `known Spaces: ${ids.join(", ")}` : null;
+  }
+
+  connectionCard(t, name, connection) {
+    const inputs = this.connectionInputs[name];
+    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().items_center().gap(10)
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
+        .child(this.iconButton(t, `connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeConnection(name, cx))))
+      .when(Boolean(inputs), (el) => el
+        .child(this.field(t, "Provider", inputs.provider, "gitlab for now; GitHub comes next"))
+        .child(this.field(t, "API base URL", inputs.apiBase, "for example https://git.n.xiaomi.com/api/v4"))
+        .child(this.field(t, "Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>")));
+  }
+
+  sourceCard(t, name, source, spaceId = null, record = null) {
+    const inputs = this.sourceInputs[name];
+    const seen = record ?? this.ingressState.activity?.sources?.[name] ?? null;
+    const counts = seen?.counts ?? {};
+    const status = seen
+      ? `last poll ${seen.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      : "not polled yet";
+    const routed = spaceId ? this.routedRepos(source, spaceId) : [];
+    const how = source.space_map && routed.some((repo) => source.space_map[repo] === spaceId) ? "space_map" : "default space";
+    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
+      .child(h_flex().w_full().items_center().gap(10)
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
+        .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => this.pollNow(name, cx) }))
+        .child(this.iconButton(t, `source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeSource(name, cx))))
+      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(status))
+      .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
+        .child(`→ this Space: ${routed.join(", ") || "—"} (${how})`)))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${seen.last_error}`)))
+      .when(Boolean(inputs), (el) => el
+        .child(this.field(t, "Connection", inputs.connection, "the name of a connection above"))
+        .child(this.field(t, "Kinds", inputs.kinds, "merge_request, issue"))
+        .child(this.field(t, "Repositories", inputs.repos, "group/project, group/other"))
+        .child(this.field(t, "States", inputs.states, "opened, closed, all"))
+        .child(this.field(t, "Every", inputs.every, "60s, 2m — the read window is two intervals, never under five minutes"))
+        .child(this.field(t, "Default space", inputs.space, this.spaceHint()))
+        .child(this.field(t, "Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
+  }
+
+  appRow(t, name, app, record = null) {
+    const key = this.appKeys[name] ?? null;
+    const counts = record?.counts ?? {};
+    const rest = record
+      ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      : null;
+    return h_flex().w_full().gap(8).py(8).border_b(1).border_color(t.border).items_center()
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("sk-************", { color: t.dim, mono: true })))
+          .when(Boolean(key), (el) => el.child(this.copyButton(t, `app-copy-${name}`, key)))
+          .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
+        .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
+      .child(this.iconButton(t, `app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
+  }
+
+  /** A section of a page: the title, its rows, and New. */
+  sectionLabel(t, title, right = null) {
+    return h_flex().w_full().pt(14).pb(4).items_center().gap(8)
+      .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+      .when(Boolean(right), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(right, { color: t.dim }))));
+  }
+
+  pollNow(name, cx) {
+    this.saveIngress({ poll: name }, cx);
+  }
+
+  spaceOfRepo(source, repo) {
+    return source.space_map?.[repo] || source.space || null;
+  }
+
+  routedRepos(source, spaceId) {
+    return (source.repos ?? []).filter((repo) => this.spaceOfRepo(source, repo) === spaceId);
+  }
+
+  unmappedRepos(sources) {
+    const out = [];
+    for (const [, source] of sources) {
+      for (const repo of source.repos ?? []) if (!this.spaceOfRepo(source, repo) && !out.includes(repo)) out.push(repo);
+    }
+    return out;
+  }
+
+  field(t, label, state, hint = null) {
+    return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(label, { color: t.dim })))
+      .child(div().w(320).child(Input.new(state)))
+      .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { color: t.dim }))));
   }
 
   /** What a person has to do outside Collie before a connection can read anything. */
@@ -609,30 +724,13 @@ export default class InboxSettings extends View {
         .child(this.field(t, "Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
   }
 
-  appRow(t, name, app, record = null) {
-    const key = this.appKeys[name] ?? null;
-    const counts = record?.counts ?? {};
-    const facts = ["sk *******"];
-    if (record) {
-      facts.push(`last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`);
-    }
-    const line = facts.join(" · ");
-    return h_flex().w_full().gap(8).py(8).border_b(1).border_color(t.border).items_center()
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).truncate().child(name))
-        .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(line))
-        .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).truncate().child(`error: ${record.last_error}`))))
-      .when(Boolean(key), (el) => el.child(this.copyButton(t, `app-copy-${name}`, key)))
-      .child(this.iconButton(t, `app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => this.removeApp(name, cx)));
-  }
-
   exampleBox(t, id, state, text, note) {
-    if (state.content().text !== text) state.set_value(text);
+    if (state.value() !== text) state.set_value(text);
     return v_flex().gap(8)
-      .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Example request"))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child(note))
-      .child(div().w_full().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
-        .child(Textarea.new(state).w_full().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground)))
+      .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Example request", { size: TEXT.body, color: t.foreground })))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(note, { color: t.dim })))
+      .child(div().w_full().h(200).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.background).p(8)
+        .child(Editor.new(state).w_full().h_full()))
       .child(h_flex().gap(8).items_center().child(this.copyButton(t, `${id}-copy`, text)));
   }
 
@@ -641,14 +739,14 @@ export default class InboxSettings extends View {
     const copy = this.copyButton(t, `${prefix}-space-copy`, picked?.id ?? "");
     return v_flex().border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(8).pt(10).pb(6).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
+        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Applies to", { size: TEXT.body, color: t.foreground })))
         .child(this.spaceMenu(t, { prefix: `${prefix}-scope`, list, picked, open, onToggle, onPick })))
       .child(h_flex().w_full().gap(16).py(8).items_center()
         .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Space id"))
-          .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(picked?.folder ?? "no Space")))
+          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Space id", { size: TEXT.body, color: t.foreground })))
+          .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(picked?.folder ?? "no Space", { color: t.dim }))))
         .child(h_flex().gap(8).items_center()
-          .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(picked?.id ?? "—"))
+          .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(copyable(picked?.id ?? "—", { size: TEXT.id, color: t.foreground, mono: true })))
           .when(Boolean(picked), (el) => el.child(copy))));
   }
 
@@ -743,16 +841,16 @@ export default class InboxSettings extends View {
     return v_flex().w_full().gap(10).py(12).border_b(1).border_color(t.border)
       .child(h_flex().w_full().gap(16).items_center()
         .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
-          .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(about))
+          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+          .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(copyable(about, { color: t.dim })))
           .when(Boolean(under), (el) => el.child(under)))
         .child(div().flex_none().child(control)));
   }
 
   heading(t, title, about = null) {
     return v_flex().pb(8).gap(4)
-      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(about)));
+      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable(title, { size: TEXT.title, color: t.foreground })))
+      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(about, { color: t.dim }))));
   }
 
   roleSummary(t, id) {
@@ -1182,10 +1280,10 @@ export default class InboxSettings extends View {
         .child(div().w(180).child(Input.new(this.newConnection)))
         .child(button("ingress-add-connection", "New", { kind: "secondary", onClick: (_e, cx) => this.addConnection(cx) })))
       .child(this.sectionLabel(t, picked ? `Sources in ${picked.name ?? picked.id}` : "Sources"))
-      .when(!shown.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child("这个 Space 还没有 source。")))
+      .when(!shown.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("这个 Space 还没有 source。", { color: t.dim }))))
       .children(shown.map(([name, source]) => this.sourceCard(t, name, source, picked?.id ?? null, activity[name] ?? null)))
       .when(Boolean(unmapped.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(`Unmapped: ${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`)))
+        .child(copyable(`Unmapped: ${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`, { color: t.dim }))))
       .child(h_flex().pt(8).gap(8).items_center()
         .child(div().w(180).child(Input.new(this.newSource)))
         .child(button("ingress-add-source", "New", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })))
@@ -1207,15 +1305,15 @@ export default class InboxSettings extends View {
         () => { this.pushScopeOpen = !this.pushScopeOpen; },
         (id, cx) => { this.pushSpace = id; this.pushScopeOpen = false; cx.notify(); }))
       .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`)))
+        .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(this.sectionLabel(t, "Apps"))
-      .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child("这个 Space 还没有 app。")))
+      .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("这个 Space 还没有 app。", { color: t.dim }))))
       .children(apps.map(([name, app]) => this.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().w_full().gap(8).py(8).items_center()
         .child(div().flex_1().min_w(0).bg(t.input).rounded(RADIUS.control).px(6)
           .child(Input.new(this.newApp).w_full().text_size(TEXT.label)))
         .child(this.iconButton(t, "ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => this.createApp(cx))))
-      .when(Boolean(this.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(`error: ${this.appError}`)))
+      .when(Boolean(this.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${this.appError}`, { color: t.ansi1 }))))
       .child(this.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
   }
 
@@ -1320,7 +1418,7 @@ export default class InboxSettings extends View {
       .text_size(TEXT.body).when(on, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
       .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .on_click((e, c) => { c.stop_propagation(); if (onPick) onPick(id, c); else this.viewTab = id; c.notify(); })
-      .child(label);
+      .child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted }));
   }
 
   requestDelete(cx) {
