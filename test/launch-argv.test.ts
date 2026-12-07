@@ -75,7 +75,7 @@ describe("launch argv", () => {
     expect(CLEAN_ENV).toBe(`${head} | ${tail}`);
     // In a Python source file the same words are written escaped, and split wherever the line ends.
     const source = [head, tail].map((part) => part.replaceAll("\\", "\\\\").replaceAll('"', '\\"'));
-    for (const path of ["vendor/herdr-task/herdr_task/launch.py", "bin/collie", "service/coordinator_runtime.py"]) {
+    for (const path of ["vendor/herdr-task/herdr_task/launch.py", "bin/collie-install", "service/coordinator_runtime.py"]) {
       const text = readFileSync(join(REPO, path), "utf8");
       for (const part of source) expect(`${path}: ${text.includes(part)}`).toBe(`${path}: true`);
     }

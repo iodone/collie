@@ -4,7 +4,7 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-CLI="python3 $HERE/../../bin/collie artifact"
+CLI="bun $HERE/../../bin/collie artifact"
 TMP=$(mktemp -d)
 export HOME="$TMP/home"
 export COLLIE_STATE_DIR="$TMP/state"
