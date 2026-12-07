@@ -135,7 +135,7 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-receipts", os.X_OK))
         self.assertFalse((self.root / ".local/bin/collie-inbox").exists())
         self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-inbox", os.X_OK))
-        self.assertTrue((self.root / ".config/herdr-app/bin/collie_service.py").is_file())
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie_service.py").exists())
         self.assertFalse((self.root / ".local/bin/collie-task").exists())
         task = self.root / ".config/herdr-app/bin/collie-task"
         self.assertTrue(task.is_file())
@@ -157,7 +157,7 @@ class InstallTest(unittest.TestCase):
         environment.update({"HOME": str(self.root), "PATH": f"{BUN_DIR}:{self.fake_bin}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
         for name, args in (("collie-inbox", []), ("collie-receipts", ["list", "--json"])):
             result = subprocess.run(
-                [sys.executable, str(self.root / ".config/herdr-app/bin" / name), *args],
+                [BUN, str(self.root / ".config/herdr-app/bin" / name), *args],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertNotIn("ModuleNotFoundError", result.stderr)

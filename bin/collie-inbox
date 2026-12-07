@@ -1,14 +1,27 @@
-#!/usr/bin/env python3
-"""Read the service-owned Inbox projection; never assemble store files in the UI."""
+#!/usr/bin/env bun
+// Read the service-owned Inbox projection; never assemble store files in the UI.
+// Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
+// collie-task: a GET on the service's Unix socket.
 
-import json
-from collie_service import service_get
+import { homedir } from "node:os";
+import { join } from "node:path";
 
+const state = process.env.COLLIE_STATE_DIR ?? join(homedir(), ".local", "state", "collie");
 
-def main() -> int:
-    print(json.dumps(service_get("/inbox"), ensure_ascii=False))
-    return 0
+async function serviceGet(route: string): Promise<any> {
+  let response: Response;
+  try {
+    response = await fetch(`http://localhost${route}`, { headers: { connection: "close" }, unix: join(state, "service.sock") });
+  } catch (error) {
+    console.error(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.status !== 200) {
+    console.error(String(data?.error ?? `collie service returned ${response.status}`));
+    process.exit(1);
+  }
+  return data;
+}
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+console.log(JSON.stringify(await serviceGet("/inbox")));
