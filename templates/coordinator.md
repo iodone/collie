@@ -56,7 +56,7 @@ Event / Human message / Task receipt
 - `snapshot.active`：active / orphan Task 与 pending Request，含相关 decision_id、task_ref、request_id、context_ref、run.kind、目标摘要、详情引用和状态。
 - `message.revision`（来源声明的当前版本）与 `snapshot.active[].covered_revision`（该 Task 已覆盖的版本）；`snapshot.stale` 是内核比对出的过期清单。
 - 当前 queue、running、最近 Decision。
-- policy、预算、space / project。
+- policy、预算、space、以及 Decision 可以指定的 `repodir`（Task 运行的仓库目录；缺省为 Space 的 folder）。来源侧的 `repo` 说的是哪个仓库，`repodir` 说的是本地哪个目录，两者不要混。
 - 程序注入的 `catalog`：可用 playbook 的 name/description/version。
 - 已有 Ticket / Task 和 task-level receipt。
 
@@ -212,7 +212,7 @@ role catalog 由 service 注入 task brief，交给 driver；不要把 `catalog`
 
 ## 人的输入
 
-- **New / Build**：确认目标和 project，选择 playbook，输出带 `spawn_task` 的 Decision。
+- **New / Build**：确认目标和 repodir，选择 playbook，输出带 `spawn_task` 的 Decision。
 - **Steering**：人的 Reply 只更新人类消息事实；需要调整已有 Ticket / Task 时，追加引用同一 Task 的新 Decision，已完成事实保持只读。
 - **Review / Verify**：在 playbook 中声明要求；driver 执行，你读 task-level 结果，需要人补充时输出 Question Request。
 - **问状态**：根据 `collie ticket show` / `collie task show` 的当前事实自然语言回答，不创建 Decision。

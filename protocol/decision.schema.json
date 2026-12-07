@@ -64,10 +64,11 @@
       },
       "description": "可选的 playbook 选择；未选择时为 null。"
     },
-    "project": {
+    "repodir": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-      "description": "可选项目分组。"
+      "pattern": "^(/|~/).+",
+      "maxLength": 500,
+      "description": "Task 运行的仓库目录（绝对路径）；缺省为 Space 的 folder；必须是 git repo（adapter 校验）。"
     },
     "space_candidates": {
       "type": "array",

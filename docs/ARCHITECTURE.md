@@ -255,7 +255,7 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入一次性 Coordinator job |
+| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
 - `/v1/ingress` 和 `/v1/in/<source>` 是仅有的两个对外 ingress contract；human Message 不走它们。
@@ -285,7 +285,7 @@ Decision 是执行判断的正式机器输出，写入后不可变：
 Decision (urn:collie:decision:v2)
 ├── origin: event | human
 ├── playbook: { name, version }?
-├── project?
+├── repodir?
 ├── why
 ├── actions[]
 ├── run: { kind, task_ref? }
@@ -613,7 +613,7 @@ Task record：
   "done_by": null,
 
   "space": "spf57...",
-  "project": "materialize",
+  "folder": "/Users/mi/work/system-weaver/projects/materialize",
 
   "mode": "worktree | here",
   "worktree": null,

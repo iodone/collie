@@ -47,6 +47,11 @@ collie ticket create \
   [--playbook <name>]
 ```
 
+`--space` is a Space **id**, and the Space a ticket belongs to is the one the work is for — not
+whatever Space happens to be at hand. `collie spaces` lists every Space Collie knows (`id`, `name`,
+`folder`, `projects`); several Spaces may share one folder, so pick by name and pass its id. A
+ticket created under the wrong Space attaches its Task to that Space instead.
+
 - `build`: produce or change a deliverable.
 - `review`: assess quality, risks, and findings.
 - `verify`: check explicit criteria and record evidence.

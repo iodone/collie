@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, readTextFile, writeTextFile } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
@@ -244,6 +244,7 @@ export default class Agents extends View {
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
+
 
   render(cx) {
     const t = theme();

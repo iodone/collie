@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/ingress", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -50,6 +50,9 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       }
       if (request.method === "GET" && url === "/v1/collaboration") {
         return send(response, 200, service.collaboration.snapshot());
+      }
+      if (request.method === "GET" && url === "/spaces") {
+        return send(response, 200, { spaces: service.spaceList() });
       }
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
@@ -109,7 +112,7 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
         const clientSpace = auth.ok && auth.client ? config.clients?.[auth.client]?.space : undefined;
         const hasSpace = Boolean(input.space) || (Array.isArray(input.space_candidates) && input.space_candidates.length > 0);
         const eventInput = clientSpace && !hasSpace ? { ...input, space_candidates: [clientSpace] } : input;
-        return send(response, 200, await service.handleEvent(intakeEvent(eventInput, service.stateDir)));
+        return send(response, 200, await service.handleEvent(service.intake(eventInput)));
       }
 
       const result = url === "/v1/collaboration/reload"
@@ -124,16 +127,14 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.switchTask(input)
         : url === "/artifact"
           ? await service.artifactCommand(input.argv, input.cwd, input.env)
-        : url === "/coordinator/restart"
-          ? await service.restartCoordinator(input)
         : url === "/coordinator/result"
-          ? await service.commitCoordinatorResult({ space: input.space, project: input.project, result: input.result, turn_id: input.turn_id })
+          ? await service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })
         : url === "/coordinator/retry"
           ? await service.retryMessage(input.message)
         : url === "/reply"
           ? await service.reply(input)
         : url === "/ticket"
-          ? await service.createTicket({ space: input.space, project: input.project, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
+          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
           : url === "/ticket/adopt"
             ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind })
             : await service.deliver(input.decisionId);

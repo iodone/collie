@@ -209,6 +209,27 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.requests).toHaveLength(1);
   });
 
+  test("an event with no Space is refused, and the person is told which event it was", () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+
+    const files = notifications(dir);
+    expect(files).toHaveLength(1);
+    const note = JSON.parse(readFileSync(join(dir, "notifications", files[0]), "utf8"));
+    expect(note.title).toBe("事件没有 space 归属");
+    expect(note.body).toContain("olap/materialize!113");
+
+    // The same event again says nothing new; an event that names its Space needs no notice.
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+    expect(notifications(dir)).toHaveLength(1);
+  });
+
   test("guarded spawn waits for current Approval then executes only that original action", async () => {
     const dir = scratch();
     const agent = worker();
@@ -247,7 +268,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.receipts[0].decision_ref).not.toBe(pending.decision!.id);
   });
 
-  test("a Coordinator start runs a Task in the Project store that owns it, not the Space root", async () => {
+  test("a Coordinator start runs a Task in the repository directory the Decision names, not the Space root", async () => {
     const dir = scratch();
     const root = join(dir, "space");
     const project = join(root, "projects", "collie");
@@ -274,12 +295,12 @@ describe("CoordinatorResult service cutover", () => {
     };
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run },
-      workspaces: { collie: { folder: root, projects: { collie: project } } },
+      workspaces: { collie: { folder: root } },
       runtime: { run: async () => "{}" },
-      // A Decision that names the Space and no project, and no action of its own: the service
-      // starts the Task the Decision already points at.
+      // A Decision that names the Space and the folder the Task lives in, and no action of its
+      // own: the service starts the Task the Decision already points at.
       decide: () => ({
-        decision: { why: "Start the adopted task", actions: [], run: { kind: "build", task_ref: "COLL2-1" } },
+        decision: { why: "Start the adopted task", repodir: project, actions: [], run: { kind: "build", task_ref: "COLL2-1" } },
         request: null, message: null,
       }),
     });
@@ -861,14 +882,14 @@ describe("service review regressions", () => {
     }));
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
-      workspaces: { collie: { folder: dir, projects: { web } } },
+      workspaces: { collie: { folder: dir } },
       decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
     });
     await service.commitCoordinatorResult({
-      space: "collie", project: "web", turn_id: "turn-task-store",
+      space: "collie", repodir: web, turn_id: "turn-task-store",
       result: {
         decision: {
-          why: "Build the web project", project: "web",
+          why: "Build the web project", repodir: web,
           actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
           run: { kind: "build", task_ref: null },
         },
@@ -877,8 +898,8 @@ describe("service review regressions", () => {
     });
     const add = agent.calls.find((call) => call[0] === "add")!;
     expect(add).toContain("--task-store");
-    // A Project still names the folder the Task runs in; it is not a settings layer.
-    expect(add[add.indexOf("--project") + 1]).toBe("web");
+    // The folder the Decision named is where the Task runs; it is not a settings layer.
+    expect(add[add.indexOf("--folder") + 1]).toBe(web);
     const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
     // The Space's own values, with Everywhere's where it sets none, and the adapter's defaults.
     expect(passed).toEqual({ max_running: 2, base: "release", start_notes: "install", finish_notes: "" });

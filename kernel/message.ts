@@ -9,7 +9,7 @@ export interface HumanMessageInput {
   dataRef: string;
   dataDigest: string;
   at: string;
-  project?: string;
+  repodir?: string;
 }
 
 /** The one envelope for a person's words. It is a Message, never a synthetic Event. */
@@ -32,6 +32,6 @@ export function humanMessage(input: HumanMessageInput): Json {
       occurrences: 1,
     },
     space_candidates: [input.space],
-    ...(input.project ? { project: input.project } : {}),
+    ...(input.repodir ? { repodir: input.repodir } : {}),
   };
 }

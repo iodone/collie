@@ -17,7 +17,6 @@
     "done_at",
     "done_by",
     "space",
-    "project",
     "mode",
     "worktree",
     "branch",
@@ -86,11 +85,6 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
       "description": "任务所属协作 space。"
-    },
-    "project": {
-      "type": ["string", "null"],
-      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-      "description": "可选项目分组；space 默认项目为 null。"
     },
     "mode": {
       "enum": ["here", "worktree"],

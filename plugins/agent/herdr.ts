@@ -123,11 +123,8 @@ export async function spawnHerdrTask(
 
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
-    // The Task record carries its Project, so later reads (tick, queue, archive) resolve the
-    // Project layer rather than the Space's.
-    ...(rule.to.project ? ["--project", String(rule.to.project)] : []),
     "--prompt-file", spawn.brief_ref, "--worktree",
-    // The task-store settings CollieService resolved for this space/project, as explicit
+    // The task-store settings CollieService resolved for this space, as explicit
     // arguments: the adapter reads none of them from settings.json itself.
     ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
   ];

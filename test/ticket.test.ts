@@ -270,24 +270,23 @@ describe("project-aware ticket", () => {
         return { ref: "COLLIE-7", state: "ready", started_at: 1, ready_at: 2,
           evidence: { summary: "done", details: "- review", commits: { list: [] }, proof: { id: "proof-7", title: "proof" } } };
       } },
-      workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
+      workspaces: { "system-weaver": { folder: dir } },
     });
     const socket = await serve(service, dir);
-    const response = await post(socket, "/ticket", { space: "system-weaver", project: "collie", title: "Review collie", brief: "review it", kind: "review" });
+    const response = await post(socket, "/ticket", { space: "system-weaver", repodir: project, title: "Review collie", brief: "review it", kind: "review" });
     expect(response.status).toBe(200);
     expect(response.body.ticket_ref).toBe("COLLIE-7");
     const add = calls.find((call) => call[0] === "add")!;
     expect(add[add.indexOf("--folder") + 1]).toBe(project);
     expect(add).toContain(`playbook=review@${service.collaboration.playbook("review").version}`);
-    expect(service.ticketShow({ ticket: "COLLIE-7" }).project).toBe("collie");
   });
 
-  test("an unknown project is rejected before spawning", async () => {
+  test("a repository directory that is not there is rejected before spawning", async () => {
     const dir = scratch();
     const agent = fakeAgent();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } } });
     const socket = await serve(service, dir);
-    const response = await post(socket, "/ticket", { space: "collie", project: "missing", title: "x", brief: "y" });
+    const response = await post(socket, "/ticket", { space: "collie", repodir: "/nope", title: "x", brief: "y" });
     expect(response.status).toBe(400);
     expect(agent.calls).toEqual([]);
   });

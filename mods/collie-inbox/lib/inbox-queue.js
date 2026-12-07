@@ -224,7 +224,6 @@ export function taskTarget(work, groups, detail = null) {
   return {
     work: work.id,
     request: work.request_id ?? null,
-    project: work.project ?? null,
     playbook: task.playbook ?? work.playbook ?? null,
     space: work.space ?? task.space ?? null,
     ref: String(task.ref),
