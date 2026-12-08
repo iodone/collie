@@ -416,7 +416,7 @@ describe("Settings › Connections", () => {
     clients: {},
   };
 
-  test("the sidebar lists Push and Pull, and Pull groups sources by the Space they read into", async () => {
+  test("the sidebar lists Client and the two providers, and a provider groups sources by the Space they read into", async () => {
     writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
     process.env.COLLIE_TEST_TOKEN = "tok";
     await service.refreshSettingsSnapshot();
@@ -426,9 +426,10 @@ describe("Settings › Connections", () => {
     // This tab used to throw "not a function": the page's data field shadowed its own render method.
     await click("collie-settings-tab-ingress");
     expect(byId("collie-settings-push")).not.toBeNull();
-    expect(byId("collie-settings-pull")).not.toBeNull();
+    expect(byId("collie-settings-pull-gitlab")).not.toBeNull();
+    expect(byId("collie-settings-pull")).toBeNull();
 
-    await click("collie-settings-pull");
+    await click("collie-settings-pull-gitlab");
     const shown = texts();
     // A source is one repository now: its row carries the Space, the events and the check.
     expect(shown).toContain("Pull · GitLab");
@@ -465,7 +466,7 @@ describe("Settings › Connections", () => {
   });
 
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
-    await click("collie-settings-pull");
+    await click("collie-settings-pull-gitlab");
     await click("ingress-poll-miergo-mrs");
     expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
     await tick();
@@ -493,7 +494,7 @@ describe("Settings › Connections", () => {
 
     await click("collie-settings-push");
     const shown = texts();
-    expect(shown).toContain("Push");
+    expect(shown).toContain("Client");
     expect(shown).toContain("Apps");
     expect(shown).not.toContain("Applies to");
     expect(shown).toContain("im-bridge");
@@ -571,7 +572,7 @@ describe("Settings › Connections", () => {
     await view.readSnapshotState(cx);
     await settle();
 
-    await click("collie-settings-pull");
+    await click("collie-settings-pull-gitlab");
     const pull = texts();
     // The provider tabs are there, and an empty connection says what to fill in.
     expect(pull).toContain("GitLab");

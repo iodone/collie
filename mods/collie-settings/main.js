@@ -768,8 +768,7 @@ export default class InboxSettings extends View {
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
     if (this.tab === "ingress") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .child(item("push", "Push"))
-      .child(item("pull", "Pull"))
+      .child(item("push", "Client"))
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
@@ -971,7 +970,7 @@ export default class InboxSettings extends View {
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable("Collie", { size: TEXT.title, color: t.foreground })))
       .child(this.topTab(t, "collaboration", "Harness"))
-      .child(this.topTab(t, "ingress", "Ingress"))
+      .child(this.topTab(t, "ingress", "Connectors"))
       .child(this.topTab(t, "workspace", "Spaces"))
       .child(this.topTab(t, "system", "Systems"));
     const content = div().relative().flex_1().min_w(0).h_full()

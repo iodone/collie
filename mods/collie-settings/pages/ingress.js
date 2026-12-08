@@ -245,7 +245,7 @@ export function pushPage(owner, t) {
     const listener = owner.ingressState.listener ?? null;
     const legacy = owner.ingressState.legacy_clients ?? [];
     return v_flex()
-      .child(pageHeading("Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
+      .child(pageHeading("Client", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
       .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(sectionLabel("Apps"))
