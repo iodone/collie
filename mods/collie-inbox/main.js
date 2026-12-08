@@ -274,8 +274,21 @@ function replyContext(work, target, receipt, message, turnId) {
 
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-function replyToCoordinator(work, target, receipt) {
-  const chat = coordinatorChat(work?.space);
+async function replyToCoordinator(work, target, receipt, cx = null) {
+  let chat = coordinatorChat(work?.space);
+  if (!chat?.pane && chat?.tab) {
+    // Herdr loads a tab's panes when the tab is shown. So Reply shows the Space and its
+    // Coordinator tab itself, then looks for the pane the tab has just loaded: nobody has to
+    // switch by hand before replying.
+    const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab))
+      ?? spaces().find((item) => String(item.id).split("/").pop() === String(work?.space ?? "").split("/").pop());
+    if (owner && !owner.active) run("space.select", { id: owner.id });
+    run("tab.select", { id: chat.tab });
+    for (let attempt = 0; attempt < 12 && !chat?.pane && cx; attempt += 1) {
+      await new Promise((resolve) => cx.timer.after(150, () => resolve()));
+      chat = coordinatorChat(work?.space);
+    }
+  }
   if (!chat?.pane) {
     // Say which Space and which tab: a pane that is not loaded is a tab nobody has opened yet.
     const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat?.tab))
@@ -284,7 +297,7 @@ function replyToCoordinator(work, target, receipt) {
     toast({
       title: "Coordinator chat 没有加载",
       body: chat?.tab
-        ? `切到 ${where}，打开 Coordinator tab 后再点 Reply。`
+        ? `已经切到 ${where} 的 Coordinator tab，但它没有 chat pane；重开一次 Coordinator chat 再试。`
         : `${where} 没有 Coordinator 终端。`,
       level: "error",
     });
@@ -922,8 +935,8 @@ export default class Inbox extends View {
     });
   }
 
-  openReply(work, target, receipt, _cx) {
-    replyToCoordinator(work, target, receipt);
+  openReply(work, target, receipt, cx) {
+    cx.spawn((cx) => replyToCoordinator(work, target, receipt, cx));
   }
 
   openAccept(work, target, receipt) {
