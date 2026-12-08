@@ -141,7 +141,7 @@ globalThis.fetch = async (url, init) => {
   for (const item of payloads) {
     posted.push(item);
     if (route === "/v1/secret") await service.writeSecret(item);
-    else if (item.kind === "ingress" && typeof item.poll === "string") await service.pollSources(item.poll);
+    else if (route === "/source/poll") await service.pollSources(item.name);
     else await service.writeWorkspaceSetting(item);
   }
   await service.refreshSettingsSnapshot();
@@ -466,7 +466,7 @@ describe("Settings › Connections", () => {
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
     await click("collie-settings-pull");
     await click("ingress-poll-miergo-mrs");
-    expect(queued().at(-1)).toEqual({ kind: "ingress", poll: "miergo-mrs" });
+    expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
     await tick();
     await view.readSnapshotState(cx);
     await settle();

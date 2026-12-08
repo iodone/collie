@@ -795,6 +795,8 @@ export class CollieService {
       polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
     }
     writeActivity(this.stateDir, activity);
+    // The page reads the snapshot: a poll that just ran must show up there without waiting.
+    await this.refreshSettingsSnapshot();
     return { polled };
   }
 
@@ -1021,10 +1023,13 @@ export class CollieService {
         this.#notifyNewTask(bound);
         await this.#options.agent?.onSpawn?.(task);
       },
-    });
+    }));
     if (!bound) throw new Error("spawn completed without a Task binding");
     this.#tasks.set(spawned.ref, { ref: spawned.ref, space: spawned.space, folder: spawned.folder, state: "running" });
-    const receipt = await waitForHerdrReceipt(spawned, bound, this.#options.agent);
+    // The driver's whole run, from `collie-task start` to the ready receipt it delivers.
+    const receipt = await withSpan("collie.task.wait_receipt", {
+      task: spawned.ref, space: spawned.space, folder: spawned.folder,
+    }, () => waitForHerdrReceipt(spawned, bound, this.#options.agent));
     const completed = await this.acceptReceipt(bound.id, receipt, spawned.folder);
     return completed.decision ?? bound;
   }
@@ -1357,6 +1362,15 @@ export class CollieService {
   }
 
   async taskCommand(args: string[]): Promise<Json> {
+    const [command] = args;
+    // Reads are polled constantly by the Inbox and by drivers; only writes are traced.
+    if (["list", "show", "status", "edit"].includes(command)) return this.#runTaskCommand(args);
+    return withSpan("collie.task.command", {
+      command: command ?? null, task: args[1] ?? null, remote: argValue(args, "--on") ?? null,
+    }, () => this.#runTaskCommand(args));
+  }
+
+  async #runTaskCommand(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
@@ -1873,6 +1887,12 @@ export class CollieService {
   }
 
   async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
+    return withSpan("collie.receipt.accept", {
+      decision: decisionId, task: receipt?.task?.id ?? null, receipt: receipt?.id ?? null,
+    }, () => this.#acceptReceipt(decisionId, receipt, folder));
+  }
+
+  async #acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);

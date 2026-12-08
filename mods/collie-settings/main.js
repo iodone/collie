@@ -595,7 +595,7 @@ export default class InboxSettings extends View {
     this.polling = name;
     this.queueSave("ingress", async (cx) => {
       try {
-        await this.post("/settings/workspace/write", { kind: "ingress", poll: name });
+        await this.post("/source/poll", { name });
         await this.readSnapshotState(cx);
       } finally {
         this.polling = null;
