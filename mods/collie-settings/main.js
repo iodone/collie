@@ -402,8 +402,7 @@ export default class InboxSettings extends View {
     const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
     cx.spawn(async (cx) => {
       try {
-        await writeTextFile(path, JSON.stringify({ name: ref, value }));
-        this.saveConnection(name, { token_ref: ref }, cx);
+        await writeTextFile(path, JSON.stringify({ name: ref, value, connection: name }));
         this.connectionInputs[name]?.token.set_value("********");
       } catch (error) { this.tokenError = String(error?.message ?? error); }
       cx.notify();

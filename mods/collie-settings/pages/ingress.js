@@ -67,7 +67,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(field("API base URL", inputs.apiBase))
-        .child(field("Token", inputs.token))
+        .child(field("Token", inputs.token, github ? "scope: repo" : "scope: read_api"))
         .child(field("拉取间隔", owner.pollEvery))
         .child(h_flex().gap(8).items_center()
           .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
@@ -75,7 +75,8 @@ export function connectionCard(owner, t, name, connection, check = null) {
           } }))
           .child(div().flex_1())
           .child(div().flex_1())))
-      .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(github ? "github.com/settings/tokens(fine-grained,只读)" : "GitLab → User settings → Access tokens(read_api)", { size: TEXT.label, color: t.dim })))
+      .when(Boolean(owner.ingressState.secrets_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`token 无效: ${owner.ingressState.secrets_error.error}`, { size: TEXT.label, color: t.ansi1 }))));
 }
 
 export function repoRow(owner, t, name, source, spaces, record = null, check = null) {

@@ -1395,7 +1395,7 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
-      poll: {}, checks: { connections: {}, repos: {} },
+      poll: {}, checks: { connections: {}, repos: {} }, secrets_error: null,
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       apps: {},

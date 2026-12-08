@@ -38,6 +38,19 @@ export async function checkConnection(connection: ConnectionConfig, now: Date, f
   }
 }
 
+/** A token that has not been saved yet: one call, so a bad token never replaces a good one. */
+export async function validateToken(connection: ConnectionConfig, token: string, now: Date, fetchFn: FetchLike = fetch as never): Promise<Check> {
+  const at = now.toISOString();
+  try {
+    const response = await fetchFn(`${base(connection)}/user`, { headers: headersFor(connection, token) });
+    if (!response.ok) return { ok: false, error: `${response.status} ${response.statusText}`, at };
+    const body = await response.json() as { username?: string; login?: string };
+    return { ok: true, who: String(body?.username ?? body?.login ?? ""), at };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error), at };
+  }
+}
+
 /** Does this repository exist on the connection's provider, and may this token read it? */
 export async function checkRepo(connection: ConnectionConfig, repo: string, now: Date, fetchFn: FetchLike = fetch as never): Promise<Check> {
   const at = now.toISOString();

@@ -18,7 +18,7 @@ import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
-import { checkConnection, checkRepo, type Check, type ConnectionCheck } from "./verify.ts";
+import { checkConnection, checkRepo, validateToken, type Check, type ConnectionCheck } from "./verify.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -180,18 +180,31 @@ export class CollieService {
    * A token the page pasted: it lands in a 0700 queue file, the service moves it into the vault
    * and takes the file away. The value is never logged, returned or kept anywhere else.
    */
-  applyPendingSecretWrite(): void {
+  #secretsError: { connection?: string; error: string } | null = null;
+
+  async applyPendingSecretWrite(): Promise<void> {
     const directory = join(this.stateDir, "secrets-write");
     if (!existsSync(directory)) return;
     const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
     for (const file of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, file);
       try {
-        const queued = JSON.parse(readFileSync(path, "utf8")) as { name?: unknown; value?: unknown };
+        const queued = JSON.parse(readFileSync(path, "utf8")) as { name?: unknown; value?: unknown; connection?: unknown };
         const name = typeof queued.name === "string" ? queued.name : "";
         const value = typeof queued.value === "string" ? queued.value : "";
+        const connectionName = typeof queued.connection === "string" ? queued.connection : "";
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
         if (!value) throw new Error("a secret needs a value");
+        if (connectionName) {
+          const connection = loadIngressConfig(this.configDir).connections[connectionName];
+          if (!connection) throw new Error(`no connection ${connectionName}`);
+          const verdict = await validateToken(connection, value, new Date());
+          if (!verdict.ok) {
+            this.#secretsError = { connection: connectionName, error: verdict.error ?? "the token was refused" };
+            unlinkSync(path);
+            continue;
+          }
+        }
         mkdirSync(home, { recursive: true, mode: 0o700 });
         const vault = join(home, "vault.json");
         let secrets: Json = {};
@@ -200,6 +213,8 @@ export class CollieService {
         writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
         renameSync(temporary, vault);
         chmodSync(vault, 0o600);
+        if (connectionName) this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
+        this.#secretsError = null;
         unlinkSync(path);
         this.#checksAt = 0;
       } catch {
@@ -240,7 +255,7 @@ export class CollieService {
       const config = loadIngressConfig(this.configDir);
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
-        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks,
+        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
         activity: readActivity(this.stateDir), listener: this.listener,
       };
     } catch {
@@ -1520,6 +1535,7 @@ export class CollieService {
 
   async tickTasks(): Promise<Json> {
     this.applyPendingSecretWrite();
+    await this.applyPendingSecretWrite().catch(() => {});
     await this.refreshChecks().catch(() => {});
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
