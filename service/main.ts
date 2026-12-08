@@ -251,6 +251,13 @@ export class CollieService {
    * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
    * still shows the values in force. Refreshed at boot, on every tick and after every write.
    */
+  /** The same snapshot the page reads, over the API instead of the file. */
+  settingsSnapshot(): Json {
+    try {
+      return JSON.parse(readFileSync(join(this.settingsFilesDir, "settings-snapshot.json"), "utf8"));
+    } catch { return null; }
+  }
+
   async refreshSettingsSnapshot(withHealth = true): Promise<void> {
     try {
       const workspace: Json = { everywhere: this.workspaceSettings() };

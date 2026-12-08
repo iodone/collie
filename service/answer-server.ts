@@ -57,6 +57,9 @@ export function apiHandler(service: CollieService) {
         return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
       }
       if (request.method === "GET" && url === "/status") return send(response, 200, await service.status());
+      if (request.method === "GET" && url === "/settings/snapshot") {
+        return send(response, 200, service.settingsSnapshot());
+      }
       if (request.method === "GET" && url === "/settings/workspace") {
         return send(response, 200, service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined }));
       }

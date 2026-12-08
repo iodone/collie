@@ -124,6 +124,9 @@ const execCalls = [];
 // The window's fetch: the page posts to the service's API, and the test's service answers.
 globalThis.fetch = async (url, init) => {
   const route = String(url).replace("http://127.0.0.1:8787", "");
+  if (route === "/settings/snapshot") {
+    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(stateDir, "settings-snapshot.json"), "utf8")) };
+  }
   const body = JSON.parse(init?.body ?? "{}");
   const payloads = Array.isArray(body) ? body : [body];
   for (const item of payloads) {

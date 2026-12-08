@@ -264,7 +264,8 @@ export default class InboxSettings extends View {
   /** The service's snapshot of every scope, read with the file API. */
   async readSnapshot() {
     try {
-      return JSON.parse((await readTextFile(SNAPSHOT())) || "{}");
+      const response = await fetch("http://127.0.0.1:8787/settings/snapshot");
+      return response.ok ? await response.json() : null;
     } catch {
       return null;
     }
