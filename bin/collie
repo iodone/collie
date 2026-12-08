@@ -436,6 +436,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "_session-note": return { route: "/task", payload: { argv: ["_session-note", rest[0] ?? ""] } };
     case "_probe": return { route: "/reach/probe", payload: JSON.parse(rest[rest.indexOf("--json") + 1] ?? "{}") };
     case "auto": return { route: "/auto", payload: { argv: rest } };
+    case "machines": return { route: "/machines", payload: { argv: rest } };
     case "alert":
       return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder") } };
     case "feedback": return { route: "/feedback", payload: { argv: rest } };
@@ -449,7 +450,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
   }
 }
 
-const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,reach,home,assistants,tell-assistant,restore-spaces,autopilot} ...
+const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot} ...
 
 Offline, manifest-driven installer for the collie add-on.`;
 
@@ -483,7 +484,8 @@ async function main(argv: string[]): Promise<number> {
     } else {
       console.log(data.text);
     }
-    return 0;
+    // A check that found something out of date says so with its status (collie machines sync --check).
+    return typeof data?.code === "number" ? data.code : 0;
   }
 
   switch (command) {

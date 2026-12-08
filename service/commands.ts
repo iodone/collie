@@ -6,7 +6,9 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { argValue } from "../kernel/args.ts";
+import { argValue, hasFlag } from "../kernel/args.ts";
+import { syncText } from "../kernel/machines.ts";
+import { sync } from "../plugins/machines/sync.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { readSettings, settingsPath } from "../plugins/state/files.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
@@ -72,6 +74,21 @@ export async function feedback(ctx: CommandContext, args: string[]): Promise<Jso
     now: ctx.now, run: ctx.run,
   });
   return { ...result.view, text: result.text };
+}
+
+/** `collie machines sync [machine…] [--check] [--force]`: the same Collie on every machine
+ *  herdr-core links to. --check reports only, and answers 1 unless every machine is current. */
+export async function machines(ctx: CommandContext, args: string[]): Promise<Json> {
+  const [sub, ...rest] = args;
+  if (sub !== "sync") throw new Error("machines supports only sync");
+  const names = rest.filter((arg) => !arg.startsWith("-"));
+  const check = hasFlag(rest, "--check");
+  const result = await sync({
+    root: rootOf(ctx), home: homeDir(), run: ctx.run, now: ctx.now,
+    op: check ? "check" : "install", force: hasFlag(rest, "--force"), ...(names.length ? { names } : {}),
+  });
+  const failed = check && result.machines.some((row) => row.state !== "current");
+  return { ...result, text: syncText(result.machines, result.version), ...(failed ? { code: 1 } : {}) };
 }
 
 export async function artifact(ctx: CommandContext, args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
