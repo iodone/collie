@@ -78,7 +78,6 @@ export function connectionCard(owner, t, name, connection, check = null) {
       : check.api?.ok ? `● ${check.api.who || "已连接"}`
       : `⚠ ${check.api?.error ?? "API 不通"}`;
     const bad = Boolean(check && !check.vault);
-    const draft = owner.tokenDraft[name];
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
@@ -93,10 +92,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
             owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
           } }))
           .child(div().flex_1())
-          .child(button(`connection-token-${name}`, "更换 token", { kind: "secondary", onClick: (_e, cx) => owner.openTokenDraft(name, cx) }))
-          .when(owner.tokenOpen === name && Boolean(draft), (row) => row
-            .child(div().w(240).child(Input.new(draft).text_size(TEXT.label)))
-            .child(button(`connection-token-save-${name}`, "保存", { kind: "primary", onClick: (_e, cx) => owner.setToken(name, cx) })))))
+          .child(div().flex_1())))
       .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }
 

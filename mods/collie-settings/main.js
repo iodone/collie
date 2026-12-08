@@ -61,9 +61,6 @@ export default class InboxSettings extends View {
     this.pollEvery = InputState.new({ placeholder: "60s" });
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
-    this.tokenOpen = null;
-    this.tokenDraft = {};
-    this.tokenError = null;
     this.sourceError = null;
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
@@ -428,30 +425,7 @@ export default class InboxSettings extends View {
     return entry?.[0] ?? "";
   }
 
-  openTokenDraft(name, cx) {
-    if (!this.tokenDraft[name]) this.tokenDraft[name] = InputState.new({ placeholder: "paste the token" });
-    this.tokenOpen = this.tokenOpen === name ? null : name;
-    this.tokenError = null;
-    cx.notify();
-  }
 
-  setToken(name, cx) {
-    const draft = this.tokenDraft[name];
-    const value = draft?.content().text.trim() ?? "";
-    const ref = this.ingressState.connections?.[name]?.token_ref ?? "";
-    if (!ref) { this.tokenError = "先填 token 名,再贴 token"; cx.notify(); return; }
-    if (!value) { this.tokenError = "token 是空的"; cx.notify(); return; }
-    const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
-    cx.spawn(async (cx) => {
-      try {
-        await writeTextFile(path, JSON.stringify({ name: ref, value }));
-        draft?.set_value("");
-        this.tokenOpen = null;
-        this.tokenError = null;
-      } catch (error) { this.tokenError = String(error?.message ?? error); }
-      cx.notify();
-    });
-  }
 
   /** A key the page mints: the service keeps only its hash, and this is the one time it is shown. */
   mintAppKey() {
