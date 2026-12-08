@@ -1,7 +1,7 @@
 # Collie · 架构
 
 > 公开命令面：`collie ticket` / `collie decision` / `collie task` / `collie reply` / `collie coordinator` / `collie roles`。
-> `collie-task` 是内部 task CLI 和 task store，不是用户或 role prompt 的契约。
+> task store 由 service 自己写（`plugins/task/`）；没有独立的内部 task CLI，也不是用户或 role prompt 的契约。
 >
 > **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 role agent。
 >
@@ -126,7 +126,7 @@ flowchart TB
 | **Reply** | 不可变的人类 Message；回答 Request 时携带 `request_id` | 是答复事实，不自动生成 Decision |
 | **Suggestion** | 根据 Task / Request 现状动态生成的回复建议 | 只是 UI 提示，不持久化，也不是 Decision |
 | **Work / Ticket** | 一个 Task 或 pending Request 要交付的工作 | Task + Request + Receipt + live agent 的只读投影 |
-| **Task** | Work 的执行事实：worktree、driver、status、receipt | 唯一执行状态机：`todo / running / ready / done`，由 `collie-task` 维护 |
+| **Task** | Work 的执行事实：worktree、driver、status、receipt | 唯一执行状态机：`todo / running / ready / done`，由 service（`plugins/task/`）维护 |
 | **Driver** | Task 的执行所有者；读 playbook，自己工作或启动 role agent | 不是 Coordinator |
 | **Playbook** | 交给 driver 的工作编排 prompt | driver 的本地执行说明 |
 | **Role** | 职责、禁项、输入输出 | 不是 agent 名 |
@@ -490,7 +490,7 @@ Decision、Task、Agent 和 Inbox 回答不同问题，但不再各自维护一�
 | **Decision** | 是否投递、续接、delivery 或 noop？ | 不可变判断 | Coordinator |
 | **Request** | 需要人回答或授权什么？ | 独立不可变 Question / Approval Request | Coordinator / service guard |
 | **Reply** | 人实际回答了什么？ | 不可变人类 Message | 人 |
-| **Task** | 执行到了哪一步？ | `todo / running / ready / done` | `collie-task` / service |
+| **Task** | 执行到了哪一步？ | `todo / running / ready / done` | service |
 | **Agent** | 此刻有没有进程在工作？ | `live / finished` | Herdr |
 | **Inbox / Card** | 人现在该看什么、做什么？ | `Todo / Working / Needs you / Settled` 及动态内容 | 不写入；只读投影 |
 
@@ -554,12 +554,12 @@ todo / running / ready → done
 一次 Accept 的顺序是：
 
 1. service 校验引用 Task + Receipt 的 Accept Reply。
-2. service 执行 `collie-task accept`：停止 driver / role agent，检查并删除 linked worktree，然后 Task `ready → done`。
+2. service 自己执行 accept：停止 driver / role agent，检查并删除 linked worktree，然后 Task `ready → done`。
 3. 没有当前 pending Request 时，Inbox 根据 Task done 和 Accept Reply 显示 `Settled · Accepted`；否则显示 `Needs you · Decision`。
 
 清理不是 Accept 的第四个状态，也不存在 `resumed` 字段或旧 Decision 续接。清理失败时不写 Task done，保留错误供人处理；`DONE_GRACE_MS` 不再用于这条同步资源清理路径：
 
-- `collie-task` 在停止 agent 前检查 dirty worktree，停止后再检查一次，避免预检后的写入被删除。
+- service 在停止 agent 前检查 dirty worktree，停止后再检查一次，避免预检后的写入被删除。
 - `Agent.finished` 不改变已经写入的 Reply / Task，也不会把 Settled 拉回 Working。
 
 ### 6.5 MATE-2：一次实际生命周期
@@ -703,7 +703,7 @@ Collie 不拥有 terminal / tab / pane / space：
 | 身份 / 归属 | Herdr labels |
 | screen / wait / get | `hc read` / `hc wait` / `hc get` |
 | Decision / policy / Inbox | Collie |
-| task store / scheduler / ready | `collie-task` |
+| task store / scheduler / ready | Collie service |
 
 关键 label：
 
@@ -816,7 +816,7 @@ user config
 
 运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task add / list / show / edit / start / status / ready / accept / done` 全部经 service 转发到内部 Task adapter，调用方不得直连 adapter 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令只有这九个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
-`collie-task` 和 `mods/collie-artifacts/runtime/artifact_adapter.py` 是 service 的私有 runtime adapters，tick / revive / scheduler 等内部能力不进入公开契约。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
+运行期没有私有 runtime adapter：task、tick / revive / scheduler、artifact、browser 都由 service 自己回答，tick / revive / scheduler 等内部能力不进入公开契约。`mods/collie-artifacts/runtime/artifact_adapter.py` 只作为 parity 基线被测试用来对照，运行时不会被执行；`collie vendored` 是唯一还会直接运行 vendored task 层的命令（对照与回落用）。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
 
 ### 9.5 Coordinator 的 CLI 能力面
 
@@ -891,7 +891,7 @@ sequenceDiagram
   participant CLI as collie CLI
   participant S as CollieService
   participant K as coordinate
-  participant T as collie-task
+  participant T as plugins/task
   participant I as Inbox
   P->>C: 对话消息
   C->>CLI: collie roles list
@@ -948,12 +948,12 @@ Collie 的状态分三类，不混在同一个文件里：
 
 | 路径 | 写入者 | 作用 |
 |---|---|---|
-| `tasks/<slug>.json` | `collie-task` | 每个 folder/repo 的 task 列表、生命周期、agents、worktree 指针 |
-| `tasks/.*.json`、`tasks/.*.lock` | `collie-task` | scheduler、settings、锁和队列 metadata |
-| `worktrees/<repo>/<task>` | `collie-task` / git | task 的隔离 worktree；可能含未提交改动 |
+| `tasks/<slug>.json` | service | 每个 folder/repo 的 task 列表、生命周期、agents、worktree 指针 |
+| `tasks/.*.json`、`tasks/.*.lock` | service | scheduler、settings、锁和队列 metadata |
+| `worktrees/<repo>/<task>` | service / git | task 的隔离 worktree；可能含未提交改动 |
 | `artifacts/` | `collie artifact` | proof 和产物文件；Task/Receipt 只保存引用 |
 
-`tasks/<slug>.json` 是 **collie-task 的执行事实**，不是 Ledger 的副本；Inbox 读它来做投影。
+`tasks/<slug>.json` 是 **service 写的执行事实**，不是 Ledger 的副本；Inbox 读它来做投影。
 
 #### 配置目录 `~/.config/collie/`
 

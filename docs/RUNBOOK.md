@@ -9,7 +9,7 @@
 | layout、mods、lib、CLI | `.config/herdr-app/` |
 | 用户配置 | `.config/collie/` |
 | 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
-| 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
+| 内部 UI transport（`collie-inbox` / `collie-receipts`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH |
 | 系统提示词 | `.config/herdr-core/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |
@@ -20,14 +20,14 @@
 
 ## 前置依赖
 
-- Python 3.10+；
 - herdr-app / herdr-core（hc）在 `PATH`；
 - `bun`、`git` 在 `PATH`；
 - 至少一个已登录的 CLI agent（Claude Code / Codex）；
-- collie 自带 vendored `collie-task` / `collie artifact`，不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
+- collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；vendored task 层只在 `collie vendored` 和 parity 测试里出现；
+- 只有 `collie vendored`（对照与回落）和仓库自己的 vendor 测试需要 Python 3.10+；其余命令不需要解释器；
 - Inbox 使用独立 layout；Ticket 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
 
-安装器在写入前检查 bundled `collie-task`、`bun`、`git`；不再读取 shepherdr 的 `installed.json`。
+安装器在写入前检查 `bun`、`git`；不再读取 shepherdr 的 `installed.json`。
 
 ## 安装
 
@@ -87,7 +87,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 
 ## 命令接管与失败语义
 
-- 运行期命令必须经过 service；`collie-task` 仅作为 service 的私有 adapter。service 不可用时，状态变更命令直接失败，禁止回退为 adapter 直连。
+- 运行期命令必须经过 service；没有私有 adapter，service 自己执行。service 不可用时，状态变更命令直接失败，禁止回退为旁路直连。
 - `collie task` 转发参数时保留调用方 `--folder`；未显式传入时由 CLI 补当前目录，避免 service 进程 cwd 改变 Task 的解析位置。
 - orphan Task 在 `add / start / ready / accept / done` 时先建立 Decision 关联，再执行命令；读取型 `list / show` 不产生隐式状态变化。
 - 每次 ready 以 `task_ref + ready_at` 幂等。adapter 已 ready 但 Receipt 未提交时，重试读取同一 ready 并补齐同一 Receipt，不重复新建；service 重启后按该键恢复。
@@ -169,9 +169,9 @@ collie reply --task COLL-42 --receipt rc_xxx \
 
 - Reply 是不可变的人类 Message，可携带 `request_id`、Task / Receipt refs、option、message 和 `snooze_until`，并以 `turn_id` 幂等。回答 Request 时携带 `request_id`；普通 Task steering 不需要。点击 Reply 或 Suggestion 本身不创建 Decision。
 - 所有 Suggestions 仅是 render-time 提示，不持久化，不是固定 options 或执行凭证。Question Request 始终允许自由文本 Reply；Approval Request 则由 service 校验结构化 final Reply，不能靠自然语言或 Suggestion 放行。
-- 对 `ready` Task 选择 Accept 时，service 写入 human Reply 并调 `collie-task accept`，只执行 `ready → done`。Task ready + Receipt 直接产生 Accept / Reply / Archive suggestions，不要求先创建 Request 或 Coordinator Decision；Accept 不创建 PR，也不以 merge / comment / close 或其他 delivery 为前提。
+- 对 `ready` Task 选择 Accept 时，service 写入 human Reply 并自己执行 accept，只执行 `ready → done`。Task ready + Receipt 直接产生 Accept / Reply / Archive suggestions，不要求先创建 Request 或 Coordinator Decision；Accept 不创建 PR，也不以 merge / comment / close 或其他 delivery 为前提。
 - Inbox 选择 Archive 时，service 写入 human Reply 并将关联的非 done Task 推进到 `done`，保留全部交付证据。Accept / Archive 不写 Decision，也不要求后续 Coordinator invocation。finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。Settled = Task `done` 且没有 current pending Request。
-- 选择返工或继续执行时，Reply 本身仍只是 Message；Coordinator 判断需要继续后才追加引用同一 Task 的新 Decision，可带 `supersedes_ref`，service 再对同一 Task 调 `collie-task start`，形成 `ready → running`。terminal 已移除的 stopped-running Task 也通过 `start` 原地恢复，不换 Task ref，不生成同 ID Decision revision。
+- 选择返工或继续执行时，Reply 本身仍只是 Message；Coordinator 判断需要继续后才追加引用同一 Task 的新 Decision，可带 `supersedes_ref`，service 再对同一 Task 执行 start，形成 `ready → running`。terminal 已移除的 stopped-running Task 也通过 `start` 原地恢复，不换 Task ref，不生成同 ID Decision revision。
 - service guard 为需要高风险授权的 Decision action 创建 Approval Request，并以不可变 `action_ref` 链接该精确 action。只有 Request 仍 current、unsuperseded、未 snooze 且有效，并通过 `request_id + action_ref` 校验的结构化 final Reply 才能授权 delivery。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不执行 guarded action。失败可用 `collie decision deliver --decision <id>` 重试同一已授权 `emit_command`，重试时重新确认授权仍有效。这条授权路径与 Task accept 分离，delivery 不改变 Task state；merged / commented 等状态来自 Delivery facts。
 - Pending Request 只看 final Reply、`supersedes_ref` 与最新 `snooze_until`。final Reply 是匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply；`later` 只 snooze。最新 snooze 到期后同一 Request 重新 pending，即使 later Reply 仍存在；打开、展开或本地关闭 Card 只是 UI view state，不写入 Reply、不结案，也不构成授权。
 - 恢复扫描写入 `progress.advanced=false` 的重复 ready Receipt 时，Receipt 仅用于去重，不得移除 ready 验收 Work 或接受 Task。
@@ -216,7 +216,7 @@ Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 - 持续记录原 argv、cwd、session 和 log。
 - kept terminal 退回 shell 时，在同一 terminal 恢复原 session。
 - session log 不存在时新建 session，并带 handover，不伪造恢复成功。
-- 调度与恢复由 service 每 15 秒执行 `tickTasks()`，包括 `.remote` 与 Coordinator 所在机器的远端 tick；窗口只通过 `collie service tick` 触发同一路径，不再直接执行 `collie-task tick`，service 不可用时不提供旁路调度。
+- 调度与恢复由 service 每 15 秒执行 `tickTasks()`，包括 `.remote` 与 Coordinator 所在机器的远端 tick；窗口只通过 `collie service tick` 触发同一路径，没有旁路的 tick 命令，service 不可用时不提供旁路调度。
 - 普通关闭 Coordinator Tab 不能直接 `tab.settle`；有 driver 时问 stop/keep，无 driver 也只会关 tab。
 - 停止就是显式关闭 tab，或 `hc rm` 掉终端；没有 `collie coordinator stop`，因为 service 不做 auto-ensure。
 - 没有 `collie coordinator ensure`；终端被删后不自动重建，人重新打开 coordinator tab。
@@ -310,5 +310,5 @@ bin/collie-sync --check
 | doctor 报 pending update | 处理对应 `.new`，不要删除原文件 |
 | update 报 source unavailable | 恢复 manifest 中的源码 checkout；不要另换来源静默更新 |
 | layout mod 缺失 | 重装 collie（layout 的 mod 都在 `addons.json` 的 `mods` 里），或先修复本包 layout 与 mod 的交付完整性 |
-| Accept 后未 Settled | 确认 Task 为 `ready`、Accept human Reply 已写入、service 成功执行 `collie-task accept`，且 linked Requests 已由 final Reply 解决或被后续 Request supersede；accept 不等待 merge 或其他 delivery |
+| Accept 后未 Settled | 确认 Task 为 `ready`、Accept human Reply 已写入、service 成功执行 accept，且 linked Requests 已由 final Reply 解决或被后续 Request supersede；accept 不等待 merge 或其他 delivery |
 | `Settled` 数量不对 | 按 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) 检查 Task `done`、pending Request 与 live-agent 投影；打开 Card 的 `ack`、内部 invocation failure 和 noop 都不终结 Task，也不创建 active Work |

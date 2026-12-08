@@ -1,6 +1,6 @@
 # Collie · Service 内部结构
 
-**状态：** 目标设计，尚未实现。
+**状态：** 已完成（第 0–4 期；落地结果见 §8）。
 **核心：** CollieService 是 Task 事实与状态转移的唯一写入者；vendor 只剩执行原语，并逐步被 shim 取代。
 
 ---
@@ -39,7 +39,7 @@ kernel/                  # 纯域：无 IO，bun test 直接跑
   labels.ts              # herdr.* 标签 schema：写、校验、读（随移植补齐）
   attention.ts           # Work / Attention 推导（随移植补齐）
 plugins/                 # 只做 IO，不做判断
-  agent/herdr.ts         # task adapter：collie-task 调用与 Receipt 等待
+  agent/herdr.ts         # herdr 终端与 Receipt 等待
   agent/coordinator.ts   delivery/*
   state/files.ts         # service 自己的状态文件：ingress / queue / outcomes / notifications / policy
   runtime/runner.ts      # hc / herdr-app / python 的运行与 JSON 读取
@@ -112,7 +112,7 @@ Review 按这六条卡，违反即退回：
 | service 契约路径 | `commands` 706、`agents` 705、`launch` 679、`settings` 426、`tick` 376、`revive` 302、`store` 224、`sessions` 192、`when` 168、`proof` 118、`output` 115、`archive` 80 ≈ 4,300 | 移植进 service |
 | shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`browsers` 130、`reactions` 125 ≈ 6,150 | 先测使用面；无人调用就删，不移植 |
 
-`bin/collie-task` 最终是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch` 已存在），不含逻辑。远端可用：vendor 已要求远端 worker 必须有 `collie service` 在跑（`cli.py:43-56`）。过渡期 shim 按命令分流——已迁的走 service，未迁的仍走 vendor，同一个命令不会同时存在两份实现。
+`bin/collie-task` 曾经是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch`），过渡期按命令分流。落地时它被删除：`collie task …` 由 `bin/collie` 直接问 service，没有命令再需要回落；`collie vendored` 是唯一保留的 vendored 入口。
 
 ---
 
@@ -134,5 +134,19 @@ Review 按这六条卡，违反即退回：
 ## 7. 非目标
 
 - 不做 in-process 的大爆炸替换；#41 的方向保留为「vendor 内部化 + shim 化」的子任务。
+
+---
+
+## 8. 落地结果（2026-12）
+
+第 0–4 期完成，第 5 期（sqlite）没做。`vendor/herdr-task/**` 作为对照基线留在仓库里（Phase D 不在范围内）。
+
+与本文件原计划不同的三处：
+
+- **scheduler 折进 service tick**：没有第二个常驻进程，没有 `.scheduler.lock`，也没有 `ensure_scheduler`；queue、revive、retry、news、settings、reactions、automations、autopilot、home、backup、reach refresh 都在同一个 tick 里按序执行。
+- **`bin/collie-task` 删除，而不是留成 shim**：`collie task` 由 `bin/collie` 直接问 service；`collie`、`collie-install`、`collie-secret`、`collie-sync`、`collie-inbox`、`collie-receipts` 都是 bun 程序，`collie task <verb> --help` 读 `protocol/task-help.json`。
+- **外围模块全部移植，没有一个删除**：`autopilot`、`automations`、`machines`、`home`、`feedback`、`news`、`assistant_settings`、`backups`、`queues`、`browsers`、`reactions` 都有 service 自己的 flow 与路由。
+
+验收：`rg 'collie-task|herdr_task' service plugins kernel mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
 - 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。
