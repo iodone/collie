@@ -418,7 +418,7 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
     expect(shown).toContain("Token");
-    expect(shown).toContain("merge_request · issue");
+    expect(shown).not.toContain("merge_request · issue");
     expect(shown).toContain("拉取间隔");
     expect(byId("ingress-add-source")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
