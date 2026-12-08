@@ -184,7 +184,7 @@ export function restoreSpaces(input: { appHome: string; backup?: string | null }
   }
   const pick = input.backup === "latest" && names.length > 0 ? names[names.length - 1] : input.backup;
   const folder = existsSync(pick) ? pick : join(input.appHome, "data", "backups", pick);
-  if (!existsSync(folder)) throw new Error(`No backup ${input.backup}: see herdr-task restore-spaces`);
+  if (!existsSync(folder)) throw new Error(`No backup ${input.backup}: see collie restore-spaces`);
   const plan = restorePlan(folder);
   const rows: string[] = [`Backup ${plan.backup}. Dry run: nothing is changed.`, ""];
   for (const m of plan.machines) {

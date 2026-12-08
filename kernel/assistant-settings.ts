@@ -15,7 +15,7 @@ export type Json = Record<string, any>;
 export const LABEL = LABELS.settings;
 
 export const HEAD = ("Your settings: (Shepherdr settings for this space, the truth for every task you add; a task's own --set wins, "
-  + "and `herdr-task show <id>` says what one task has)");
+  + "and `collie task show <id>` says what one task has)");
 export const BY: Record<string, string> = { space: "set for this space", machine: "this machine's setting", everywhere: "your setting everywhere" };
 export const NOTICE_END = "Nothing to answer: reply only <hc no-reply/>.";
 

@@ -1,6 +1,5 @@
 // The ported task layer, as a parity runner: the same sandbox, the same commands, no vendor.
 
-import { spawnSync } from "node:child_process";
 import { argValue } from "../../kernel/args.ts";
 import { storeRoot } from "../../plugins/task/store.ts";
 import { readSettings } from "../../plugins/state/files.ts";
@@ -21,10 +20,8 @@ import { configTask } from "../../service/flows/task-config.ts";
 import { switchFlagsFromArgv, switchTask } from "../../service/flows/task-switch.ts";
 import type { StepRunner } from "./harness.ts";
 
-const PYTHON = Bun.which("python3") ?? "python3";
-// The vendored command names sys.executable in an agent's hook; the harness scrubs both python
-// paths to one placeholder, so the port has to name the same interpreter the digest was made with.
-const PYTHON_REAL = Bun.which("python3") ? spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || PYTHON : "";
+// The entry the recorded goldens name in an agent's hook: they were recorded while the vendored
+// command was the baseline, and a trace has to repeat its words. Nothing here runs it.
 const VENDOR_ENTRY = new URL("../../vendor/herdr-task/herdr-task", import.meta.url).pathname;
 
 export const serviceRun: StepRunner = async (argv, box) => {
@@ -99,7 +96,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
         flags: startFlagsFromArgv(rest), run: box.runtime, window: noWindow,
         templates: box.env.COLLIE_TASK_TEMPLATES,
         // The sandbox's own words: its PATH has no browser, and its shell is this machine's.
-        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
+        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY },
         worktreesRoot: box.env.COLLIE_WORKTREES,
         // The same machine the vendored command samples: its hold file sits beside this sandbox's store.
         machineHold: () => machineHold({ settings, home: box.env.HOME ?? "", storeDir: box.env.COLLIE_TASK_STORE }),
@@ -133,7 +130,7 @@ export const serviceRun: StepRunner = async (argv, box) => {
       const settings = readSettings(box.env.COLLIE_TASK_SETTINGS);
       const result = await switchTask({
         root, settings, folder: argValue(rest, "--folder"), ref: rest[0], run: box.runtime,
-        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY, python: PYTHON_REAL },
+        machine: { ...machineOf(settings, box.env), entry: VENDOR_ENTRY },
         templates: box.env.COLLIE_TASK_TEMPLATES, worktreesRoot: box.env.COLLIE_WORKTREES,
         home: box.env.HOME ?? "", ...switchFlagsFromArgv(rest),
       });
