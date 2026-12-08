@@ -29,7 +29,7 @@ async function serve(service: CollieService, dir: string): Promise<{ dir: string
   if (!api.listening) await new Promise<void>((resolve) => api.once("listening", () => resolve()));
   const port = (api.address() as any).port;
   writeFileSync(join(dir, "api.json"), JSON.stringify({ host: "127.0.0.1", port }));
-  const app = service.createApp({ name: "native-e2e", space: "system-weaver" });
+  const app = await service.createApp({ name: "native-e2e", space: "system-weaver" });
   return { dir, key: app.key };
 }
 

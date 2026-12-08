@@ -163,7 +163,7 @@ describe("Native event ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
     const base = await serveApi(service);
 
     const response = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
@@ -196,7 +196,7 @@ describe("HTTP delivery and authenticated client space", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-app-space-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = service.createApp({ name: "automation", space: "configured" });
+    const app = await service.createApp({ name: "automation", space: "configured" });
     const base = await serveApi(service);
 
     const withoutSpace = structuredClone(event);
@@ -246,7 +246,7 @@ describe("Pull source ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-app-activity-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
     const base = await serveApi(service);
     const response = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
@@ -262,7 +262,7 @@ describe("Pull source ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
     const base = await serveApi(service);
     const accepted = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     const response = await get(base, `/v1/events/${accepted.body.event.id}`);

@@ -198,12 +198,8 @@ export class CollieService {
     writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
     renameSync(temporary, vault);
     chmodSync(vault, 0o600);
-    if (connectionName) this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
     this.#secretsError = null;
-    this.#checksAt = 0;
-    // The person who just saved is waiting for the answer: check now, not on the next tick.
-    await this.refreshChecks(true);
-    await this.refreshSettingsSnapshot();
+    if (connectionName) await this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
     return { ok: true, name };
   }
 
@@ -694,7 +690,7 @@ export class CollieService {
   /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
    * (null removes it) and the service merges just that entry, so a change made meanwhile is not
    * overwritten by a map the page read earlier. */
-  writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Json {
+  async writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Promise<Json> {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
@@ -736,6 +732,10 @@ export class CollieService {
       }
     }
     this.#writeJson(path, next);
+    // The person who just saved is waiting: check and refresh before this answers, so the page's
+    // next read is current. Nothing waits for a tick.
+    await this.refreshChecks(true);
+    await this.refreshSettingsSnapshot();
     return next;
   }
 
@@ -806,30 +806,30 @@ export class CollieService {
   }
 
   /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
-  createApp(input: { name?: string; space?: string; key?: string }): Json {
+  async createApp(input: { name?: string; space?: string; key?: string }): Json {
     const name = String(input.name ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
     const space = String(input.space ?? "").trim();
     if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
     if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
     const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
-    this.writeIngressConfig({ app: name, value: { key, space } });
+    await this.writeIngressConfig({ app: name, value: { key, space } });
     return { app: name, space, key, key_prefix: key.slice(0, 16) };
   }
 
-  rotateApp(name: unknown): Json {
+  async rotateApp(name: unknown): Json {
     const app = String(name ?? "").trim();
     const config = loadIngressConfig(this.configDir);
     if (!config.apps[app]) throw new Error(`unknown app ${app}`);
     const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
-    this.writeIngressConfig({ app, value: { key } });
+    await this.writeIngressConfig({ app, value: { key } });
     return { app, key, key_prefix: key.slice(0, 16) };
   }
 
-  removeApp(name: unknown): Json {
+  async removeApp(name: unknown): Json {
     const app = String(name ?? "").trim();
     if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
-    this.writeIngressConfig({ app, value: null });
+    await this.writeIngressConfig({ app, value: null });
     return { app, removed: true };
   }
 
@@ -850,13 +850,13 @@ export class CollieService {
    * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
    * machine: the settings file belongs to the machine whose window set it.
    */
-  writeWorkspaceSetting(input: {
+  async writeWorkspaceSetting(input: {
     file?: string; layer: string; space?: string; machine?: string;
     kind: string; role?: string; key?: string; value?: unknown;
     source?: string; client?: string;
   }): Json {
     // Ingress connections, sources and clients are not layered: they are one file's three maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
+    if (input.kind === "ingress") return await this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
