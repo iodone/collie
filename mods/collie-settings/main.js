@@ -53,7 +53,6 @@ export default class InboxSettings extends View {
     this.coordinatorCoord = null;
     this.runnerCoords = new Map();
     this.modelSigs = new Map();
-    this.saveQueues = {};
     this.connectionInputs = {};
     this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
@@ -138,23 +137,16 @@ export default class InboxSettings extends View {
 
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child(copyable("Saved", { size: TEXT.label })) : null; }
 
-  queueSave(key, task, cx) {
-    // One spawn per write, and the task is handed that spawn's cx: the click's cx is gone by the
-    // time the file is written, and using it later is what "cx is no longer valid" means. Writes
-    // to one file still wait for each other.
-    const previous = this.saveQueues[key] ?? Promise.resolve();
-    let done;
-    const mine = new Promise((resolve) => { done = resolve; });
-    this.saveQueues[key] = previous.catch(() => {}).then(() => mine);
+  /** Every write is a post to the service's API; the page re-reads when it has answered. */
+  write(payloads, cx) {
     cx.spawn(async (cx) => {
       try {
-        await previous.catch(() => {});
-        await task(cx);
-        this.savedAt = Date.now();
+        for (const payload of Array.isArray(payloads) ? payloads : [payloads]) {
+          await this.post("/settings/workspace/write", payload);
+        }
+        await this.readSnapshotState(cx);
       } catch (error) { this.error = String(error?.message ?? error); }
-      done();
       cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
     });
   }
 
@@ -189,50 +181,23 @@ export default class InboxSettings extends View {
     return body;
   }
 
-  onChannel(step) {
-    const run = (this.channel ?? Promise.resolve()).then(step, step);
-    this.channel = run.catch(() => {});
-    return run;
-  }
 
-  queueWrites(payloads) {
-    const body = Array.isArray(payloads) ? payloads : [payloads];
-    return this.onChannel(async () => {
-      for (const payload of body) await this.post("/settings/workspace/write", payload);
-    });
-  }
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
-  queueSetting(payloads, reload, cx) {
-    this.queueSave("settings", async (cx) => {
-      await this.queueWrites(payloads);
-      reload(cx);
-    }, cx);
-  }
 
 
   saveCoordinator(patch, cx) {
+    if (this.pushedFrom) { this.error = "These settings are a copy pushed from the machine whose window sets them: change them there."; cx.notify(); return; }
     const payloads = Object.entries(patch).map(([key, value]) => ({
       layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
     }));
-    this.queueSave("coordinator", async (cx) => {
-      if (this.pushedFrom) {
-        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
-      }
-      await this.queueWrites(payloads);
-      await this.readSnapshotState(cx);
-    }, cx);
+    this.write(payloads, cx);
   }
 
   saveRole(role, patch, cx) {
+    if (this.pushedFrom) { this.error = "These settings are a copy pushed from the machine whose window sets them: change them there."; cx.notify(); return; }
     const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
-    this.queueSave("tasks", async (cx) => {
-      if (this.pushedFrom) {
-        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
-      }
-      await this.queueWrites(payloads);
-      await this.readSnapshotState(cx);
-    }, cx);
+    this.write(payloads, cx);
   }
 
   /** The Spaces a person can pick: live folders, never a task's worktree. */
@@ -332,12 +297,12 @@ export default class InboxSettings extends View {
       key,
       value,
     };
-    this.queueSetting([payload], () => this.loadWorkspace(cx), cx);
+    this.write([payload], cx);
   }
 
   /** Write one machine row: these are the same for every Space and every machine. */
   writeMachineSetting({ key, value }, cx) {
-    this.queueSetting([{ layer: "everywhere", kind: "machine", key, value }], () => this.loadMachines(cx), cx);
+    this.write([{ layer: "everywhere", kind: "machine", key, value }], cx);
   }
 
   ensureIngressInputs() {
@@ -632,10 +597,7 @@ export default class InboxSettings extends View {
   pullExamples(...args) { return pullExamples(this, ...args); }
 
   saveIngress(patch, cx) {
-    this.queueSave("ingress", async (cx) => {
-      await this.queueWrites([{ kind: "ingress", ...patch }]);
-      await this.readSnapshotState(cx);
-    }, cx);
+    this.write([{ kind: "ingress", ...patch }], cx);
   }
 
   removeSource(name, cx) {
@@ -841,15 +803,15 @@ export default class InboxSettings extends View {
   // New is one file: a valid template is written, the service reloads it, and the whole file opens.
   /** A role or playbook file is written by the service; this page only queues it. */
   writeDefinition(payload, done, cx) {
-    this.queueSave("definitions", async (cx) => {
-      await this.queueWrites([{ kind: "definition", ...payload }]);
+    this.write([{ kind: "definition", ...payload }], cx);
+    cx.spawn(async (cx) => {
       try {
         await done(cx);
         this.definitionError = null;
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       this.flashSaved(cx);
       cx.notify();
-    }, cx);
+    });
   }
 
   flashSaved(cx) {

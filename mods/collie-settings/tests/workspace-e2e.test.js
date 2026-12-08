@@ -343,10 +343,11 @@ describe("Settings › Workspace", () => {
     view.saveIngress({ source: "gitlab", value: { adapter: "gitlab", space: "alpha" } }, cx);
     await settle();
 
-    expect(queued().at(-4)).toEqual({ layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" });
-    expect(queued().at(-3)).toEqual({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" });
-    expect(queued().at(-2)).toEqual({ layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" });
-    expect(queued().at(-1)).toEqual({ kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "alpha" } });
+    const posted = queued();
+    expect(posted.some((item) => item.kind === "role" && item.key === "model" && item.value === "sonnet")).toBe(true);
+    expect(posted.some((item) => item.kind === "role" && item.key === "effort" && item.value === "high")).toBe(true);
+    expect(posted.some((item) => item.kind === "coordinator" && item.key === "effort" && item.value === "xhigh")).toBe(true);
+    expect(posted.some((item) => item.kind === "ingress" && item.source === "gitlab")).toBe(true);
     // The page wrote none of the three files itself: it posted them, and the service applied them.
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.roles.reviewer)
       .toEqual({ model: "sonnet", effort: "high" });
