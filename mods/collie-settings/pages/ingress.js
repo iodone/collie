@@ -61,11 +61,14 @@ export function connectionCard(owner, t, name, connection, check = null) {
     const badge = !configured || !check?.api?.ok ? "未连接"
       : identified ? `● ${check.api.who}`
       : "● 已连接,但没有用户名";
+    // The reason a connection is not there, in red, right after the word.
+    const reason = configured && check && !check.api?.ok ? (check.api?.error ?? "API 不通") : "";
     const bad = !identified;
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(configured ? (connection.provider ?? "gitlab") : "未连接", { size: TEXT.body, color: t.foreground })))
-        .when(configured, (el) => el.child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim }))))
+        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
+        .when(Boolean(reason), (el) => el.child(div().text_size(TEXT.id).text_color(t.ansi1).child(copyable(reason, { size: TEXT.id, color: t.ansi1 }))))
         .child(div().flex_1())
         .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(owner.dirty.size ? "unsaved" : "", { size: TEXT.label, color: t.dim })))
         .child(button(`connection-save-${name}`, "Save", { kind: "primary", disabled: !owner.dirty.size, onClick: (_e, cx) => owner.saveConnectionFields(name, cx) })))

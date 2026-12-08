@@ -342,9 +342,12 @@ export default class InboxSettings extends View {
 
   ensureIngressInputs() {
     const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
+    // Both providers' forms exist, so switching the tab never shows a card without fields.
     const all = { ...(this.ingressState.connections ?? {}) };
-    if (!Object.values(all).some((c) => (c.provider ?? "gitlab") === this.pullProvider)) {
-      all[this.pullProvider] = { provider: this.pullProvider, enabled: true };
+    for (const provider of ["gitlab", "github"]) {
+      if (!Object.values(all).some((connection) => (connection.provider ?? "gitlab") === provider)) {
+        all[provider] = { provider, enabled: true };
+      }
     }
     for (const [name, connection] of Object.entries(all)) {
       if (this.connectionInputs[name]) continue;
