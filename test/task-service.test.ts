@@ -171,8 +171,9 @@ describe("service-owned Task commands", () => {
 
     const result = await service.tickTasks();
     expect(result.reaped).toEqual(["t2"]);
-    // The far machine's own service ticks itself: nothing is left for a vendored tick.
-    expect(calls).toContainEqual(["--on", "vm", "service", "tick"]);
+    // The far machine's own service ticks itself, asked through herdr: nothing is left for a
+    // vendored tick, and no task layer is asked to run a service command.
+    expect(calls).toContainEqual(["hc", "exec", "--on", "vm", "--", "collie", "service", "tick"]);
   });
 
   test("list is answered by the ported task layer only when a store root is given", async () => {
@@ -491,10 +492,12 @@ describe("service-owned Task commands", () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
+    const runtimeCalls: string[][] = [];
     const service = new CollieService({
       stateDir: scratch(), ruleset, agent: { run: store.run },
       runtime: {
-        run: async (_file, args) => {
+        run: async (file, args) => {
+          runtimeCalls.push([file, ...args]);
           // `hc ls` carries no labels, so each live terminal is read.
           if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t1", state: "live" }] });
           if (args[0] === "get") return JSON.stringify({ address: args[1], state: "live", labels: { "herdr.role": "coordinator" } });
@@ -503,9 +506,10 @@ describe("service-owned Task commands", () => {
       },
     });
     await service.tickTasks();
-    // Every pass the vendored tick ran is the service's own now, so it is not asked for at all.
+    // Every pass the vendored tick ran is the service's own now, so it is not asked for at all; the
+    // far machine's own service is asked through herdr.
     expect(store.calls.some((call) => call[0] === "tick")).toBe(false);
-    expect(store.calls).toContainEqual(["--on", "vm", "service", "tick"]);
+    expect(runtimeCalls).toContainEqual(["hc", "exec", "--on", "vm", "--", "collie", "service", "tick"]);
   });
 
   test("list and show stay read-only without creating Decisions", async () => {

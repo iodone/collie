@@ -83,7 +83,7 @@ describe("collie ticket create", () => {
     expect(response.status).toBe(200);
     expect(response.body.decision_id).toMatch(/^dc_[0-9a-z]{8,32}$/);
     expect(response.body.ticket_ref).toBe("HAT-42");
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
     const original = service.ledger.decisions.find((decision) => decision.actions.some((action: Json) => action.kind === "spawn_task"))!;
     const binding = service.ledger.decisions.find((decision) => decision.supersedes_ref === original.id)!;
     expect(original).toMatchObject({ origin: "human", run: { kind: "review", task_ref: null } });

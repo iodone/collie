@@ -189,7 +189,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.receipts[0].decision_ref).toBe(binding.id);
     expect(result.decision?.run.task_ref).toBe("HAT-42");
     expect(new Set(service.ledger.decisions.map((decision) => decision.id)).size).toBe(service.ledger.decisions.length);
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
     expect(notifications(dir)).toEqual([`${binding.id}.json`]);
     expectImmutableDecisions(service);
   });
@@ -308,7 +308,6 @@ describe("CoordinatorResult service cutover", () => {
       task_ref: "ADOPT-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-accept-ready",
     });
     expect(accepted.reply).toMatchObject({ type: "human.reply", reply: { option: "accept", task_ref: "ADOPT-1", receipt_ref: receipt.id } });
-    expect(calls).toContainEqual(["release", "ADOPT-1", "--folder", "/repo/collie", "--json"]);
     expect(calls.at(-1)).toEqual(["accept", "ADOPT-1", "--folder", "/repo/collie", "--json", "--done-by", "human"]);
     expect(service.ledger.history("decision")).toHaveLength(before);
     expect(service.ledger.requests).toEqual([]);
