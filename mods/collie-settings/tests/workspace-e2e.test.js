@@ -424,8 +424,10 @@ describe("Settings › Connections", () => {
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
     expect(byId("kinds-miergo-mrs-merge_request")).toBeNull();
     expect(byId("states-miergo-mrs-opened")).toBeNull();
-    // A repository can also read its comments, and that is a choice on its own row.
-    expect(byId("note-miergo-mrs")).not.toBeNull();
+    // The row lists what it reads: merge_request always on, issue and comments optional.
+    expect(byId("read-miergo-mrs-merge_request")).not.toBeNull();
+    expect(byId("read-miergo-mrs-issue")).not.toBeNull();
+    expect(byId("read-miergo-mrs-note")).not.toBeNull();
     // One connection per provider: with one already there, there is nothing to add.
     expect(byId("ingress-add-connection")).toBeNull();
     expect(shown).not.toContain("Space id");

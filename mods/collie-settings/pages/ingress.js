@@ -100,18 +100,22 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .child(h_flex().gap(10).items_center()
-        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("评论", { size: TEXT.label, color: t.dim })))
-        .child(h_flex().id(`note-${name}`).h(H.sm).px(8).items_center().rounded(RADIUS.control).cursor_pointer()
-          .text_size(TEXT.label)
-          .when(kinds.includes("note"), (el) => el.bg(t.raised).text_color(t.foreground))
-          .when(!kinds.includes("note"), (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            const next = kinds.includes("note") ? kinds.filter((k) => k !== "note") : [...kinds, "note"];
-            owner.saveSource(name, { kinds: next }, cx);
-            cx.notify();
-          })
-          .child(copyable("拉取评论", { size: TEXT.label, color: kinds.includes("note") ? t.foreground : t.muted }))))
+        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("读取", { size: TEXT.label, color: t.dim })))
+        .child(h_flex().gap(6).children([["merge_request", "merge_request"], ["issue", "issue"], ["note", "评论"]].map(([kind, label]) => {
+          const required = kind === "merge_request";
+          const on = required || kinds.includes(kind);
+          return h_flex().id(`read-${name}-${kind}`).h(H.sm).px(8).items_center().rounded(RADIUS.control)
+            .text_size(TEXT.label)
+            .when(on, (el) => el.bg(t.raised).text_color(t.foreground))
+            .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+            .when(!required, (el) => el.cursor_pointer().on_click((_e, cx) => {
+              cx.stop_propagation();
+              const next = on ? kinds.filter((k) => k !== kind) : [...kinds, kind];
+              owner.saveSource(name, { kinds: next }, cx);
+              cx.notify();
+            }))
+            .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : t.muted }));
+        }))))
       .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
 }
 
