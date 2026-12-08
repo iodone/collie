@@ -203,7 +203,7 @@ Role 和 Playbook 使用同一套 skill 风格字段：
 ```yaml
 ---
 name: reviewer
-description: 判断一个已完成的 diff 该不该这样写
+description: 只读评审一个已完成的 diff，按级别交 findings，不实现、不跑验证、不决定合并
 version: 5
 ---
 ```

@@ -169,16 +169,14 @@ driver 是 task-local 角色，负责当前 task 的执行。
 
 Playbook 按 skill 契约分两阶段加载：发现只给元数据，使用时才读正文。
 
-发现阶段（Coordinator catalog、task brief）：
+发现阶段：
 
 ```text
-Playbook
-├── name
-├── description   ← 要能独立说明何时选它、何时不选
-└── version
+Coordinator catalog    name / description / version
+task brief             description (name@version) + 文件绝对路径
 ```
 
-task brief 的 `## Playbook` 段只有 `description (name@version)` 和 playbook 文件的绝对路径。正文留在文件里，driver 需要时按路径读取；Coordinator 永远看不到正文。
+task brief 的 `## Playbook` 段不内联正文；正文留在文件里，driver 需要时按路径读取。Coordinator 永远看不到正文。
 
 正文描述这个 task 如何展开：
 

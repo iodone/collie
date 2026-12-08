@@ -226,7 +226,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 
 - service 根据 Decision 创建 task。
 - task 有一个 driver。
-- driver 拿到 task brief（playbook 只含 description、name@version 与文件路径）、playbook 文件路径、role catalog。
+- driver 拿到 task brief（playbook 只含 description、name@version 与文件路径）和 role catalog。
 - driver 可以自己执行，也可以启动 role agent。
 - role agent 是 driver 的 `hc` child，共享同一个 task label。
 - driver 收 role agent 的结果，记录 task facts，最后交 task-level receipt。
