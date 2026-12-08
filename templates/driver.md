@@ -44,7 +44,7 @@ hc run --bg
   --label herdr.task=<work>
   --label herdr.role=<role>
   --label herdr.agent=<cli>
-  -- "<role 文件正文>
+  -- <cli> [its args] "<role 文件正文>
 
      <brief、base、head、diff 与已有讨论>
      请把 findings / verdict 作为你最后一条消息。"

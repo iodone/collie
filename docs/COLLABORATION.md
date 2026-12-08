@@ -286,7 +286,7 @@ hc run --bg
   --label herdr.task=<task>
   --label herdr.role=reviewer
   --label herdr.agent=<cli>
-  -- "<reviewer 文件正文 + brief、diff、已有讨论>"
+  -- <cli> [its args] "<reviewer 文件正文 + brief、diff、已有讨论>"
 ```
 
 约束：
