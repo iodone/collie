@@ -55,14 +55,13 @@ export function spaceHint(owner, ) {
 export function connectionCard(owner, t, name, connection, check = null) {
     const inputs = owner.connectionInputs[name];
     const github = (connection.provider ?? "gitlab") === "github";
-    // No token configured: the card says unconnected, not the provider with a placeholder badge.
+    // Save, then ask the provider who we are. Anything else is unconnected.
     const configured = Boolean(connection.token_ref);
-    const badge = !configured ? "未连接"
-      : !check ? "…"
-      : !check.vault ? "○ vault 里没有这个 token"
-      : check.api?.ok ? `● ${check.api.who || "已连接"}`
-      : `⚠ ${check.api?.error ?? "API 不通"}`;
-    const bad = Boolean(check && !check.vault);
+    const identified = Boolean(check?.api?.ok && check.api.who);
+    const badge = !configured || !check?.api?.ok ? "未连接"
+      : identified ? `● ${check.api.who}`
+      : "● 已连接,但没有用户名";
+    const bad = !identified;
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(configured ? (connection.provider ?? "gitlab") : "未连接", { size: TEXT.body, color: t.foreground })))
