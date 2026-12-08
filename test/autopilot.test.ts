@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,15 +8,12 @@ import { storeRoot, type Json } from "../plugins/task/store.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "../service/flows/autopilot.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Autopilot's record, view and line: this test runs the vendored command on fixed state
-// (test/vendor-autopilot.py) and compares the ported kernel with it, then drives the pass.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-autopilot.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout) : {};
+// Autopilot's record, view and line: the ported kernel is compared with the vendored command's
+// answers for fixed state and the heartbeat file it wrote (test/goldens/autopilot, captured
+// once), then the pass is driven.
+const HOME = join(import.meta.dir, "goldens", "autopilot");
+const vendor = JSON.parse(readFileSync(join(HOME, "answers.json"), "utf8").replaceAll("{HOME}", HOME));
 const NOW = vendor.now as number;
-const HOME = (vendor.home ?? "") as string;
 
 const CFG: Json = {
   everywhere: { autopilot: { every: "weekdays 9:00", direction: "Ship the thing" } },
@@ -39,7 +34,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const FILE = "Push it forward.\n";
 const HEARTBEAT = join(HOME, "everywhere.md");
 
-describe.skipIf(!vendorPresent)("a space's Autopilot record", () => {
+describe("a space's Autopilot record", () => {
   test("its times, heartbeat, queue and wake log are the vendored command's", () => {
     expect({ "0": when(0), [String(NOW)]: when(NOW), [String(NOW + 3_600_000)]: when(NOW + 3_600_000) }).toEqual(vendor.when);
     expect({ starter: current(STARTER), old: current(OLD_STARTERS[0]), own: current("My own words") }).toEqual(vendor.current);
@@ -86,7 +81,7 @@ describe.skipIf(!vendorPresent)("a space's Autopilot record", () => {
   });
 });
 
-describe.skipIf(!vendorPresent)("the autopilot pass", () => {
+describe("the autopilot pass", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-autopilot-"));
     mkdirSync(join(dir, "tasks"), { recursive: true });
