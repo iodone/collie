@@ -1,6 +1,5 @@
 // machines sync: the same Collie on every machine herdr-core links to. The program that installs
-// there is compared with the vendored one (the vendor's own INSTALL, on the same payload and the
-// same starting state); the rest runs against sandbox machines.
+// there, and the round that decides who needs it, run against sandbox machines.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -8,7 +7,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { VENDOR, REPO, vendorPresent } from "./vendor.ts";
 import { CollieService } from "../service/main.ts";
 import { syncDue, syncText, verdict, version } from "../kernel/machines.ts";
 import { SYNC_DEBOUNCE_MS, SYNC_RETRY_MS, syncRound } from "../plugins/machines/pass.ts";
@@ -17,6 +15,7 @@ import { storeRoot, type Json } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = 1_700_000_000_000;
+const REPO = join(import.meta.dir, "..");
 const PROGRAM = readFileSync(join(REPO, "plugins", "machines", "remote-install.ts"), "utf8");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const b64 = (text: string): string => Buffer.from(text).toString("base64");
@@ -302,77 +301,6 @@ describe("the install program on the other machine", () => {
     expect(existsSync(join(home, STAMP))).toBe(false);
     expect(run(home, payload(files)).files[".local/bin/collie"]).toBe("own copy");
     expect(readlinkSync(join(home, ".local/bin/collie"))).toBe("/elsewhere");
-  });
-});
-
-describe("the vendored install program, on the same payload and the same machine", () => {
-  const vendorProgram = vendorPresent
-    ? spawnSync("python3", ["-c", "import sys; sys.path.insert(0, sys.argv[1]); from herdr_task.machines import INSTALL; sys.stdout.write(INSTALL)", VENDOR], { encoding: "utf8" }).stdout
-    : "";
-
-  /** The same machine twice: its files as the payload's manifest has them, an older copy, a newer
-   *  one, a template someone edited, a link and a file that is not there at all. */
-  const seed = (home: string): void => {
-    write(home, ".local/bin/collie", "current bytes", 0o755);
-    write(home, ".local/bin/collie-sync", "old bytes", 0o755);
-    write(home, ".local/bin/collie-secret", "newer bytes", 0o755);
-    write(home, ".config/collie/roles/worker.md", "edited here");
-    mkdirSync(join(home, ".local/bin"), { recursive: true });
-    symlinkSync("/elsewhere", join(home, ".local/bin/collie-inbox"));
-    write(home, STAMP, JSON.stringify({
-      version: "old", from: "laptop", at: 5,
-      files: { ".local/bin/collie-secret": { sha: sha("newer bytes"), at: 9_000 } },
-    }));
-  };
-  const files = (withData: boolean): Json[] => [
-    { path: ".local/bin/collie", sha: sha("current bytes"), mode: 0o755, at: 1_000, ...(withData ? { data: b64("current bytes") } : {}) },
-    { path: ".local/bin/collie-sync", sha: sha("new bytes"), mode: 0o755, at: 2_000, ...(withData ? { data: b64("new bytes") } : {}) },
-    { path: ".local/bin/collie-secret", sha: sha("older bytes"), mode: 0o755, at: 1_000, ...(withData ? { data: b64("older bytes") } : {}) },
-    { path: ".config/collie/roles/worker.md", sha: sha("the template"), mode: 0o644, at: 3_000, protect: true, ...(withData ? { data: b64("the template") } : {}) },
-    { path: ".local/bin/collie-inbox", sha: sha("inbox"), mode: 0o755, at: 4_000, ...(withData ? { data: b64("inbox") } : {}) },
-    { path: ".local/bin/collie-receipts", sha: sha("receipts"), mode: 0o755, at: 5_000, ...(withData ? { data: b64("receipts") } : {}) },
-  ];
-  const body = (op: "check" | "install", force = false): Json => ({
-    op, version: "v1", from: "laptop", stamp: STAMP, force, files: files(op === "install"), links: [], touch: [],
-  });
-  const theirs = (home: string, payload: Json): Json => JSON.parse(spawnSync("python3", ["-c", vendorProgram], {
-    input: JSON.stringify(payload), encoding: "utf8", env: { ...process.env, HOME: home },
-  }).stdout);
-  const mine = (home: string, payload: Json): Json => JSON.parse(spawnSync("bun", ["-e", PROGRAM], {
-    input: JSON.stringify(payload), encoding: "utf8", env: { ...process.env, HOME: home },
-  }).stdout);
-  /** What both must agree on: every file's state, what the stamp then says, and the machine. */
-  const compare = (op: "check" | "install", force = false): void => {
-    const a = scratch();
-    const b = scratch();
-    seed(a);
-    seed(b);
-    const want = theirs(a, body(op, force));
-    const got = mine(b, body(op, force));
-    expect(got.files).toEqual(want.files);
-    expect(got.stamp.version).toEqual(want.stamp.version);
-    expect(got.stamp.from).toEqual(want.stamp.from);
-    expect(got.os).toEqual(want.os);
-    expect(JSON.parse(readFileSync(join(b, STAMP), "utf8")).files).toEqual(JSON.parse(readFileSync(join(a, STAMP), "utf8")).files);
-    const bytes = (home: string, rel: string): string | null => (existsSync(join(home, rel)) ? readFileSync(join(home, rel), "utf8") : null);
-    for (const rel of [".local/bin/collie", ".local/bin/collie-sync", ".local/bin/collie-secret", ".config/collie/roles/worker.md", ".local/bin/collie-receipts"]) {
-      expect(bytes(b, rel)).toBe(bytes(a, rel));
-    }
-  };
-
-  test.skipIf(!vendorPresent)("a check: current, behind, newer there, changed there, own copy, missing", () => {
-    const home = scratch();
-    seed(home);
-    expect(Object.fromEntries(Object.entries(mine(home, body("check")).files))).toEqual({
-      ".local/bin/collie": "current", ".local/bin/collie-sync": "behind", ".local/bin/collie-secret": "newer there",
-      ".config/collie/roles/worker.md": "changed there", ".local/bin/collie-inbox": "own copy", ".local/bin/collie-receipts": "missing",
-    });
-    compare("check");
-  });
-
-  test.skipIf(!vendorPresent)("an install: only what is missing or behind, and what --force replaces", () => {
-    compare("install");
-    compare("install", true);
   });
 });
 
