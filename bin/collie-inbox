@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Read the service-owned Inbox projection; never assemble store files in the UI.
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
-// collie-task: a GET on the service's Unix socket.
+// collie: a GET on the service's Unix socket.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
