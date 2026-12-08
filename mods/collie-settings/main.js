@@ -59,6 +59,12 @@ export default class InboxSettings extends View {
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
+    const saveEvery = (cx) => {
+      const value = this.pollEvery.content().text.trim();
+      if (value) this.saveIngress({ every: value }, cx);
+    };
+    this.pollEvery.on("blur", (_e, cx) => saveEvery(cx));
+    this.pollEvery.on("enter", (_e, cx) => saveEvery(cx));
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.sourceError = null;

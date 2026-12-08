@@ -69,11 +69,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(field("API base URL", inputs.apiBase))
         .child(field("Token", inputs.token, github ? "scope: repo · github.com/settings/tokens" : "scope: read_api · GitLab → Access tokens"))
         .child(field("拉取间隔", owner.pollEvery))
-        .child(h_flex().gap(8).items_center()
-          .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
-            owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
-          } }))
-          .child(div().flex_1())
+        .child(div().flex_1())
           .child(div().flex_1())))
       .when(Boolean(owner.ingressState.secrets_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`token 无效: ${owner.ingressState.secrets_error.error}`, { size: TEXT.label, color: t.ansi1 }))));
 }
