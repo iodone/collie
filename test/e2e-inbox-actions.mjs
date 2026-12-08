@@ -22,7 +22,6 @@ const state = join(scratch, "state");
 const project = join(scratch, "repo");
 mkdirSync(project, { recursive: true });
 const env = { ...process.env, COLLIE_STATE_DIR: state };
-const python = process.env.PYTHON ?? "python3";
 const collie = join(root, "bin", "collie");
 const inbox = join(root, "bin", "collie-inbox");
 const space = "collie";
@@ -119,11 +118,12 @@ async function execute(file, args, input = null) {
   await completed;
   return stdout;
 }
+// The entries are programs (bun), as a machine without Python runs them.
 async function run(args, input) {
-  return JSON.parse(await execute(python, [collie, ...args], input));
+  return JSON.parse(await execute(collie, args, input));
 }
 async function snapshot() {
-  return JSON.parse(await execute(python, [inbox]));
+  return JSON.parse(await execute(inbox));
 }
 function request(prompt, taskRef = null, receiptRef = null, name = "question") {
   return run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn(name)], JSON.stringify({
@@ -136,7 +136,8 @@ async function publish(ref, name) {
   const dir = mkdtempSync(join(tmpdir(), "collie-e2e-proof-"));
   try {
     writeFileSync(join(dir, "recipe.json"), JSON.stringify({ recipe: 1, blocks: [{ type: "text", md: `Proof for ${title(name)}` }] }));
-    return run(["artifact", "publish", dir, "--title", title(`${name}-proof`), "--folder", project, "--task", ref, "--json"]);
+    // Awaited: the folder must still be there while the publish reads it.
+    return await run(["artifact", "publish", dir, "--title", title(`${name}-proof`), "--folder", project, "--task", ref, "--json"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 async function readyTask(name) {
