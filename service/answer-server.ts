@@ -84,7 +84,7 @@ export function apiHandler(service: CollieService) {
 
       if (url === "/source/poll") return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
       if (url === "/app") return send(response, 200, service.createApp({ name: input.name, space: input.space }));
-      if (url === "/v1/secret") return send(response, 200, service.writeSecret(input));
+      if (url === "/v1/secret") return send(response, 200, await service.writeSecret(input));
       if (url === "/app/rotate") return send(response, 200, service.rotateApp(input.name));
       if (url === "/app/remove") return send(response, 200, service.removeApp(input.name));
 

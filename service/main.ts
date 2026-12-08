@@ -181,7 +181,7 @@ export class CollieService {
   #secretsError: { connection?: string; error: string } | null = null;
 
   /** A token posted to the API: kept in the vault, the connection points at it, checks refresh. */
-  writeSecret(input: { name?: string; value?: string; connection?: string }): Json {
+  async writeSecret(input: { name?: string; value?: string; connection?: string }): Promise<Json> {
     const name = String(input.name ?? "");
     const value = String(input.value ?? "");
     const connectionName = String(input.connection ?? "");
@@ -202,6 +202,9 @@ export class CollieService {
     if (connectionName) this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
     this.#secretsError = null;
     this.#checksAt = 0;
+    // The person who just saved is waiting for the answer: check now, not on the next tick.
+    await this.refreshChecks(true);
+    await this.refreshSettingsSnapshot();
     return { ok: true, name };
   }
 
