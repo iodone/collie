@@ -12,7 +12,7 @@ command: claude
 ## 读入
 
 - 工作说明：目标、范围、验收条件、项目路径
-- playbook：这次工作如何展开
+- playbook：brief 给 description、name@version 与文件路径；先按路径读正文，再组织工作
 - `## Role catalog`：brief 里程序注入的可用角色（name / description / file / runner），只能从这里选辅助角色
 - 工作命令：brief 的 `## Collie CLI` 段；用它记录状态并提交 ready receipt
 

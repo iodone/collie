@@ -211,7 +211,7 @@ system fixed   coordinator / driver      定义只读，runner 可配
 user config    ~/.config/collie/roles    用户自定义，可编辑、可新增
 ```
 
-每个 role 记录 `origin: system | config` 和实际文件路径。
+每个 role 记录 `origin: system | config | defaults`（`defaults` 是安装/开发期的 fallback，不是用户来源）和实际文件路径。
 
 `coordinator` / `driver` 的 role 定义不可覆盖；只允许修改 runner。
 
