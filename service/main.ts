@@ -2035,7 +2035,10 @@ if (import.meta.main) {
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   // A pasted token is validated as soon as it lands, not on the next task tick.
-  setInterval(() => { service.applyPendingSecretWrite().catch(() => {}); }, 2_000);
+  setInterval(() => {
+    service.applyPendingSecretWrite().catch(() => {});
+    service.applyPendingSettingsWrite().catch(() => {});
+  }, 2_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }
