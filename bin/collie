@@ -111,6 +111,21 @@ function publicTaskCommands(): string[] {
   }
 }
 
+/** The vendored command's own help for each verb, as protocol/task-help.json holds it. */
+function taskHelp(): { usage: string; choices: string; help: Record<string, string> } {
+  const sourcePath = join(SOURCE, "protocol", "task-help.json");
+  const runtimePath = join(homedir(), RUNTIME, "protocol", "task-help.json");
+  const path = existsSync(sourcePath) ? sourcePath : runtimePath;
+  if (!existsSync(path)) {
+    throw new InstallError(`task command help is not installed; expected ${sourcePath} or ${runtimePath}`);
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new InstallError(`cannot read task command help ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function installerPath(root: string): string {
   const beside = join(import.meta.dir, "collie-install");
   const candidates = [beside, join(root, APP, "bin", "collie-install"), join(SOURCE, "bin", "collie-install")];
@@ -183,10 +198,15 @@ function fileOrText(source: string): string {
 async function taskCommand(root: string, state: string | undefined, rest: string[]): Promise<number> {
   const publicCommands = publicTaskCommands();
   if (rest.some((word) => word === "-h" || word === "--help")) {
-    // The vendored command's own help, for the verb asked (so one it no longer has says so).
-    const argv = rest.filter((word) => word !== "-h" && word !== "--help");
-    const code = vendored([...argv, "--help"]);
-    if (code !== 0) throw new InstallError(`collie task ${argv.join(" ")} --help failed`);
+    // The vendored command's own help for the verb asked (so one it no longer has says so), from
+    // the protocol: reading what a verb takes needs no interpreter on the machine.
+    const { usage, choices, help } = taskHelp();
+    const verb = rest.find((word) => !word.startsWith("-")) ?? "";
+    if (help[verb] === undefined) {
+      process.stderr.write(`${usage}\ncollie-task: error: argument cmd: invalid choice: '${verb}' (choose from ${choices})\n`);
+      return 2;
+    }
+    say(help[verb]);
     return 0;
   }
   if (!rest.length || !publicCommands.includes(rest[0])) {
