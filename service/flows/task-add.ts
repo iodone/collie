@@ -1,8 +1,8 @@
 // `add`: a new task in a folder's list.
 //
-// Only what this port can do is done here: a task that works in a git worktree needs its base
-// branch and its branch name, and --at / --in schedule a start. Those go back to the vendored
-// command, and every decline is decided before the store is opened.
+// A task that works in a git worktree records the branch it starts from and the branch it will
+// have, both now; a later start makes the worktree from them. What this port still cannot do is
+// --at / --in (a scheduled start) and a dependency on another machine or list: those decline.
 
 import { existsSync, readFileSync } from "node:fs";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
@@ -13,6 +13,7 @@ import { runtimeJson, type RuntimeRunner } from "../../plugins/runtime/runner.ts
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
+import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
 
 export type AddFlags = {
   prompt?: string; promptFile?: string; space?: string;
@@ -26,8 +27,6 @@ export type AddOptions = {
 export type AddResult = { ok: true; view: Json } | { ok: false; reason: string };
 
 const NOT_PORTED: [keyof AddFlags, string][] = [
-  ["base", "--base picks the branch a worktree starts from"],
-  ["branch", "--branch names a task's branch"],
   ["at", "--at schedules a start"],
   ["in", "--in schedules a start"],
 ];
@@ -72,7 +71,6 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
   const cfg = settingsFor(settingsLayers({ settings: options.settings, folder: loc.folder, space: space ?? undefined }));
   // The person's setting wins: worktrees off for this repo means in the folder, --worktree or not.
   const mode = flags.here || loc.kind !== "repo" || cfg.tasks.worktrees === false ? "here" : "worktree";
-  if (mode === "worktree") return { ok: false, reason: "a task in a worktree needs its base branch and its branch name" };
   const refs = flags.dependsOn === undefined ? null : parseDependsOn(data?.prefix ?? "", flags.dependsOn);
   if (refs?.some((ref) => isForeign(data?.prefix ?? "", dependencyParts(data?.prefix ?? "", ref)))) {
     return { ok: false, reason: "a dependency on another machine or list is read over there" };
@@ -92,6 +90,15 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
     store.data.tasks.push(task);
     store.dirty = true;
     setOpts(task, { agent: flags.agent, model: flags.model, effort: flags.effort, fast: flags.fast, perm: flags.perm, set: flags.set });
+    // Where it branches from and the branch it will have: a refusal leaves the list as it was.
+    try {
+      setBase({ run: git, main: loc.folder, task, ref: store.ref(task), base: flags.base, spaceBase: cfg.tasks.base, isNew: true });
+      if (flags.branch !== undefined) {
+        setBranch({ run: git, main: loc.folder, task, ref: store.ref(task), name: flags.branch, tasks: store.data.tasks, refOf: (other) => store.ref(other) });
+      }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
     for (const which of ["start", "finish"] as const) {
       const value = flags[`${which}Notes`];
       if (value !== undefined && value.trim()) task[`${which}_notes`] = value.trim();
