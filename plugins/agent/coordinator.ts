@@ -112,23 +112,7 @@ function resultText(output: unknown): string {
   throw new Error("coordinator output has no CoordinatorResult text");
 }
 
-/** Token / cost accounting a CLI reports next to its answer; absent when the CLI emits none. */
-function usageOf(value: unknown): Json | null {
-  if (!value || typeof value !== "object") return null;
-  const record = value as Json;
-  for (const key of ["usage", "token_usage", "total_usage"]) {
-    const usage = record[key];
-    if (!usage || typeof usage !== "object") continue;
-    return {
-      ...usage,
-      ...(typeof record.total_cost_usd === "number" ? { total_cost_usd: record.total_cost_usd } : {}),
-      ...(typeof record.num_turns === "number" ? { num_turns: record.num_turns } : {}),
-    };
-  }
-  return null;
-}
-
-function parseOutput(stdout: string): { result: unknown; session: string | null; usage: Json | null } {
+function parseOutput(stdout: string): { result: unknown; session: string | null } {
   const trimmed = stdout.trim();
   if (!trimmed) throw new Error("coordinator returned no output");
   try {
@@ -139,9 +123,9 @@ function parseOutput(stdout: string): { result: unknown; session: string | null;
       delete result.session_id;
       delete result.session;
       delete result.thread_id;
-      return { result, session, usage: usageOf(direct) };
+      return { result, session };
     }
-    return { result: JSON.parse(resultText(direct)), session, usage: usageOf(direct) };
+    return { result: JSON.parse(resultText(direct)), session };
   } catch { /* JSONL or fenced output below. */ }
 
   const events = trimmed.split("\n").flatMap((line) => {
@@ -151,11 +135,7 @@ function parseOutput(stdout: string): { result: unknown; session: string | null;
   const texts = events.flatMap((event) => { try { return [resultText(event)]; } catch { return []; } });
   const candidate = texts.at(-1) ?? trimmed;
   const fenced = candidate.match(/```(?:json)?\s*([\s\S]*?)```/);
-  return {
-    result: JSON.parse(fenced?.[1] ?? candidate),
-    session,
-    usage: events.map(usageOf).findLast(Boolean) ?? null,
-  };
+  return { result: JSON.parse(fenced?.[1] ?? candidate), session };
 }
 
 export function validateCoordinatorResult(
@@ -205,9 +185,8 @@ export async function runCoordinator(
   job: Json,
   config: CoordinatorConfig,
   options: { run?: CoordinatorRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
-): Promise<{ result: CoordinatorResult; session: string | null; metrics: Json }> {
+): Promise<{ result: CoordinatorResult; session: string | null }> {
   const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 CoordinatorResult JSON。\n${JSON.stringify(job)}`;
-  const startedAt = Date.now();
   const output = await (options.run ?? defaultRunner)({
     command: config.cli,
     args: coordinatorCliArgs(config),
@@ -217,19 +196,8 @@ export async function runCoordinator(
   });
   const parsed = parseOutput(output);
   const at = (options.now ?? (() => new Date()))().toISOString();
-  const usage = parsed.usage ?? {};
   return {
     result: validateCoordinatorResult(parsed.result, { space: job.space.primary, at }),
     session: parsed.session,
-    // What one Coordinator round cost, for the trace; a CLI that reports no usage simply has none.
-    metrics: {
-      prompt_bytes: Buffer.byteLength(prompt),
-      output_bytes: Buffer.byteLength(output),
-      cli_duration_ms: Date.now() - startedAt,
-      ...(typeof usage.input_tokens === "number" ? { input_tokens: usage.input_tokens } : {}),
-      ...(typeof usage.output_tokens === "number" ? { output_tokens: usage.output_tokens } : {}),
-      ...(typeof usage.total_cost_usd === "number" ? { cost_usd: usage.total_cost_usd } : {}),
-      ...(typeof usage.num_turns === "number" ? { num_turns: usage.num_turns } : {}),
-    },
   };
 }
