@@ -587,6 +587,6 @@ describe("Settings › Connections", () => {
     await click("collie-settings-push");
     const push = texts();
     expect(push.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
-    expect(push.some((text) => typeof text === "string" && text.includes("没有 key 一律 401"))).toBe(true);
+    expect(push.some((text) => typeof text === "string" && text.includes("通过 cli/http 请求 collie"))).toBe(true);
   });
 });

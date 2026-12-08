@@ -76,6 +76,7 @@ export default class InboxSettings extends View {
     this.copied = null;
     // Push filters by Space too, and both pages end in a code box holding the real request.
     this.pushSpace = null;
+    this.appSpaceOpen = false;
     this.pushScopeOpen = false;
     this.exampleTab = "cli";
     this.pullExampleTab = "request";

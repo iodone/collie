@@ -19,14 +19,18 @@ export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
     const rest = record
-      ? `last event ${record.last_event_at ?? "never"} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last event ${when(record.last_event_at)} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : null;
+    // An app files into exactly one Space: the row says which, so a key is never a guess.
+    const space = owner.liveSpaces().find((item) => item.id === app.space) ?? null;
+    const into = app.space ? `→ ${space?.name ?? app.space}` : "→ 没有 Space";
     return h_flex().w_full().gap(8).py(8).border_b(1).border_color(t.border).items_center()
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
         .child(h_flex().gap(6).items_center()
           .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("sk-************", { color: t.dim, mono: true })))
           .child(owner.appKeyAction(t, name, key))
+          .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(into, { color: t.dim })))
           .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
         .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
       .child(iconButton(`app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeApp(name, cx)));
@@ -241,11 +245,13 @@ export function pushPage(owner, t) {
     const apps = Object.entries(owner.ingressState.apps ?? {});
     const first = apps[0]?.[1] ?? null;
     const spaceId = first?.space ?? list[0]?.id ?? "<space>";
+    // The Space a new app files into: the first live one until the person picks another.
+    const picked = list.find((space) => space.id === (owner.pushSpace ?? list[0]?.id)) ?? null;
     const activity = owner.ingressState.activity?.clients ?? {};
     const listener = owner.ingressState.listener ?? null;
     const legacy = owner.ingressState.legacy_clients ?? [];
     return v_flex()
-      .child(pageHeading("Client", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
+      .child(pageHeading("Client", "通过 cli/http 请求 collie，投递消息。"))
       .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(sectionLabel("Apps"))
@@ -253,8 +259,12 @@ export function pushPage(owner, t) {
       .children(apps.map(([name, app]) => owner.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().w_full().gap(8).py(8).items_center()
         .child(div().w(200).flex_none().child(Input.new(owner.newApp).w_full().text_size(TEXT.label)))
+        .child(owner.spaceControl(t, "ingress-app", picked, owner.appSpaceOpen, false,
+          () => { owner.appSpaceOpen = !owner.appSpaceOpen; }))
         .child(div().flex_1())
         .child(iconButton("ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => owner.createApp(cx))))
+      .when(owner.appSpaceOpen, (el) => el.child(owner.spaceList(t, "ingress-app", list, picked, false,
+        (id, cx) => { owner.pushSpace = id; owner.appSpaceOpen = false; cx.notify(); })))
       .when(Boolean(owner.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${owner.appError}`, { color: t.ansi1 }))))
       .child(owner.examples(t, first, listener, spaceId));
 }
