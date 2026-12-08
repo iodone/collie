@@ -418,6 +418,20 @@ export async function listCommand(input: AutopilotOptions & { args: string[] }):
   return { view: out, text: [lineOf(out.everywhere, input.home), ...(out.spaces as Json[]).map((v) => lineOf(v, input.home))].join("\n") };
 }
 
+/** `autopilot show | heartbeat`: what a space's Autopilot is (or Everywhere's), read without
+ *  writing; `heartbeat` also makes Everywhere's file when it is missing, and is Everywhere's own
+ *  when no space is named. */
+export async function readCommand(input: AutopilotOptions & { args: string[]; sub: "show" | "heartbeat" }): Promise<{ view: Json; text: string }> {
+  const space = input.sub === "heartbeat" && flag(input.args, "--space") === undefined ? null : await mySpace(input);
+  if (input.sub === "heartbeat") ensureHeartbeat(input.home);
+  const own = { ...input, cfg: readSettings(settingsPath()) };
+  const out = await withState({ root: input.root, now: input.now, write: false }, (d) => {
+    const record = space === null ? null : (((d.spaces as Record<string, Json>)[space] ?? {}) as Json);
+    return space === null ? everywhereOf(own, d) : viewOf(own, d, space, record);
+  });
+  return { view: out, text: lineOf(out, input.home) };
+}
+
 /** `autopilot on | off | run-now | set`: a space's switch, a wake now, or what it sets itself. */
 export async function switchCommand(input: AutopilotOptions & { args: string[]; sub: "on" | "off" | "run-now" | "set" }): Promise<{ view: Json; text: string }> {
   const { args, sub } = input;
