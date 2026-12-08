@@ -421,7 +421,8 @@ describe("Settings › Connections", () => {
     // A source is one repository now: its row carries the Space, the events and the check.
     expect(shown).toContain("Pull · GitLab");
     expect(shown).not.toContain("Applies to");
-    expect(shown).toContain("gitlab-internal");
+    // The card is named by the provider and, once the check answers, by who it is.
+    expect(shown).toContain("gitlab");
     expect(shown).toContain("olap/miergo");
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");

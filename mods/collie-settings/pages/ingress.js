@@ -60,18 +60,22 @@ export function connectionCard(owner, t, name, connection, check = null) {
       : check.api?.ok ? `● ${check.api.who || "已连接"}`
       : `⚠ ${check.api?.error ?? "API 不通"}`;
     const bad = Boolean(check && !check.vault);
+    const who = check?.api?.who;
+    const title = `${connection.provider ?? "gitlab"}${who ? `.${who}` : ""}`;
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
-        .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
+        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(title, { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim }))))
       .when(Boolean(inputs), (el) => el
         .child(field("API base URL", inputs.apiBase))
         .child(field("Token", inputs.token, github
           ? "github.com/settings/tokens · 只读:Contents / Pull requests / Issues"
           : "GitLab → User settings → Access tokens · 只勾 read_api(只读)"))
         .child(field("拉取间隔", owner.pollEvery))
-        .child(div().flex_1()))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1())
+          .when(owner.dirty.size, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("unsaved", { size: TEXT.label, color: t.dim }))))
+          .when(owner.dirty.size, (el) => el.child(button(`connection-save-${name}`, "Save", { kind: "primary", onClick: (_e, cx) => owner.saveConnectionFields(name, cx) })))))
       .when(Boolean(owner.ingressState.secrets_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`token 无效: ${owner.ingressState.secrets_error.error}`, { size: TEXT.label, color: t.ansi1 }))));
 }
 

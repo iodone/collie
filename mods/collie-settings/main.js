@@ -60,6 +60,7 @@ export default class InboxSettings extends View {
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
     this.polling = null;
+    this.dirty = new Set();
     const saveEvery = (cx) => {
       const value = this.pollEvery.content().text.trim();
       if (value) this.saveIngress({ every: value }, cx);
@@ -398,6 +399,23 @@ export default class InboxSettings extends View {
 
   saveConnection(name, patch, cx) {
     this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), ...patch } }, cx);
+  }
+
+  /** Save what was edited on the connection: the token first, then the interval. */
+  async saveConnectionFields(name, cx) {
+    try {
+      if (this.dirty.has("token")) {
+        const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
+        if (value && value !== "********") await this.post("/v1/secret", { name: `${name}-token`, value, connection: name });
+      }
+      if (this.dirty.has("every")) {
+        const value = this.pollEvery.content().text.trim();
+        if (value) await this.post("/settings/workspace/write", { kind: "ingress", every: value });
+      }
+      this.dirty.clear();
+      await this.readSnapshotState(cx);
+    } catch (error) { this.error = String(error?.message ?? error); }
+    cx.notify();
   }
 
   /** The field is the token itself: it goes into the vault, and the config keeps its name. */
