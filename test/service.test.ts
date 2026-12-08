@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -1050,6 +1050,25 @@ describe("Workspace settings surface", () => {
     })).toThrow("unknown task setting: worktrees");
     service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "task", key: "base", value: "" });
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
+  });
+
+  test("a token the page pasted moves into the vault and the queue file is taken away", () => {
+    const dir = scratch();
+    const secretsHome = join(dir, "secrets");
+    process.env.COLLIE_SECRETS_HOME = secretsHome;
+    const service = new CollieService({ stateDir: dir, ruleset });
+    const queue = join(dir, "secrets-write");
+    mkdirSync(queue, { recursive: true });
+    writeFileSync(join(queue, "0001.json"), JSON.stringify({ name: "gitlab-read", value: "glpat-secret" }));
+    writeFileSync(join(queue, "0002.json"), JSON.stringify({ name: "bad name", value: "x" }));
+
+    service.applyPendingSecretWrite();
+
+    const vault = JSON.parse(readFileSync(join(secretsHome, "vault.json"), "utf8"));
+    expect(vault.secrets["gitlab-read"]).toBe("glpat-secret");
+    // Neither queue file survives: a secret must not linger on disk, applied or not.
+    expect(readdirSync(queue)).toEqual([]);
+    expect((statSync(join(secretsHome, "vault.json")).mode & 0o777).toString(8)).toBe("600");
   });
 
   test("a connection and a repository are checked against the provider, without ever returning a token", async () => {

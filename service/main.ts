@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -171,6 +171,41 @@ export class CollieService {
       coordinator: { ...resolveCoordinator(coordinatorFile, null), own: Object.keys(ownCoordinator).length > 0 },
       roles,
     };
+  }
+
+  /**
+   * A token the page pasted: it lands in a 0700 queue file, the service moves it into the vault
+   * and takes the file away. The value is never logged, returned or kept anywhere else.
+   */
+  applyPendingSecretWrite(): void {
+    const directory = join(this.stateDir, "secrets-write");
+    if (!existsSync(directory)) return;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    chmodSync(directory, 0o700);
+    const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
+    for (const file of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
+      const path = join(directory, file);
+      try {
+        const queued = JSON.parse(readFileSync(path, "utf8")) as { name?: unknown; value?: unknown };
+        const name = typeof queued.name === "string" ? queued.name : "";
+        const value = typeof queued.value === "string" ? queued.value : "";
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
+        if (!value) throw new Error("a secret needs a value");
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        const vault = join(home, "vault.json");
+        let secrets: Json = {};
+        try { secrets = asMap(JSON.parse(readFileSync(vault, "utf8"))?.secrets); } catch { /* a new vault */ }
+        const temporary = `${vault}.${process.pid}.tmp`;
+        writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
+        renameSync(temporary, vault);
+        chmodSync(vault, 0o600);
+        unlinkSync(path);
+        this.#checksAt = 0;
+      } catch {
+        // A queued secret that cannot be applied is dropped, never retried: it must not linger.
+        try { unlinkSync(path); } catch { /* already gone */ }
+      }
+    }
   }
 
   /** What the last check said about each connection and each repository, kept for the page. */
@@ -1483,6 +1518,7 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
+    this.applyPendingSecretWrite();
     await this.refreshChecks().catch(() => {});
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
