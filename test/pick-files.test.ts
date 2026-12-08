@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { canRun } from "./probe.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const CLIENT = join(REPO, "mods/collie-chat/pick-files");
@@ -15,7 +16,7 @@ const STUB = join(import.meta.dir, "pick-files-broker.py");
 function pythonWithJeepney(): string | null {
   for (const candidate of [process.env.COLLIE_JEEPNEY_PYTHON, "python3"]) {
     if (!candidate) continue;
-    if (Bun.spawnSync([candidate, "-c", "import jeepney"]).exitCode === 0) return candidate;
+    if (canRun(candidate, ["-c", "import jeepney"])) return candidate;
   }
   return null;
 }

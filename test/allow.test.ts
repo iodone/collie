@@ -5,14 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { CollieService } from "../service/main.ts";
+import { vendorPresent } from "./vendor.ts";
 
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-allow.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+const vendor = vendorPresent
+  ? JSON.parse(spawnSync("python3", [new URL("./vendor-allow.py", import.meta.url).pathname], {
+    cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  }).stdout)
+  : { own: {} };
 const BROWSER = "/usr/local/bin/herdr-browser";
 
 describe("the permission hook", () => {
-  test("which commands are this launch's own is the vendored command's", () => {
+  test.skipIf(!vendorPresent)("which commands are this launch's own is the vendored command's", () => {
     expect(Object.fromEntries(Object.keys(vendor.own).map((command) => [command, ownCommand(command, BROWSER)]))).toEqual(vendor.own);
     // A tool that passes argv: ["bash", "-lc", "<command>"].
     expect(askedCommand({ tool_input: { command: ["bash", "-lc", "collie task status"] } })).toBe("collie task status");
@@ -80,10 +83,13 @@ describe("the collie entry", () => {
       expect((await run(["_allow", "--command", "collie-task"], JSON.stringify({ tool_input: { command: "collie task status" } }))).out).toBe("ALLOWED");
       expect(seen.at(-1)!.body.raw).toContain("collie task status");
       expect((await run(["_session-note", "c1"])).out).toBe("_session-note words");
-      // What the service doesn't answer is still the vendored command's, on `collie vendored`.
-      const vendored = await run(["vendored", "where"]);
-      expect(vendored.code).toBe(0);
-      expect(vendored.out).toContain(".json");
+      // What the service doesn't answer is still the vendored command's, on `collie vendored`:
+      // where there is no vendored layer to run, that half is not this test's to check.
+      if (vendorPresent) {
+        const vendored = await run(["vendored", "where"]);
+        expect(vendored.code).toBe(0);
+        expect(vendored.out).toContain(".json");
+      }
       server.stop(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { vendorPresent } from "./vendor.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const VENDOR = join(REPO, "vendor", "herdr-task");
@@ -29,7 +30,6 @@ const vendored = (args: string[]): { out: string; err: string; code: number } =>
   return { out: child.stdout.toString(), err: err.replace(/^EXIT \d+\n/m, ""), code: exit ? Number(exit[1]) : child.exitCode };
 };
 
-const python = Bun.spawnSync(["python3", "-c", "pass"]).exitCode === 0;
 
 /** What the vendored command says today, in the shape the file holds. */
 function capture(): Help {
@@ -65,7 +65,7 @@ describe("task help", () => {
     expect(help.help[""]).toContain("usage: collie-task [-h]");
   });
 
-  test.skipIf(!python)("every stored line is what the vendored command prints", () => {
+  test.skipIf(!vendorPresent)("every stored line is what the vendored command prints", () => {
     const now = capture();
     const help = stored();
     expect(Object.keys(now.help).sort()).toEqual(Object.keys(help.help).sort());

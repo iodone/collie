@@ -148,5 +148,7 @@ Review 按这六条卡，违反即退回：
 - **外围模块全部移植，没有一个删除**：`autopilot`、`automations`、`machines`、`home`、`feedback`、`news`、`assistant_settings`、`backups`、`queues`、`browsers`、`reactions` 都有 service 自己的 flow 与路由。
 
 验收：`rg 'collie-task|herdr_task' service plugins kernel mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
+
+对齐基线怎么用：`npm test` 是 Collie 自己的门槛，不需要解释器——把 service 与 Python 基线（vendored task 层、artifact adapter）逐字节对照的那几组测试，在基线或 python 不在的机器上 skip；`npm run test:baseline` 专门跑它们，加上 vendored 自己的套件。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
 - 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。

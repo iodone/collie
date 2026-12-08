@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadScenario, runVendor } from "./parity/harness";
+import { vendorPresent } from "./vendor.ts";
 
 // The golden traces pin what the vendored task layer does today. A command is ported into the
 // service by adding its implementation to the harness and asserting the same trace.
@@ -11,7 +12,7 @@ const DIR = new URL("./parity/", import.meta.url).pathname;
 const UPDATE = process.env.PARITY_UPDATE === "1";
 const scenarios = readdirSync(join(DIR, "scenarios")).filter((name) => name.endsWith(".json")).sort();
 
-describe("task layer parity baseline (vendor)", () => {
+describe.skipIf(!vendorPresent)("task layer parity baseline (vendor)", () => {
   for (const file of scenarios) {
     const scenario = loadScenario(join(DIR, "scenarios", file));
     test(scenario.name, async () => {

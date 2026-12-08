@@ -5,7 +5,8 @@
   "type": "module",
   "description": "herdr \u7684\u53cc\u5faa\u73af\u63d2\u4ef6\uff08M0\u2013M7\uff09",
   "scripts": {
-    "test": "node --test protocol/test/*.test.mjs && bun test test/*.test.ts && bun test --isolate mods/collie-chat/tests/*.test.js && bun test mods/collie-files/tests/*.test.js && bun test test/install.test.ts && bun test test/secret.test.ts && python3 test/vendor-task.test.py && sh mods/collie-artifacts/tests/artifact-cli.test.sh",
+    "test": "node --test protocol/test/*.test.mjs && bun test test/*.test.ts && bun test --isolate mods/collie-chat/tests/*.test.js && bun test mods/collie-files/tests/*.test.js && bun test test/install.test.ts && bun test test/secret.test.ts && sh mods/collie-artifacts/tests/artifact-cli.test.sh",
+    "test:baseline": "python3 test/vendor-task.test.py && bun test test/parity.test.ts test/settings-parity.test.ts test/task-options-parity.test.ts test/allow.test.ts test/task-help.test.ts test/artifacts.test.ts",
     "test:schema": "node --test protocol/test/schema.test.mjs",
     "test:invariants": "node --test protocol/test/invariants.test.mjs",
     "test:agent": "bun test test/herdr.test.ts",
