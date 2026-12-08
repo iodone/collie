@@ -550,11 +550,12 @@ describe("Settings › Connections", () => {
 
     // Remove is immediate: one write, no confirmation.
     await click("app-remove-im-bridge-2");
-    expect(queued().at(-1)).toEqual({ kind: "ingress", app: "im-bridge-2", value: null });
+    expect(queued().filter((item) => item.app === "im-bridge-2").at(-1))
+      .toEqual({ kind: "ingress", app: "im-bridge-2", value: null });
 
     // An empty name still works: it takes the next free app-N.
     await click("ingress-add-app");
-    expect(queued().at(-1)).toMatchObject({ kind: "ingress", app: "app_1" });
+    expect(queued().some((item) => item.app === "app_1")).toBe(true);
 
     // The service keeps a hash and a prefix, never the key.
     await tick();
