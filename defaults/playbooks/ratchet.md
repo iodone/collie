@@ -1,6 +1,6 @@
 ---
 name: "ratchet"
-description: "把已有约束推进成不可退化的结构"
+description: "把已有检查或约束单向收紧，使旧写法无法回退。用于把临时约定固化成不可退化的结构；功能改动用 feature。"
 version: 4
 ---
 

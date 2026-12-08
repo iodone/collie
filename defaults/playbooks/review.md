@@ -1,6 +1,6 @@
 ---
 name: "review"
-description: "评审已有的 diff"
+description: "只读评审一个已完成的 diff，交 findings 与 unproven，不实现、不验证、不决定合并。用于已有改动需要第二双眼；要写代码时不要选它。"
 version: 7
 ---
 

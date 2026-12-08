@@ -1,6 +1,6 @@
 ---
 name: "refactoring"
-description: "行为保持的结构重构"
+description: "在不改变外部行为的前提下重构结构。用于减少复杂度、搬移边界、拆模块；需要可观察的新行为时用 feature。"
 version: 4
 ---
 

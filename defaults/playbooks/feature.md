@@ -1,6 +1,6 @@
 ---
 name: "feature"
-description: "交付新功能或行为变化"
+description: "交付新功能或行为变化：实现、自测、按需 review / verify 后交 ready。要改代码达成可观察的新行为时首选；纯调查用 investigation，纯评审用 review。"
 version: 4
 ---
 

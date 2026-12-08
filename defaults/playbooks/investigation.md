@@ -1,6 +1,6 @@
 ---
 name: "investigation"
-description: "只读调查事实与根因"
+description: "只读调查事实与根因，不改产品代码、不提交修复。用于动手前先弄清现状或失败原因；要修 bug 用 bug-fix，要新行为用 feature。"
 version: 4
 ---
 

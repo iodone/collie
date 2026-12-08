@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: 判断输入，并决定 Work 的下一步
+description: "判断输入、选择 playbook，并决定 Work 的下一步；只输出 Decision / Request，不写代码、不做 review 或验证。外循环的入口角色。"
 version: 10
 command: claude
 ---

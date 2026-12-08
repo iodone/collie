@@ -1,6 +1,6 @@
 ---
 name: driver
-description: 负责完成交给你的工作
+description: "完成一个 task 并对其交付负责：实现、跑检查、按 playbook 启动 reviewer / verifier，最后交 ready。不做跨 task 判断，不替人验收。"
 version: 5
 command: claude
 ---
