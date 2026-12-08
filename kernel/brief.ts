@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Dispatch } from "./ingress.ts";
 
-type BriefPlaybook = { name: string; description: string; version: number; instructions?: string };
+/** Discovery metadata only: the body stays in the file and the Driver reads it by path. */
+type BriefPlaybook = { name: string; description: string; version: number; file?: string };
 type BriefRole = { name: string; description?: string; file?: string; runner?: Record<string, string> };
 type BriefCatalog = { roles?: BriefRole[] };
 
@@ -28,7 +29,7 @@ export function renderBrief(
   ];
   if (playbook) {
     sections.push(`## Playbook: ${playbook.description} (${playbook.name}@${playbook.version})`);
-    if (playbook.instructions?.trim()) sections.push(playbook.instructions.trim());
+    if (playbook.file) sections.push(`Playbook 文件：${playbook.file}\n需要时按路径读取正文；正文不随 brief 下发。`);
   }
   if (driverPrompt?.trim()) sections.push("## Driver", stripFrontmatter(driverPrompt));
   if (catalog?.roles?.length) {

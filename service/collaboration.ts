@@ -16,6 +16,7 @@ export type CollaborationPlaybook = {
   version: number;
   origin?: "config" | "defaults";
   file?: string;
+  /** Kept for validation and on-demand reads; only name/description/version/file reach the brief. */
   instructions?: string;
 };
 
@@ -159,7 +160,7 @@ export class CollaborationRegistry {
     };
   }
 
-  /** What Driver needs to start local role agents: names, descriptions and the prompt file. */
+  /** What Driver needs to start local role agents: name, description, runner and the prompt file it reads itself. */
   roleCatalog() {
     return {
       roles: [...this.roles.values()]
