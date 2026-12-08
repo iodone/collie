@@ -64,7 +64,7 @@ export default class InboxSettings extends View {
       if (value) this.saveIngress({ every: value }, cx);
     };
     this.pollEvery.on("blur", (_e, cx) => saveEvery(cx));
-    this.pollEvery.on("enter", (_e, cx) => saveEvery(cx));
+    this.pollEvery.on("submit", (_e, cx) => saveEvery(cx));
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.sourceError = null;
@@ -363,7 +363,7 @@ export default class InboxSettings extends View {
         this.saveToken(name, value, cx);
       };
       token.on("blur", (_e, cx) => save(cx));
-      token.on("enter", (_e, cx) => save(cx));
+      token.on("submit", (_e, cx) => save(cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
     for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
