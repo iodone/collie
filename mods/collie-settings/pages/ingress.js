@@ -85,9 +85,9 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
-        .child(field("API base URL", inputs.apiBase, github ? "https://api.github.com" : "https://git.n.xiaomi.com/api/v4"))
-        .child(field("Token", inputs.token, github ? "scope: repo" : "scope: read_api"))
-        .child(field("拉取间隔", owner.pollEvery, "读窗口 = 两个间隔,最少五分钟"))
+        .child(field("API base URL", inputs.apiBase))
+        .child(field("Token", inputs.token))
+        .child(field("拉取间隔", owner.pollEvery))
         .child(h_flex().gap(8).items_center()
           .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
             owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
@@ -240,7 +240,7 @@ export function pullPage(owner, t) {
     const activity = owner.ingressState.activity?.sources ?? {};
     return v_flex()
       .child(pageHeading(`Pull · ${label}`, `Collie 主动读 ${label};它不向 Collie 推送。`))
-      .child(sectionLabel("Connection", `${label} 的端点和只读 token`))
+      .child(sectionLabel("Connection"))
       .when(!connections.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`还没有 ${label} 连接。`, { size: TEXT.label, color: t.dim }))))
       .children(connections.map(([name, connection]) => owner.connectionCard(t, name, connection, checks.connections?.[name] ?? null)))
@@ -248,7 +248,7 @@ export function pullPage(owner, t) {
         .child(div().w(200).flex_none().child(Input.new(owner.newConnection).w_full().text_size(TEXT.label)))
         .child(div().flex_1())
         .child(iconButton("ingress-add-connection", "mods/collie-chrome/plus.svg", (cx) => owner.addConnection(cx)))))
-      .child(sectionLabel("Repositories", "一行一个仓库:属于哪个 Space,读什么事件"))
+      .child(sectionLabel("Repositories"))
       .when(!sources.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable("还没有仓库。", { size: TEXT.label, color: t.dim }))))
       .children(sources.map(([name, source]) => repoRow(owner, t, name, source, list, activity[name] ?? null, checks.repos?.[name] ?? null)))
