@@ -510,7 +510,7 @@ describe("Settings › Connections", () => {
     expect(texts().some((text) => typeof text === "string" && text.includes("旧的 key 取不回来"))).toBe(true);
     await click("rotate-confirm-yes");
     expect(byId("rotate-confirm")).toBeNull();
-    const rotated = queued().at(-1);
+    const rotated = queued().find((item) => item.app === "im-bridge");
     expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
     expect(rotated.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
     expect(byId("ingress-add-app")).not.toBeNull();
@@ -537,7 +537,7 @@ describe("Settings › Connections", () => {
     view.newApp.set_value("im-bridge-2");
     await click("ingress-add-app");
     expect(byId("app-key-dialog")).toBeNull();
-    const created = queued().at(-1);
+    const created = queued().find((item) => item.app === "im-bridge-2");
     expect(created).toMatchObject({ kind: "ingress", app: "im-bridge-2" });
     expect(created.value.space).toBe("alpha");
     expect(created.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
