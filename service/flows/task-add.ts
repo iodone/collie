@@ -12,7 +12,8 @@ import { viewTask } from "../../kernel/task.ts";
 import { dependencyParts, isForeign, parseDependsOn, setDependsOn } from "../../kernel/task-deps.ts";
 import { setOpts } from "../../kernel/task-options.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
-import { callerSpace } from "../../plugins/herdr/space.ts";
+import { callerSpace, defaultSpace } from "../../plugins/herdr/space.ts";
+import { whenFrom, startsWords } from "../../kernel/when.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
@@ -29,11 +30,6 @@ export type AddOptions = {
   /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
   window?: Window; root: StoreRoot; settings: Json; folder?: string; title: string; flags: AddFlags; now?: number; run: RuntimeRunner };
 export type AddResult = { ok: true; view: Json } | { ok: false; reason: string };
-
-const NOT_PORTED: [keyof AddFlags, string][] = [
-  ["at", "--at schedules a start"],
-  ["in", "--in schedules a start"],
-];
 
 /** add's flags, as the command line carries them. */
 export function addFlagsFromArgv(rest: string[]): AddFlags {
@@ -53,9 +49,6 @@ export function addFlagsFromArgv(rest: string[]): AddFlags {
 
 export async function addTask(options: AddOptions): Promise<AddResult> {
   const { flags } = options;
-  for (const [flag, reason] of NOT_PORTED) {
-    if (flags[flag] !== undefined && flags[flag] !== false) return { ok: false, reason };
-  }
   const loc = locate(options.root, options.folder ?? process.cwd());
   if (flags.worktree && loc.kind !== "repo") throw new Error("Worktrees need a git repo; this folder isn't one.");
   const path = storePath(options.root, loc.folder).path;
@@ -102,13 +95,22 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
     if (refs) {
       setDependsOn({ list: { prefix: store.prefix, tasks: store.data.tasks, ref: (item) => store.ref(item) }, task, refs });
     }
+    // --at / --in: it starts later, and the queue it joins is the Space it was added in (the
+    // caller's, when it was given none).
+    let starts: string | undefined;
+    if (flags.at !== undefined || flags.in !== undefined) {
+      const at = whenFrom({ ...(flags.at === undefined ? {} : { at: flags.at }), ...(flags.in === undefined ? {} : { within: flags.in }), now });
+      task.scheduled_for = at;
+      task.queue = { space: space || await defaultSpace(options.run) };
+      starts = startsWords(at, now);
+    }
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, now, mutable: false,
       read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
     committed = true;
-    return { ok: true, view };
+    return { ok: true, view, ...(starts === undefined ? {} : { reason: starts }) };
   } finally {
     store.close(committed);
     // A list that just got its prefix says so on its running tasks' tabs.

@@ -18,7 +18,9 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
 import { LABELS } from "../../kernel/labels.ts";
-import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
+import { whenFrom } from "../../kernel/when.ts";
+import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
+import { nameTaskTabs, retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 
 export type EditFlags = {
@@ -31,15 +33,6 @@ export type EditOptions = {
   /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
   window?: Window; root: StoreRoot; settings: Json; folder?: string; ref: string; flags: EditFlags; now?: number; run: RuntimeRunner };
 export type EditResult = { ok: true; view: Json } | { ok: false; reason: string };
-
-const NOT_PORTED: [keyof EditFlags, string][] = [
-  ["base", "--base picks the branch a worktree starts from"],
-  ["branch", "--branch names a task's branch"],
-  ["at", "--at schedules a start"],
-  ["in", "--in schedules a start"],
-  ["here", "--here changes where a task works"],
-  ["worktree", "--worktree changes where a task works"],
-];
 
 /** edit's flags, as the command line carries them. */
 export function editFlagsFromArgv(rest: string[]): EditFlags {
@@ -59,9 +52,6 @@ export function editFlagsFromArgv(rest: string[]): EditFlags {
 
 export async function editTask(options: EditOptions): Promise<EditResult> {
   const { flags } = options;
-  for (const [flag, reason] of NOT_PORTED) {
-    if (flags[flag] !== undefined && flags[flag] !== false) return { ok: false, reason };
-  }
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   const { slug, path } = storePath(options.root, loc.folder);
   const data = existsSync(path) ? readList(path) : null;
@@ -73,13 +63,6 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
     const stored = number === null ? undefined : (data.tasks ?? []).find((item: Json) => item.id === number);
     if (stored) {
       const title = flags.title === undefined ? stored.title : (flags.title.trim() || stored.title);
-      if (title !== stored.title) {
-        const { agents } = await liveOfTask(options.run, `${slug}#${stored.id}`, stored.created_at);
-        for (const agent of agents) {
-          const full = await detail(options.run, agent);
-          if (full.labels?.[LABELS.tab]) return { ok: false, reason: "renaming an agent's tab is done through herdr-app" };
-        }
-      }
       if (flags.dependsOn !== undefined) {
         const refs = parseDependsOn(data.prefix, flags.dependsOn);
         const foreign = refs.filter((ref) => isForeign(data.prefix, dependencyParts(data.prefix, ref)));
@@ -94,6 +77,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
   let committed = false;
   try {
     const task = store.find(options.ref);
+    const oldTitle = task.title;
     task.title = flags.title === undefined ? task.title : (flags.title.trim() || task.title);
     if (flags.prompt !== undefined) task.prompt = flags.prompt;
     if (flags.promptFile) task.prompt = readFileSync(flags.promptFile, "utf8");
@@ -107,6 +91,8 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
         queue.argv = workerArgv({ settings: options.settings, folder: store.loc.folder, space: queue.space, task });
       }
     }
+    // The branch a worktree task starts from, before its notes: a refusal leaves the list as it was.
+    setBase({ run: git, main: loc.folder, task, ref: store.ref(task), base: flags.base });
     for (const which of ["start", "finish"] as const) {
       const value = flags[`${which}Notes`];
       if (value === undefined) continue;
@@ -117,15 +103,48 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
       const refs = parseDependsOn(store.prefix, flags.dependsOn);
       setDependsOn({ list: { prefix: store.prefix, tasks: store.data.tasks, ref: (item) => store.ref(item) }, task, refs });
     }
+    // When it starts: --at / --in schedule a todo, --at "" puts it back in To do.
+    const wantsAt = (flags.at ?? "").trim() !== "" || flags.in !== undefined;
+    const at = wantsAt
+      ? whenFrom({ ...(flags.at === undefined ? {} : { at: flags.at }), ...(flags.in === undefined ? {} : { within: flags.in }), now })
+      : null;
+    if (at !== null) {
+      if (task.state !== "todo") throw new Error(`${store.ref(task)} has already started; only a todo task can be scheduled.`);
+      task.scheduled_for = at;
+      delete task.queued_at;
+      delete task.held;
+    } else if (flags.at !== undefined) {
+      for (const key of ["scheduled_for", "queue", "queued_at", "held"]) delete task[key];
+    }
+    // Where it works: only before it starts, and a worktree only in a git repo.
+    if (flags.here || flags.worktree) {
+      if (task.state !== "todo") throw new Error("Where a task works can only change before it starts.");
+      if (flags.worktree && store.loc.kind !== "repo") throw new Error("Worktrees need a git repo.");
+      task.mode = flags.here ? "here" : "worktree";
+    }
     if (task.mode !== "worktree" && !task.worktree) delete task.branch;
+    if (flags.branch !== undefined) {
+      setBranch({
+        run: git, main: loc.folder, task, ref: store.ref(task), name: flags.branch,
+        tasks: store.data.tasks, refOf: (item: Json) => store.ref(item),
+      });
+    }
     store.dirty = true;
+    // A new title names the tabs its live agents are in; the ones this machine cannot name are
+    // left for the one with the window.
+    const rename = task.title !== oldTitle
+      ? await nameTaskTabs({
+        store, task, run: options.run, name: `Driver@${store.ref(task)} ${task.title}`,
+        ...(options.window ? { window: options.window } : {}),
+      })
+      : [];
 
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, running: [], known: false, now, mutable: false,
       read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
-    view.rename = [];
+    view.rename = rename;
     committed = true;
     return { ok: true, view };
   } finally {

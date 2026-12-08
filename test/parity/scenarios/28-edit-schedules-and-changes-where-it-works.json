@@ -1,0 +1,11 @@
+{
+  "name": "edit-schedules-and-changes-where-it-works",
+  "ported": true,
+  "steps": [
+    { "argv": ["add", "Ship the release", "--folder", "{{folder}}", "--space", "sp1"] },
+    { "argv": ["edit", "1", "--folder", "{{folder}}", "--in", "6h"] },
+    { "argv": ["edit", "1", "--folder", "{{folder}}", "--at", ""] },
+    { "argv": ["edit", "1", "--folder", "{{folder}}", "--here"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] }
+  ]
+}

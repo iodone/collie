@@ -358,7 +358,7 @@ describe("ported edit", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("what this port cannot change is declined, and nothing is written", async () => {
+  test("what an edit refuses says so, and nothing is written", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const unchanged = async (run: () => Promise<unknown>): Promise<void> => {
@@ -368,19 +368,41 @@ describe("ported edit", () => {
       };
       seedThree(root, folder);
       await unchanged(async () => {
-        for (const flags of [{ base: "main" }, { branch: "ABC-1" }, { at: "2026-01-01" }, { in: "5m" }, { here: true }, { worktree: true }]) {
-          expect((await editTask(options(root, folder, { flags }))).ok).toBe(false);
-        }
+        // A task that works in the folder itself has no branch to pick, and this folder is no repo
+        // to work in a worktree of.
+        await expect(editTask(options(root, folder, { flags: { base: "main" } }))).rejects.toThrow("--base is for tasks in a worktree");
+        await expect(editTask(options(root, folder, { flags: { branch: "ABC-1" } }))).rejects.toThrow("--branch is for tasks in a worktree");
+        await expect(editTask(options(root, folder, { flags: { worktree: true } }))).rejects.toThrow("Worktrees need a git repo.");
+        await expect(editTask(options(root, folder, { flags: { at: "2026-01-01" } }))).rejects.toThrow(/Give a time of day too/);
       });
-      const withTab = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1`, "herdr.tab": "tab1" } }]);
-      await unchanged(async () => {
-        expect(await editTask(options(root, folder, { flags: { title: "Renamed" }, run: withTab }))).toEqual({ ok: false, reason: "renaming an agent's tab is done through herdr-app" });
-      });
+      // A task that has started cannot be scheduled, and where it works cannot change.
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       await unchanged(async () => {
-        expect(await editTask(options(root, folder, { flags: { title: "Renamed" }, run: hc([{ address: "t1", state: "live", foreground: { name: "claude", pid: 42 }, labels: { "herdr.task": `${slugOf(root, folder)}#1`, "herdr.tab": "tab1" } }]) })))
-          .toEqual({ ok: false, reason: "renaming an agent's tab is done through herdr-app" });
+        await expect(editTask(options(root, folder, { flags: { in: "5m" } }))).rejects.toThrow("has already started; only a todo task can be scheduled.");
+        await expect(editTask(options(root, folder, { flags: { here: true } }))).rejects.toThrow("Where a task works can only change before it starts.");
       });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an edit schedules a start, changes where a task works, and names its tabs", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seedThree(root, folder);
+      // --in schedules it; --at "" puts it back in To do.
+      const later = await editTask(options(root, folder, { flags: { in: "5m" } }));
+      expect(later.ok).toBe(true);
+      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].scheduled_for).toBe(1_700_000_000_000 + 300_000);
+      await editTask(options(root, folder, { flags: { at: "" } }));
+      const back = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([back.scheduled_for, back.queue]).toEqual([undefined, undefined]);
+      // --here says where it works; a todo in the folder already is.
+      const here = await editTask(options(root, folder, { flags: { here: true } }));
+      expect(here.ok && here.view.mode).toBe("here");
+      // A new title names the tabs its live agents are in; with no window on this machine they are
+      // left for the one that has it.
+      const withTab = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1`, "herdr.tab": "tab1" } }]);
+      const renamed = await editTask(options(root, folder, { flags: { title: "Renamed" }, run: withTab, window: noWindow }));
+      expect(renamed.ok && renamed.view.rename).toEqual([{ tab: "tab1", name: "Driver@FOLD-1 Renamed" }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -422,15 +444,28 @@ describe("ported add", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("what this port cannot add is declined, and no list is created", async () => {
+  test("what add refuses says so, and no list is created", async () => {
     const { root, folder, dir } = sandbox();
     try {
-      for (const flags of [{ base: "main" }, { branch: "ABC-1" }, { at: "2026-01-01" }, { in: "5m" }]) {
+      for (const flags of [{ base: "main" }, { branch: "ABC-1" }]) {
         expect((await addTask(options(root, folder, "Declined", flags))).ok).toBe(false);
       }
+      await expect(addTask(options(root, folder, "Declined", { at: "2026-01-01" }))).rejects.toThrow(/Give a time of day too/);
       expect(existsSync(storePath(root, folder).path)).toBe(false);
       await expect(addTask(options(root, folder, "In a worktree", { worktree: true }))).rejects.toThrow("Worktrees need a git repo; this folder isn't one.");
       expect(existsSync(storePath(root, folder).path)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("--at and --in schedule a start, and the queue it joins is its Space", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const scheduled = await addTask(options(root, folder, "Later", { in: "5m", space: "alpha" }));
+      expect(scheduled.ok).toBe(true);
+      if (!scheduled.ok) return;
+      expect(scheduled.reason).toMatch(/^Starts /);
+      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      expect([stored.state, stored.scheduled_for, stored.queue]).toEqual(["todo", 1_700_000_000_000 + 300_000, { space: "alpha" }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

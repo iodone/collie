@@ -15,6 +15,7 @@ import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task
 import { startAgain } from "./task-again.ts";
 import { resolveFolder } from "./task-show.ts";
 import { logReader } from "../../plugins/agent/words.ts";
+import { defaultSpace } from "../../plugins/herdr/space.ts";
 
 export type SwitchOptions = {
   root: StoreRoot; settings: Json; folder?: string; ref: string; now?: number; run: RuntimeRunner;
@@ -57,8 +58,10 @@ export async function switchTask(options: SwitchOptions): Promise<SwitchResult> 
     if (running.length > 0) await refreshSessions({ store, task, live: running, run: options.run, home: options.home });
     const old = running.length > 0 ? running.at(-1) : null;
     const labels = old?.labels ?? {};
-    const space = labels[LABELS.taskSpace] || labels[LABELS.space] || (options.space ? bare(options.space) : null) || task.space || null;
-    if (!space) return { ok: false, reason: "which Space it runs in is the vendored command's" };
+    // Its old agent's Space, the command's own, the task's, then the caller's: with none of them
+    // there is no Space to switch in, and it says so.
+    const space = labels[LABELS.taskSpace] || labels[LABELS.space] || (options.space ? bare(options.space) : null)
+      || task.space || await defaultSpace(options.run);
     if (task.state !== "running" && task.state !== "ready") {
       throw new Error(`${store.ref(task)} is ${task.state}; only running or ready tasks can switch agents.`);
     }

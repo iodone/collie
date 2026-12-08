@@ -1,0 +1,8 @@
+{
+  "name": "add-with-a-scheduled-start",
+  "ported": true,
+  "steps": [
+    { "argv": ["add", "Ship the release", "--prompt", "Ship it", "--folder", "{{folder}}", "--space", "sp1", "--in", "6h"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] }
+  ]
+}
