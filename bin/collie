@@ -472,6 +472,7 @@ def install(args, source_override: Path | None = None) -> int:
     target_path(root, STATE).mkdir(parents=True, exist_ok=True, mode=0o700)
     write_json(manifest_path(root), manifest)
     print(f"manifest: {manifest_path(root)}")
+    args.installing = True
     return doctor(args)
 
 
@@ -518,6 +519,15 @@ def without_dynamic_terminals(value):
     return out
 
 
+def service_running(root: Path) -> bool:
+    """Is a service running for this root? A process for another root is not this one's business."""
+    try:
+        entry = str(target_path(root, RUNTIME / "service/main.ts"))
+        return subprocess.run(["pgrep", "-f", entry], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
 def doctor(args) -> int:
     root = args.root.expanduser().resolve()
     validate_root(root)
@@ -556,6 +566,23 @@ def doctor(args) -> int:
         check(True, "initial ruleset is valid JSON")
     except InstallError as exc:
         check(False, str(exc))
+    # A service that started before the last install is running the old code: every check a person
+    # makes against it is about a version that is no longer installed.
+    if service_running(root):
+        installed = target_path(root, RUNTIME / "service/main.ts")
+        try:
+            booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+        except (InstallError, OSError):
+            booted = 0.0
+        fresh = booted >= installed.stat().st_mtime - 1
+        if fresh:
+            check(True, "running service loaded the installed code")
+        elif getattr(args, "installing", False):
+            # Install has just replaced the files: the running process is stale by construction.
+            print("WARN running service predates the installed code: restart it to run what was installed")
+        else:
+            check(False, "running service predates the installed code: restart it")
+
     source = Path(manifest.get("source", ""))
     for rel, expected in sorted(manifest.get("files", {}).items()):
         path = target_path(root, rel)

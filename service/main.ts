@@ -1972,7 +1972,10 @@ if (import.meta.main) {
   const api = startApiServer(service, apiPort, apiHost);
   api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
   service.listener = { host: apiHost, port: apiPort };
-  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now() })}\n`, { mode: 0o600 });
+  // `code_mtime` is the code this process loaded: a service started before an install is stale.
+  let codeMtime = 0;
+  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
   if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
     console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
   }
