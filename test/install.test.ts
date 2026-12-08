@@ -45,7 +45,7 @@ beforeEach(() => {
   fakeBin = join(base, "fake-bin");
   // the source checkout
   mkdirSync(source, { recursive: true });
-  for (const directory of ["bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol", "vendor"]) {
+  for (const directory of ["bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol"]) {
     if (existsSync(join(REPO, directory))) cpSync(join(REPO, directory), join(source, directory), { recursive: true });
   }
   cpSync(join(REPO, "addons.json"), join(source, "addons.json"));
@@ -145,9 +145,6 @@ describe("the installer", () => {
     const entry = join(root, ".config/herdr-app/bin/collie");
     expect(isFile(entry)).toBe(true);
     expect(executable(entry)).toBe(true);
-    expect(isFile(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/store.py"))).toBe(true);
-    expect(existsSync(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/github.py"))).toBe(false);
-    expect(existsSync(join(root, ".local/share/collie/vendor/herdr-task/herdr_task/ghnews.py"))).toBe(false);
     expect(readFileSync(join(root, ".local/state/collie/ruleset.json"))).toEqual(readFileSync(join(source, "protocol/fixtures/ruleset.json")));
     expect(existsSync(home)).toBe(false);
     const result = await runCli(["doctor", "--root", root]);
@@ -209,7 +206,7 @@ describe("the installer", () => {
     expect(missing.err).toContain("task command protocol is not installed");
   }, 30_000);
 
-  test("the installed task help uses the vendored command's", async () => {
+  test("the installed task help reads the protocol", async () => {
     await install();
     for (const command of ["list", "ready"]) {
       const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", command, "--help"], { env: { HOME: root, PATH: sandboxPath() } });

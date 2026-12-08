@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // collie: the command line. What the service answers, it asks the service over its Unix socket;
-// what installs Collie on a machine is the installer beside it (collie-install, still Python), and
-// what the service does not answer is the vendored task layer's (`collie vendored`).
+// what installs Collie on a machine is the installer beside it (collie-install). Nothing else
+// answers: the vendored task layer is not part of the runtime.
 //
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // A POST or GET on the service's socket, under the state directory's service.sock.
@@ -75,27 +75,6 @@ const say = (text: string): void => { process.stdout.write(text); };
 const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`); };
 
 // ---- what runs beside this entry ---------------------------------------------------------------
-
-/** The vendored task layer, as its own wrapper ran it: $COLLIE_TASK_VENDOR, ../vendor/herdr-task
- *  beside a source checkout, then ~/.local/share/collie/vendor/herdr-task. */
-function vendored(argv: string[], stdin?: string): number {
-  const root = [
-    process.env.COLLIE_TASK_VENDOR,
-    resolve(SOURCE, "vendor", "herdr-task"),
-    join(homedir(), RUNTIME, "vendor", "herdr-task"),
-  ].filter((path): path is string => Boolean(path)).find((path) => existsSync(join(path, "herdr_task", "cli.py")));
-  if (!root) {
-    throw new InstallError("cannot find the vendored herdr_task package; set COLLIE_TASK_VENDOR to the folder that contains herdr_task/.");
-  }
-  const child = Bun.spawnSync(["python3", "-c",
-    "import os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['COLLIE_TASK_VENDOR_ROOT']); "
-    + "from herdr_task.cli import main; sys.exit(main())",
-    ...argv], {
-    ...(stdin === undefined ? { stdin: "inherit" as const } : { stdin: new TextEncoder().encode(stdin) }),
-    stdout: "inherit", stderr: "inherit", env: { ...process.env, COLLIE_TASK_VENDOR_ROOT: root },
-  });
-  return child.exitCode ?? 1;
-}
 
 function publicTaskCommands(): string[] {
   const sourcePath = join(SOURCE, "protocol", "task-commands.json");
@@ -198,8 +177,8 @@ function fileOrText(source: string): string {
 async function taskCommand(root: string, state: string | undefined, rest: string[]): Promise<number> {
   const publicCommands = publicTaskCommands();
   if (rest.some((word) => word === "-h" || word === "--help")) {
-    // The vendored command's own help for the verb asked (so one it no longer has says so), from
-    // the protocol: reading what a verb takes needs no interpreter on the machine.
+    // What the verb takes, from the protocol (the words the vendored command used to print), so a
+    // verb that is gone still says so.
     const { usage, choices, help } = taskHelp();
     const verb = rest.find((word) => !word.startsWith("-")) ?? "";
     if (help[verb] === undefined) {
@@ -517,8 +496,8 @@ async function main(argv: string[]): Promise<number> {
       return artifactCommand(rootOf(flags), text(flags, "state-dir"), flags, words);
     }
     case "secret": return secretCommand(rest);
-    // What the service does not answer itself is the vendored task layer's.
-    case "vendored": return vendored(rest);
+    // The vendored task layer used to answer here; it is not part of the runtime any more.
+    case "vendored": throw new UsageError("the vendored task layer is gone; `collie task` answers from the service");
     // Every pass the vendored tick ran is the service's own now (the queue, the passes over
     // finished work, the browsers), so there is nothing left for it to do here.
     case "tick": say(`${JSON.stringify({})}\n`); return 0;

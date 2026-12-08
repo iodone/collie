@@ -107,7 +107,7 @@ function sourceFiles(source: string): Map<string, string> {
     walk(base);
   };
   for (const directory of ["layouts", "mods", "lib", "core", "design"]) addTree(directory, `${APP}/${directory}`);
-  for (const directory of ["kernel", "plugins", "service", "protocol", "vendor", "core"]) addTree(directory, `${RUNTIME}/${directory}`);
+  for (const directory of ["kernel", "plugins", "service", "protocol", "core"]) addTree(directory, `${RUNTIME}/${directory}`);
   for (const name of ["coordinator.md", "driver.md"]) {
     const path = join(source, "templates", name);
     if (isFile(path)) files.set(`${CORE}/templates/${name}`, path);
@@ -199,10 +199,6 @@ function dependencyErrors(root: string, source: string): string[] {
   const errors: string[] = [];
   for (const command of ["bun", "git"]) {
     if (!Bun.which(command)) errors.push(`missing dependency \`${command}\`; install bun and git first`);
-  }
-  const bundled = join(source, "vendor/herdr-task");
-  if (!isFile(join(bundled, "herdr_task/cli.py"))) {
-    errors.push(`missing dependency \`task package\`; no vendored herdr_task package at ${bundled}`);
   }
   if (!isFile(join(source, "bin/collie"))) errors.push(`missing dependency \`collie\`; no entry at ${join(source, "bin/collie")}`);
   const addons = readJson(join(source, "addons.json"));
@@ -625,7 +621,6 @@ async function doctor(args: Args): Promise<number> {
   check(isDir(source), `source checkout exists: ${source}`);
   check(isDir(join(root, STATE)), `state directory exists: ${join(root, STATE)}`);
   check(isFile(targetPath(root, `${RUNTIME}/service/main.ts`)), "background service entry is installed");
-  check(isFile(targetPath(root, `${RUNTIME}/vendor/herdr-task/herdr_task/cli.py`)), "vendored task package is installed");
   try {
     readJson(targetPath(root, `${STATE}/ruleset.json`));
     check(true, "initial ruleset is valid JSON");
