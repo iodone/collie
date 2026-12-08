@@ -26,6 +26,6 @@ export const github: Provider = {
     return { authorization: `Bearer ${token}`, accept: "application/json" };
   },
   read(item) {
-    return { iid: item.number ?? item.iid, url: item.html_url ?? item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title };
+    return { iid: item.number ?? item.iid ?? item.id, url: item.html_url ?? item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
   },
 };

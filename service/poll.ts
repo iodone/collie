@@ -78,13 +78,13 @@ export function buildEvent(input: {
 }): Built {
   const { connection, source, repo, kind, item, stateDir, now, provider } = input;
   const updatedAt = typeof item.updated_at === "string" ? item.updated_at : "";
-  const url = typeof item.web_url === "string" ? item.web_url : "";
-  const iid = item.iid;
-  if (!updatedAt || !url || iid === undefined || iid === null) return { error: `${repo} ${kind} without iid, updated_at or web_url` };
+  const url = typeof item.web_url === "string" ? item.web_url : typeof item.html_url === "string" ? item.html_url : "";
+  const iid = kind === "note" ? item.id : item.iid;
+  if (!updatedAt || !url || iid === undefined || iid === null) return { error: `${repo} ${kind} without id, updated_at or url` };
   const space = spaceFor(source, repo);
   if (!space) return { refused: repo };
-  const objectKind = kind === "merge_request" ? "mr" : "issue";
-  const objectId = kind === "merge_request" ? `${repo}!${iid}` : `${repo}#${iid}`;
+  const objectKind = kind === "merge_request" ? "mr" : kind === "note" ? "note" : "issue";
+  const objectId = kind === "merge_request" ? `${repo}!${iid}` : kind === "note" ? `${repo}#note:${iid}` : `${repo}#${iid}`;
   const key = `${objectId}@${updatedAt}`;
   const id = `ev_${hash(`${provider}:${key}`).slice(0, 16)}`;
   const body = canonicalBody(kind, repo, item);
@@ -103,7 +103,7 @@ export function buildEvent(input: {
       repo: { path: repo, name: repo.split("/").pop() ?? repo, url: cloneUrl(connection, repo) },
       attachments: [{ kind: objectKind, url, title: eventTitle(item.title) }],
       revision: { kind: "updated_at", value: updatedAt },
-      title: eventTitle(item.title),
+      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
       data_ref: dataRef,
       data_digest: `sha256:${hash(body)}`,
       hops: 0,
@@ -158,7 +158,15 @@ export async function pollSource(input: {
           errors.push(`${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
           continue;
         }
-        for (const item of items) {
+        // A note is a comment: on GitHub the list is the comments; on GitLab it is the MRs, and
+        // each of those carries its own notes list.
+        const objects = kind === "note" && system.expandNotes
+          ? (await Promise.all(items.map(async (item) => {
+              try { return await fetchItems(system.expandNotes(connection, repo, item), headers); }
+              catch { return []; }
+            }))).flat()
+          : items;
+        for (const item of objects) {
           const built = buildEvent({ connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider });
           if ("event" in built) events.push(built.event);
           else if ("refused" in built) { if (!refused.includes(built.refused)) refused.push(built.refused); }

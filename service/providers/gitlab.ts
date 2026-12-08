@@ -22,6 +22,9 @@ export const gitlab: Provider = {
     return { "private-token": token, accept: "application/json" };
   },
   read(item) {
-    return { iid: item.iid, url: item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title };
+    return { iid: item.iid ?? item.id, url: item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
+  },
+  expandNotes(connection, repo, item) {
+    return `${baseUrl(connection)}/projects/${encodeURIComponent(repo)}/merge_requests/${item.iid}/notes`;
   },
 };
