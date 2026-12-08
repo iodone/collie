@@ -86,7 +86,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.label).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.label, color: bad ? t.ansi1 : t.dim })))
+        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(field("API base URL", inputs.apiBase, github ? "https://api.github.com" : "https://git.n.xiaomi.com/api/v4"))
@@ -115,7 +115,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.label).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.label, color: bad ? t.ansi1 : t.dim })))
+        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
@@ -240,13 +240,7 @@ export function pullPage(owner, t) {
     const activity = owner.ingressState.activity?.sources ?? {};
     const label = provider === "github" ? "GitHub" : "GitLab";
     return v_flex()
-      .child(pageHeading("Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
-      .child(h_flex().pb(10).gap(8).items_center()
-        .child(segmented("pull-provider", [["gitlab", "GitLab"], ["github", "GitHub"]], provider, (value, _e, cx) => {
-          owner.pullProvider = value;
-          owner.repoSpaceOpen = null;
-          cx.notify();
-        })))
+      .child(pageHeading(`Pull · ${label}`, `Collie 主动读 ${label};它不向 Collie 推送。`))
       .child(owner.scopeGroup(t, "pull", list, picked, owner.pullScopeOpen,
         () => { owner.pullScopeOpen = !owner.pullScopeOpen; },
         (id, cx) => { owner.pullSpace = id; owner.pullScopeOpen = false; cx.notify(); }))

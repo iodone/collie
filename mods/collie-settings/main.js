@@ -729,10 +729,24 @@ export default class InboxSettings extends View {
       .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })));
   }
 
+  /** Pull's providers, one level under it: they choose what the Pull page shows. */
+  providerItem(t, provider, label) {
+    const on = this.section === "pull" && this.pullProvider === provider;
+    return h_flex().id(`collie-settings-pull-${provider}`).h(28).gap(8).pl(26).pr(8).flex_none().items_center().rounded(RADIUS.card)
+      .when(on, (el) => el.bg(t.raised))
+      .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
+      .on_click((_e, cx) => { this.section = "pull"; this.pullProvider = provider; this.repoSpaceOpen = null; cx.notify(); })
+      .child(div().flex_1().text_size(TEXT.label).text_color(on ? t.foreground : t.muted)
+        .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : t.muted })));
+  }
+
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
     if (this.tab === "ingress") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("push", "Push"), item("pull", "Pull")]);
+      .child(item("push", "Push"))
+      .child(item("pull", "Pull"))
+      .child(this.providerItem(t, "gitlab", "GitLab"))
+      .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
