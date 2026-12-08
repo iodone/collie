@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { edges, find, hops, nodes, pathBack, routeText, type Json } from "../kernel/reach.ts";
@@ -10,14 +8,11 @@ import { probeNode, type Sh } from "../plugins/machines/reach.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// The reach map, the Assistant directory and a message between Assistants: this test runs the
-// vendored command on a fixed map (test/vendor-reach.py) and compares the ported routes, lookups
-// and messages with it.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-reach.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout) : {};
+// The reach map, the Assistant directory and a message between Assistants: the ported routes, lookups
+// and messages are compared with the vendored command's answers for a fixed map
+// (test/goldens/vendor-reach.json, captured once).
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-reach.json", import.meta.url), "utf8"));
 const NOW = 1_700_000_000_000;
 const GRAPH: Json = {
   host: "laptop", user: "me", os: "Darwin", hc: true, tools: "1.2.3", core: { id: "c-laptop", name: "laptop" },
@@ -45,7 +40,7 @@ const sandbox = () => {
   return { root, dir };
 };
 
-describe.skipIf(!vendorPresent)("the reach map", () => {
+describe("the reach map", () => {
   test("its machines, links, lookups, routes and hops are the vendored command's", () => {
     expect(nodes(GRAPH).map(({ node, route, name }) => ({ route: routeText(route), name, host: node.host }))).toEqual(vendor.nodes);
     expect(edges(GRAPH)).toEqual(vendor.edges);

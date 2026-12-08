@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,14 +7,11 @@ import { storeRoot } from "../plugins/task/store.ts";
 import { homeCommand, homePass } from "../service/flows/home.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Home: what changed on a home machine since it was last told. This test runs the vendored command
-// on fixed reports (test/vendor-home.py) and compares the ported judging and lines with it, then
-// drives the round.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-home.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout) : {};
+// Home: what changed on a home machine since it was last told. The ported judging and lines are
+// compared with the vendored command's answers for fixed reports (test/goldens/vendor-home.json,
+// captured once), then the round is driven.
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-home.json", import.meta.url), "utf8"));
 const NOW = vendor.now as number;
 
 const HEALTH: Json = {
@@ -41,7 +36,7 @@ const ROWS: Json[] = [
   { pid: 7, name: "vim", args: "vim notes.md", up: 600, cpu_s: 3, cpu: 0.5, rss: 64 * 2 ** 20 },
 ];
 
-describe.skipIf(!vendorPresent)("what changed on a home machine", () => {
+describe("what changed on a home machine", () => {
   test("its meters, its tags and its judging are the vendored command's", () => {
     expect({ busy: metersWords(HEALTH), calm: metersWords(CALM) }).toEqual(vendor.meters_words);
     expect({
@@ -70,7 +65,7 @@ describe.skipIf(!vendorPresent)("what changed on a home machine", () => {
   });
 });
 
-describe.skipIf(!vendorPresent)("the home round", () => {
+describe("the home round", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-home-"));
     mkdirSync(join(dir, "tasks"), { recursive: true });

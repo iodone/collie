@@ -1,17 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fromPerson, NUDGE, NUDGE_MARK, providerCut, providerError, said } from "../plugins/agent/provider.ts";
 
-// The judgements that decide whether a cut-off turn is retried or needs the person: this test runs
-// the vendored command on fixed inputs (test/vendor-provider.py) and compares the port with it.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-provider.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
-}).stdout) : {};
+// The judgements that decide whether a cut-off turn is retried or needs the person: the port is compared
+// with the vendored command's answers for fixed inputs (test/goldens/vendor-provider.json, captured once).
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-provider.json", import.meta.url), "utf8"));
 
-describe.skipIf(!vendorPresent)("provider errors", () => {
+describe("provider errors", () => {
   test("every judgement is the vendored command's", () => {
     for (const row of vendor.errors) {
       expect({ ...providerError(row.words, row.code, row.status), words: row.words, code: row.code, status: row.status })
