@@ -113,7 +113,7 @@ describe("Collie native client e2e", () => {
     expect(add[add.indexOf("--folder") + 1]).toBe(project);
     expect(response.results[0].decision.run.task_ref).toBe("COLL-1");
     expect(response.results[0].decision).not.toHaveProperty("settled");
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
     expect(service.ledger.receipts[0].task.id).toBe("COLL-1");
   });
 });

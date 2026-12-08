@@ -1288,13 +1288,10 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // The queue is the service's own: a due task joins it and a queued one starts while there is
-    // room. What it cannot answer (a dependency on another machine, no machine limits) is the
-    // vendored tick's, which then runs that pass too.
+    // room, and the machine's own answer says whether it has room.
     const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
-    // The passes over finished work are the service's own; the vendored tick still runs the ones
-    // that are not ported yet (revive, retry, news, browser), and repeats these harmlessly.
+    // Every pass over finished work is the service's own too.
     const report: Json = { ...queueReport };
     if (this.#options.taskStore) {
       const pass = {
@@ -1360,8 +1357,13 @@ export class CollieService {
         machines.add(address.split("/")[0]);
       }
     }
-    // Another machine's own service ticks itself.
-    for (const machine of machines) await run(["--on", machine, "service", "tick"]);
+    // Another machine's own service ticks itself: asked through herdr, never through this service's
+    // task layer. One machine that cannot answer does not stop the pass.
+    for (const machine of machines) {
+      await this.#run()("hc", ["exec", "--on", machine, "--", "collie", "service", "tick"]).catch((error) => {
+        console.error(`collie remote tick failed on ${machine}: ${error instanceof Error ? error.message : error}`);
+      });
+    }
     // Reaping must never keep receipts from being reconciled.
     const reaped = await this.reapOrphanTerminals(live).catch((error) => {
       console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
@@ -1704,11 +1706,8 @@ export class CollieService {
       if (receipt.task?.id) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);
-          if (this.#options.taskStore) {
-            await releaseTask({ root: storeRoot(this.#options.taskStore.dir), folder: releaseFolder, ref: receipt.task.id, run: this.#run() });
-          } else {
-            await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
-          }
+          if (!this.#options.taskStore) throw new Error("this service has no task store to release in");
+          await releaseTask({ root: storeRoot(this.#options.taskStore.dir), folder: releaseFolder, ref: receipt.task.id, run: this.#run() });
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
         }
