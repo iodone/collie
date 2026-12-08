@@ -1,9 +1,30 @@
-// The ingress pages of the settings window: drawing only. Every function takes the view
-// it draws for, so the state and the writes stay in main.js.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
-import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, settingRow } from "../lib/ui.js";
+import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
+// The ingress pages of the settings window: drawing only. Every function takes the view
+// it draws for, so the state and the writes stay in main.js.
+
+const KINDS = [["merge_request", "Merge request"], ["issue", "Issue"]];
+const STATES = [["opened", "opened"], ["closed", "closed"], ["all", "all"]];
+
+/** A row of choices, the picked ones raised: the service's own whitelist, not a text field. */
+function chips(t, id, options, values, onChange) {
+  return h_flex().gap(6).children(options.map(([value, label]) => {
+    const active = values.includes(value);
+    return h_flex().id(`${id}-${value}`).h(H.sm).px(8).items_center().rounded(RADIUS.control).cursor_pointer()
+      .text_size(TEXT.label)
+      .when(active, (el) => el.bg(t.selected ?? t.raised).text_color(t.foreground))
+      .when(!active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        const next = active ? values.filter((item) => item !== value) : [...values, value];
+        if (next.length) onChange(next, cx);
+        cx.notify();
+      })
+      .child(copyable(label, { size: TEXT.label, color: active ? t.foreground : t.muted }));
+  }));
+}
 
 export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
@@ -52,43 +73,67 @@ export function spaceHint(owner, ) {
     return ids.length ? `known Spaces: ${ids.join(", ")}` : null;
 }
 
-export function connectionCard(owner, t, name, connection) {
+export function connectionCard(owner, t, name, connection, check = null) {
     const inputs = owner.connectionInputs[name];
-    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
+    const github = (connection.provider ?? "gitlab") === "github";
+    const scope = github ? "repo(只读)" : "read_api";
+    const badge = !check ? "… 检查中"
+      : !check.vault ? "○ vault 里没有这个 token"
+      : check.api?.ok ? `● ${check.api.who || "已连接"}`
+      : `⚠ ${check.api?.error ?? "API 不通"}`;
+    const draft = owner.tokenDraft[name];
+    const bad = Boolean(check && !check.vault);
+    return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.label).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.label, color: bad ? t.ansi1 : t.dim })))
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
-        .child(field("Provider", inputs.provider, "gitlab for now; GitHub comes next"))
-        .child(field("API base URL", inputs.apiBase, "for example https://git.n.xiaomi.com/api/v4"))
-        .child(field("Token ref (vault)", inputs.token, "a name in the vault: collie secret set <name>")));
+        .child(field("API base URL", inputs.apiBase, github ? "https://api.github.com" : "https://git.n.xiaomi.com/api/v4"))
+        .child(field("Token 名(vault)", inputs.token, `需要 scope: ${scope}`))
+        .child(h_flex().gap(8).items_center()
+          .child(button(`connection-token-${name}`, "更换 token", { kind: "secondary", onClick: (_e, cx) => owner.openTokenDraft(name, cx) }))
+          .when(owner.tokenOpen === name && Boolean(draft), (row) => row
+            .child(div().w(260).child(Input.new(draft)))
+            .child(button(`connection-token-save-${name}`, "保存", { kind: "primary", onClick: (_e, cx) => owner.setToken(name, cx) })))))
+      .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }
 
-export function sourceCard(owner, t, name, source, spaceId = null, record = null) {
-    const inputs = owner.sourceInputs[name];
+export function repoRow(owner, t, name, source, spaces, record = null, check = null) {
+    const repo = (source.repos ?? [])[0] ?? name;
     const seen = record ?? owner.ingressState.activity?.sources?.[name] ?? null;
     const counts = seen?.counts ?? {};
     const status = seen
       ? `last poll ${seen.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
-    const routed = spaceId ? owner.routedRepos(source, spaceId) : [];
-    const how = source.space_map && routed.some((repo) => source.space_map[repo] === spaceId) ? "space_map" : "default space";
-    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
+    const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : `✗ ${check.error ?? "检查失败"}`;
+    const bad = Boolean(check && !check.ok);
+    const picked = spaces.find((space) => space.id === source.space) ?? null;
+    const open = owner.repoSpaceOpen === name;
+    const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
+    const states = source.states?.length ? source.states : ["opened"];
+    return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.label).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.label, color: bad ? t.ansi1 : t.dim })))
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
-      .child(div().py(4).text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
-      .when(Boolean(spaceId), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(`→ this Space: ${routed.join(", ") || "—"} (${how})`, { size: TEXT.label, color: t.dim }))))
-      .when(Boolean(seen?.last_error), (el) => el.child(div().pb(4).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
-      .when(Boolean(inputs), (el) => el
-        .child(field("Connection", inputs.connection, "the name of a connection above"))
-        .child(field("Kinds", inputs.kinds, "merge_request, issue"))
-        .child(field("Repositories", inputs.repos, "group/project, group/other"))
-        .child(field("States", inputs.states, "opened, closed, all"))
-        .child(field("Default space", inputs.space, owner.spaceHint()))
-        .child(field("Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
+      .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
+      .child(h_flex().gap(10).items_center()
+        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("Space", { size: TEXT.label, color: t.dim })))
+        .child(owner.spaceControl(t, `repo-${name}`, picked, open, false, () => { owner.repoSpaceOpen = open ? null : name; })))
+      .when(open, (el) => el.child(owner.spaceList(t, `repo-${name}`, spaces, picked, false, (id, cx) => {
+        owner.repoSpaceOpen = null;
+        owner.saveSource(name, { space: id ?? "" }, cx);
+        cx.notify();
+      })))
+      .child(h_flex().gap(10).items_center()
+        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("事件", { size: TEXT.label, color: t.dim })))
+        .child(chips(t, `kinds-${name}`, KINDS, kinds, (next, cx) => owner.saveSource(name, { kinds: next }, cx))))
+      .child(h_flex().gap(10).items_center()
+        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("状态", { size: TEXT.label, color: t.dim })))
+        .child(chips(t, `states-${name}`, STATES, states, (next, cx) => owner.saveSource(name, { states: next }, cx))));
 }
 
 export function exampleBox(owner, t, id, state, text, note) {
@@ -185,38 +230,50 @@ export function pullPage(owner, t) {
     if (picked && owner.pullSpace !== picked.id) owner.pullSpace = picked.id;
     const saved = owner.ingressState.poll?.every;
     if (saved && !owner.pollEvery.content().text) owner.pollEvery.set_value(saved);
-    const connections = Object.entries(owner.ingressState.connections ?? {});
-    const sources = Object.entries(owner.ingressState.sources ?? {});
+    const provider = owner.pullProvider;
+    const checks = owner.ingressState.checks ?? { connections: {}, repos: {} };
+    const connections = Object.entries(owner.ingressState.connections ?? {})
+      .filter(([, connection]) => (connection.provider ?? "gitlab") === provider);
+    const mine = new Set(connections.map(([name]) => name));
+    const sources = Object.entries(owner.ingressState.sources ?? {})
+      .filter(([, source]) => mine.has(source.connection ?? "") && owner.routedRepos(source, picked?.id).length);
     const activity = owner.ingressState.activity?.sources ?? {};
-    const shown = sources.filter(([, source]) => owner.routedRepos(source, picked?.id).length);
-    const unmapped = owner.unmappedRepos(sources);
+    const label = provider === "github" ? "GitHub" : "GitLab";
     return v_flex()
       .child(pageHeading("Pull", "Collie 主动读外部系统;它们不向 Collie 推送。"))
+      .child(h_flex().pb(10).gap(8).items_center()
+        .child(segmented("pull-provider", [["gitlab", "GitLab"], ["github", "GitHub"]], provider, (value, _e, cx) => {
+          owner.pullProvider = value;
+          owner.repoSpaceOpen = null;
+          cx.notify();
+        })))
       .child(owner.scopeGroup(t, "pull", list, picked, owner.pullScopeOpen,
         () => { owner.pullScopeOpen = !owner.pullScopeOpen; },
         (id, cx) => { owner.pullSpace = id; owner.pullScopeOpen = false; cx.notify(); }))
-      .child(settingRow("拉取间隔", "所有 source 共用;读窗口 = 两个间隔,最少五分钟。",
+      .child(sectionLabel("Connection", `${label} 的端点和只读 token`))
+      .when(!connections.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
+        .child(copyable(`还没有 ${label} 连接:起个名字,再填端点和 token 名。`, { size: TEXT.label, color: t.dim }))))
+      .children(connections.map(([name, connection]) => owner.connectionCard(t, name, connection, checks.connections?.[name] ?? null)))
+      .child(h_flex().pt(8).gap(8).items_center()
+        .child(div().w(180).child(Input.new(owner.newConnection)))
+        .child(button("ingress-add-connection", "New", { kind: "secondary", onClick: (_e, cx) => owner.addConnection(cx) })))
+      .child(sectionLabel("Repositories", "一行一个仓库:属于哪个 Space,读什么事件"))
+      .when(!sources.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
+        .child(copyable("这个 Space 还没有 source。", { size: TEXT.label, color: t.dim }))))
+      .children(sources.map(([name, source]) => repoRow(owner, t, name, source, list, activity[name] ?? null, checks.repos?.[name] ?? null)))
+      .child(h_flex().pt(8).gap(8).items_center()
+        .child(div().w(240).child(Input.new(owner.newSource)))
+        .child(button("ingress-add-source", "添加仓库", { kind: "secondary", onClick: (_e, cx) => owner.addRepo(cx) })))
+      .when(Boolean(owner.sourceError), (el) => el.child(div().pt(4).text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(owner.sourceError, { size: TEXT.label, color: t.ansi1 }))))
+      .child(settingRow("拉取间隔", "所有仓库共用;读窗口 = 两个间隔,最少五分钟。",
         h_flex().gap(8).items_center()
           .child(div().w(120).child(Input.new(owner.pollEvery)))
           .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
             owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
           } }))))
-      .child(sectionLabel("Connections", "所有 Space 共用"))
-      .when(!connections.length, (el) => el.child(owner.connectionGuide(t)))
-      .children(connections.map(([name, connection]) => owner.connectionCard(t, name, connection)))
-      .child(h_flex().pt(8).gap(8).items_center()
-        .child(div().w(180).child(Input.new(owner.newConnection)))
-        .child(button("ingress-add-connection", "New", { kind: "secondary", onClick: (_e, cx) => owner.addConnection(cx) })))
-      .child(sectionLabel(picked ? `Sources in ${picked.name ?? picked.id}` : "Sources"))
-      .when(!shown.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("这个 Space 还没有 source。", { color: t.dim }))))
-      .children(shown.map(([name, source]) => owner.sourceCard(t, name, source, picked?.id ?? null, activity[name] ?? null)))
-      .when(Boolean(unmapped.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(`Unmapped: ${unmapped.join(", ")} — 没有 Space,会被拒绝并通知。`, { color: t.dim }))))
-      .child(h_flex().pt(8).gap(8).items_center()
-        .child(div().w(180).child(Input.new(owner.newSource)))
-        .child(button("ingress-add-source", "New", { kind: "secondary", onClick: (_e, cx) => owner.addSource(cx) })))
-      .child(owner.pullExamples(t, shown[0]?.[1] ?? null,
-        connections.find(([name]) => name === shown[0]?.[1]?.connection)?.[1] ?? null, picked?.id ?? "<space>"));
+      .child(owner.pullExamples(t, sources[0]?.[1] ?? null,
+        connections.find(([name]) => name === sources[0]?.[1]?.connection)?.[1] ?? null, picked?.id ?? "<space>"));
 }
 
 export function pushPage(owner, t) {

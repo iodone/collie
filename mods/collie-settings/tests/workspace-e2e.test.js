@@ -410,19 +410,21 @@ describe("Settings › Connections", () => {
 
     await click("collie-settings-pull");
     const shown = texts();
+    // A source is one repository now: its row carries the Space, the events and the check.
     expect(shown).toContain("Pull");
     expect(shown).toContain("Applies to");
     expect(shown).toContain("gitlab-internal");
-    expect(shown).toContain("miergo-mrs");
+    expect(shown).toContain("olap/miergo");
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
-    expect(shown).toContain("→ this Space: olap/miergo (space_map)");
-    expect(shown).toContain("Token ref (vault)");
-    expect(shown).toContain("known Spaces: alpha, beta");
-    expect(shown.some((text) => typeof text === "string" && text.includes("Unmapped"))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes("olap/stray"))).toBe(true);
+    expect(shown).toContain("Token 名(vault)");
+    expect(shown).toContain("Merge request");
+    expect(shown).toContain("opened");
+    expect(shown).toContain("添加仓库");
     expect(byId("pull-scope-pick")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
+    expect(byId("kinds-miergo-mrs-merge_request")).not.toBeNull();
+    expect(byId("states-miergo-mrs-opened")).not.toBeNull();
     expect(byId("ingress-add-connection")).not.toBeNull();
     expect(shown).toContain("Space id");
     // The example request is the one the service will really send for this Space's source.
@@ -562,8 +564,11 @@ describe("Settings › Connections", () => {
 
     await click("collie-settings-pull");
     const pull = texts();
-    expect(pull).toContain("How to connect a GitLab instance");
-    expect(pull.some((text) => typeof text === "string" && text.includes("collie secret set"))).toBe(true);
+    // The provider tabs are there, and an empty connection says what to fill in.
+    expect(pull).toContain("GitLab");
+    expect(pull).toContain("GitHub");
+    expect(pull.some((text) => typeof text === "string" && text.includes("还没有 GitLab 连接"))).toBe(true);
+    expect(pull.some((text) => typeof text === "string" && text.includes("添加仓库"))).toBe(true);
 
     await click("collie-settings-push");
     const push = texts();

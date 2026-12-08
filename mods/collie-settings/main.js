@@ -6,7 +6,7 @@ import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuR
 import { loadChoices } from "./lib/settings.js";
 import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
 import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock } from "./pages/workspace.js";
-import { appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, sourceCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
+import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
 import { sectionIcon, channelFile, SNAPSHOT, WRITE_DIR, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
@@ -59,6 +59,13 @@ export default class InboxSettings extends View {
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
+    // Pull: which provider's tab is open, which repo row's Space list is, and the token being pasted.
+    this.pullProvider = "gitlab";
+    this.repoSpaceOpen = null;
+    this.tokenOpen = null;
+    this.tokenDraft = {};
+    this.tokenError = null;
+    this.sourceError = null;
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.copied = null;
@@ -392,24 +399,62 @@ export default class InboxSettings extends View {
   addConnection(cx) {
     const name = this.newConnection.content().text.trim();
     if (!name || this.ingressState.connections?.[name]) return;
-    const connection = { provider: "gitlab", enabled: true };
+    const connection = { provider: this.pullProvider, enabled: true };
     this.ingressState = { ...this.ingressState, connections: { ...(this.ingressState.connections ?? {}), [name]: connection } };
     this.ensureIngressInputs();
     this.saveIngress({ connection: name, value: connection }, cx);
     this.newConnection.set_value("");
   }
 
-  addSource(cx) {
-    const name = this.newSource.content().text.trim();
-    if (!name || this.ingressState.sources?.[name]) return;
+  /** A source is one repository: this connection, this Space, these events. */
+  addRepo(cx) {
+    const repo = this.newSource.content().text.trim();
+    if (!repo) return;
+    const connection = this.pullConnection();
+    if (!connection) { this.sourceError = "先在上面加一个连接"; cx.notify(); return; }
+    if (this.ingressState.sources?.[repo]) { this.sourceError = `${repo} 已经在列表里`; cx.notify(); return; }
     const source = {
-      connection: Object.keys(this.ingressState.connections ?? {})[0] ?? "",
-      kinds: ["merge_request"], states: ["opened"], every: "60s", space: this.pullSpace ?? "", enabled: true,
+      connection, repos: [repo], kinds: ["merge_request"], states: ["opened"],
+      space: this.pullSpace ?? "", enabled: true,
     };
-    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: source } };
-    this.ensureIngressInputs();
-    this.saveIngress({ source: name, value: source }, cx);
+    this.sourceError = null;
+    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
+    this.saveIngress({ source: repo, value: source }, cx);
     this.newSource.set_value("");
+    cx.notify();
+  }
+
+  /** The connection of the provider tab that is open: a repository is read through one of them. */
+  pullConnection() {
+    const entry = Object.entries(this.ingressState.connections ?? {})
+      .find(([, connection]) => (connection.provider ?? "gitlab") === this.pullProvider);
+    return entry?.[0] ?? "";
+  }
+
+  /** Paste a token: it goes into the service's 0700 queue, which moves it into the vault. */
+  openTokenDraft(name, cx) {
+    if (!this.tokenDraft[name]) this.tokenDraft[name] = InputState.new({ placeholder: "paste the token" });
+    this.tokenOpen = this.tokenOpen === name ? null : name;
+    this.tokenError = null;
+    cx.notify();
+  }
+
+  setToken(name, cx) {
+    const draft = this.tokenDraft[name];
+    const value = draft?.content().text.trim() ?? "";
+    const ref = this.ingressState.connections?.[name]?.token_ref ?? "";
+    if (!ref) { this.tokenError = "先填 token 名,再贴 token"; cx.notify(); return; }
+    if (!value) { this.tokenError = "token 是空的"; cx.notify(); return; }
+    const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(path, JSON.stringify({ name: ref, value }));
+        draft?.set_value("");
+        this.tokenOpen = null;
+        this.tokenError = null;
+      } catch (error) { this.tokenError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   /** A key the page mints: the service keeps only its hash, and this is the one time it is shown. */
@@ -528,7 +573,6 @@ export default class InboxSettings extends View {
 
   connectionCard(...args) { return connectionCard(this, ...args); }
 
-  sourceCard(...args) { return sourceCard(this, ...args); }
 
   exampleBox(...args) { return exampleBox(this, ...args); }
 
