@@ -328,7 +328,8 @@ export default class InboxSettings extends View {
       token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
       token.on("change", (_e, cx) => { this.dirty.add("token"); cx.notify(); });
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
-      apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
+      // Typing marks the connection unsaved; Save writes it, like the token and the interval.
+      apiBase.on("change", (_e, cx) => { this.dirty.add("endpoint"); cx.notify(); });
       const save = (cx) => {
         const value = token.content().text.trim();
         if (!value) { token.set_value(connection.token_ref ? "********" : ""); return; }
