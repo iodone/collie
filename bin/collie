@@ -182,7 +182,7 @@ async function taskCommand(root: string, state: string | undefined, rest: string
     const { usage, choices, help } = taskHelp();
     const verb = rest.find((word) => !word.startsWith("-")) ?? "";
     if (help[verb] === undefined) {
-      process.stderr.write(`${usage}\ncollie-task: error: argument cmd: invalid choice: '${verb}' (choose from ${choices})\n`);
+      process.stderr.write(`${usage}\ncollie task: error: argument cmd: invalid choice: '${verb}' (choose from ${choices})\n`);
       return 2;
     }
     say(help[verb]);
