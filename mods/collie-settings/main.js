@@ -65,6 +65,7 @@ export default class InboxSettings extends View {
       const value = this.pollEvery.content().text.trim();
       if (value) this.saveIngress({ every: value }, cx);
     };
+    this.pollEvery.on("change", (_e, cx) => { this.dirty.add("every"); cx.notify(); });
     this.pollEvery.on("blur", (_e, cx) => saveEvery(cx));
     this.pollEvery.on("submit", (_e, cx) => saveEvery(cx));
     this.pullProvider = "gitlab";
@@ -351,6 +352,7 @@ export default class InboxSettings extends View {
       // A configured token shows as a mask; the field is where a new one is pasted.
       token.set_value(connection.token_ref ? "********" : "");
       token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
+      token.on("change", (_e, cx) => { this.dirty.add("token"); cx.notify(); });
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
       apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
       const save = (cx) => {

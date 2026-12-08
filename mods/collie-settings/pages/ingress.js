@@ -72,11 +72,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(field("Token", inputs.token, github
           ? "github.com/settings/tokens · 只读:Contents / Pull requests / Issues"
           : "GitLab → User settings → Access tokens · 只勾 read_api(只读)"))
-        .child(field("拉取间隔", owner.pollEvery))
-        .child(h_flex().gap(8).items_center()
-          .child(div().flex_1())
-          .when(owner.dirty.size, (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("unsaved", { size: TEXT.label, color: t.dim }))))
-          .when(owner.dirty.size, (el) => el.child(button(`connection-save-${name}`, "Save", { kind: "primary", onClick: (_e, cx) => owner.saveConnectionFields(name, cx) })))))
+        .child(field("拉取间隔", owner.pollEvery)))
       .when(Boolean(owner.ingressState.secrets_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`token 无效: ${owner.ingressState.secrets_error.error}`, { size: TEXT.label, color: t.ansi1 }))))
       .when(Boolean(owner.error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`保存失败: ${owner.error}`, { size: TEXT.label, color: t.ansi1 }))));
 }

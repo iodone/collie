@@ -440,6 +440,15 @@ describe("Settings › Connections", () => {
     // One connection per provider: with one already there, there is nothing to add.
     expect(byId("ingress-add-connection")).toBeNull();
     expect(shown).not.toContain("Space id");
+
+    // Save is grey while nothing was edited, and an edit enables it.
+    const save = byId("connection-save-gitlab-internal");
+    expect(save).not.toBeNull();
+    expect(save.props.opacity).toBe(0.5);
+    view.connectionInputs["gitlab-internal"].token.set_value("not-a-real-token");
+    view.connectionInputs["gitlab-internal"].token.emit("change", cx);
+    expect(byId("connection-save-gitlab-internal").props.opacity).not.toBe(0.5);
+    expect(texts()).toContain("unsaved");
   });
 
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
