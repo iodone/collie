@@ -173,8 +173,9 @@ export default class InboxSettings extends View {
   /** Every read-append-write on a channel file goes through this one chain, so the queue and the
    * log never lose each other's line. */
   onChannel(step) {
-    this.channel = (this.channel ?? Promise.resolve()).then(step, step);
-    return this.channel;
+    const run = (this.channel ?? Promise.resolve()).then(step, step);
+    this.channel = run.catch(() => {});
+    return run;
   }
 
 
@@ -182,37 +183,31 @@ export default class InboxSettings extends View {
    * and sources.json. */
   /** One file per request: nothing the page wrote can be overwritten under it, and the service
    * takes each file away once it has applied it. Returns the path to wait on. */
+  /** The service's API is the only writer of settings, sources and the vault. */
+  async post(route, payload) {
+    const response = await fetch(`http://127.0.0.1:8787${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
+    return body;
+  }
+
   queueWrites(payloads) {
+    const body = Array.isArray(payloads) ? payloads : [payloads];
     return this.onChannel(async () => {
-      this.writeSeq = (this.writeSeq ?? 0) + 1;
-      const path = `${WRITE_DIR()}/${String(Date.now()).padStart(13, "0")}-${String(this.writeSeq).padStart(4, "0")}.json`;
-      await writeTextFile(path, JSON.stringify(payloads));
-      // Logged after this step, not awaited inside it: the log shares this chain.
-      return path;
+      for (const payload of body) await this.post("/settings/workspace/write", payload);
     });
   }
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
   queueSetting(payloads, reload, cx) {
     this.queueSave("settings", async (cx) => {
-      const path = await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, reload, 20, path);
+      await this.queueWrites(payloads);
+      reload(cx);
     }, cx);
   }
 
-  /** The service applies the queue on its next tick and takes the file away; re-read when it is
-   * gone rather than after a guessed delay. */
-  reloadWhenApplied(cx, reload, tries = 20, path = null) {
-    // Every tick gets the cx its own timer callback hands it; a captured one expires.
-    const step = (cx) => {
-      readTextFile(path).then((pending) => {
-        if (pending === null || tries <= 0) { reload(cx); return; }
-        tries -= 1;
-        cx?.timer?.after(1000, step);
-      }).catch(() => reload(cx));
-    };
-    cx?.timer?.after(1000, step);
-  }
 
   saveCoordinator(patch, cx) {
     const payloads = Object.entries(patch).map(([key, value]) => ({
@@ -222,8 +217,8 @@ export default class InboxSettings extends View {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      const path = await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
+      await this.queueWrites(payloads);
+      await this.readSnapshotState(cx);
     }, cx);
   }
 
@@ -233,8 +228,8 @@ export default class InboxSettings extends View {
       if (this.pushedFrom) {
         throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      const path = await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
+      await this.queueWrites(payloads);
+      await this.readSnapshotState(cx);
     }, cx);
   }
 
@@ -410,7 +405,7 @@ export default class InboxSettings extends View {
     const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
     cx.spawn(async (cx) => {
       try {
-        await writeTextFile(path, JSON.stringify({ name: ref, value, connection: name }));
+        await this.post("/v1/secret", { name: ref, value, connection: name });
         this.connectionInputs[name]?.token.set_value("********");
       } catch (error) { this.tokenError = String(error?.message ?? error); }
       cx.notify();
@@ -585,8 +580,8 @@ export default class InboxSettings extends View {
 
   saveIngress(patch, cx) {
     this.queueSave("ingress", async (cx) => {
-      const path = await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadWhenApplied(cx, (cx) => this.readSnapshotState(cx), 20, path);
+      await this.queueWrites([{ kind: "ingress", ...patch }]);
+      await this.readSnapshotState(cx);
     }, cx);
   }
 
@@ -794,15 +789,13 @@ export default class InboxSettings extends View {
   /** A role or playbook file is written by the service; this page only queues it. */
   writeDefinition(payload, done, cx) {
     this.queueSave("definitions", async (cx) => {
-      const path = await this.queueWrites([{ kind: "definition", ...payload }]);
-      this.reloadWhenApplied(cx, async (cx) => {
-        try {
-          await done(cx);
-          this.definitionError = null;
-        } catch (error) { this.definitionError = String(error?.message ?? error); }
-        this.flashSaved(cx);
-        cx.notify();
-      }, 20, path);
+      await this.queueWrites([{ kind: "definition", ...payload }]);
+      try {
+        await done(cx);
+        this.definitionError = null;
+      } catch (error) { this.definitionError = String(error?.message ?? error); }
+      this.flashSaved(cx);
+      cx.notify();
     }, cx);
   }
 

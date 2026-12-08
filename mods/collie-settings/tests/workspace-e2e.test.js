@@ -121,6 +121,21 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
+// The window's fetch: the page posts to the service's API, and the test's service answers.
+globalThis.fetch = async (url, init) => {
+  const route = String(url).replace("http://127.0.0.1:8787", "");
+  const body = JSON.parse(init?.body ?? "{}");
+  const payloads = Array.isArray(body) ? body : [body];
+  for (const item of payloads) {
+    posted.push(item);
+    if (route === "/v1/secret") await service.writeSecret(item);
+    else if (item.kind === "ingress" && typeof item.poll === "string") await service.pollSources(item.poll);
+    else await service.writeWorkspaceSetting(item);
+  }
+  await service.refreshSettingsSnapshot();
+  return { ok: true, status: 200, statusText: "OK", json: async () => ({ ok: true }) };
+};
+
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
   home: () => appHomePath,
@@ -233,9 +248,8 @@ async function click(id) {
   await settle();
 }
 
-const queueDir = join(stateDir, "settings-write");
-const queued = () => (existsSync(queueDir) ? readdirSync(queueDir).filter((name) => name.endsWith(".json")).sort()
-  .flatMap((name) => JSON.parse(readFileSync(join(queueDir, name), "utf8"))) : []);
+const posted = [];
+const queued = () => posted;
 const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 /** What the service does on its tick: apply the queued write, refresh the snapshot; the page
  * then re-reads it. */
@@ -286,8 +300,8 @@ describe("Settings › Workspace", () => {
 
     await click("ws-max_running-inc");
     expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "task", key: "max_running", value: 3 }]);
-    // Nothing is in settings.json until the service has applied it.
-    expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
+    // The post applies it at once: the value is in settings.json before the page re-reads.
+    expect(settings().spaces?.alpha?.tasks?.max_running).toBe(3);
     await tick();
     expect(settings().spaces.alpha.tasks.max_running).toBe(3);
     expect(texts()).toContain("Set for this space ·");
@@ -305,7 +319,7 @@ describe("Settings › Workspace", () => {
     expect(byId("ws-notify-alerts")).not.toBeNull();
 
     await click("ws-notify-level-off");
-    expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" }]);
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" });
     await tick();
     expect(settings().spaces.alpha.notify.level).toBe("off");
     expect(texts()).toContain("Set for this space ·");
@@ -318,22 +332,17 @@ describe("Settings › Workspace", () => {
     view.saveIngress({ source: "gitlab", value: { adapter: "gitlab", space: "alpha" } }, cx);
     await settle();
 
-    expect(queued()).toEqual([
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
-      { layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" },
-      { kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "alpha" } },
-    ]);
-    // The page wrote none of the three files: only the service does.
-    expect(readFileSync(settingsPath, "utf8")).toBe(before);
-    expect(existsSync(coordinatorPath)).toBe(false);
-    expect(existsSync(sourcesPath)).toBe(false);
-
-    await tick();
+    expect(queued().at(-4)).toEqual({ layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" });
+    expect(queued().at(-3)).toEqual({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" });
+    expect(queued().at(-2)).toEqual({ layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" });
+    expect(queued().at(-1)).toEqual({ kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "alpha" } });
+    // The page wrote none of the three files itself: it posted them, and the service applied them.
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.roles.reviewer)
       .toEqual({ model: "sonnet", effort: "high" });
     expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator).toEqual({ effort: "xhigh" });
     expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources.gitlab.space).toBe("alpha");
+
+    await tick();
 
     // The tabs read the service's snapshot, not the files they used to open themselves.
     expect(view.roleRunners.reviewer).toEqual({ value: { model: "sonnet", effort: "high" }, source: "everywhere", own: true });
@@ -376,13 +385,12 @@ describe("Settings › Workspace", () => {
     expect(byId("workspace-scope-alpha")).toBeNull();
 
     await click("ws-machine-start_memory-inc");
-    expect(queued()).toEqual([{ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 }]);
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 });
     await tick();
     expect(settings().everywhere.machine.start_memory).toBe(85);
     // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
-    expect(queued()).toEqual([]);
   });
 });
 
@@ -436,7 +444,7 @@ describe("Settings › Connections", () => {
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
     await click("collie-settings-pull");
     await click("ingress-poll-miergo-mrs");
-    expect(queued()).toEqual([{ kind: "ingress", poll: "miergo-mrs" }]);
+    expect(queued().at(-1)).toEqual({ kind: "ingress", poll: "miergo-mrs" });
     await tick();
     await view.readSnapshotState(cx);
     await settle();
