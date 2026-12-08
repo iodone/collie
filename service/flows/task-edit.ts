@@ -82,8 +82,9 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
       }
       if (flags.dependsOn !== undefined) {
         const refs = parseDependsOn(data.prefix, flags.dependsOn);
-        if (refs.some((ref) => isForeign(data.prefix, dependencyParts(data.prefix, ref)))) {
-          return { ok: false, reason: "a dependency on another machine or list is read over there" };
+        const foreign = refs.filter((ref) => isForeign(data.prefix, dependencyParts(data.prefix, ref)));
+        if (foreign.length > 0) {
+          throw new Error(`a task depends on tasks in its own list; ${foreign.join(", ")} is on another machine or list`);
         }
       }
     }

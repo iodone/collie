@@ -139,6 +139,17 @@ Review 按这六条卡，违反即退回：
 
 ## 8. 落地结果（2026-12）
 
+### 有意差异清单
+
+vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里。
+
+| 能力 | vendor 的行为 | service 的行为 | 理由 |
+|---|---|---|---|
+| 跨 list / 跨机器的 `--depends-on` | 记录依赖，启动时读另一个 list 或问另一台机器 | `add` / `edit` 拒绝：「a task depends on tasks in its own list」；已经带着这种依赖的任务照旧等待（等待侧本来就移植了） | Collie 的公开契约没有这个能力，仓库里零调用；不给 agent 一个半真半假的入口 |
+| `bin/collie-task` | 转发 shim | 删除，`collie task` 由 `bin/collie` 直接问 service | 目标是零 vendor 依赖，shim 只会留一条解释器的路 |
+| vendor 的 scheduler 常驻进程 | `herdr-automations` + `.scheduler.lock` | 折进 service 的 tick | 不养第二个常驻进程 |
+
+
 第 0–4 期完成，第 5 期（sqlite）没做。`vendor/herdr-task/**` 作为对照基线留在仓库里（Phase D 不在范围内）。
 
 与本文件原计划不同的三处：

@@ -413,6 +413,11 @@ describe("ported add", () => {
       expect(dependent.ok && dependent.view.depends_on).toEqual(["FOLD-1"]);
       const before = readFileSync(storePath(root, folder).path, "utf8");
       await expect(addTask(options(root, folder, "Third", { dependsOn: "9" }))).rejects.toThrow("No task FOLD-9 here.");
+      // A task depends on tasks in its own list: one on another machine or list is refused.
+      await expect(addTask(options(root, folder, "Third", { dependsOn: "vm:ABC-1" })))
+        .rejects.toThrow("a task depends on tasks in its own list; vm:ABC-1 is on another machine or list");
+      await expect(addTask(options(root, folder, "Third", { dependsOn: "OTHER-1" })))
+        .rejects.toThrow("OTHER-1 is on another machine or list");
       expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

@@ -2,7 +2,9 @@
 //
 // A task that works in a git worktree records the branch it starts from and the branch it will
 // have, both now; a later start makes the worktree from them. What this port still cannot do is
-// --at / --in (a scheduled start) and a dependency on another machine or list: those decline.
+// --at / --in (a scheduled start): that declines. A dependency on another machine or list is
+// refused: a task depends on tasks in its own list. (One that already carries such a dependency
+// still waits on it; the wait reads the other list, or asks the other machine.)
 
 import { existsSync, readFileSync } from "node:fs";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
@@ -65,8 +67,9 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
   // The person's setting wins: worktrees off for this repo means in the folder, --worktree or not.
   const mode = flags.here || loc.kind !== "repo" || cfg.tasks.worktrees === false ? "here" : "worktree";
   const refs = flags.dependsOn === undefined ? null : parseDependsOn(data?.prefix ?? "", flags.dependsOn);
-  if (refs?.some((ref) => isForeign(data?.prefix ?? "", dependencyParts(data?.prefix ?? "", ref)))) {
-    return { ok: false, reason: "a dependency on another machine or list is read over there" };
+  const foreign = (refs ?? []).filter((ref) => isForeign(data?.prefix ?? "", dependencyParts(data?.prefix ?? "", ref)));
+  if (foreign.length > 0) {
+    throw new Error(`a task depends on tasks in its own list; ${foreign.join(", ")} is on another machine or list`);
   }
 
   const store = openStore(options.root, loc);
