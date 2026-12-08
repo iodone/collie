@@ -61,6 +61,13 @@ export function readSettings(path: string): Json {
   } catch { return {}; }
 }
 
+/** The person's settings file, written whole: a temporary file, then renamed into place. */
+export function writeSettings(path: string, data: Json): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(data, null, 2));
+  renameSync(`${path}.${process.pid}.tmp`, path);
+}
+
 /** A Space's policy, or the one every Space shares, as the Coordinator reads it. */
 export function readPolicy(stateDir: string, space: string): string {
   for (const path of [join(stateDir, "policy", `${space}.md`), join(stateDir, "policy.md")]) {

@@ -4,7 +4,10 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { blank, directionOf, everywhereView, heartbeatOf, HEARTBEAT_MAX, IDLE_AFTER_MS, lineOf, logWake, PENDING_MAX_MS, queue, resolve, syncState, TURN_MAX_MS, triggerOf, view, when } from "../../kernel/autopilot.ts";
+import { blank, directionOf, everywhereView, heartbeatOf, HEARTBEAT_MAX, IDLE_AFTER_MS, lineOf, logWake, OWN_WORDS, PENDING_MAX_MS, queue, resolve, setValues, syncState, TURN_MAX_MS, triggerOf, view, when } from "../../kernel/autopilot.ts";
+import { writeAutopilot } from "../../plugins/autopilot/settings.ts";
+import { readSettings, settingsPath } from "../../plugins/state/files.ts";
+import { runtimeJson } from "../../plugins/runtime/runner.ts";
 import { nextRun } from "../../kernel/automations.ts";
 import { parseEvery, ruleOf } from "../../kernel/schedule.ts";
 import { bare } from "../../kernel/settings.ts";
@@ -236,9 +239,14 @@ const positional = (args: string[]): string[] => {
   return out;
 };
 
-/** The space a command is about: --space, else the caller's (an Assistant's own). */
+/** The space a command is about: --everywhere (null), --space, else the caller's (an Assistant's
+ *  own: its pane's, or its chat's). */
 async function mySpace(input: { args: string[]; run: RuntimeRunner }): Promise<string | null> {
   const at = input.args.indexOf("--space");
+  if (input.args.includes("--everywhere")) {
+    if (at >= 0 && input.args[at + 1]) throw new Error("Pass --space or --everywhere, not both.");
+    return null;
+  }
   if (at >= 0 && input.args[at + 1]) return bare(input.args[at + 1]);
   const me = process.env.HC_TERMINAL_ID;
   const terminal = me ? JSON.parse(await input.run("hc", ["get", me, "--json"]).catch(() => "null") || "null") : null;
@@ -247,7 +255,7 @@ async function mySpace(input: { args: string[]; run: RuntimeRunner }): Promise<s
   return bare(space);
 }
 
-const viewOf = (input: AutopilotOptions, d: Json, space: string, record: Json): Json => view({
+const viewOf = (input: AutopilotOptions, d: Json, space: string, record: Json | null): Json => view({
   d, space, record, cfg: input.cfg, fileWords: heartbeatWords(heartbeatPath(input.home)), heartbeat: heartbeatPath(input.home),
 });
 
@@ -295,6 +303,213 @@ export async function completeCommand(input: AutopilotOptions & { args: string[]
 }
 
 /** `autopilot check "<schedule>"`: a schedule as Settings would keep it, checked without saving. */
+
+const PER_SPACE = "Autopilot is switched on per space, with the switch in its Assistant's header: pass --space.";
+
+/** A flag's value, or undefined when it is not there. */
+const flag = (args: string[], name: string): string | undefined => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+
+/** Every space in the window's list on this computer, other machines' too; null when no window
+ *  here can say (a VM has none). */
+async function windowSpaces(run: RuntimeRunner): Promise<Json[] | null> {
+  const listed = await runtimeJson(run, "herdr-app", ["ls"]).catch(() => null);
+  if (!listed || !Array.isArray(listed.spaces)) return null;
+  return (listed.spaces as Json[]).filter((space) => space?.id);
+}
+
+/** (machine, its id there) of a space as this computer names it: "vm/sp1" -> ["vm", "sp1"]. */
+function machineOf(space: string | null | undefined): [string | null, string | null] {
+  const text = space ?? "";
+  const cut = text.indexOf("/");
+  return cut >= 0 ? [text.slice(0, cut), text.slice(cut + 1)] : [null, text || null];
+}
+
+/** Another machine's view of one of its spaces, named as this computer names it. */
+function there(v: Json, machine: string): Json {
+  if (v.space && !String(v.space).includes("/")) v.space = `${machine}/${v.space}`;
+  v.machine = machine;
+  return v;
+}
+
+/** A space on another machine: that machine's own collie switches, wakes or shows it, told the
+ *  space's name and folder (given, else from the window here). Its view, named as this computer
+ *  names it. */
+async function forward(input: { args: string[]; sub: string; machine: string; space: string; run: RuntimeRunner }): Promise<Json> {
+  const argv = ["autopilot", input.sub, "--space", input.space, "--json"];
+  const told: string[] = [];
+  if (["on", "off", "run-now"].includes(input.sub)) {
+    let name = flag(input.args, "--name");
+    let folder = flag(input.args, "--space-folder");
+    if (!folder) {
+      const known = (await windowSpaces(input.run))?.find((space) => space.id === `${input.machine}/${input.space}`);
+      name = known?.name as string | undefined;
+      folder = known?.folder as string | undefined;
+    }
+    if (name) told.push("--name", name);
+    if (folder) told.push("--space-folder", folder);
+  }
+  const text = await input.run("hc", ["exec", "--on", input.machine, "--", "collie", ...argv, ...told]);
+  let v: Json | null = null;
+  try { v = JSON.parse(text || ""); } catch { v = null; }
+  if (!v || typeof v !== "object") throw new Error(`Couldn't reach ${input.machine}: no answer`);
+  if (v.error) throw new Error(String(v.error));
+  return there(v, input.machine);
+}
+
+/** Each other machine's own spaces (`autopilot list --here` there): {machine: its list, or why}. */
+async function remoteLists(machines: string[], run: RuntimeRunner): Promise<Record<string, Json>> {
+  const out: Record<string, Json> = {};
+  for (const machine of machines) {
+    try {
+      const text = await run("hc", ["exec", "--on", machine, "--", "collie", "autopilot", "list", "--here", "--json"]);
+      const d = JSON.parse(text || "{}");
+      out[machine] = d && typeof d === "object" && !d.error ? d : { error: String(d?.error ?? "no answer") };
+    } catch (error) {
+      out[machine] = { error: (error instanceof Error ? error.message : String(error)) || "no answer" };
+    }
+  }
+  return out;
+}
+
+const everywhereOf = (input: AutopilotOptions, d: Json): Json => everywhereView({
+  d, cfg: input.cfg, fileWords: heartbeatWords(heartbeatPath(input.home)), heartbeat: heartbeatPath(input.home),
+});
+
+/** {everywhere, spaces}: each space the window lists, this computer's from its own records (one
+ *  it no longer lists left out; every record where no window can say), then each other machine's
+ *  as that machine has it (off where it has none; unreachable: why). */
+async function listAll(input: AutopilotOptions & { hereOnly: boolean }): Promise<Json> {
+  const win = await windowSpaces(input.run);
+  // What a space follows is read as it is now: a set a moment ago is already in force.
+  const own = { ...input, cfg: readSettings(settingsPath()) };
+  const mine = await withState({ root: input.root, now: input.now, write: false }, (d) => {
+    const pairs: [string, Json][] = win === null
+      ? Object.entries((d.spaces ?? {}) as Record<string, Json>)
+      : win.filter((space) => !String(space.id).includes("/") && !space.machine)
+        .map((space) => [String(space.id), ((d.spaces ?? {}) as Record<string, Json>)[String(space.id)] ?? { name: space.name, folder: space.folder }]);
+    return { everywhere: everywhereOf(own, d), spaces: pairs.map(([space, record]) => viewOf(own, d, space, record)) };
+  });
+  if (input.hereOnly || !win) return mine;
+  const others = new Map<string, { space: string; listed: Json }[]>();
+  for (const listed of win) {
+    const [machine, space] = machineOf(String(listed.id));
+    if (machine && space) others.set(machine, [...(others.get(machine) ?? []), { space, listed }]);
+  }
+  for (const [machine, out] of Object.entries(await remoteLists([...others.keys()], input.run))) {
+    const views = new Map(((out.spaces ?? []) as Json[]).map((v) => [String(v.space), v]));
+    for (const { space, listed } of others.get(machine) ?? []) {
+      const v = views.get(space) ?? { space, on: false, own: [], trigger: (out.everywhere ?? mine.everywhere).trigger };
+      v.name = v.name ?? listed.name;
+      v.folder = v.folder ?? listed.folder;
+      if (out.error) v.unreachable = out.error;
+      mine.spaces.push(there(v, machine));
+    }
+  }
+  return mine;
+}
+
+/** `autopilot list`: Everywhere's schedule and events, and each space's Autopilot, on this machine
+ *  and every machine the window lists. */
+export async function listCommand(input: AutopilotOptions & { args: string[] }): Promise<{ view: Json; text: string }> {
+  const out = await listAll({ ...input, hereOnly: input.args.includes("--here") });
+  return { view: out, text: [lineOf(out.everywhere, input.home), ...(out.spaces as Json[]).map((v) => lineOf(v, input.home))].join("\n") };
+}
+
+/** `autopilot on | off | run-now | set`: a space's switch, a wake now, or what it sets itself. */
+export async function switchCommand(input: AutopilotOptions & { args: string[]; sub: "on" | "off" | "run-now" | "set" }): Promise<{ view: Json; text: string }> {
+  const { args, sub } = input;
+  // What this command writes to the settings file is what its own view and sync then read, and
+  // what it reads first is the file as it is now.
+  let cfg = readSettings(settingsPath());
+  const given = flag(args, "--space");
+  const [machine, there] = machineOf(args.includes("--everywhere") ? null : given);
+  if (sub === "set") {
+    const values = setValues({
+      every: flag(args, "--every"), on: flag(args, "--on"), heartbeat: flag(args, "--heartbeat"),
+      direction: flag(args, "--direction"), now: input.now,
+    });
+    // Settings name another machine's space as this computer does ("vm/sp1"): it gets its copy from here.
+    writeAutopilot({ path: settingsPath(), space: machine ? (given as string) : await mySpace(input), values });
+    cfg = readSettings(settingsPath());
+    if (machine) {
+      const v = { space: given, machine, own: Object.keys(values).filter((key) => values[key] !== null) };
+      return { view: v, text: `Saved for this space; ${machine} follows it once Settings reaches it.` };
+    }
+  }
+  if (machine && there) {
+    const v = await forward({ args, sub, machine, space: there, run: input.run });
+    return { view: v, text: lineOf(v, input.home) };
+  }
+  const space = await mySpace(input);
+  if (space === null && ["on", "off", "run-now"].includes(sub)) {
+    throw new Error(sub === "run-now" ? "Run now wakes one space's Assistant: pass --space." : PER_SPACE);
+  }
+  let msg = "";
+  const own = { ...input, cfg };
+  const out = await withState({ root: input.root, now: input.now, write: true }, async (d) => {
+    let record: Json | null = null;
+    if (space !== null) {
+      record = ((d.spaces as Record<string, Json>)[space] ??= {});
+      if (!record.folder) {
+        // Told by the machine whose window lists it, else this one's window.
+        const toldName = flag(args, "--name");
+        const toldFolder = flag(args, "--space-folder");
+        if (toldFolder) {
+          record.name = toldName ?? null;
+          record.folder = folderOf(input.root, toldFolder);
+        } else {
+          const known = (await windowSpaces(input.run))?.find((listed) => listed.id === space);
+          record.name = known?.name ?? null;
+          record.folder = known?.folder ? folderOf(input.root, String(known.folder)) : null;
+        }
+      }
+    }
+    if (sub === "on") {
+      const was = Boolean(record?.on);
+      record!.on = true;
+      ensureHeartbeat(input.home);
+      syncState({ d, cfg, now: input.now });
+      msg = `Autopilot is on: ${triggerOf(resolve({ d, a: record, space, cfg, now: input.now }))}.`;
+      if (!was) {
+        // Switched on: its first wake goes now (queued until its Assistant is idle), not one
+        // interval later, so the person sees it work at once.
+        queue(record!, "switched on", input.now);
+        const got = await deliver({ ...own, space: space as string, record: record! });
+        msg += got === "delivered" ? " Woke its Assistant." : ` First wake queued: ${record!.pending?.note || "it goes when its Assistant is idle"}.`;
+      }
+    } else if (sub === "off") {
+      record!.on = false;
+      syncState({ d, cfg, now: input.now });
+      msg = "Autopilot is off.";
+    } else if (sub === "set") {
+      syncState({ d, cfg, now: input.now });
+      const eff = resolve({ d, a: record, space, cfg, now: input.now });
+      const how = eff.every || eff.events.length > 0 ? triggerOf(eff) : "only on Run now";
+      msg = space === null
+        ? `Autopilot wakes every space that follows Everywhere: ${how}.`
+        : `Autopilot wakes this space: ${how}` + (eff.own.length > 0 ? ` (its own ${eff.own.map((key) => OWN_WORDS[key]).join(", ")}).` : " (Everywhere's).");
+    } else {
+      if (!record!.on) throw new Error("Autopilot is off in this space: turn it on first.");
+      syncState({ d, cfg, now: input.now });
+      await settle({ ...own, record: record! }); // a wake whose turn has ended never holds this one back
+      queue(record!, "run now", input.now);
+      const got = await deliver({ ...own, space: space as string, record: record! });
+      msg = got === "delivered" ? "Woke its Assistant." : `Queued: ${record!.pending?.note || "it goes when its Assistant is idle"}.`;
+    }
+    return space === null ? everywhereOf(own, d) : viewOf(own, d, space, record);
+  });
+  return { view: out, text: msg || lineOf(out, input.home) };
+}
+
+/** The task folder for a path: a git repo's main checkout, or the folder itself; the path when it
+ *  is not a folder. */
+function folderOf(root: StoreRoot, folder: string): string {
+  try { return locate(root, folder).folder; } catch { return folder; }
+}
+
 export function checkCommand(input: { args: string[]; now: number }): { view: Json; text: string } {
   const x = positional(input.args).join(" ").trim();
   const off = ["off", "none", "never", ""].includes(x.toLowerCase());

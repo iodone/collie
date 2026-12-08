@@ -2,8 +2,8 @@
 // off, what sets it off, and the one line it steers toward. Pure: the state, the settings and the
 // clock are passed in.
 
-import { nextRun } from "./automations.ts";
-import { EVENTS, ruleOf, triggerWords, type Rule } from "./schedule.ts";
+import { nextRun, parseOn } from "./automations.ts";
+import { EVENTS, parseEvery, ruleOf, triggerWords, type Rule } from "./schedule.ts";
 import { bare } from "./settings.ts";
 
 export type Json = Record<string, any>;
@@ -73,6 +73,27 @@ export function resolve(input: { d: Json; a?: Json | null; space?: string | null
 }
 
 /** What sets it off, for people. */
+/** set's --every, --on, --heartbeat and --direction as Settings keeps them; "default" unsets one
+ *  at that level, so it follows the level above again. */
+export function setValues(input: { every?: string; on?: string; heartbeat?: string; direction?: string; now: number }): Json {
+  const out: Json = {};
+  const dflt = (x: string): boolean => x.trim().toLowerCase() === "default";
+  if (input.every !== undefined) {
+    const x = input.every.trim();
+    out.every = dflt(x) ? null
+      : (!x || ["off", "none", "never"].includes(x.toLowerCase()) ? "" : (parseEvery(x, input.now) as Json).text);
+  }
+  if (input.on !== undefined) out.events = dflt(input.on) ? null : parseOn(input.on);
+  if (input.heartbeat !== undefined) out.heartbeat = dflt(input.heartbeat) ? null : input.heartbeat.slice(0, HEARTBEAT_MAX);
+  if (input.direction !== undefined) {
+    out.direction = dflt(input.direction) || !oneLine(input.direction) ? null : oneLine(input.direction);
+  }
+  if (Object.keys(out).length === 0) {
+    throw new Error('Give --every, --on, --heartbeat or --direction ("default": follow Everywhere\'s again).');
+  }
+  return out;
+}
+
 export const triggerOf = (eff: Effective): string =>
   eff.every || eff.events.length > 0 ? triggerWords({ every: eff.every, on: eff.events }) : "Only Run now";
 
