@@ -349,10 +349,12 @@ export default class InboxSettings extends View {
     for (const [name, connection] of Object.entries(all)) {
       if (this.connectionInputs[name]) continue;
       const provider = InputState.new({ placeholder: "gitlab" });
-      const apiBase = InputState.new({ placeholder: "https://host/api/v4" });
+      const apiBase = InputState.new({
+        placeholder: (connection.provider ?? "gitlab") === "github" ? "https://api.github.com" : "https://host/api/v4",
+      });
       const token = InputState.new({ placeholder: "paste the token" });
       provider.set_value(connection.provider ?? "");
-      apiBase.set_value(connection.api_base_url ?? "");
+      apiBase.set_value(connection.api_base_url ?? ((connection.provider ?? "gitlab") === "github" ? "https://api.github.com" : ""));
       // A configured token shows as a mask; the field is where a new one is pasted.
       token.set_value(connection.token_ref ? "********" : "");
       token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
