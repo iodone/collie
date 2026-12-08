@@ -20,6 +20,7 @@ import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task
 import { resolveFolder } from "./task-show.ts";
 import { beginTask, startAgain } from "./task-again.ts";
 import { waitReason } from "./task-wait.ts";
+import { defaultSpace } from "../../plugins/herdr/space.ts";
 
 export type StartFlags = {
   at?: string; in?: string; here?: boolean; worktree?: boolean;
@@ -105,8 +106,9 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       ? whenFrom({ ...(flags.at === undefined ? {} : { at: flags.at }), ...(flags.in === undefined ? {} : { within: flags.in }), now })
       : null;
 
-    const space = flags.space ? bare(flags.space) : (queue.space || current.space || null);
-    if (!space) return decline("which Space it starts in is the vendored command's");
+    // The command's own, the queue's, the task's, then the caller's: with none of them there is no
+    // space to start in, and it says so.
+    const space = flags.space ? bare(flags.space) : (queue.space || current.space || await defaultSpace(options.run));
 
     const layers = { settings: options.settings, folder: loc.folder, space };
     const worktrees = loc.kind === "repo" && settingsFor(settingsLayers(layers)).tasks?.worktrees !== false;

@@ -928,13 +928,13 @@ describe("ported start: what a start decides before an agent exists", () => {
       // --branch is answered: a task that works in the folder itself cannot have one.
       await expect(startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", branch: "ABC-1" } })))
         .rejects.toThrow("--branch is for tasks in a worktree; this one works in the folder itself.");
-      // An agent at work, and a task with no Space to start in, are the vendored command's too.
       // An agent at work on it is refused, not handed back.
       const live = [{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude" } }];
       await expect(startTask(options(root, folder, { run: hc(live) }))).rejects.toThrow(/is already running/);
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ space: null })] });
       const noSpace = readFileSync(storePath(root, folder).path, "utf8");
-      expect((await startTask(options(root, folder))).ok).toBe(false);
+      // A task with no Space to start in is refused, in the words the command this ports uses.
+      await expect(startTask(options(root, folder))).rejects.toThrow("Which space? Pass --space <space id>.");
       expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(noSpace);
       expect(before).toContain('"queued_at":1700000000000');
     } finally { rmSync(dir, { recursive: true, force: true }); }
