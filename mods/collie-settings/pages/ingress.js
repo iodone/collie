@@ -3,25 +3,7 @@ import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
 import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
 
-const KINDS = [["merge_request", "Merge request"], ["issue", "Issue"]];
-const STATES = [["opened", "opened"], ["closed", "closed"], ["all", "all"]];
 
-function chips(t, id, options, values, onChange) {
-  return h_flex().gap(6).children(options.map(([value, label]) => {
-    const active = values.includes(value);
-    return h_flex().id(`${id}-${value}`).h(H.sm).px(8).items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_size(TEXT.label)
-      .when(active, (el) => el.bg(t.selected ?? t.raised).text_color(t.foreground))
-      .when(!active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        const next = active ? values.filter((item) => item !== value) : [...values, value];
-        if (next.length) onChange(next, cx);
-        cx.notify();
-      })
-      .child(copyable(label, { size: TEXT.label, color: active ? t.foreground : t.muted }));
-  }));
-}
 
 export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
@@ -93,6 +75,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
           } }))
           .child(div().flex_1())
           .child(div().flex_1())))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(github ? "merge_request · issue · opened / closed / all" : "merge_request · issue · opened / closed / all", { size: TEXT.label, color: t.dim })))
       .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }
 
@@ -117,20 +100,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
-      .child(h_flex().gap(10).items_center()
-        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("Space", { size: TEXT.label, color: t.dim })))
-        .child(owner.spaceControl(t, `repo-${name}`, picked, open, false, () => { owner.repoSpaceOpen = open ? null : name; })))
-      .when(open, (el) => el.child(owner.spaceList(t, `repo-${name}`, spaces, picked, false, (id, cx) => {
-        owner.repoSpaceOpen = null;
-        owner.saveSource(name, { space: id ?? "" }, cx);
-        cx.notify();
-      })))
-      .child(h_flex().gap(10).items_center()
-        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("事件", { size: TEXT.label, color: t.dim })))
-        .child(chips(t, `kinds-${name}`, KINDS, kinds, (next, cx) => owner.saveSource(name, { kinds: next }, cx))))
-      .child(h_flex().gap(10).items_center()
-        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("状态", { size: TEXT.label, color: t.dim })))
-        .child(chips(t, `states-${name}`, STATES, states, (next, cx) => owner.saveSource(name, { states: next }, cx))));
+
 }
 
 export function exampleBox(owner, t, id, state, text, note) {
