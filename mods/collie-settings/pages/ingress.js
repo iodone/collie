@@ -66,7 +66,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
     const bad = !identified;
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(configured ? (connection.provider ?? "gitlab") : "未连接", { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(connection.provider ?? "gitlab", { size: TEXT.body, color: t.foreground })))
         .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
         .when(Boolean(reason), (el) => el.child(div().text_size(TEXT.id).text_color(t.ansi1).child(copyable(reason, { size: TEXT.id, color: t.ansi1 }))))
         .child(div().flex_1())

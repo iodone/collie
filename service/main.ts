@@ -907,14 +907,18 @@ export class CollieService {
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
-    const tasks = await herdrTaskSnapshot(dispatch.space, {
-      ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-    });
-    this.#rememberTasks([{ tasks: tasks.active }]);
-    return coordinate(dispatch, {
-      rolePromptRef: this.#coordinatorPrompt(), ...options,
-      running: tasks.running, activeTasks: tasks.active,
+    return withSpan("collie.coordinate", {
+      space: dispatch.space ?? null, origin: options.origin ?? null,
+    }, async () => {
+      const tasks = await withSpan("collie.task.snapshot", { space: dispatch.space ?? null }, () => herdrTaskSnapshot(dispatch.space, {
+        ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+        ...(this.#options.now ? { now: this.#options.now } : {}),
+      }));
+      this.#rememberTasks([{ tasks: tasks.active }]);
+      return coordinate(dispatch, {
+        rolePromptRef: this.#coordinatorPrompt(), ...options,
+        running: tasks.running, activeTasks: tasks.active,
+      });
     });
   }
 
@@ -993,7 +997,9 @@ export class CollieService {
       },
     };
     let bound: Json | null = null;
-    const spawned = await spawnHerdrTask(effective, rule, {
+    const spawned = await withSpan("collie.task.spawn", {
+      space: decision.space, playbook: decision.playbook?.name ?? null, folder, agent: rule.agent?.cli ?? null,
+    }, () => spawnHerdrTask(effective, rule, {
       ...this.#options.agent,
       onSpawn: async (task) => {
         bound = this.ledger.append("decision", {
@@ -1256,55 +1262,73 @@ export class CollieService {
   /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
   async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
-    const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
-      ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
-      timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-    }));
-    return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
+    const timeoutMs = this.#options.coordinator?.timeoutMs ?? 120_000;
+    // One generation span per Coordinator round: how long it waited for the space's queue, how
+    // long the CLI ran, and what the round cost. Prompt and answer text stay out of the trace;
+    // their sizes are the perf signal.
+    return withSpan("collie.coordinator.llm", {
+      cli: config.cli, model: config.model ?? "default", effort: config.effort ?? null,
+      timeout_ms: timeoutMs, space, case_id: job.id ?? null, origin: job.origin ?? null,
+    }, async (span) => {
+      const queuedAt = Date.now();
+      const { result, metrics } = await enqueueCoordinatorJob(space, () => {
+        span.set({ queue_wait_ms: Date.now() - queuedAt });
+        return runCoordinator(job, config, {
+          ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
+          timeoutMs,
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+        });
+      });
+      span.set({ ...metrics });
+      return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
+    }, { type: "generation" });
   }
 
   async #dispatch(dispatch: Dispatch): Promise<CoordinatorResult> {
-    if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
-    if (dispatch.kind === "coordinator") {
-      const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
-      const decide = candidates.length > 1
-        ? () => ({
-          decision: null,
-          request: {
-            kind: "question",
-            prompt: `这条消息属于多个 space（${candidates.join(" / ")}），请选择 primary`,
-            context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
-          },
-          message: null,
-        })
-        : this.#options.decide ?? (async (job: Json): Promise<CoordinatorResult> => {
-          if (this.#options.coordinator) return this.#decideWithCoordinator(job, job.space.primary);
-          return {
+    return withSpan("collie.dispatch", {
+      kind: dispatch.kind, lane: dispatch.laneKey ?? null, space: dispatch.space ?? null,
+    }, async () => {
+      if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
+      if (dispatch.kind === "coordinator") {
+        const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
+        const decide = candidates.length > 1
+          ? () => ({
             decision: null,
             request: {
-              kind: "question", prompt: "这条事件需要怎么处理？",
+              kind: "question",
+              prompt: `这条消息属于多个 space（${candidates.join(" / ")}），请选择 primary`,
               context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
             },
             message: null,
-          };
+          })
+          : this.#options.decide ?? (async (job: Json): Promise<CoordinatorResult> => {
+            if (this.#options.coordinator) return this.#decideWithCoordinator(job, job.space.primary);
+            return {
+              decision: null,
+              request: {
+                kind: "question", prompt: "这条事件需要怎么处理？",
+                context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
+              },
+              message: null,
+            };
+          });
+        const result = await this.#coordinate(dispatch, {
+          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
+          policy: this.#policy(dispatch.space ?? ""),
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
         });
-      const result = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
-        policy: this.#policy(dispatch.space ?? ""),
-        ...(this.#options.now ? { now: this.#options.now } : {}),
-        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-      });
-      if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
-      const executed = await this.#executeResult(result, dispatch);
-      if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
-        this.ingress.completeLane(dispatch.laneKey);
+        if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
+        const executed = await this.#executeResult(result, dispatch);
+        if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
+          this.ingress.completeLane(dispatch.laneKey);
+        }
+        this.#projectIngress();
+        this.#projectQueue();
+        return executed;
       }
-      this.#projectIngress();
-      this.#projectQueue();
-      return executed;
-    }
-    throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
+      throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
+    });
   }
 
   #recordOnly(dispatch: Dispatch): CoordinatorResult {
