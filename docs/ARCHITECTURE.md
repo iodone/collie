@@ -942,7 +942,7 @@ Collie 的状态分三类，不混在同一个文件里：
 | `ingress-listener.json` | service | ingress API 的 host:port | 运行态；CLI 与页面从它读端点 |
 | `tickets/msg_*.md` | `createTicket` | human ticket 的 brief 正文 | 人提供的输入 |
 | `turns/msg_*.json` | `commitCoordinatorResult` | Coordinator chat 提交的 CoordinatorResult 输入 | 人/agent 提供的输入 |
-| `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief（playbook / role 按路径引用） | 可由 Decision 与当时的 playbook / role 文件重建；文件改动后不可复现 |
+| `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief（playbook / role 按路径引用） | 可由 Decision 与当时的 playbook / role 文件、driver 模板、CLI skill、runner 配置重建；任一改动后不可复现 |
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
 | `notifications/<work-or-request.id>.json` | `#notifyNewTicket` | 新 Task 或可行动 Request 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
 | `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
