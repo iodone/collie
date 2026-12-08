@@ -130,9 +130,6 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
-    // The page pastes a token here; it is 0700 from the start, before anything is written.
-    mkdirSync(join(this.stateDir, "secrets-write"), { recursive: true, mode: 0o700 });
-    chmodSync(join(this.stateDir, "secrets-write"), 0o700);
     // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
     // mirror of Herdr's Spaces, and an explicit option stands in for it.
     this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
@@ -207,40 +204,6 @@ export class CollieService {
     return { ok: true, name };
   }
 
-  async applyPendingSecretWrite(): Promise<void> {
-    const directory = join(this.stateDir, "secrets-write");
-    if (!existsSync(directory)) return;
-    const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
-    for (const file of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
-      const path = join(directory, file);
-      try {
-        const queued = JSON.parse(readFileSync(path, "utf8")) as { name?: unknown; value?: unknown; connection?: unknown };
-        const name = typeof queued.name === "string" ? queued.name : "";
-        const value = typeof queued.value === "string" ? queued.value : "";
-        const connectionName = typeof queued.connection === "string" ? queued.connection : "";
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
-        if (!value) throw new Error("a secret needs a value");
-        if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) {
-          throw new Error(`no connection ${connectionName}`);
-        }
-        mkdirSync(home, { recursive: true, mode: 0o700 });
-        const vault = join(home, "vault.json");
-        let secrets: Json = {};
-        try { secrets = asMap(JSON.parse(readFileSync(vault, "utf8"))?.secrets); } catch { /* a new vault */ }
-        const temporary = `${vault}.${process.pid}.tmp`;
-        writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
-        renameSync(temporary, vault);
-        chmodSync(vault, 0o600);
-        if (connectionName) this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
-        this.#secretsError = null;
-        unlinkSync(path);
-        this.#checksAt = 0;
-      } catch {
-        // A queued secret that cannot be applied is dropped, never retried: it must not linger.
-        try { unlinkSync(path); } catch { /* already gone */ }
-      }
-    }
-  }
 
   /** What the last check said about each connection and each repository, kept for the page. */
   #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
@@ -309,42 +272,6 @@ export class CollieService {
    * to them is kept as the snapshot's `last_write`, so a refused write is something the page can
    * show instead of silently keeping the old value.
    */
-  async applyPendingSettingsWrite(): Promise<void> {
-    // The page queues one file per request, so nothing it wrote can be overwritten under it.
-    const directory = join(this.settingsFilesDir, "settings-write");
-    if (!existsSync(directory)) return;
-    const files = readdirSync(directory).filter((name) => name.endsWith(".json")).sort();
-    if (!files.length) return;
-    const keys: string[] = [];
-    let error: string | undefined;
-    for (const name of files) {
-      const path = join(directory, name);
-      let queued: unknown;
-      try {
-        queued = JSON.parse(readFileSync(path, "utf8"));
-      } catch {
-        unlinkSync(path);
-        error = error ?? "a queued write was not JSON";
-        continue;
-      }
-      unlinkSync(path);
-      for (const input of Array.isArray(queued) ? queued : [queued]) {
-        if (!input || typeof input !== "object") continue;
-        const item = input as Json;
-        keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
-        try {
-          if (item.kind === "ingress" && typeof item.poll === "string") await this.pollSources(item.poll);
-          else await this.writeWorkspaceSetting(item);
-        } catch (failure) {
-          error = error ?? String(failure instanceof Error ? failure.message : failure);
-        }
-      }
-    }
-    this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
-    // A new connection, a new repository or a new interval is worth reading at once, not at
-    // the next interval: the person who just saved it is waiting.
-    if (keys.some((key) => key.startsWith("ingress"))) await this.pollSources().catch(() => {});
-  }
 
   /** A role or playbook file under the config directory: the page queues it, the service writes it. */
   writeDefinition(input: { file?: string; name?: string; from?: string; text?: string | null; create?: boolean }): Json {
@@ -1555,8 +1482,6 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
-    this.applyPendingSecretWrite();
-    await this.applyPendingSecretWrite().catch(() => {});
     await this.refreshChecks().catch(() => {});
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
@@ -1591,7 +1516,6 @@ export class CollieService {
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
-    await this.applyPendingSettingsWrite();
     await this.refreshSettingsSnapshot();
     return { ...result, reaped };
   }
@@ -2057,8 +1981,6 @@ if (import.meta.main) {
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   // A pasted token is validated as soon as it lands, not on the next task tick.
   setInterval(() => {
-    service.applyPendingSecretWrite().catch(() => {});
-    service.applyPendingSettingsWrite().catch(() => {});
   }, 2_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);

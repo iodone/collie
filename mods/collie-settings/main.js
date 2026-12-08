@@ -8,7 +8,7 @@ import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pa
 import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
-import { sectionIcon, channelFile, SNAPSHOT, WRITE_DIR, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
+import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
@@ -173,13 +173,6 @@ export default class InboxSettings extends View {
     cx?.notify?.();
   }
 
-  /** Every read-append-write on a channel file goes through this one chain, so the queue and the
-   * log never lose each other's line. */
-  onChannel(step) {
-    const run = (this.channel ?? Promise.resolve()).then(step, step);
-    this.channel = run.catch(() => {});
-    return run;
-  }
 
 
   /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
@@ -198,9 +191,9 @@ export default class InboxSettings extends View {
 
   queueWrites(payloads) {
     const body = Array.isArray(payloads) ? payloads : [payloads];
-    return this.onChannel(async () => {
+    return (async () => {
       for (const payload of body) await this.post("/settings/workspace/write", payload);
-    });
+    })();
   }
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */

@@ -3,7 +3,6 @@ import { home } from "herdr";
 export const sectionIcon = "mods/collie-chrome/network.svg";
 export const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
 export const SNAPSHOT = () => channelFile("settings-snapshot.json");
-export const WRITE_DIR = () => channelFile("settings-write");
 export const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 export const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 export const TASK_ROWS = [

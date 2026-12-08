@@ -1052,24 +1052,6 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
 
-  test("a token the page pasted moves into the vault and the queue file is taken away", () => {
-    const dir = scratch();
-    const secretsHome = join(dir, "secrets");
-    process.env.COLLIE_SECRETS_HOME = secretsHome;
-    const service = new CollieService({ stateDir: dir, ruleset });
-    const queue = join(dir, "secrets-write");
-    mkdirSync(queue, { recursive: true });
-    writeFileSync(join(queue, "0001.json"), JSON.stringify({ name: "gitlab-read", value: "glpat-secret" }));
-    writeFileSync(join(queue, "0002.json"), JSON.stringify({ name: "bad name", value: "x" }));
-
-    service.applyPendingSecretWrite();
-
-    const vault = JSON.parse(readFileSync(join(secretsHome, "vault.json"), "utf8"));
-    expect(vault.secrets["gitlab-read"]).toBe("glpat-secret");
-    // Neither queue file survives: a secret must not linger on disk, applied or not.
-    expect(readdirSync(queue)).toEqual([]);
-    expect((statSync(join(secretsHome, "vault.json")).mode & 0o777).toString(8)).toBe("600");
-  });
 
   test("a connection and a repository are checked against the provider, without ever returning a token", async () => {
     const { checkConnection, checkRepo } = await import("../service/verify.ts");
@@ -1233,38 +1215,6 @@ describe("Notify and Machines settings", () => {
 });
 
 describe("the settings snapshot and queued writes", () => {
-  test("the snapshot holds every scope, and a write the page could not send is applied on the tick", async () => {
-    const dir = scratch();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({
-      everywhere: { tasks: { max_running: 1 } },
-      spaces: { collie: { tasks: { base: "release" } } },
-    }));
-    const service = new CollieService({
-      stateDir: dir, ruleset, settingsPath,
-      workspaces: { collie: { folder: "/repo/collie" }, philip: { folder: "/repo/philip" } },
-      runtime: { run: async () => JSON.stringify({ health: { cpu: 12, cores: 4, load: 0.5, memory: 30, mem_total: 100, mem_used: 30, disk: 40, disks: [] } }) },
-    });
-    await service.refreshSettingsSnapshot();
-    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(snapshot.workspace.everywhere.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
-    expect(snapshot.workspace.collie.tasks.base).toEqual({ value: "release", source: "space", own: true });
-    expect(snapshot.workspace.philip.tasks.base).toEqual({ value: "", source: "default", own: false });
-    expect(snapshot.machines.health).toMatchObject({ cpu: 12 });
-    expect(snapshot.machines.limits.start_memory).toEqual({ value: 80, source: "default", own: false });
-
-    // A page that could not run the CLI leaves the write for the service.
-    mkdirSync(join(dir, "settings-write"), { recursive: true });
-    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify({
-      layer: "space", space: "collie", kind: "task", key: "max_running", value: 4,
-    }));
-    await service.applyPendingSettingsWrite();
-    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
-    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(4);
-    await service.refreshSettingsSnapshot();
-    const next = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(next.workspace.collie.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
-  });
 });
 
 describe("every configuration write goes through the service", () => {
@@ -1287,84 +1237,8 @@ describe("every configuration write goes through the service", () => {
       .toEqual({ cli: "claude", effort: "xhigh" });
   });
 
-  test("ingress sources and clients are written by the service, and a queued batch applies in order", async () => {
-    const dir = scratch();
-    const service = new CollieService({
-      stateDir: dir, ruleset, configDir: dir, runtime: { run: async () => "{}" },
-    });
-    service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", connection: "gitlab-internal",
-      value: { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" },
-    });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
-      .toEqual({
-        connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } },
-        sources: {}, apps: {},
-      });
-    // One named entry at a time: a source added now does not replace the connection added before.
-    service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", source: "miergo-mrs",
-      value: { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" },
-    });
-    service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", app: "laptop", value: { key: "collie_sk_abcdefghijklmnopqrstuvwx", space: "collie" },
-    });
-    const written = JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"));
-    expect(written.connections).toEqual({ "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" } });
-    expect(written.sources).toEqual({ "miergo-mrs": { connection: "gitlab-internal", repos: ["olap/miergo"], space: "collie" } });
-    // An app keeps a hash and a prefix; the key itself never reaches the file.
-    expect(written.apps.laptop).toEqual({ space: "collie", key_sha256: createHash("sha256").update("collie_sk_abcdefghijklmnopqrstuvwx").digest("hex"), key_prefix: "collie_sk_abcdef" });
-    expect(readFileSync(join(dir, "sources.json"), "utf8")).not.toContain("collie_sk_abcdefghijklmnopqrstuvwx");
-    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "miergo-mrs", value: null });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
-
-    mkdirSync(join(dir, "settings-write"), { recursive: true });
-    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify([
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
-      { layer: "everywhere", kind: "task", key: "max_running", value: 4 },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "opus" },
-    ]));
-    await service.applyPendingSettingsWrite();
-    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
-    // In order: the last write for a key wins.
-    expect(settings.everywhere.roles.reviewer).toEqual({ model: "opus", effort: "high" });
-    expect(settings.everywhere.tasks.max_running).toBe(4);
-    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
-  });
 });
 
-describe("a tick applies what the page queued", () => {
-  test("it writes what it can, refuses the rest, and says so in the snapshot", async () => {
-    const dir = scratch();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
-    const service = new CollieService({
-      stateDir: dir, ruleset, configDir: dir, settingsPath,
-      agent: { run: async () => ({}) },
-      runtime: { run: async () => "{}" },
-      workspaces: {},
-    });
-    mkdirSync(join(dir, "settings-write"), { recursive: true });
-    writeFileSync(join(dir, "settings-write", "0000000000001-0001.json"), JSON.stringify([
-      { layer: "space", space: "alpha", kind: "task", key: "max_running", value: 4 },
-      { layer: "everywhere", kind: "task", key: "worktrees", value: false },
-    ]));
-    await service.tickTasks();
-
-    expect(readdirSync(join(dir, "settings-write"))).toEqual([]);
-    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-    expect(settings.spaces.alpha.tasks.max_running).toBe(4);
-    // The refused key never reaches the file.
-    expect(settings.everywhere.tasks.worktrees).toBeUndefined();
-
-    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(snapshot.last_write.ok).toBe(false);
-    expect(snapshot.last_write.error).toContain("unknown task setting: worktrees");
-    expect(snapshot.last_write.keys).toEqual(["task.max_running", "task.worktrees"]);
-    expect(snapshot.workspace.alpha.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
-  });
-});
 
 describe("the snapshot carries what the Collaboration and Ingress tabs show", () => {
   test("roles, Coordinator and ingress, each with the layer it came from", async () => {
