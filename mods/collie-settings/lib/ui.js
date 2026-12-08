@@ -29,8 +29,10 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ 
 const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
 export function copyable(value, { size = TEXT.label, color = null, mono = false } = {}) {
   if (typeof value !== "string") return value;
+  // A TextView shows the edit cursor, which is wrong inside a button, a tab or a row: the
+  // element that clicks decides the cursor, and this one only has to be selectable.
   let el = TextView.html(`ui-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
-    .selectable(true).text_size(size);
+    .selectable(true).cursor_default().text_size(size);
   if (color) el = el.text_color(color);
   return mono ? el.font_family("JetBrains Mono") : el;
 }
