@@ -214,6 +214,7 @@ export class CollieService {
     const now = (this.#options.now ?? (() => new Date()))();
     if (!force && now.getTime() - this.#checksAt < 300_000) return;
     this.#checksAt = now.getTime();
+    console.log("refreshChecks at", now.toISOString());
     let config;
     try { config = loadIngressConfig(this.configDir); } catch { return; }
     const connections: Record<string, ConnectionCheck> = {};
