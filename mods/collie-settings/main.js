@@ -59,6 +59,7 @@ export default class InboxSettings extends View {
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
+    this.polling = null;
     const saveEvery = (cx) => {
       const value = this.pollEvery.content().text.trim();
       if (value) this.saveIngress({ every: value }, cx);
@@ -551,7 +552,15 @@ export default class InboxSettings extends View {
 
 
   pollNow(name, cx) {
-    this.saveIngress({ poll: name }, cx);
+    this.polling = name;
+    this.queueSave("ingress", async (cx) => {
+      try {
+        await this.post("/settings/workspace/write", { kind: "ingress", poll: name });
+        await this.readSnapshotState(cx);
+      } finally {
+        this.polling = null;
+      }
+    }, cx);
   }
 
   spaceOfRepo(...args) { return spaceOfRepo(this, ...args); }
