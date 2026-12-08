@@ -75,7 +75,6 @@ export function connectionCard(owner, t, name, connection, check = null) {
           } }))
           .child(div().flex_1())
           .child(div().flex_1())))
-      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(github ? "merge_request · issue · opened / closed / all" : "merge_request · issue · opened / closed / all", { size: TEXT.label, color: t.dim })))
       .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }
 
@@ -99,23 +98,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
-      .child(h_flex().gap(10).items_center()
-        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("读取", { size: TEXT.label, color: t.dim })))
-        .child(h_flex().gap(6).children([["merge_request", "merge_request"], ["issue", "issue"], ["note", "评论"]].map(([kind, label]) => {
-          const required = kind === "merge_request";
-          const on = required || kinds.includes(kind);
-          return h_flex().id(`read-${name}-${kind}`).h(H.sm).px(8).items_center().rounded(RADIUS.control)
-            .text_size(TEXT.label)
-            .when(on, (el) => el.bg(t.raised).text_color(t.foreground))
-            .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-            .when(!required, (el) => el.cursor_pointer().on_click((_e, cx) => {
-              cx.stop_propagation();
-              const next = on ? kinds.filter((k) => k !== kind) : [...kinds, kind];
-              owner.saveSource(name, { kinds: next }, cx);
-              cx.notify();
-            }))
-            .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : t.muted }));
-        }))))
+      .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("merge_request · issue", { size: TEXT.label, color: t.dim })))
       .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
 }
 

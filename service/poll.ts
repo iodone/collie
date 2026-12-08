@@ -139,7 +139,7 @@ export async function pollSource(input: {
   const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
   if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"] };
   const system = providerFor(provider);
-  const kinds = (source.kinds?.length ? source.kinds : ["merge_request"]).filter((kind) => system.kinds[kind] === true);
+  const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
   if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"] };
   const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
   if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"] };
