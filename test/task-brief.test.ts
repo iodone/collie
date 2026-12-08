@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { brief, closingLine, feedbackOn, handoff, notes, notesPart, settingsBlock, whereLine } from "../kernel/task-brief.ts";
 
-// The brief is the first thing an agent reads, and it is compared byte for byte: this test runs the
-// vendored command on fixed inputs (test/vendor-brief.py) and asks the port for the same words.
+// The brief is the first thing an agent reads, and it is compared byte for byte with the vendored
+// command's answers for fixed inputs (test/goldens/vendor-brief.json, captured once).
 const REPO = new URL("../", import.meta.url).pathname;
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-brief.py", import.meta.url).pathname], {
-  cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
-}).stdout) : {};
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-brief.json", import.meta.url), "utf8"));
 
 const SETTINGS = { tasks: { worktrees: false }, driver: { agent: "claude", model: "sonnet" } };
 const TASK = {
@@ -21,7 +17,7 @@ const TASK = {
 const WORKTREE = { ...TASK, mode: "worktree", worktree: "/wt/x", branch: "task/1-x", base: "main", finish_notes: "a\nb" };
 const base = { settings: SETTINGS, folder: "/repo/collie", space: "alpha", ref: "FOLD-1", instructions: "WORKER INSTRUCTIONS", browserLine: " BROWSER LINE" };
 
-describe.skipIf(!vendorPresent)("task brief", () => {
+describe("task brief", () => {
   test("a task's agent starts with the vendored command's brief", () => {
     expect(brief({ ...base, task: TASK, argv: ["claude"] })).toBe(vendor.brief);
   });

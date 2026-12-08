@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +8,10 @@ import { automationsPass, statusOf } from "../service/flows/automations.ts";
 import { locate, openStore, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Automations: this test runs the vendored command on fixed records (test/vendor-auto.py) and
-// compares the ported words, lookups, events and next times with it, then fires them.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-auto.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout) : {};
+// Automations: the ported words, lookups, events and next times are compared with the vendored
+// command's answers for fixed records (test/goldens/vendor-auto.json, captured once), then fired.
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-auto.json", import.meta.url), "utf8"));
 const NOW = vendor.now as number;
 
 const AUTO: Json = {
@@ -27,7 +22,7 @@ const AUTO: Json = {
 const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, runs: [], space: null };
 const view = (automation: Json, enabled = true) => autoView({ prefix: "FOLD", folder: "/repo/collie", automation, enabled });
 
-describe.skipIf(!vendorPresent)("an automation", () => {
+describe("an automation", () => {
   test("its words, its id, its view and its line are the vendored command's", () => {
     expect({
       ready: parseOn("ready"), "ready,failed": parseOn("ready,failed"), "ready failed": parseOn("ready failed"), " READY , failed ": parseOn(" READY , failed "),
@@ -101,7 +96,7 @@ describe.skipIf(!vendorPresent)("an automation", () => {
   });
 });
 
-describe.skipIf(!vendorPresent)("the automations pass", () => {
+describe("the automations pass", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-auto-"));
     mkdirSync(join(dir, "folder"), { recursive: true });

@@ -1,21 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { CollieService } from "../service/main.ts";
-import { vendorPresent } from "./vendor.ts";
 
-const vendor = vendorPresent
-  ? JSON.parse(spawnSync("python3", [new URL("./vendor-allow.py", import.meta.url).pathname], {
-    cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-  }).stdout)
-  : { own: {} };
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-allow.json", import.meta.url), "utf8"));
 const BROWSER = "/usr/local/bin/herdr-browser";
 
 describe("the permission hook", () => {
-  test.skipIf(!vendorPresent)("which commands are this launch's own is the vendored command's", () => {
+  test("which commands are this launch's own is the vendored command's", () => {
     expect(Object.fromEntries(Object.keys(vendor.own).map((command) => [command, ownCommand(command, BROWSER)]))).toEqual(vendor.own);
     // A tool that passes argv: ["bash", "-lc", "<command>"].
     expect(askedCommand({ tool_input: { command: ["bash", "-lc", "collie task status"] } })).toBe("collie task status");
