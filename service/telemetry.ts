@@ -293,7 +293,7 @@ export function startSpan(name: string, attrs: Attrs = {}, options: SpanOptions 
   const record: SpanRecord = {
     traceId: parent?.traceId ?? randomBytes(16).toString("hex"),
     spanId: randomBytes(8).toString("hex"),
-    parentSpanId: parent ? (parent.traceparent?.split("-")[2] ?? null) : null,
+    parentSpanId: parent?.spanId ?? null,
     name,
     type: options.type ?? "span",
     startNs: nowNs(),

@@ -12,6 +12,7 @@ import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startApiServer } from "./answer-server.ts";
+import { withSpan } from "./telemetry.ts";
 import { intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
@@ -477,15 +478,21 @@ export class CollieService {
 
   /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
   async handleEvent(event: Json): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const result = this.ingress.ingest(event);
-    const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
-    for (const item of normalized) this.ledger.append("event", item);
-    this.#projectIngress();
-    this.#projectQueue();
-    const results: CoordinatorResult[] = [];
-    for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
-    this.#projectQueue();
-    return { status: result.status, event: result.event, results };
+    return withSpan("collie.event", {
+      source: event.source ?? null, key: event.key ?? null, event_id: event.id ?? null,
+      type: event.type ?? null, space: event.space_candidates?.[0] ?? null,
+    }, async (span) => {
+      const result = this.ingress.ingest(event);
+      const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
+      for (const item of normalized) this.ledger.append("event", item);
+      this.#projectIngress();
+      this.#projectQueue();
+      const results: CoordinatorResult[] = [];
+      for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
+      this.#projectQueue();
+      span.set({ status: result.status, dispatches: result.dispatches.length });
+      return { status: result.status, event: result.event, results };
+    });
   }
 
   async process(event: Json): Promise<CoordinatorResult[]> {
@@ -764,10 +771,12 @@ export class CollieService {
         polled[name] = { error: record.last_error };
         continue;
       }
-      const result = await pollSource({
+      const result = await withSpan("collie.poll.source", {
+        source: name, provider: connection.provider ?? null, every: config.poll?.every ?? null,
+      }, () => pollSource({
         connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
         fetchItems: this.#options.poll?.fetchItems,
-      });
+      }));
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
