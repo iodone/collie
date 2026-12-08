@@ -32,17 +32,24 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
   if (!space) return null;
   const local = String(space.id).split("/").pop();
   const machine = space.machine ?? null;
+  // The tab of a Coordinator whose chat pane is not loaded: Herdr loads tabs lazily, so the pane
+  // is missing until someone opens that tab. Saying which tab is more use than "unavailable".
+  let unloaded = null;
   for (const k of terms) {
-    if (k.state !== "live" || k.labels?.["herdr.role"] !== "coordinator" || machineOf(k.address) !== machine) continue;
-    if (![space.id, local].includes(k.labels?.["herdr.coordinator.space"] ?? k.labels?.["herdr.space"])) continue;
+    if (k.state !== "live" || machineOf(k.address) !== machine) continue;
+    // A Coordinator terminal is the one that names this Space. The role label is not always set
+    // any more, so it is not required: the Space it names is what makes it this Space's Coordinator.
+    const owned = k.labels?.["herdr.coordinator.space"] ?? k.labels?.["herdr.space"] ?? null;
+    if (owned === null || ![space.id, local].includes(owned)) continue;
     const direct = chatPane(k);
     const tab = k.labels?.["herdr.coordinator.tab"] ?? k.labels?.["herdr.tab"];
     const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
     if (chat) return { pane: chat.pane, tab: chat.tab };
+    if (tab) unloaded = { pane: null, tab };
   }
   for (const record of Object.values(slots)) {
     const chat = record?.space === space.id && ps.find((p) => p.mod === "collie-chat" && p.pane === record.pane);
     if (chat) return { pane: chat.pane, tab: chat.tab };
   }
-  return null;
+  return unloaded;
 }

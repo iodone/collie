@@ -244,7 +244,10 @@ function stateChip(t, work, target) {
 // with the current Task, expected action and references; it never sends automatically.
 function coordinatorChat(spaceId = null) {
   const all = spaces();
-  const space = all.find((item) => item.id === spaceId)
+  // A Space id may carry a machine prefix in the window and none in the service's facts; both
+  // name the same Space, so they are compared by their last segment.
+  const bare = (id) => String(id ?? "").split("/").pop();
+  const space = all.find((item) => bare(item.id) === bare(spaceId) && bare(spaceId) !== "")
     ?? all.find((item) => item.id === focused()?.space)
     ?? all.find((item) => item.active);
   return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
@@ -274,7 +277,17 @@ const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toStr
 function replyToCoordinator(work, target, receipt) {
   const chat = coordinatorChat(work?.space);
   if (!chat?.pane) {
-    toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
+    // Say which Space and which tab: a pane that is not loaded is a tab nobody has opened yet.
+    const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat?.tab))
+      ?? spaces().find((item) => String(item.id).split("/").pop() === String(work?.space ?? "").split("/").pop());
+    const where = space?.name ?? work?.space ?? "这个 Space";
+    toast({
+      title: "Coordinator chat 没有加载",
+      body: chat?.tab
+        ? `切到 ${where}，打开 Coordinator tab 后再点 Reply。`
+        : `${where} 没有 Coordinator 终端。`,
+      level: "error",
+    });
     return false;
   }
   const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));

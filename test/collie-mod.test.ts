@@ -563,6 +563,22 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord" });
   expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
   expect(coordinatorChatTarget(space, [], panes, { slot: { space: "sp1", pane: "chat-pane", tab: "coord" } })).toEqual({ pane: "chat-pane", tab: "coord" });
+
+  // A Coordinator terminal names its Space; the role label is not always set any more.
+  const withoutRole = [{ address: "t1", state: "live", labels: {
+    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat.slot": "coord-sp1-abc",
+  } }];
+  expect(coordinatorChatTarget(space, withoutRole, panes)).toEqual({ pane: "chat-pane", tab: "coord" });
+
+  // Herdr loads tabs lazily: a Coordinator whose tab nobody opened has no pane, and Reply says
+  // which tab to open instead of reporting nothing.
+  expect(coordinatorChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord" });
+  expect(coordinatorChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
+    .toEqual({ pane: null, tab: "coord" });
+  // A terminal that names another Space is never this Space's Coordinator.
+  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.coordinator.space": "sp9", "herdr.coordinator.tab": "coord",
+  } }], panes)).toBeNull();
 });
 
 test("render-time Suggestions produce Request/Reply drafts, not commands", () => {
