@@ -323,6 +323,9 @@ export class CollieService {
       }
     }
     this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
+    // A new connection, a new repository or a new interval is worth reading at once, not at
+    // the next interval: the person who just saved it is waiting.
+    if (keys.some((key) => key.startsWith("ingress"))) await this.pollSources().catch(() => {});
   }
 
   /** A role or playbook file under the config directory: the page queues it, the service writes it. */
