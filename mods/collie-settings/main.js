@@ -410,7 +410,9 @@ export default class InboxSettings extends View {
   }
 
   /** Save what was edited on the connection: the token first, then the interval. */
-  async saveConnectionFields(name, cx) {
+  saveConnectionFields(name, cx) {
+    // The click's cx is gone after the first await: the save runs in its own spawn.
+    cx.spawn(async (cx) => {
     try {
       if (this.dirty.has("token")) {
         const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
@@ -433,6 +435,7 @@ export default class InboxSettings extends View {
       await this.readSnapshotState(cx);
     } catch (error) { this.error = String(error?.message ?? error); }
     cx.notify();
+    });
   }
 
   /** The field is the token itself: it goes into the vault, and the config keeps its name. */
