@@ -21,6 +21,7 @@ import { resolveFolder } from "./task-show.ts";
 import { beginTask, startAgain } from "./task-again.ts";
 import { waitReason } from "./task-wait.ts";
 import { defaultSpace } from "../../plugins/herdr/space.ts";
+import { machineHold } from "../../plugins/machine/sample.ts";
 
 export type StartFlags = {
   at?: string; in?: string; here?: boolean; worktree?: boolean;
@@ -33,7 +34,7 @@ export type StartOptions = {
   templates: string; machine: LaunchMachine;
   /** Where a task's worktree is made. */
   worktreesRoot: string;
-  /** Why new tasks wait on this machine now, or null; a caller that cannot say declines. */
+  /** Why new tasks wait on this machine now, or null; the machine's own answer when it is not given. */
   machineHold?: (() => string | null) | null;
   /** The task's browser line in a brief, when it has one. */
   browserLine?: string;
@@ -147,7 +148,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     }
 
     // A todo task that did not say --now waits when something it depends on, or its list's
-    // concurrency, holds it; whether the machine itself has room is the vendored command's.
+    // concurrency, holds it, and then when the machine itself has no room.
     if (current.state === "todo" && !flags.now) {
       let reason: string | null;
       try {
@@ -156,9 +157,10 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
         return decline(error instanceof Error ? error.message : String(error));
       }
       if (!reason) {
-        // Nothing in its list holds it: whether the machine has room is the last question.
-        if (!options.machineHold) return decline("whether this machine has room is the vendored command's");
-        reason = options.machineHold();
+        // Nothing in its list holds it: whether the machine has room is the last question, and a
+        // caller that did not say is no reason to hand the start to another layer.
+        reason = (options.machineHold
+          ?? (() => machineHold({ settings: options.settings, home: options.root.home, storeDir: options.root.dir })))();
       }
       if (!reason) {
         // Nothing holds it at all: it starts, below.

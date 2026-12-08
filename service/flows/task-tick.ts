@@ -14,11 +14,13 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { beginTask } from "./task-again.ts";
 import { dependencyStates } from "./task-wait.ts";
+import { machineHold } from "../../plugins/machine/sample.ts";
+import { defaultSpace } from "../../plugins/herdr/space.ts";
 
 export type TickOptions = {
   root: StoreRoot; settings: Json; now: number; run: RuntimeRunner; home: string;
   machine: LaunchMachine; templates: string; worktreesRoot: string;
-  /** Why new tasks wait on this machine now, or null; a caller that cannot say declines. */
+  /** Why new tasks wait on this machine now, or null; the machine's own answer when it is not given. */
   machineHold?: (() => string | null) | null;
   /** The lists to tick; every list in the root when it is not given. */
   folders?: string[];
@@ -80,8 +82,8 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
           if (task.held !== undefined) { delete task.held; store.dirty = true; }
           continue;
         }
-        if (!options.machineHold) return { ok: false, reason: "whether this machine has room is the vendored tick's" };
-        const held = options.machineHold();
+        const held = (options.machineHold
+          ?? (() => machineHold({ settings: options.settings, home: options.root.home, storeDir: options.root.dir })))();
         if ((task.held ?? null) !== held) {
           if (held) task.held = held; else delete task.held;
           store.dirty = true;
@@ -89,8 +91,9 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
         if (held) continue;
 
         const plan = task.queue ?? {};
-        const space = plan.space || task.space || null;
-        if (!space) return { ok: false, reason: "which Space it starts in is the vendored tick's" };
+        // The plan's, the task's, then the caller's: with none of them there is no space to start
+        // in, and the pass says so the way a start does.
+        const space = plan.space || task.space || await defaultSpace(options.run);
         const argv = Array.isArray(plan.argv) && plan.argv.length > 0
           ? plan.argv.map(String)
           : workerArgv({ settings: options.settings, folder: loc.folder, space, task });
