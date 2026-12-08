@@ -49,7 +49,7 @@ export function definitionEditor(owner, t, kind, cx) {
     return v_flex().w_full().pt(14).gap(10)
       .child(h_flex().w_full().items_center().gap(8)
         .child(div().w(300).h(H.sm).flex_none().px(6).flex().items_center().rounded(RADIUS.control)
-          .hover((s) => s.bg(t.hover)).child(Input.new(owner.fileNameInput)))
+          .hover((s) => s.bg(t.hover)).child(Input.new(owner.fileNameInput).text_size(TEXT.label)))
         .child(div().flex_1())
         .when(Boolean(owner.savedAt), (el) => el.child(owner.saved()))
         .child(button("definition-delete", "Delete", { kind: "secondary", onClick: (_e, cx) => owner.requestDelete(cx) }))

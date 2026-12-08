@@ -271,7 +271,7 @@ export function settingRow(title, about, control, under = null) {
 export function field(label, state, hint = null) {
   const t = theme();
     return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(label, { color: t.dim })))
-      .child(div().w(320).child(Input.new(state)))
+      .child(div().w(320).child(Input.new(state).text_size(TEXT.label)))
       .when(Boolean(hint), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { color: t.dim }))));
 }
 

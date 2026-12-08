@@ -95,7 +95,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
           .child(div().flex_1())
           .child(button(`connection-token-${name}`, "更换 token", { kind: "secondary", onClick: (_e, cx) => owner.openTokenDraft(name, cx) }))
           .when(owner.tokenOpen === name && Boolean(draft), (row) => row
-            .child(div().w(240).child(Input.new(draft)))
+            .child(div().w(240).child(Input.new(draft).text_size(TEXT.label)))
             .child(button(`connection-token-save-${name}`, "保存", { kind: "primary", onClick: (_e, cx) => owner.setToken(name, cx) })))))
       .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }

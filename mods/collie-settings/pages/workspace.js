@@ -91,7 +91,7 @@ export function taskBody(owner, t, picked, remote) {
         : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
           .child(copyable(String(resolved?.value ?? "") || "—", { size: TEXT.body, color: t.muted }))
         : kind === "multiline" ? div().w(320).child(Textarea.new(owner.taskInput(key)).w_full().text_size(TEXT.body))
-          : div().w(260).child(Input.new(owner.taskInput(key)));
+          : div().w(260).child(Input.new(owner.taskInput(key)).text_size(TEXT.label));
       return settingRow(label, about, control, owner.provenance(t, {
         id: `ws-${key}`, resolved, setWord, remote,
         onReset: (cx) => owner.writeSetting({ key, value: null }, cx),
