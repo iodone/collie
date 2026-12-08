@@ -86,6 +86,6 @@ Role / Playbook 使用 skill 风格 `name` / `description` / `version`；详细�
 
 ## 依赖
 
-herdr-app（含 herdr-core）、Python 3.10+、bun、git、至少一个已登录的 CLI agent；使用 GitHub/GitLab delivery 时还需要已登录的 `gh` / `glab`。执行层与 artifacts 都由 collie vendored 源码提供（`collie task` / `collie artifact`），不再需要 shepherdr 的 `tasks` / `chat` / `artifacts` add-on。
+herdr-app（含 herdr-core）、bun、git、至少一个已登录的 CLI agent；使用 GitHub/GitLab delivery 时还需要已登录的 `gh` / `glab`。执行层与 artifacts 都由 service 自己回答（`collie task` / `collie artifact`），不再需要 shepherdr 的 `tasks` / `chat` / `artifacts` add-on，运行期也不需要 Python。`vendor/herdr-task/**` 作为对齐基线留在仓库里，Collie 不安装、不启动它；只有对照它的测试（`npm run test:baseline`）需要 Python 3.10+。
 
 Event / Ingress 的机制参照 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)：来源自己连进来、`source + key` 去重、同对象归并、hops 熔断。

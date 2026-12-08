@@ -1,16 +1,13 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
 
 type Json = Record<string, any>;
 export type TaskRunner = (args: string[]) => Promise<Json>;
 
 export interface HerdrAgentOptions {
-  run?: TaskRunner;
+  /** The task layer this reads and writes through: the service's own, or the one a test injects. */
+  run: TaskRunner;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
@@ -26,27 +23,8 @@ export interface SpawnedTask {
   previousState: string;
 }
 
-export const defaultHerdrRunner: TaskRunner = async (args) => {
-  try {
-    // What the service does not answer itself is the vendored task layer's: `collie vendored` hands
-    // it over.
-    const argv = ["vendored", ...args];
-    const { stdout } = await execFileAsync(process.env.COLLIE_CLI ?? join(homedir(), ".config", "herdr-app", "bin", "collie"),
-      argv, { maxBuffer: 4 * 1024 * 1024 });
-    return JSON.parse(stdout);
-  } catch (error) {
-    const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
-    const stderr = error && typeof error === "object" && "stderr" in error ? error.stderr : null;
-    const detail = [error instanceof Error ? error.message : String(error),
-      typeof stdout === "string" ? stdout.trim() : "",
-      typeof stderr === "string" ? stderr.trim() : ""]
-      .filter(Boolean).join("\n");
-    throw new Error(detail);
-  }
-};
-
 async function readHerdrTasks(options: HerdrAgentOptions): Promise<Json[]> {
-  const groups = await (options.run ?? defaultHerdrRunner)(["list", "--all", "--slim", "--json"]);
+  const groups = await options.run(["list", "--all", "--slim", "--json"]);
   return (Array.isArray(groups) ? groups : [groups]).flatMap((group) =>
     Array.isArray(group?.tasks) ? group.tasks.map((task) => ({ ...task, folder: task.folder ?? group.folder })) : []);
 }
@@ -77,7 +55,6 @@ export async function herdrTaskSnapshot(space: string, options: HerdrAgentOption
   };
 }
 
-const defaultRunner = defaultHerdrRunner;
 const iso = (value: unknown, fallback: Date): string => {
   if (typeof value === "number") return new Date(value).toISOString();
   if (typeof value === "string" && value) return new Date(value).toISOString();
@@ -115,7 +92,7 @@ export async function spawnHerdrTask(
   rule: Json,
   options: HerdrAgentOptions = {},
 ): Promise<SpawnedTask> {
-  const run = options.run ?? defaultRunner;
+  const run = options.run;
   const spawn = spawnAction(decision);
   const configuredFolder = rule.to?.cwd?.path;
   if (rule.to?.kind !== "task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
@@ -154,7 +131,7 @@ export async function waitForHerdrReceipt(
   decision: Json,
   options: HerdrAgentOptions = {},
 ): Promise<Json> {
-  const run = options.run ?? defaultRunner;
+  const run = options.run;
   const now = options.now ?? (() => new Date());
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const interval = options.pollIntervalMs ?? 5_000;

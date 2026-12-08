@@ -23,7 +23,11 @@ beforeAll(async () => {
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "README.md"), "a project\n");
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
-  const service = new CollieService({ stateDir: state, ruleset, configDir: join(base, "config"), workspaces: {} });
+  // The service answers task commands from its own store, as an install's does.
+  const service = new CollieService({
+    stateDir: state, ruleset, configDir: join(base, "config"), workspaces: {},
+    taskStore: { dir: join(base, "tasks") },
+  });
   server = startAnswerServer(service, join(state, "service.sock"));
   await new Promise((ready) => server.once("listening", ready));
 });

@@ -112,7 +112,7 @@ Review 按这六条卡，违反即退回：
 | service 契约路径 | `commands` 706、`agents` 705、`launch` 679、`settings` 426、`tick` 376、`revive` 302、`store` 224、`sessions` 192、`when` 168、`proof` 118、`output` 115、`archive` 80 ≈ 4,300 | 移植进 service |
 | shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`browsers` 130、`reactions` 125 ≈ 6,150 | 先测使用面；无人调用就删，不移植 |
 
-`bin/collie-task` 曾经是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch`），过渡期按命令分流。落地时它被删除：`collie task …` 由 `bin/collie` 直接问 service，没有命令再需要回落；`collie vendored` 是唯一保留的 vendored 入口。
+`bin/collie-task` 曾经是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch`），过渡期按命令分流。落地时它被删除：`collie task …` 由 `bin/collie` 直接问 service，没有命令再需要回落；`collie vendored` 也删了，vendor 只作为对齐基线留在仓库里。
 
 ---
 
@@ -158,7 +158,7 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 - **`bin/collie-task` 删除，而不是留成 shim**：`collie task` 由 `bin/collie` 直接问 service；`collie`、`collie-install`、`collie-secret`、`collie-sync`、`collie-inbox`、`collie-receipts` 都是 bun 程序，`collie task <verb> --help` 读 `protocol/task-help.json`。
 - **外围模块全部移植，没有一个删除**：`autopilot`、`automations`、`machines`、`home`、`feedback`、`news`、`assistant_settings`、`backups`、`queues`、`browsers`、`reactions` 都有 service 自己的 flow 与路由。
 
-验收：`rg 'collie-task|herdr_task' service plugins kernel mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
+验收：`rg 'collie vendored|herdr_task' service plugins kernel bin mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
 
 对齐基线怎么用：`npm test` 是 Collie 自己的门槛，不需要解释器——把 service 与 Python 基线（vendored task 层、artifact adapter）逐字节对照的那几组测试，在基线或 python 不在的机器上 skip；`npm run test:baseline` 专门跑它们，加上 vendored 自己的套件。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。

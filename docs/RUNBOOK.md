@@ -23,8 +23,8 @@
 - herdr-app / herdr-core（hc）在 `PATH`；
 - `bun`、`git` 在 `PATH`；
 - 至少一个已登录的 CLI agent（Claude Code / Codex）；
-- collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；vendored task 层只在 `collie vendored` 和 parity 测试里出现；
-- 只有 `collie vendored`（对照与回落）和仓库自己的 vendor 测试需要 Python 3.10+；其余命令不需要解释器；
+- collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
+- 运行期不需要解释器。`vendor/herdr-task/**` 作为对齐基线留在仓库里，Collie 不安装也不启动它；只有对照它的测试（`npm run test:baseline`）需要 Python 3.10+；
 - Inbox 使用独立 layout；Ticket 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
 
 安装器在写入前检查 `bun`、`git`；不再读取 shepherdr 的 `installed.json`。

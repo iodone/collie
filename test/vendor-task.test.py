@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
-# The vendored task layer is reached through the entry now (`collie vendored`), so it is run as a
-# program.
+# The vendored task layer is the baseline this suite drives: it is run from its own entry, since
+# nothing in Collie starts it.
 BUN = shutil.which("bun") or "bun"
 # The sandbox PATH has to hold the interpreters the installed entries run under.
 BUN_DIR = os.path.dirname(BUN)
@@ -68,7 +68,7 @@ else:
 
     def run_cli(self, *args, expected=0, environment=None):
         result = subprocess.run(
-            [BUN, str(CLI), "vendored", *map(str, args)],
+            [sys.executable, str(VENDOR / "herdr-task"), *map(str, args)],
             text=True, capture_output=True, env=environment or self.environment, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, expected, msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")

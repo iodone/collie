@@ -8,7 +8,7 @@ import { coordinate, recordOnlyRequest, type CoordinateOptions, type Coordinator
 import { renderBrief } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
-  spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions, type TaskRunner,
+  spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
 } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
@@ -229,7 +229,7 @@ export class CollieService {
   }
 
   async inboxSnapshot(): Promise<Json> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     const groups = await this.#listAll();
     this.#projectQueue(groups);
     const queue = this.#queueFacts();
@@ -356,7 +356,7 @@ export class CollieService {
   /** The runner a task snapshot reads through: `list` is this service's own, everything else is the
    *  agent runner's (the vendored command's, for what it alone answers). */
   #snapshotRunner(): TaskRunner {
-    const fallback = this.#options.agent?.run ?? defaultHerdrRunner;
+    const fallback = this.#runner();
     if (!this.#options.taskStore) return fallback;
     return async (args: string[]) => {
       if (args[0] === "list") {
@@ -386,6 +386,11 @@ export class CollieService {
   }
 
   /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
+  /** The task layer this service asks: the one a test injects, else its own. */
+  #runner(): TaskRunner {
+    return this.#options.agent?.run ?? ((args: string[]) => this.taskCommand(args));
+  }
+
   #agentOptions(): HerdrAgentOptions {
     return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
   }
@@ -804,7 +809,7 @@ export class CollieService {
       });
       if (ported.ok) return ported.view as Json;
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
   }
 
@@ -819,7 +824,7 @@ export class CollieService {
       });
       if (ported.ok) return ported.groups as Json;
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     return run(["list", "--all", "--json", "--slim"]);
   }
 
@@ -980,13 +985,17 @@ export class CollieService {
     // Every adapter call is parsed as JSON, and the adapter prints text without --json:
     // ask for JSON once, whatever the command, instead of keeping a list of the ones that need it.
     const forwarded = args.includes("--json") ? args : [...args, "--json"];
+    // What a ported flow cannot answer is asked of the layer a test injected, when it injected one;
+    // there is no other task layer, so without one the command says so.
+    const other = this.#options.agent?.run;
+    const noStore = (verb: string): string => `collie task ${verb} needs this service's task store, and it has none`;
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
       const run = this.#run();
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     if (command === "list" && this.#options.taskStore) {
       const settings = readSettings(settingsPath());
       const ported = await listTasks({
@@ -1043,7 +1052,7 @@ export class CollieService {
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
         machineHold: () => machineHold({ settings: readSettings(settingsPath()), home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
       });
-      if (!ported.ok) return await run(forwarded);
+      if (!ported.ok) return other ? await other(forwarded) : { error: ported.reason };
       return {
         ...ported.view, ...(ported.reason ? { reason: ported.reason } : {}),
         ...(ported.started ? { terminal: ported.started.terminal, space: ported.started.space, parent: ported.started.parent, resumed: ported.started.resumed } : {}),
@@ -1108,7 +1117,7 @@ export class CollieService {
       });
       if (ported.ok) return ported.view as Json;
     }
-    if (["list", "show", "status", "edit"].includes(command)) return run(forwarded);
+    if (["list", "show", "status", "edit"].includes(command)) return other ? await other(forwarded) : { error: noStore(command) };
 
     if (command === "add" && this.#options.taskStore && typeof rest[0] === "string") {
       const ported = await addTask({
@@ -1129,7 +1138,8 @@ export class CollieService {
     }
 
     if (command === "add") {
-      const task = await run(forwarded);
+      if (!other) return { error: noStore(command) };
+      const task = await other(forwarded);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
@@ -1171,7 +1181,10 @@ export class CollieService {
             run: this.#run(),
           })
           : null;
-        if (!ported?.ok) await run(forwarded);
+        if (!ported?.ok) {
+          if (!other) return { error: ported?.reason ?? noStore(command) };
+          await other(forwarded);
+        }
       }
       const receipt = await waitForHerdrReceipt({
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
@@ -1182,7 +1195,9 @@ export class CollieService {
 
     // Only accepting and dropping are Decisions; any other command is answered above, or by the
     // vendored command, and must never fall into the archive reply.
-    if (command !== "accept" && command !== "done") return run(forwarded);
+    if (command !== "accept" && command !== "done") {
+      return other ? await other(forwarded) : { error: `collie task ${command} is not a command this service answers` };
+    }
 
     const receipt = this.ledger.receipts.findLast((item) => item.task?.id === ref);
     const outcome = await this.reply({
@@ -1229,7 +1244,7 @@ export class CollieService {
     const terminals = live ?? await this.#liveTerminals();
     // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
     if (!terminals.some((terminal) => typeof terminal.labels?.[LABELS.task] === "string")) return [];
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     const runtime = this.#run();
     const known = new Set<string>();
     // An archived Task is hidden from the default list and still owns its terminals.
@@ -1405,7 +1420,7 @@ export class CollieService {
       if (typeof taskRef !== "string" || !taskRef) throw error;
       const cachedFolder = this.#tasks.get(taskRef)?.folder;
       if (typeof cachedFolder === "string" && cachedFolder) return cachedFolder;
-      const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef, "--json"]);
+      const view = await this.#runner()(["show", taskRef, "--json"]);
       if (typeof view.folder !== "string" || !view.folder) throw error;
       return view.folder;
     }
@@ -1418,7 +1433,7 @@ export class CollieService {
     const args = [command, taskRef, "--folder", folder,
       ...(command === "start" ? ["--space", decision.space] : []), "--json"];
     if (doneBy) args.push("--done-by", doneBy);
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     try {
       if (command !== "start" && this.#options.taskStore) {
         const ported = await completeTask({

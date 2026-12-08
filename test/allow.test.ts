@@ -50,7 +50,7 @@ describe("the permission hook", () => {
 });
 
 describe("the collie entry", () => {
-  test("it answers from the service, and `vendored` hands it to the vendored command", async () => {
+  test("it answers from the service, and says the vendored layer is gone", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-entry-"));
     try {
       const seen: { url: string; body: any }[] = [];
@@ -65,14 +65,16 @@ describe("the collie entry", () => {
         },
       });
       // Awaited, not spawnSync: the socket server runs in this process and has to answer.
-      const run = async (args: string[], stdin = ""): Promise<{ out: string; code: number }> => {
+      const run = async (args: string[], stdin = ""): Promise<{ out: string; err: string; code: number }> => {
         const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "bin", "collie"), ...args], {
           stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe",
           env: { ...process.env, COLLIE_STATE_DIR: dir, HC_TERMINAL_ID: "t1" },
         });
-        const out = (await new Response(child.stdout).text()).trim();
+        const [out, err] = await Promise.all([
+          new Response(child.stdout).text(), new Response(child.stderr).text(),
+        ]);
         await child.exited;
-        return { out, code: child.exitCode ?? -1 };
+        return { out: out.trim(), err, code: child.exitCode ?? -1 };
       };
       expect((await run(["alert", "Deploy is down", "--body", "why"])).out).toBe("the service's words");
       expect(seen.at(-1)).toEqual({ url: "/alert", body: { title: "Deploy is down", body: "why" } });
@@ -83,13 +85,10 @@ describe("the collie entry", () => {
       expect((await run(["_allow", "--command", "collie-task"], JSON.stringify({ tool_input: { command: "collie task status" } }))).out).toBe("ALLOWED");
       expect(seen.at(-1)!.body.raw).toContain("collie task status");
       expect((await run(["_session-note", "c1"])).out).toBe("_session-note words");
-      // What the service doesn't answer is still the vendored command's, on `collie vendored`:
-      // where there is no vendored layer to run, that half is not this test's to check.
-      if (vendorPresent) {
-        const vendored = await run(["vendored", "where"]);
-        expect(vendored.code).toBe(0);
-        expect(vendored.out).toContain(".json");
-      }
+      // The vendored task layer is not part of the runtime any more, and the entry says so.
+      const gone = await run(["vendored", "where"]);
+      expect(gone.code).toBe(2);
+      expect(gone.err).toContain("the vendored task layer is gone");
       server.stop(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
