@@ -345,9 +345,17 @@ export default class InboxSettings extends View {
       const token = InputState.new({ placeholder: "paste the token" });
       provider.set_value(connection.provider ?? "");
       apiBase.set_value(connection.api_base_url ?? "");
+      // A configured token shows as a mask; the field is where a new one is pasted.
+      token.set_value(connection.token_ref ? "********" : "");
+      token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
       apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
-      token.on("blur", (_e, cx) => this.saveToken(name, token.content().text.trim(), cx));
+      token.on("blur", (_e, cx) => {
+        const value = token.content().text.trim();
+        if (!value) { token.set_value(connection.token_ref ? "********" : ""); return; }
+        if (value === "********") return;
+        this.saveToken(name, value, cx);
+      });
       this.connectionInputs[name] = { provider, apiBase, token };
     }
     for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
@@ -396,7 +404,7 @@ export default class InboxSettings extends View {
       try {
         await writeTextFile(path, JSON.stringify({ name: ref, value }));
         this.saveConnection(name, { token_ref: ref }, cx);
-        this.connectionInputs[name]?.token.set_value("");
+        this.connectionInputs[name]?.token.set_value("********");
       } catch (error) { this.tokenError = String(error?.message ?? error); }
       cx.notify();
     });
