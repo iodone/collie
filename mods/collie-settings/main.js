@@ -62,6 +62,7 @@ export default class InboxSettings extends View {
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.sourceError = null;
+    this.tokenError = null;
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.copied = null;
@@ -347,7 +348,7 @@ export default class InboxSettings extends View {
       token.set_value(connection.token_ref ?? "");
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
       apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
-      token.on("blur", (_e, cx) => this.saveConnection(name, { token_ref: token.content().text.trim() }, cx));
+      token.on("blur", (_e, cx) => this.saveToken(name, token.content().text.trim(), cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
     for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
@@ -386,6 +387,21 @@ export default class InboxSettings extends View {
 
   saveConnection(name, patch, cx) {
     this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), ...patch } }, cx);
+  }
+
+  /** A vault name stays a reference; a raw token goes into the vault and the config keeps its name. */
+  saveToken(name, value, cx) {
+    const raw = /^(glpat-|gldt-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)/.test(value);
+    if (!raw) { this.saveConnection(name, { token_ref: value }, cx); return; }
+    const ref = `${name}-token`;
+    const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(path, JSON.stringify({ name: ref, value }));
+        this.saveConnection(name, { token_ref: ref }, cx);
+      } catch (error) { this.tokenError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   saveSource(name, patch, cx) {

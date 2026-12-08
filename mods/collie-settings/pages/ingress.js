@@ -67,7 +67,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(field("API base URL", inputs.apiBase))
-        .child(field("Token", inputs.token))
+        .child(field("Token", inputs.token, github ? "名字,或直接贴 token" : "名字,或直接贴 token"))
         .child(field("拉取间隔", owner.pollEvery))
         .child(h_flex().gap(8).items_center()
           .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
