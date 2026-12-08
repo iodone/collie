@@ -23,7 +23,7 @@ for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep
 [ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
-json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+json() { bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]))' "$1"; }
 
 # ---- a recipe folder ---------------------------------------------------------------------
 WORK="$TMP/work"
@@ -47,7 +47,7 @@ cd "$WORK"
 ID=$($CLI publish ./report --title "Coverage by package" --json | json 'd["id"]')
 test -n "$ID" || fail "publish returned no id"
 LIST=$($CLI list --json)
-test "$(printf '%s' "$LIST" | json 'len(d["artifacts"])')" = "1" || fail "list: $LIST"
+test "$(printf '%s' "$LIST" | json 'd["artifacts"].length')" = "1" || fail "list: $LIST"
 test "$(printf '%s' "$LIST" | json 'd["artifacts"][0]["id"]')" = "$ID" || fail "list id"
 case "$LIST" in *'"store": "'"$HOME"'/.local/share/collie/artifacts/'*) ;; *) fail "list store: $LIST" ;; esac
 
@@ -73,28 +73,25 @@ test -f "$TMP/out-old/$ID-v1/recipe.json" || fail "older export"
 
 # ---- rm ------------------------------------------------------------------------------------
 $CLI rm "$ID" --json >/dev/null
-test "$($CLI list --json | json 'len(d["artifacts"])')" = "0" || fail "rm left it listed"
+test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left it listed"
 test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
 export COLLIE_TASK_STORE="$TMP/task-store"
 SLUG=$($CLI where --folder "$WORK" | json 'd["slug"]')
-python3 - "$COLLIE_TASK_STORE" "$SLUG" "$WORK" <<'PY'
-import json, os, sys
-store, slug, folder = sys.argv[1:]
-folder = os.path.realpath(folder)
-os.makedirs(store, exist_ok=True)
-with open(os.path.join(store, slug + ".json"), "w") as f:
-    json.dump({"folder": folder, "prefix": "COLL", "tasks": [{
-        "id": 42, "title": "Bind artifacts",
-        "agents": [
-            {"address": "t88", "role": "worker"},
-            {"address": "t90", "role": "reviewer"},
-            {"address": "t91", "role": "verifier"},
-            {"address": "t92", "role": "helper"}
-        ]
-    }]}, f)
-PY
+mkdir -p "$COLLIE_TASK_STORE"
+WORK_REAL=$(cd "$WORK" && pwd -P)
+cat > "$COLLIE_TASK_STORE/$SLUG.json" <<JSON
+{"folder": "$WORK_REAL", "prefix": "COLL", "tasks": [{
+  "id": 42, "title": "Bind artifacts",
+  "agents": [
+    {"address": "t88", "role": "worker"},
+    {"address": "t90", "role": "reviewer"},
+    {"address": "t91", "role": "verifier"},
+    {"address": "t92", "role": "helper"}
+  ]
+}]}
+JSON
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/hc" <<'SH'
 #!/bin/sh

@@ -6,6 +6,7 @@ import {
 } from "../kernel/task-options.ts";
 import { dependencyParts, parseDependsOn, setDependsOn } from "../kernel/task-deps.ts";
 import { fit, parseLeft } from "../kernel/task-status.ts";
+import { vendorPresent } from "./vendor.ts";
 
 // The vendored collie-task is the oracle for how a task's options become an agent's command line.
 const REPO = new URL("../", import.meta.url).pathname;
@@ -158,10 +159,16 @@ const cases: Case[] = [
   { fn: "task_settings", settings: spaces, folder: FOLDER, space: "sp1", task: {} },
 ];
 
-describe("task options and agent argv", () => {
-  const run = spawnSync("python3", [ORACLE, `${REPO}vendor/herdr-task`], { input: JSON.stringify(cases), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-  if (run.status !== 0) throw new Error(`the vendored oracle failed: ${run.stderr}`);
-  const expected = JSON.parse(run.stdout) as { ok?: unknown; error?: string }[];
+// The vendored layer answers every case in one go; where it is not there, these cases are skipped.
+const expected: { ok?: unknown; error?: string }[] = vendorPresent
+  ? (() => {
+    const run = spawnSync("python3", [ORACLE, `${REPO}vendor/herdr-task`], { input: JSON.stringify(cases), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    if (run.status !== 0) throw new Error(`the vendored oracle failed: ${run.stderr}`);
+    return JSON.parse(run.stdout);
+  })()
+  : [];
+
+describe.skipIf(!vendorPresent)("task options and agent argv", () => {
 
   for (const [index, case_] of cases.entries()) {
     test(`${case_.fn} ${JSON.stringify(case_).slice(0, 90)}`, () => {

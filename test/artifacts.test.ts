@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { canRun } from "./probe.ts";
 import { asVersion, publicOf, pyRepr, slugOf, stamp } from "../kernel/artifacts.ts";
 import { artifactRead } from "../service/flows/artifacts.ts";
 import { CollieService } from "../service/main.ts";
@@ -18,6 +19,10 @@ const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const MOD = resolve(import.meta.dir, "../mods/collie-artifacts");
 const ADAPTER = join(MOD, "runtime", "artifact_adapter.py");
+// The adapter is the baseline this file compares the service against, so where there is no
+// interpreter to run it these comparisons are skipped; the CLI itself is covered end to end by
+// mods/collie-artifacts/tests/artifact-cli.test.sh.
+const adapterPresent = existsSync(ADAPTER) && canRun("python3", ["-c", "pass"]);
 
 type Sandbox = { base: string; store: string; files: string; folder: string; app: string; bin: string };
 
@@ -111,7 +116,7 @@ function vendorStamp(ms: number): string {
   ], { encoding: "utf8" }).trim();
 }
 
-describe("collie artifact's read commands", () => {
+describe.skipIf(!adapterPresent)("collie artifact's read commands", () => {
   test("a folder's artifacts, as words and as JSON", async () => {
     const s = sandbox();
     expect(await mine(["list"], s)).toBe(theirs(["list"], s));
@@ -184,7 +189,7 @@ describe("collie artifact's read commands", () => {
   });
 });
 
-describe("the kernel's words", () => {
+describe.skipIf(!adapterPresent)("the kernel's words", () => {
   test("a folder's slug", () => {
     expect(slugOf("/home/me", "/home/me")).toBe("home");
     expect(slugOf("/home/me/shop/api", "/home/me")).toBe("shop-api");
@@ -213,7 +218,7 @@ describe("the kernel's words", () => {
   });
 });
 
-describe("collie artifact's write commands", () => {
+describe.skipIf(!adapterPresent)("collie artifact's write commands", () => {
   test("rm takes the artifact out of the list and off the disk", async () => {
     const mineBox = sandbox();
     const theirsBox = sandbox();
@@ -278,7 +283,7 @@ describe("collie artifact's write commands", () => {
   });
 });
 
-describe("collie artifact publish", () => {
+describe.skipIf(!adapterPresent)("collie artifact publish", () => {
   /** A recipe folder, and a window check that prints the same built UI in both looks. */
   function work(s: Sandbox): string {
     const dir = join(s.base, "report");
@@ -367,7 +372,7 @@ SPEC
   });
 });
 
-describe("collie artifact across machines", () => {
+describe.skipIf(!adapterPresent)("collie artifact across machines", () => {
   test("pack hands a version's files over as a tar, with its record", async () => {
     const mineBox = sandbox();
     const theirsBox = sandbox();
@@ -443,7 +448,7 @@ exit 0
   });
 });
 
-describe("collie artifact note", () => {
+describe.skipIf(!adapterPresent)("collie artifact note", () => {
   /** An artifact nobody bound to a task: its note goes to the agent that made it. */
   function unbound(box: Sandbox): void {
     writeFileSync(join(box.store, "other.json"), JSON.stringify({
@@ -501,7 +506,7 @@ exit 0
   });
 });
 
-describe("collie artifact picture", () => {
+describe.skipIf(!adapterPresent)("collie artifact picture", () => {
   /** A custom panel's version, which is what a picture is for. */
   function custom(box: Sandbox): void {
     writeFileSync(join(box.store, "game.json"), JSON.stringify({
@@ -552,7 +557,7 @@ describe("collie artifact picture", () => {
   });
 });
 
-describe("collie artifact convert", () => {
+describe.skipIf(!adapterPresent)("collie artifact convert", () => {
   /** An older GPUI artifact, and a window that draws it as a tree the converter reads. */
   function older(box: Sandbox, spec: string, live = false): void {
     writeFileSync(join(box.store, "old.json"), JSON.stringify({

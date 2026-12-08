@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settingsFor, settingsLayers } from "../kernel/settings.ts";
 import { readSettings } from "../plugins/state/files.ts";
+import { vendorPresent } from "./vendor.ts";
 
 // The vendored collie-task is the oracle for how the person's settings layer.
 const REPO = new URL("../", import.meta.url).pathname;
@@ -53,7 +54,7 @@ const fixtures: { name: string; settings?: unknown; space?: string; broken?: boo
   { name: "an unknown block is dropped", settings: { everywhere: { nope: { a: 1 }, driver: { model: "m" } } } },
 ];
 
-describe("settings layering", () => {
+describe.skipIf(!vendorPresent)("settings layering", () => {
   for (const fixture of fixtures) {
     test(fixture.name, () => {
       const dir = mkdtempSync(join(tmpdir(), "collie-settings-"));
