@@ -889,6 +889,8 @@ sequenceDiagram
 
 每个 Event 使用 `everywhere.coordinator` 与 space 覆盖配置启动一个全新的 headless `claude -p` 或 `codex exec`，同一 space 的 job 串行。它只通过 stdout 返回 CoordinatorResult，不持有终端、会话页面或持久 job 文件，也不要求交互式 Coordinator 在线。只有完整且通过校验的输出才分别写正式 Decision / Request；`spawn_task` 仍由 service 自动执行 Task `add + start`。CLI 启动失败、返回无效结果或 120 秒超时只记录来源 Message / Case 的调用失败并提供 Retry，不创建 waiting Decision，也不转交人工启动每一个正常 Task。
 
+完整链路（来源 → 边界 → 判断 → 事实 → 执行 → 投影 → 交付）、信息流转结构图与逐跳落点见 [`MESSAGE-FLOW.md`](MESSAGE-FLOW.md)。
+
 ### 9.7 Chat 投递序列
 
 ```mermaid
