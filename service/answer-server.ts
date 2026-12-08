@@ -4,7 +4,7 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
-const localRoutes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll", "/app", "/app/rotate", "/app/remove"];
+const localRoutes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll", "/app", "/app/rotate", "/app/remove", "/v1/secret"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -77,6 +77,7 @@ export function apiHandler(service: CollieService) {
 
       if (url === "/source/poll") return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
       if (url === "/app") return send(response, 200, service.createApp({ name: input.name, space: input.space }));
+      if (url === "/v1/secret") return send(response, 200, service.writeSecret(input));
       if (url === "/app/rotate") return send(response, 200, service.rotateApp(input.name));
       if (url === "/app/remove") return send(response, 200, service.removeApp(input.name));
 

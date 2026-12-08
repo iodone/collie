@@ -182,6 +182,31 @@ export class CollieService {
    */
   #secretsError: { connection?: string; error: string } | null = null;
 
+  /** A token posted to the API: kept in the vault, the connection points at it, checks refresh. */
+  writeSecret(input: { name?: string; value?: string; connection?: string }): Json {
+    const name = String(input.name ?? "");
+    const value = String(input.value ?? "");
+    const connectionName = String(input.connection ?? "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
+    if (!value) throw new Error("a secret needs a value");
+    if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) {
+      throw new Error(`no connection ${connectionName}`);
+    }
+    const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const vault = join(home, "vault.json");
+    let secrets: Json = {};
+    try { secrets = asMap(JSON.parse(readFileSync(vault, "utf8"))?.secrets); } catch { /* a new vault */ }
+    const temporary = `${vault}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
+    renameSync(temporary, vault);
+    chmodSync(vault, 0o600);
+    if (connectionName) this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
+    this.#secretsError = null;
+    this.#checksAt = 0;
+    return { ok: true, name };
+  }
+
   async applyPendingSecretWrite(): Promise<void> {
     const directory = join(this.stateDir, "secrets-write");
     if (!existsSync(directory)) return;

@@ -423,7 +423,6 @@ export default class InboxSettings extends View {
   /** The field is the token itself: it goes into the vault, and the config keeps its name. */
   saveToken(name, value, cx) {
     const ref = `${name}-token`;
-    const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
     cx.spawn(async (cx) => {
       try {
         await this.post("/v1/secret", { name: ref, value, connection: name });
