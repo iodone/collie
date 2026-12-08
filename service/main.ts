@@ -18,6 +18,7 @@ import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
+import { checkConnection, checkRepo, type Check, type ConnectionCheck } from "./verify.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -93,6 +94,7 @@ export interface CollieServiceOptions {
   runtime?: { run?: RuntimeRunner };
   /** How a source is read; tests hand in their own fetch instead of the network. */
   poll?: { fetchItems?: Fetcher };
+  check?: { fetch?: unknown };
 }
 
 const argValue = (args: string[], name: string): string | undefined => {
@@ -171,18 +173,43 @@ export class CollieService {
     };
   }
 
+  /** What the last check said about each connection and each repository, kept for the page. */
+  #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
+  #checksAt = 0;
+
+  /** One call per connection and per repository, at most every five minutes. */
+  async refreshChecks(force = false): Promise<void> {
+    const now = (this.#options.now ?? (() => new Date()))();
+    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    this.#checksAt = now.getTime();
+    let config;
+    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    const connections: Record<string, ConnectionCheck> = {};
+    for (const [name, connection] of Object.entries(config.connections)) {
+      connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
+    }
+    const repos: Record<string, Check> = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      const connection = config.connections[source.connection ?? ""];
+      const repo = (source.repos ?? [])[0];
+      if (!connection || !repo) continue;
+      repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
+    }
+    this.#checks = { connections, repos };
+  }
+
   /** Connections, sources and clients as the page shows them, with what polling has seen. */
   ingressView(): Json {
     try {
       const config = loadIngressConfig(this.configDir);
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
-        legacy_clients: config.legacyClients, poll: config.poll,
+        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks,
         activity: readActivity(this.stateDir), listener: this.listener,
       };
     } catch {
       return {
-        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {},
+        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
         activity: { sources: {}, clients: {} }, listener: null,
       };
     }
@@ -684,6 +711,7 @@ export class CollieService {
       sources: { ...asMap(current.sources) },
       apps: { ...asMap(current.apps) },
     };
+    this.#checksAt = 0;
     if (typeof input.every === "string") {
       // The pace every source is read at: one value, above the sources.
       next.poll = { ...asMap(current.poll), every: input.every };
@@ -1455,6 +1483,7 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
+    await this.refreshChecks().catch(() => {});
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
     // External events are read, never pushed: a source that is due is polled here.

@@ -1052,6 +1052,45 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
 
+  test("a connection and a repository are checked against the provider, without ever returning a token", async () => {
+    const { checkConnection, checkRepo } = await import("../service/verify.ts");
+    const now = new Date("2026-01-01T00:00:00Z");
+    const seen: string[] = [];
+    const ok = (body: unknown) => async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push(`${url} ${JSON.stringify(init.headers)}`);
+      return { ok: true, status: 200, statusText: "OK", json: async () => body };
+    };
+    const missing = async () => ({ ok: false, status: 404, statusText: "Not Found", json: async () => ({}) });
+    const gitlab = { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "gl" };
+    const github = { provider: "github", api_base_url: "https://api.github.com", token_ref: "gh" };
+
+    process.env.COLLIE_SECRETS_HOME = scratch();
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(`${process.env.COLLIE_SECRETS_HOME}/`, { recursive: true });
+    writeFileSync(`${process.env.COLLIE_SECRETS_HOME}/vault.json`, JSON.stringify({ secrets: { gl: "glpat-x", gh: "ghp-y" } }));
+
+    // The token travels in the provider's own header and never comes back in the answer.
+    const who = await checkConnection(gitlab, now, ok({ username: "zhang" }) as never);
+    expect(who).toEqual({ vault: true, api: { ok: true, who: "zhang", at: now.toISOString() }, at: now.toISOString() });
+    expect(JSON.stringify(who)).not.toContain("glpat-x");
+    expect(seen.at(-1)).toContain("private-token");
+    expect(await checkConnection(github, now, ok({ login: "mi" }) as never)).toMatchObject({ api: { who: "mi" } });
+    expect(seen.at(-1)).toContain("Bearer");
+
+    // A repository is one call: GitLab by encoded path, GitHub by owner/name.
+    expect(await checkRepo(gitlab, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/projects/olap%2Fmiergo");
+    expect(await checkRepo(github, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/repos/olap/miergo");
+    expect(await checkRepo(gitlab, "nope/nope", now, missing as never)).toEqual({ ok: false, error: "404 not found", at: now.toISOString() });
+
+    // No token in the vault: nothing is called.
+    const before = seen.length;
+    expect(await checkConnection({ provider: "gitlab", api_base_url: "https://x/api/v4", token_ref: "absent" }, now, ok({}) as never))
+      .toEqual({ vault: false, at: now.toISOString() });
+    expect(seen.length).toBe(before);
+  });
+
   test("how often sources are read is one interval, written at the root of sources.json", () => {
     const dir = scratch();
     const configDir = join(dir, "config");
@@ -1337,7 +1376,7 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
-      poll: {},
+      poll: {}, checks: { connections: {}, repos: {} },
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       apps: {},
