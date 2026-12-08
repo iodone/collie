@@ -55,8 +55,6 @@ beforeEach(() => {
   }
   // the dependencies the installer looks for
   mkdirSync(fakeBin, { recursive: true });
-  writeFileSync(join(fakeBin, "herdr-task"), "#!/bin/sh\necho 'herdr-task 3.1.33'\n");
-  chmodSync(join(fakeBin, "herdr-task"), 0o755);
   for (const name of ["bun", "git"]) {
     writeFileSync(join(fakeBin, name), "#!/bin/sh\nexit 0\n");
     chmodSync(join(fakeBin, name), 0o755);

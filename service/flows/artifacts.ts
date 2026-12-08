@@ -1,7 +1,7 @@
-// `collie artifact <command>`: the commands that only read the store — a folder's artifacts, where
-// they are listed, one artifact and its versions, a version's files copied out, the guide. The
-// commands that write (publish, update, rm, convert, note, picture, pull, link, open, new, pack)
-// still go to the mod's runtime adapter; the words here are the vendored command's, byte for byte.
+// `collie artifact <command>`: every command the CLI asks for, answered here — what only reads the
+// store (a folder's artifacts, where they are listed, one artifact and its versions, a version's
+// files copied out, the guide) and what writes (publish, update, rm, convert, note, picture, pull,
+// link, open, new, pack). The words are the ones the vendored command printed, byte for byte.
 
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

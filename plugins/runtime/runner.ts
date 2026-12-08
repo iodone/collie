@@ -1,4 +1,4 @@
-// Running a command for the service: herdr, herdr-app, python. IO only.
+// Running a command for the service: hc, herdr-app, git, magick, tar. IO only.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";

@@ -3,7 +3,7 @@
 // Only what this port can do is done here: --base, --branch, --at, --in, --here and --worktree
 // change where and when a task runs, a running or ready task is projected over its live agents,
 // a dependency on another machine or list is read over there, and renaming an agent's tab goes
-// through herdr-app. Those go back to the vendored command.
+// through herdr-app. What this port cannot do it declines, and the caller says so.
 //
 // Every one of those decisions is made on the list as it is on disk, before the store is opened:
 // a declined edit writes nothing.

@@ -86,7 +86,7 @@ export interface CollieServiceOptions {
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
   runtime?: { run?: RuntimeRunner };
-  /** The task store the ported task layer reads; without it every task command goes to the vendored CLI. */
+  /** The task store the ported task layer reads; without it a task command says it has none. */
   taskStore?: { dir?: string };
 }
 
@@ -362,7 +362,7 @@ export class CollieService {
   }
 
   /** The runner a task snapshot reads through: `list` is this service's own, everything else is the
-   *  agent runner's (the vendored command's, for what it alone answers). */
+   *  task layer's own `taskCommand` (or the layer a test injects). */
   #snapshotRunner(): TaskRunner {
     const fallback = this.#runner();
     if (!this.#options.taskStore) return fallback;
