@@ -55,15 +55,18 @@ export function spaceHint(owner, ) {
 export function connectionCard(owner, t, name, connection, check = null) {
     const inputs = owner.connectionInputs[name];
     const github = (connection.provider ?? "gitlab") === "github";
-    const badge = !check ? "…"
+    // No token configured: the card says unconnected, not the provider with a placeholder badge.
+    const configured = Boolean(connection.token_ref);
+    const badge = !configured ? "未连接"
+      : !check ? "…"
       : !check.vault ? "○ vault 里没有这个 token"
       : check.api?.ok ? `● ${check.api.who || "已连接"}`
       : `⚠ ${check.api?.error ?? "API 不通"}`;
     const bad = Boolean(check && !check.vault);
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(connection.provider ?? "gitlab", { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(configured ? (connection.provider ?? "gitlab") : "未连接", { size: TEXT.body, color: t.foreground })))
+        .when(configured, (el) => el.child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim }))))
         .child(div().flex_1())
         .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(owner.dirty.size ? "unsaved" : "", { size: TEXT.label, color: t.dim })))
         .child(button(`connection-save-${name}`, "Save", { kind: "primary", disabled: !owner.dirty.size, onClick: (_e, cx) => owner.saveConnectionFields(name, cx) })))

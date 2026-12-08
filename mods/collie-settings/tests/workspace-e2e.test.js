@@ -433,7 +433,8 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Pull · GitLab");
     expect(shown).not.toContain("Applies to");
     // The card is named by the provider and, once the check answers, by who it is.
-    expect(shown).toContain("gitlab");
+    // No token configured yet: the card says unconnected, not the provider with a placeholder.
+    expect(shown).toContain("未连接");
     expect(shown).toContain("olap/miergo");
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
