@@ -46,11 +46,10 @@ import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
 import { browserPass } from "./flows/browser.ts";
-import { autoCommand, automationsRound } from "./flows/automations.ts";
-import { autopilotPass, checkCommand, completeCommand, listCommand, progressCommand, readCommand, switchCommand } from "./flows/autopilot.ts";
-import { artifactRead } from "./flows/artifacts.ts";
-import { feedbackCommand } from "./flows/feedback.ts";
-import { homeCommand, homePass } from "./flows/home.ts";
+import { automationsRound } from "./flows/automations.ts";
+import * as commands from "./commands.ts";
+import { autopilotPass } from "./flows/autopilot.ts";
+import { homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
 import { sessionNote } from "../plugins/agent/assistant-settings.ts";
@@ -259,6 +258,15 @@ export class CollieService {
 
   #run(): RuntimeRunner {
     return this.#options.runtime?.run ?? defaultRuntimeRunner;
+  }
+
+  /** What the command adapters need from this service. */
+  #commands(): commands.CommandContext {
+    return {
+      run: this.#run(),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      ...(this.#options.taskStore ? { taskStore: this.#options.taskStore } : {}),
+    };
   }
 
   async #runtimeJson(file: string, args: string[]): Promise<Json> {
@@ -878,63 +886,18 @@ export class CollieService {
 
   /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
    *  its Coordinator offers it to the person and files it only on yes. */
-  async feedbackCommand(args: string[]): Promise<Json> {
-    const home = process.env.HOME ?? "";
-    const result = await feedbackCommand({
-      args, root: storeRoot(this.#options.taskStore?.dir), cfg: readSettings(settingsPath()), home,
-      appHome: join(home, ".config", "herdr-app"),
-      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
-    });
-    return { ...result.view, text: result.text };
-  }
+  async feedbackCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.feedback(this.#commands(), args, ...rest); }
 
   /** `home show|report|pass`: what the home Assistant asks, and one round now. */
-  async homeCommand(args: string[]): Promise<Json> {
-    const home = process.env.HOME ?? "";
-    const result = await homeCommand({
-      args, root: storeRoot(this.#options.taskStore?.dir), cfg: readSettings(settingsPath()), home,
-      appHome: join(home, ".config", "herdr-app"),
-      worktrees: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
-      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
-    });
-    return { ...result.view, text: result.text };
-  }
+  async homeCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.home(this.#commands(), args, ...rest); }
 
   /** `autopilot progress|complete|check`: what an Assistant on Autopilot saves, and a schedule
    *  checked without saving. (Switching it on or off, and its settings, stay the vendored
    *  command's until their slice.) */
-  async autopilotCommand(args: string[]): Promise<Json> {
-    const settings = readSettings(settingsPath());
-    const home = process.env.HOME ?? "";
-    const options = {
-      root: storeRoot(this.#options.taskStore?.dir), cfg: settings, home,
-      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
-    };
-    const [sub, ...rest] = args;
-    const result = sub === "progress" ? await progressCommand({ ...options, args: rest })
-      : sub === "complete" ? await completeCommand({ ...options, args: rest })
-        : sub === "check" ? checkCommand({ args: rest, now: options.now })
-          : sub === "list" ? await listCommand({ ...options, args: rest })
-            : sub === "show" || sub === "heartbeat" ? await readCommand({ ...options, args: rest, sub })
-            : ["on", "off", "run-now", "set"].includes(sub)
-              ? await switchCommand({ ...options, args: rest, sub: sub as "on" | "off" | "run-now" | "set" })
-              : (() => { throw new Error(`autopilot supports only list/show/heartbeat/on/off/set/run-now/progress/complete/check, not ${sub}`); })();
-    return { ...result.view, text: result.text };
-  }
+  async autopilotCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.autopilot(this.#commands(), args, ...rest); }
 
   /** `auto ...`: a folder's saved task that a time or an event adds again. */
-  async autoCommand(args: string[]): Promise<Json> {
-    const settings = readSettings(settingsPath());
-    const home = process.env.HOME ?? "";
-    const result = await autoCommand({
-      args, root: storeRoot(this.#options.taskStore?.dir), settings, home,
-      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
-      machine: machineOf(settings, process.env),
-      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
-      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
-    });
-    return result.feed ?? result.rows ?? { ...result.view, text: result.text };
-  }
+  async autoCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.auto(this.#commands(), args, ...rest); }
 
   /** Every live Assistant on every machine reachable from here (`collie assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
@@ -1210,23 +1173,7 @@ export class CollieService {
     return { ...outcome, decision_id: decision.id };
   }
 
-  async artifactCommand(args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
-    const machine = argValue(args, "--on");
-    const run = this.#run();
-    if (machine) {
-      const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
-      const environment = Object.entries(env).map(([key, value]) => `${key}=${value}`);
-      const text = await run("hc", ["exec", "--on", machine, "--", ...(environment.length ? ["env", ...environment] : []), "collie", "artifact", ...remoteArgs]);
-      return { text };
-    }
-    const modDir = [
-      resolve(new URL("../mods/collie-artifacts", import.meta.url).pathname),
-      join(homedir(), ".config", "herdr-app", "mods", "collie-artifacts"),
-    ].find((path) => existsSync(path));
-    if (!modDir) throw new Error("The artifact mod is not installed");
-    // Every command is the service's own now: nothing here spawns the mod's runtime adapter.
-    return artifactRead({ args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run });
-  }
+  async artifactCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.artifact(this.#commands(), args, ...rest); }
 
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");

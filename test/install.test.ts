@@ -147,6 +147,9 @@ describe("the installer", () => {
     expect(executable(entry)).toBe(true);
     expect(readFileSync(join(root, ".local/state/collie/ruleset.json"))).toEqual(readFileSync(join(source, "protocol/fixtures/ruleset.json")));
     expect(existsSync(home)).toBe(false);
+    // Nothing Collie runs is Python: the baselines the tests compare against are not installed.
+    const shipped = Object.keys(manifest.files).filter((relative) => relative.endsWith(".py"));
+    expect(shipped).toEqual([]);
     const result = await runCli(["doctor", "--root", root]);
     expect(result.out).toContain("doctor: all checks passed");
   }, 30_000);

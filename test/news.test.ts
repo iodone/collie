@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,9 +14,11 @@ import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // What Herdr tells a space's Assistant: this test runs the vendored command on fixed tasks and
 // views (test/vendor-news.py) and compares the ported words, events and stalls with it.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-news.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-news.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 const NOW = vendor.now as number;
 
 const task = (over: Json = {}): Json => ({
@@ -37,7 +40,7 @@ const VIEWS: Record<string, Json> = {
 const REF = "FOLD-1";
 const line = (t: Json, view: Json, event: string, words?: string) => newsLine({ ref: REF, task: t, view, event, words });
 
-describe("what Herdr tells a space's Assistant", () => {
+describe.skipIf(!vendorPresent)("what Herdr tells a space's Assistant", () => {
   test("the line, the event and a backup's words are the vendored command's", () => {
     expect(Object.fromEntries([0, 0.5, 1, 5, 59, 60, 90, 120, 200].map((n) => [String(n), minutes(n)]))).toEqual(vendor.minutes);
     const backup = task({ backup: { from: "claude", to: "codex", why: "Out of allowance" } });
@@ -75,7 +78,7 @@ describe("what Herdr tells a space's Assistant", () => {
   });
 });
 
-describe("the news pass", () => {
+describe.skipIf(!vendorPresent)("the news pass", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-news-"));
     mkdirSync(join(dir, "folder"), { recursive: true });

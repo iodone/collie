@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,9 +11,11 @@ import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // Feedback for Shepherdr: this test runs the vendored command on fixed words (test/vendor-feedback.py)
 // and compares the ported kernel with it, then drives the command's paths.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-feedback.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-feedback.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 const NOW = 1_700_000_000_000;
 const HOME = "/home/me";
 const PRIVATE = ["Ada Lovelace", "Ada", "laptop"];
@@ -24,7 +27,7 @@ const TEXT = "Key ghp_abcdefghijklmnopqrstuvwxyz012345 and API_KEY=hunter2\n"
 const FIELDS: Json = { goal: "Prove the thing", happened: "It refused", tried: "", expected: "It accepts", fix: "Look at the check", repro: "collie task ready\n".repeat(30) };
 const ENV: Json = { collie: "1.2.3", os: "macOS 15.0 (arm64)", agent: "Claude Code 2.0", surface: "the Herdr window" };
 
-describe("feedback's words", () => {
+describe.skipIf(!vendorPresent)("feedback's words", () => {
   test("its one line, key, trimming and redaction are the vendored command's", () => {
     expect(Object.fromEntries(["  a   b  ", "", "x".repeat(200), "y".repeat(40)].map((text) => [text, oneLine(text)]))).toEqual(vendor.one_line);
     expect({ "60": oneLine("z".repeat(100), 60) }).toEqual(vendor.one_line_n);
@@ -49,7 +52,7 @@ describe("feedback's words", () => {
   });
 });
 
-describe("the feedback command", () => {
+describe.skipIf(!vendorPresent)("the feedback command", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-feedback-"));
     mkdirSync(join(dir, "folder"), { recursive: true });

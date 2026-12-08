@@ -100,7 +100,9 @@ function sourceFiles(source: string): Map<string, string> {
           walk(path);
           continue;
         }
-        if (!entry.isFile() || entry.name.endsWith(".pyc")) continue;
+        // Nothing Collie runs is Python: the baselines the tests compare against (the vendored task
+        // layer is not installed at all, and the artifact adapter stays in the checkout) are not shipped.
+        if (!entry.isFile() || entry.name.endsWith(".py") || entry.name.endsWith(".pyc")) continue;
         files.set(`${destination}/${relative(base, path).split(sep).join("/")}`, path);
       }
     };

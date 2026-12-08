@@ -16,6 +16,7 @@ import { startAgain } from "./task-again.ts";
 import { resolveFolder } from "./task-show.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { defaultSpace } from "../../plugins/herdr/space.ts";
+import { argValue, hasFlag } from "../../kernel/args.ts";
 
 export type SwitchOptions = {
   root: StoreRoot; settings: Json; folder?: string; ref: string; now?: number; run: RuntimeRunner;
@@ -30,13 +31,9 @@ export type SwitchResult = {
 
 /** switch's flags, as the command line carries them. */
 export function switchFlagsFromArgv(rest: string[]): Pick<SwitchOptions, "agent" | "argv" | "parent" | "keep" | "space"> {
-  const value = (name: string): string | undefined => {
-    const index = rest.indexOf(name);
-    return index >= 0 ? rest[index + 1] : undefined;
-  };
-  const flags: Pick<SwitchOptions, "agent" | "argv" | "parent" | "keep" | "space"> = { keep: rest.includes("--keep") };
+  const flags: Pick<SwitchOptions, "agent" | "argv" | "parent" | "keep" | "space"> = { keep: hasFlag(rest, "--keep") };
   for (const [name, flag] of [["--agent", "agent"], ["--argv", "argv"], ["--parent", "parent"], ["--space", "space"]] as const) {
-    const given = value(name);
+    const given = argValue(rest, name);
     if (given !== undefined) flags[flag] = given;
   }
   return flags;

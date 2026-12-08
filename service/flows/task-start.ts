@@ -23,6 +23,7 @@ import { waitReason } from "./task-wait.ts";
 import { defaultSpace } from "../../plugins/herdr/space.ts";
 import { machineHold } from "../../plugins/machine/sample.ts";
 import { logReader } from "../../plugins/agent/words.ts";
+import { argValue, hasFlag } from "../../kernel/args.ts";
 
 export type StartFlags = {
   at?: string; in?: string; here?: boolean; worktree?: boolean;
@@ -46,16 +47,12 @@ export type StartResult =
 
 /** start's flags, as the command line carries them. */
 export function startFlagsFromArgv(rest: string[]): StartFlags {
-  const value = (name: string): string | undefined => {
-    const index = rest.indexOf(name);
-    return index >= 0 ? rest[index + 1] : undefined;
-  };
   const flags: StartFlags = {
-    here: rest.includes("--here"), worktree: rest.includes("--worktree"), now: rest.includes("--now"),
+    here: hasFlag(rest, "--here"), worktree: hasFlag(rest, "--worktree"), now: hasFlag(rest, "--now"),
   };
   for (const [name, flag] of [["--at", "at"], ["--in", "in"], ["--branch", "branch"], ["--space", "space"],
     ["--agent", "agent"], ["--argv", "argv"], ["--parent", "parent"]] as const) {
-    const given = value(name);
+    const given = argValue(rest, name);
     if (given !== undefined) flags[flag] = given;
   }
   return flags;

@@ -21,10 +21,10 @@ import { configTask } from "../../service/flows/task-config.ts";
 import { switchFlagsFromArgv, switchTask } from "../../service/flows/task-switch.ts";
 import type { StepRunner } from "./harness.ts";
 
-const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
+const PYTHON = Bun.which("python3") ?? "python3";
 // The vendored command names sys.executable in an agent's hook; the harness scrubs both python
 // paths to one placeholder, so the port has to name the same interpreter the digest was made with.
-const PYTHON_REAL = spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || PYTHON;
+const PYTHON_REAL = Bun.which("python3") ? spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || PYTHON : "";
 const VENDOR_ENTRY = new URL("../../vendor/herdr-task/herdr-task", import.meta.url).pathname;
 
 export const serviceRun: StepRunner = async (argv, box) => {

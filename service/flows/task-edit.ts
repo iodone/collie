@@ -22,6 +22,7 @@ import { whenFrom } from "../../kernel/when.ts";
 import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
 import { nameTaskTabs, retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { logReader } from "../../plugins/agent/words.ts";
+import { argValue, argValues, hasFlag } from "../../kernel/args.ts";
 
 export type EditFlags = {
   title?: string; prompt?: string; promptFile?: string;
@@ -36,17 +37,12 @@ export type EditResult = { ok: true; view: Json } | { ok: false; reason: string 
 
 /** edit's flags, as the command line carries them. */
 export function editFlagsFromArgv(rest: string[]): EditFlags {
-  const value = (name: string): string | undefined => {
-    const index = rest.indexOf(name);
-    return index >= 0 ? rest[index + 1] : undefined;
-  };
-  const values = (name: string): string[] => rest.flatMap((arg, index) => (arg === name && rest[index + 1] !== undefined ? [rest[index + 1]] : []));
   return {
-    title: value("--title"), prompt: value("--prompt"), promptFile: value("--prompt-file"),
-    agent: value("--agent"), model: value("--model"), effort: value("--effort"), fast: value("--fast"), perm: value("--perm"),
-    set: values("--set"), startNotes: value("--start-notes"), finishNotes: value("--finish-notes"),
-    dependsOn: value("--depends-on"), base: value("--base"), branch: value("--branch"),
-    at: value("--at"), in: value("--in"), here: rest.includes("--here"), worktree: rest.includes("--worktree"),
+    title: argValue(rest, "--title"), prompt: argValue(rest, "--prompt"), promptFile: argValue(rest, "--prompt-file"),
+    agent: argValue(rest, "--agent"), model: argValue(rest, "--model"), effort: argValue(rest, "--effort"), fast: argValue(rest, "--fast"), perm: argValue(rest, "--perm"),
+    set: argValues(rest, "--set"), startNotes: argValue(rest, "--start-notes"), finishNotes: argValue(rest, "--finish-notes"),
+    dependsOn: argValue(rest, "--depends-on"), base: argValue(rest, "--base"), branch: argValue(rest, "--branch"),
+    at: argValue(rest, "--at"), in: argValue(rest, "--in"), here: hasFlag(rest, "--here"), worktree: hasFlag(rest, "--worktree"),
   };
 }
 

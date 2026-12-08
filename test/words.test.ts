@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import {
   askingSentence, askReason, backgroundJobs, lastQuestion, lastWords, logReader, openTool, ownLine, ownWork, permissionWords, spoken,
@@ -7,10 +8,12 @@ import type { Json } from "../plugins/agent/provider.ts";
 
 // Why a task waits, read from its agents' logs: this test runs the vendored command on fixed logs
 // (test/vendor-words.py, which also writes them) and compares the ported reader with it.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-words.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-words.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
-const { dir, now, paths, progress, stale_progress: staleProgress } = vendor.fixtures;
+}).stdout) : {};
+const { dir, now, paths, progress, stale_progress: staleProgress } = vendor.fixtures ?? { dir: "", now: 0, paths: [], progress: {}, stale_progress: {} };
 
 const task = (name: string, over: Json = {}): Json => ({
   id: 1, state: "running", started_at: now - 3_600_000, created_at: now - 3_600_000,
@@ -23,7 +26,7 @@ const live = (over: Json = {}): Json => ({
 });
 const NAMES = Object.keys(paths);
 
-describe("what an agent's log says about why its task waits", () => {
+describe.skipIf(!vendorPresent)("what an agent's log says about why its task waits", () => {
   test("its words, and the question they ask", () => {
     expect({
       plain: spoken("hi <hc no-reply/> there"),
