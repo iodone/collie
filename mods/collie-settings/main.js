@@ -592,15 +592,19 @@ export default class InboxSettings extends View {
 
 
   pollNow(name, cx) {
+    // A poll is a read: it does not wait behind the writes, and it always clears its own state.
     this.polling = name;
-    this.queueSave("ingress", async (cx) => {
+    cx.spawn(async (cx) => {
       try {
         await this.post("/source/poll", { name });
         await this.readSnapshotState(cx);
+      } catch (error) {
+        this.error = String(error?.message ?? error);
       } finally {
         this.polling = null;
       }
-    }, cx);
+      cx.notify();
+    });
   }
 
   spaceOfRepo(...args) { return spaceOfRepo(this, ...args); }
