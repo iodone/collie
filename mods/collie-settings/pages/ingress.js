@@ -96,8 +96,13 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const status = seen
       ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
-    const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : `✗ ${check.error ?? "检查失败"}`;
-    const bad = Boolean(check && !check.ok);
+    // The badge says a repository is there. An error is said once, in the line under the poll.
+    const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : "";
+    // The request URL says nothing a person needs: 401 Unauthorized is the whole cause.
+    const cause = [...new Set((seen?.last_error ?? "")
+      .split("; ")
+      .map((line) => line.replace(/^\S+ \S+: /, "").replace(/\s+for\s+\S+$/, "").trim())
+      .filter(Boolean))].join(" · ");
     const picked = spaces.find((space) => space.id === source.space) ?? null;
     const open = owner.repoSpaceOpen === name;
     const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
@@ -105,13 +110,13 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.id).text_color(bad ? t.ansi1 : t.dim).child(copyable(badge, { size: TEXT.id, color: bad ? t.ansi1 : t.dim })))
+        .child(div().text_size(TEXT.id).text_color(t.dim).child(copyable(badge, { size: TEXT.id, color: t.dim })))
         .child(button(`ingress-poll-${name}`, owner.polling === name ? "拉取中…" : "Poll now", {
           kind: "secondary", disabled: owner.polling === name,
           onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
-
+      .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
 }
 
 export function exampleBox(owner, t, id, state, text, note) {
