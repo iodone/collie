@@ -384,7 +384,10 @@ export default class InboxSettings extends View {
     try {
       if (this.dirty.has("token")) {
         const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
-        if (value && value !== "********") await this.post("/v1/secret", { name: `${name}-token`, value, connection: name });
+        if (value && value !== "********") {
+          await this.post("/v1/secret", { name: `${name}-token`, value, connection: name });
+          this.connectionInputs[name]?.token.set_value("********");
+        }
       }
       if (this.dirty.has("endpoint") || this.dirty.has("token") || this.dirty.has("every")) {
         const inputs = this.connectionInputs[name];

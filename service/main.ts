@@ -728,7 +728,9 @@ export class CollieService {
       const name = input.connection ?? input.source;
       if (group && name) {
         if (input.value === null || input.value === undefined) delete group[name];
-        else group[name] = input.value;
+        // A partial update keeps what it does not name: writing a connection must not drop its
+        // token_ref, and writing a source must not drop its repositories.
+        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
       }
     }
     this.#writeJson(path, next);

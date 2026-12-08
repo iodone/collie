@@ -62,7 +62,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
       : identified ? `● ${check.api.who}`
       : "● 已连接,但没有用户名";
     // The reason a connection is not there, in red, right after the word.
-    const reason = configured && check && !check.api?.ok ? (check.api?.error ?? "API 不通") : "";
+    const reason = configured && !check?.api?.ok ? (check?.api?.error ?? "API 不通") : "";
     const bad = !identified;
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
