@@ -411,8 +411,8 @@ describe("Settings › Connections", () => {
     await click("collie-settings-pull");
     const shown = texts();
     // A source is one repository now: its row carries the Space, the events and the check.
-    expect(shown).toContain("Pull");
-    expect(shown).toContain("Applies to");
+    expect(shown).toContain("Pull · GitLab");
+    expect(shown).not.toContain("Applies to");
     expect(shown).toContain("gitlab-internal");
     expect(shown).toContain("olap/miergo");
     expect(shown).toContain("Poll now");
@@ -421,12 +421,11 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Merge request");
     expect(shown).toContain("opened");
     expect(shown).toContain("添加仓库");
-    expect(byId("pull-scope-pick")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
     expect(byId("kinds-miergo-mrs-merge_request")).not.toBeNull();
     expect(byId("states-miergo-mrs-opened")).not.toBeNull();
     expect(byId("ingress-add-connection")).not.toBeNull();
-    expect(shown).toContain("Space id");
+    expect(shown).not.toContain("Space id");
     // The example request is the one the service will really send for this Space's source.
     const request = view.pullExampleState.value();
     expect(request).toContain("GET https://git.example.test/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=");
@@ -438,14 +437,9 @@ describe("Settings › Connections", () => {
     expect(event).toContain('"key": "olap/miergo!<iid>@<updated_at>"');
     await click("pull-example-tab-request");
 
-    // Another Space: the source that reads into alpha is not listed here, and the empty state says so.
-    await click("pull-scope-pick");
-    await click("pull-scope-beta");
-    const beta = texts();
-    expect(beta.some((text) => typeof text === "string" && text.includes("这个 Space 还没有 source"))).toBe(true);
-    expect(beta).not.toContain("miergo-mrs");
-    await click("pull-scope-pick");
-    await click("pull-scope-alpha");
+    // Every repository of this provider is listed; each row carries its own Space.
+    const all = texts();
+    expect(all.some((text) => typeof text === "string" && text.includes("olap/miergo"))).toBe(true);
   });
 
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
@@ -479,8 +473,7 @@ describe("Settings › Connections", () => {
     const shown = texts();
     expect(shown).toContain("Push");
     expect(shown).toContain("Apps");
-    expect(shown).toContain("Space id");
-    expect(shown).toContain("alpha");
+    expect(shown).not.toContain("Applies to");
     expect(shown).toContain("im-bridge");
     expect(shown.some((text) => typeof text === "string" && text.includes("sk-************"))).toBe(true);
     // An app that has sent nothing says nothing about it.
@@ -498,7 +491,6 @@ describe("Settings › Connections", () => {
     const rotated = queued().at(-1);
     expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
     expect(rotated.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
-    expect(byId("push-space-copy")).not.toBeNull();
     expect(byId("ingress-add-app")).not.toBeNull();
     expect(byId("app-key-dialog")).toBeNull();
 
@@ -513,16 +505,10 @@ describe("Settings › Connections", () => {
     await click("example-tab-cli");
     texts();
 
-    // Apps are shown for the picked Space only.
-    await click("push-scope-pick");
-    await click("push-scope-beta");
-    const beta = texts();
-    expect(beta).not.toContain("im-bridge");
-    expect(beta.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
-    expect(view.exampleState.value()).toContain('"space":"beta"');
-    await click("push-scope-pick");
-    await click("push-scope-alpha");
-    texts();
+    // Every app is listed, and the example uses the Space the first one files into.
+    const all = texts();
+    expect(all).toContain("im-bridge");
+    expect(view.exampleState.value()).toContain('"space":"alpha"');
 
     // New adds an app in place, under the name typed: no dialog, the row shows a masked key, and
     // the copy icon carries the real one.

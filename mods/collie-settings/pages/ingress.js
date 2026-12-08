@@ -236,14 +236,12 @@ export function pullPage(owner, t) {
       .filter(([, connection]) => (connection.provider ?? "gitlab") === provider);
     const mine = new Set(connections.map(([name]) => name));
     const sources = Object.entries(owner.ingressState.sources ?? {})
-      .filter(([, source]) => mine.has(source.connection ?? "") && owner.routedRepos(source, picked?.id).length);
+      .filter(([, source]) => mine.has(source.connection ?? ""));
     const activity = owner.ingressState.activity?.sources ?? {};
     const label = provider === "github" ? "GitHub" : "GitLab";
     return v_flex()
       .child(pageHeading(`Pull · ${label}`, `Collie 主动读 ${label};它不向 Collie 推送。`))
-      .child(owner.scopeGroup(t, "pull", list, picked, owner.pullScopeOpen,
-        () => { owner.pullScopeOpen = !owner.pullScopeOpen; },
-        (id, cx) => { owner.pullSpace = id; owner.pullScopeOpen = false; cx.notify(); }))
+      .child(div())
       .child(sectionLabel("Connection", `${label} 的端点和只读 token`))
       .when(!connections.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`还没有 ${label} 连接:起个名字,再填端点和 token 名。`, { size: TEXT.label, color: t.dim }))))
@@ -253,7 +251,7 @@ export function pullPage(owner, t) {
         .child(button("ingress-add-connection", "New", { kind: "secondary", onClick: (_e, cx) => owner.addConnection(cx) })))
       .child(sectionLabel("Repositories", "一行一个仓库:属于哪个 Space,读什么事件"))
       .when(!sources.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable("这个 Space 还没有 source。", { size: TEXT.label, color: t.dim }))))
+        .child(copyable("还没有仓库。", { size: TEXT.label, color: t.dim }))))
       .children(sources.map(([name, source]) => repoRow(owner, t, name, source, list, activity[name] ?? null, checks.repos?.[name] ?? null)))
       .child(h_flex().pt(8).gap(8).items_center()
         .child(div().w(240).child(Input.new(owner.newSource)))
@@ -272,26 +270,23 @@ export function pullPage(owner, t) {
 
 export function pushPage(owner, t) {
     const list = owner.liveSpaces();
-    const picked = list.find((space) => space.id === owner.pushSpace) ?? list[0] ?? null;
-    if (picked && owner.pushSpace !== picked.id) owner.pushSpace = picked.id;
-    const apps = Object.entries(owner.ingressState.apps ?? {}).filter(([, app]) => app.space === picked?.id);
+    const apps = Object.entries(owner.ingressState.apps ?? {});
+    const first = apps[0]?.[1] ?? null;
+    const spaceId = first?.space ?? list[0]?.id ?? "<space>";
     const activity = owner.ingressState.activity?.clients ?? {};
     const listener = owner.ingressState.listener ?? null;
     const legacy = owner.ingressState.legacy_clients ?? [];
     return v_flex()
       .child(pageHeading("Push", "任何 POST /v1/ingress 都要带 app key;没有 key 一律 401。"))
-      .child(owner.scopeGroup(t, "push", list, picked, owner.pushScopeOpen,
-        () => { owner.pushScopeOpen = !owner.pushScopeOpen; },
-        (id, cx) => { owner.pushSpace = id; owner.pushScopeOpen = false; cx.notify(); }))
       .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(sectionLabel("Apps"))
-      .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("这个 Space 还没有 app。", { color: t.dim }))))
+      .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("还没有 app。", { color: t.dim }))))
       .children(apps.map(([name, app]) => owner.appRow(t, name, app, activity[name] ?? null)))
       .child(h_flex().w_full().gap(8).py(8).items_center()
         .child(div().w(200).flex_none().child(Input.new(owner.newApp).w_full().text_size(TEXT.label)))
         .child(div().flex_1())
         .child(iconButton("ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => owner.createApp(cx))))
       .when(Boolean(owner.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${owner.appError}`, { color: t.ansi1 }))))
-      .child(owner.examples(t, apps[0]?.[1] ?? null, listener, picked?.id ?? "<space>"));
+      .child(owner.examples(t, first, listener, spaceId));
 }

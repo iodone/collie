@@ -929,10 +929,10 @@ export default class InboxSettings extends View {
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable("Collie", { size: TEXT.title, color: t.foreground })))
-      .child(this.topTab(t, "collaboration", "协作模式"))
+      .child(this.topTab(t, "collaboration", "harness"))
       .child(this.topTab(t, "ingress", "Ingress"))
-      .child(this.topTab(t, "workspace", "工作区"))
-      .child(this.topTab(t, "system", "系统"));
+      .child(this.topTab(t, "workspace", "space"))
+      .child(this.topTab(t, "system", "system"));
     const content = div().relative().flex_1().min_w(0).h_full()
       .child(div().id("collie-settings-body").size_full().overflow_y_scroll()
         .child(div().px(28).py(22)
