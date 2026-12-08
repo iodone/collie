@@ -118,20 +118,23 @@ export function toggleSwitch(id, on, onToggle, { disabled = false } = {}) {
 // opts: { size: "sm" 24 | "lg" 32, disabled, fill }.
 export function segmented(id, options, value, onPick, { size = "sm", disabled = false, fill = false } = {}) {
   const t = theme();
-  // No group surface, as Herdr's own tabs have none: the picked segment is the raised one.
-  return h_flex().h(size === "lg" ? H.lg : H.sm).flex_none().p(2).gap(2).rounded(RADIUS.control)
+  // Herdr's own segmented control: a bordered well, the picked segment a raised box of its own.
+  return h_flex().h(size === "lg" ? H.lg : H.sm).flex_none().p(3).gap(2).rounded(RADIUS.card)
+    .border_1().border_color(t.border).bg(t.background)
     .when(fill, (el) => el.w_full())
     .when(disabled, (el) => el.opacity(0.5))
     .children(options.map(([v, label, o]) => {
       const on = v === value, off = disabled || Boolean(o?.disabled);
-      return h_flex().id(`${id}-${v}`).h_full().px(8).justify_center().items_center().rounded(RADIUS.control - 2)
+      return h_flex().id(`${id}-${v}`).h_full().px(10).justify_center().items_center().rounded(RADIUS.control)
         .whitespace_nowrap().text_size(TEXT.label)
+        // Every segment carries a border so nothing moves when the pick changes one.
+        .border_1().border_color(on ? t.border : t.background)
         .when(fill, (el) => el.flex_1())
         .when(!fill, (el) => el.flex_none())
-        .when(on, (el) => el.bg(t.selected ?? t.raised).text_color(t.foreground).font_medium())
+        .when(on, (el) => el.bg(t.raised).text_color(t.foreground).font_medium())
         .when(!on && Boolean(o?.disabled), (el) => el.text_color(t.dim).opacity(0.6))
         .when(!on && !o?.disabled, (el) => el.text_color(t.muted))
-        .when(!on && !off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(!on && !off, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))
           .on_click((e, cx) => { cx.stop_propagation(); onPick(v, e, cx); cx.notify(); }))
         .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : o?.disabled ? t.dim : t.muted }));
     }));
