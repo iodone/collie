@@ -389,10 +389,8 @@ export default class InboxSettings extends View {
     this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), ...patch } }, cx);
   }
 
-  /** A vault name stays a reference; a raw token goes into the vault and the config keeps its name. */
+  /** The field is the token itself: it goes into the vault, and the config keeps its name. */
   saveToken(name, value, cx) {
-    const raw = /^(glpat-|gldt-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)/.test(value);
-    if (!raw) { this.saveConnection(name, { token_ref: value }, cx); return; }
     const ref = `${name}-token`;
     const path = `${channelFile("secrets-write")}/${String(Date.now()).padStart(13, "0")}-${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}.json`;
     cx.spawn(async (cx) => {
