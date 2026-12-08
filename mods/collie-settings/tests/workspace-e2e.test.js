@@ -417,14 +417,16 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("olap/miergo");
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
-    expect(shown).toContain("Token 名(vault)");
+    expect(shown).toContain("Token");
     expect(shown).toContain("Merge request");
     expect(shown).toContain("opened");
-    expect(shown).toContain("添加仓库");
+    expect(shown).toContain("拉取间隔");
+    expect(byId("ingress-add-source")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
     expect(byId("kinds-miergo-mrs-merge_request")).not.toBeNull();
     expect(byId("states-miergo-mrs-opened")).not.toBeNull();
-    expect(byId("ingress-add-connection")).not.toBeNull();
+    // One connection per provider: with one already there, there is nothing to add.
+    expect(byId("ingress-add-connection")).toBeNull();
     expect(shown).not.toContain("Space id");
     // The example request is the one the service will really send for this Space's source.
     const request = view.pullExampleState.value();
@@ -435,7 +437,6 @@ describe("Settings › Connections", () => {
     const event = view.pullExampleState.value();
     expect(event).toContain('"space_candidates": ["alpha"]');
     expect(event).toContain('"key": "olap/miergo!<iid>@<updated_at>"');
-    await click("pull-example-tab-request");
 
     // Every repository of this provider is listed; each row carries its own Space.
     const all = texts();
@@ -554,7 +555,8 @@ describe("Settings › Connections", () => {
     expect(pull).toContain("GitLab");
     expect(pull).toContain("GitHub");
     expect(pull.some((text) => typeof text === "string" && text.includes("还没有 GitLab 连接"))).toBe(true);
-    expect(pull.some((text) => typeof text === "string" && text.includes("添加仓库"))).toBe(true);
+    expect(byId("ingress-add-source")).not.toBeNull();
+    expect(byId("ingress-add-connection")).not.toBeNull();
 
     await click("collie-settings-push");
     const push = texts();

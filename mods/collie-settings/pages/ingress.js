@@ -2,13 +2,10 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
 import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
-// The ingress pages of the settings window: drawing only. Every function takes the view
-// it draws for, so the state and the writes stay in main.js.
 
 const KINDS = [["merge_request", "Merge request"], ["issue", "Issue"]];
 const STATES = [["opened", "opened"], ["closed", "closed"], ["all", "all"]];
 
-/** A row of choices, the picked ones raised: the service's own whitelist, not a text field. */
 function chips(t, id, options, values, onChange) {
   return h_flex().gap(6).children(options.map(([value, label]) => {
     const active = values.includes(value);
@@ -76,13 +73,12 @@ export function spaceHint(owner, ) {
 export function connectionCard(owner, t, name, connection, check = null) {
     const inputs = owner.connectionInputs[name];
     const github = (connection.provider ?? "gitlab") === "github";
-    const scope = github ? "repo(只读)" : "read_api";
-    const badge = !check ? "… 检查中"
+    const badge = !check ? "…"
       : !check.vault ? "○ vault 里没有这个 token"
       : check.api?.ok ? `● ${check.api.who || "已连接"}`
       : `⚠ ${check.api?.error ?? "API 不通"}`;
-    const draft = owner.tokenDraft[name];
     const bad = Boolean(check && !check.vault);
+    const draft = owner.tokenDraft[name];
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(name, { size: TEXT.body, color: t.foreground })))
@@ -90,11 +86,16 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(iconButton(`connection-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeConnection(name, cx))))
       .when(Boolean(inputs), (el) => el
         .child(field("API base URL", inputs.apiBase, github ? "https://api.github.com" : "https://git.n.xiaomi.com/api/v4"))
-        .child(field("Token 名(vault)", inputs.token, `需要 scope: ${scope}`))
+        .child(field("Token", inputs.token, github ? "scope: repo" : "scope: read_api"))
+        .child(field("拉取间隔", owner.pollEvery, "读窗口 = 两个间隔,最少五分钟"))
         .child(h_flex().gap(8).items_center()
+          .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
+            owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
+          } }))
+          .child(div().flex_1())
           .child(button(`connection-token-${name}`, "更换 token", { kind: "secondary", onClick: (_e, cx) => owner.openTokenDraft(name, cx) }))
           .when(owner.tokenOpen === name && Boolean(draft), (row) => row
-            .child(div().w(260).child(Input.new(draft)))
+            .child(div().w(240).child(Input.new(draft)))
             .child(button(`connection-token-save-${name}`, "保存", { kind: "primary", onClick: (_e, cx) => owner.setToken(name, cx) })))))
       .when(Boolean(owner.tokenError), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.tokenError, { size: TEXT.label, color: t.ansi1 }))));
 }
@@ -226,11 +227,10 @@ export function pullExamples(owner, t, source, connection, spaceId) {
   /** Pull: what Collie reads, grouped by the Space it reads into. */
 export function pullPage(owner, t) {
     const list = owner.liveSpaces();
-    const picked = list.find((space) => space.id === owner.pullSpace) ?? list[0] ?? null;
-    if (picked && owner.pullSpace !== picked.id) owner.pullSpace = picked.id;
     const saved = owner.ingressState.poll?.every;
     if (saved && !owner.pollEvery.content().text) owner.pollEvery.set_value(saved);
     const provider = owner.pullProvider;
+    const label = provider === "github" ? "GitHub" : "GitLab";
     const checks = owner.ingressState.checks ?? { connections: {}, repos: {} };
     const connections = Object.entries(owner.ingressState.connections ?? {})
       .filter(([, connection]) => (connection.provider ?? "gitlab") === provider);
@@ -238,34 +238,26 @@ export function pullPage(owner, t) {
     const sources = Object.entries(owner.ingressState.sources ?? {})
       .filter(([, source]) => mine.has(source.connection ?? ""));
     const activity = owner.ingressState.activity?.sources ?? {};
-    const label = provider === "github" ? "GitHub" : "GitLab";
     return v_flex()
       .child(pageHeading(`Pull · ${label}`, `Collie 主动读 ${label};它不向 Collie 推送。`))
-      .child(div())
       .child(sectionLabel("Connection", `${label} 的端点和只读 token`))
       .when(!connections.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(`还没有 ${label} 连接:起个名字,再填端点和 token 名。`, { size: TEXT.label, color: t.dim }))))
+        .child(copyable(`还没有 ${label} 连接。`, { size: TEXT.label, color: t.dim }))))
       .children(connections.map(([name, connection]) => owner.connectionCard(t, name, connection, checks.connections?.[name] ?? null)))
-      .child(h_flex().pt(8).gap(8).items_center()
-        .child(div().w(180).child(Input.new(owner.newConnection)))
-        .child(button("ingress-add-connection", "New", { kind: "secondary", onClick: (_e, cx) => owner.addConnection(cx) })))
+      .when(!connections.length, (el) => el.child(h_flex().w_full().gap(8).py(8).items_center()
+        .child(div().w(200).flex_none().child(Input.new(owner.newConnection).w_full().text_size(TEXT.label)))
+        .child(div().flex_1())
+        .child(iconButton("ingress-add-connection", "mods/collie-chrome/plus.svg", (cx) => owner.addConnection(cx)))))
       .child(sectionLabel("Repositories", "一行一个仓库:属于哪个 Space,读什么事件"))
       .when(!sources.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
         .child(copyable("还没有仓库。", { size: TEXT.label, color: t.dim }))))
       .children(sources.map(([name, source]) => repoRow(owner, t, name, source, list, activity[name] ?? null, checks.repos?.[name] ?? null)))
-      .child(h_flex().pt(8).gap(8).items_center()
-        .child(div().w(240).child(Input.new(owner.newSource)))
-        .child(button("ingress-add-source", "添加仓库", { kind: "secondary", onClick: (_e, cx) => owner.addRepo(cx) })))
-      .when(Boolean(owner.sourceError), (el) => el.child(div().pt(4).text_size(TEXT.label).text_color(t.ansi1)
-        .child(copyable(owner.sourceError, { size: TEXT.label, color: t.ansi1 }))))
-      .child(settingRow("拉取间隔", "所有仓库共用;读窗口 = 两个间隔,最少五分钟。",
-        h_flex().gap(8).items_center()
-          .child(div().w(120).child(Input.new(owner.pollEvery)))
-          .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
-            owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
-          } }))))
-      .child(owner.pullExamples(t, sources[0]?.[1] ?? null,
-        connections.find(([name]) => name === sources[0]?.[1]?.connection)?.[1] ?? null, picked?.id ?? "<space>"));
+      .child(h_flex().w_full().gap(8).py(8).items_center()
+        .child(div().w(240).flex_none().child(Input.new(owner.newSource).w_full().text_size(TEXT.label)))
+        .child(div().flex_1())
+        .child(iconButton("ingress-add-source", "mods/collie-chrome/plus.svg", (cx) => owner.addRepo(cx))))
+      .when(Boolean(owner.sourceError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(`error: ${owner.sourceError}`, { size: TEXT.label, color: t.ansi1 }))));
 }
 
 export function pushPage(owner, t) {

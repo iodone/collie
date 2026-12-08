@@ -59,7 +59,6 @@ export default class InboxSettings extends View {
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
-    // Pull: which provider's tab is open, which repo row's Space list is, and the token being pasted.
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.tokenOpen = null;
@@ -397,8 +396,8 @@ export default class InboxSettings extends View {
   }
 
   addConnection(cx) {
-    const name = this.newConnection.content().text.trim();
-    if (!name || this.ingressState.connections?.[name]) return;
+    const name = this.newConnection.content().text.trim() || this.pullProvider;
+    if (this.ingressState.connections?.[name]) return;
     const connection = { provider: this.pullProvider, enabled: true };
     this.ingressState = { ...this.ingressState, connections: { ...(this.ingressState.connections ?? {}), [name]: connection } };
     this.ensureIngressInputs();
@@ -406,7 +405,6 @@ export default class InboxSettings extends View {
     this.newConnection.set_value("");
   }
 
-  /** A source is one repository: this connection, this Space, these events. */
   addRepo(cx) {
     const repo = this.newSource.content().text.trim();
     if (!repo) return;
@@ -424,14 +422,12 @@ export default class InboxSettings extends View {
     cx.notify();
   }
 
-  /** The connection of the provider tab that is open: a repository is read through one of them. */
   pullConnection() {
     const entry = Object.entries(this.ingressState.connections ?? {})
       .find(([, connection]) => (connection.provider ?? "gitlab") === this.pullProvider);
     return entry?.[0] ?? "";
   }
 
-  /** Paste a token: it goes into the service's 0700 queue, which moves it into the vault. */
   openTokenDraft(name, cx) {
     if (!this.tokenDraft[name]) this.tokenDraft[name] = InputState.new({ placeholder: "paste the token" });
     this.tokenOpen = this.tokenOpen === name ? null : name;
@@ -729,7 +725,6 @@ export default class InboxSettings extends View {
       .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })));
   }
 
-  /** Pull's providers, one level under it: they choose what the Pull page shows. */
   providerItem(t, provider, label) {
     const on = this.section === "pull" && this.pullProvider === provider;
     return h_flex().id(`collie-settings-pull-${provider}`).h(28).gap(8).pl(26).pr(8).flex_none().items_center().rounded(RADIUS.card)
@@ -929,10 +924,10 @@ export default class InboxSettings extends View {
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable("Collie", { size: TEXT.title, color: t.foreground })))
-      .child(this.topTab(t, "collaboration", "harness"))
+      .child(this.topTab(t, "collaboration", "Harness"))
       .child(this.topTab(t, "ingress", "Ingress"))
-      .child(this.topTab(t, "workspace", "space"))
-      .child(this.topTab(t, "system", "system"));
+      .child(this.topTab(t, "workspace", "Spaces"))
+      .child(this.topTab(t, "system", "Systems"));
     const content = div().relative().flex_1().min_w(0).h_full()
       .child(div().id("collie-settings-body").size_full().overflow_y_scroll()
         .child(div().px(28).py(22)
