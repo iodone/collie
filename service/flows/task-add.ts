@@ -9,7 +9,8 @@ import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { viewTask } from "../../kernel/task.ts";
 import { dependencyParts, isForeign, parseDependsOn, setDependsOn } from "../../kernel/task-deps.ts";
 import { setOpts } from "../../kernel/task-options.ts";
-import { runtimeJson, type RuntimeRunner } from "../../plugins/runtime/runner.ts";
+import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
+import { callerSpace } from "../../plugins/herdr/space.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
@@ -45,15 +46,6 @@ export function addFlagsFromArgv(rest: string[]): AddFlags {
     dependsOn: value("--depends-on"), here: rest.includes("--here"), worktree: rest.includes("--worktree"),
     base: value("--base"), branch: value("--branch"), at: value("--at"), in: value("--in"),
   };
-}
-
-/** The caller's own space from its labels (a pane's, a coordinator's behind a chat, a task agent's), or null. */
-async function callerSpace(run: RuntimeRunner): Promise<string | null> {
-  const me = process.env.HC_TERMINAL_ID;
-  if (!me) return null;
-  const terminal = await runtimeJson(run, "hc", ["get", me, "--json"]).catch(() => null);
-  const labels = terminal?.labels ?? {};
-  return labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
 }
 
 export async function addTask(options: AddOptions): Promise<AddResult> {

@@ -1,0 +1,8 @@
+{
+  "name": "start-without-a-space",
+  "ported": true,
+  "steps": [
+    { "argv": ["add", "Ship the release", "--prompt", "Ship it", "--folder", "{{folder}}"] },
+    { "argv": ["start", "1", "--folder", "{{folder}}"] }
+  ]
+}

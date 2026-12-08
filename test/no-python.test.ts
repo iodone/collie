@@ -53,6 +53,11 @@ exit 0
   process.env.COLLIE_STATE_DIR = state;
   process.env.COLLIE_ARTIFACTS_HOME = join(home, ".local", "share", "collie", "artifacts");
   process.env.PATH = `${dirname(process.execPath)}:${bin}`;
+  // Whether this machine has room is not this test's subject: a busy host would hold the start and
+  // leave the task queued. The hold file beside the store turns every limit off.
+  mkdirSync(join(home, ".local", "share", "collie"), { recursive: true });
+  writeFileSync(join(home, ".local", "share", "collie", "machine-hold.json"),
+    JSON.stringify({ limits: { start_load: null, start_memory: null, start_disk: null } }));
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
   const service = new CollieService({
     stateDir: state, ruleset, configDir: join(home, ".config", "collie"), workspaces: {},
