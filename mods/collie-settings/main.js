@@ -350,12 +350,14 @@ export default class InboxSettings extends View {
       token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
       apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
-      token.on("blur", (_e, cx) => {
+      const save = (cx) => {
         const value = token.content().text.trim();
         if (!value) { token.set_value(connection.token_ref ? "********" : ""); return; }
         if (value === "********") return;
         this.saveToken(name, value, cx);
-      });
+      };
+      token.on("blur", (_e, cx) => save(cx));
+      token.on("enter", (_e, cx) => save(cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
     for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
