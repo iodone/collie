@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
+import { slugOf, storeRoot } from "../plugins/task/store.ts";
 import { startAnswerServer } from "../service/answer-server.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -19,7 +20,10 @@ const folder = join(base, "project");
 const bin = join(base, "bin");
 const mark = join(base, "python-was-started");
 const pathBefore = process.env.PATH ?? "";
+// Found before the sandbox narrows PATH: the test makes a repository of its own.
+const GIT = Bun.which("git") ?? "git";
 const homeBefore = process.env.HOME;
+const terminalBefore = process.env.HC_TERMINAL_ID;
 let server: Server;
 
 beforeAll(async () => {
@@ -49,10 +53,13 @@ exit 0
   // The service is this machine's: its HOME, state dir and PATH are the sandbox's, and its CLI is
   // where an install puts it (here, this checkout's). bun is the runtime; python is not here.
   process.env.COLLIE_CLI = CLI;
+  // The caller's own terminal is not this machine's: nothing may answer for a Space on its behalf.
+  delete process.env.HC_TERMINAL_ID;
   process.env.HOME = home;
   process.env.COLLIE_STATE_DIR = state;
   process.env.COLLIE_ARTIFACTS_HOME = join(home, ".local", "share", "collie", "artifacts");
-  process.env.PATH = `${dirname(process.execPath)}:${bin}`;
+  // The interpreter is not here; git is, because a repository is part of what this test does.
+  process.env.PATH = `${dirname(process.execPath)}:${dirname(GIT)}:${bin}`;
   // Whether this machine has room is not this test's subject: a busy host would hold the start and
   // leave the task queued. The hold file beside the store turns every limit off.
   mkdirSync(join(home, ".local", "share", "collie"), { recursive: true });
@@ -73,6 +80,8 @@ afterAll(() => {
   delete process.env.COLLIE_ARTIFACTS_HOME;
   process.env.PATH = pathBefore;
   if (homeBefore === undefined) delete process.env.HOME; else process.env.HOME = homeBefore;
+  // The caller's own terminal belongs to whoever ran the suite, not to this sandbox.
+  if (terminalBefore === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = terminalBefore;
   server?.close();
   rmSync(base, { recursive: true, force: true });
 });
@@ -141,6 +150,56 @@ describe("a machine with no python", () => {
     expect((await task(["show", ref, "--folder", folder])).state).toBe("done");
 
     // Nothing in the lifecycle reached for an interpreter.
+    expect(existsSync(mark)).toBe(false);
+  }, 30_000);
+
+
+  test("a repo's task, and every refusal, are the service's own words", async () => {
+    // A git repo: a task added there works in a worktree, which the port decides for itself.
+    const repo = join(base, "repo");
+    mkdirSync(repo, { recursive: true });
+    const git = (args: string[]) => Bun.spawnSync([GIT, ...args], {
+      cwd: repo,
+      env: {
+        ...process.env, GIT_AUTHOR_NAME: "Collie", GIT_AUTHOR_EMAIL: "collie@example.com",
+        GIT_COMMITTER_NAME: "Collie", GIT_COMMITTER_EMAIL: "collie@example.com",
+      },
+    });
+    git(["init", "-q", "-b", "main"]);
+    writeFileSync(join(repo, "README.md"), "a repo\n");
+    git(["add", "README.md"]);
+    git(["commit", "-qm", "first"]);
+
+    const added = await cli(["task", "add", "Ship it", "--folder", repo, "--space", "collie", "--json"]);
+    expect(added.err).toBe("");
+    const made = JSON.parse(added.out);
+    expect(made.mode).toBe("worktree");
+    expect((await cli(["task", "show", made.ref, "--folder", repo, "--json"])).code).toBe(0);
+
+    // A task with no Space of its own (one an older install wrote), started with none: the port
+    // says which Space it needs. A task added now always has one — its Decision needs it.
+    const plain = join(base, "plain");
+    mkdirSync(plain, { recursive: true });
+    const store = join(home, ".local", "share", "collie", "tasks");
+    writeFileSync(join(store, `${slugOf(storeRoot(store), plain)}.json`), JSON.stringify({
+      version: 1, folder: plain, kind: "folder", name: "plain", prefix: "PLAIN", next: 2,
+      tasks: [{ id: 1, title: "No space", prompt: "", mode: "here", state: "todo", space: null, created_at: 1, depends_on: [] }],
+    }));
+    const noSpace = await cli(["task", "start", "PLAIN-1", "--folder", plain, "--json"]);
+    expect(noSpace.code).not.toBe(0);
+    expect(`${noSpace.out}${noSpace.err}`).toContain("Which space?");
+
+    // A dependency on another machine or list is refused.
+    const foreign = await cli(["task", "add", "Other", "--folder", repo, "--space", "collie", "--depends-on", "vm:ABC-1", "--json"]);
+    expect(foreign.code).not.toBe(0);
+    expect(`${foreign.out}${foreign.err}`).toContain("a task depends on tasks in its own list");
+
+    // A verb the protocol does not list is refused by the entry.
+    const gone = await cli(["task", "merge", made.ref, "--folder", repo]);
+    expect(gone.code).toBe(2);
+    expect(gone.err).toContain("collie task supports only");
+
+    // None of it reached for an interpreter.
     expect(existsSync(mark)).toBe(false);
   }, 30_000);
 

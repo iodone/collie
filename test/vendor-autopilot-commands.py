@@ -62,6 +62,9 @@ STEPS = [
     ["set", "--space", "sp1", "--every", "default", "--on", "default"],
     ["set", "--everywhere", "--every", "every 2 hours"],
     ["list"],
+    ["show", "--space", "sp1"],
+    ["show", "--everywhere"],
+    ["heartbeat"],
 ]
 
 

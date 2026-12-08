@@ -147,6 +147,22 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 |---|---|---|---|
 | 跨 list / 跨机器的 `--depends-on` | 记录依赖，启动时读另一个 list 或问另一台机器 | `add` / `edit` 拒绝：「a task depends on tasks in its own list」；已经带着这种依赖的任务照旧等待（等待侧本来就移植了） | Collie 的公开契约没有这个能力，仓库里零调用；不给 agent 一个半真半假的入口 |
 | `bin/collie-task` | 转发 shim | 删除，`collie task` 由 `bin/collie` 直接问 service | 目标是零 vendor 依赖，shim 只会留一条解释器的路 |
+| `collie vendored` | 直接运行 vendored task 层 | 删除；入口说「the vendored task layer is gone」 | 同上。vendor 留在仓库里只作对齐基线，测试从它自己的入口运行它 |
+| vendor 的 scheduler 常驻进程 | `herdr-automations` + `.scheduler.lock` | 折进 service 的 tick | 不养第二个常驻进程 |
+| vendor 独有的 CLI verb（`where` / `unarchive` / `takeover` / `hold-news` / `scheduler`） | `collie-task <verb>` | 没有入口；它们所属的 pass（machines、backup、news、scheduler）都是 service 自己的 | 公开命令面只有 `collie task` 的十二个 verb，仓库里零调用 |
+| `autopilot forward` 对旧版远端的重试 | 远端是旧版 herdr-task 时去掉 `--name` / `--space-folder` 再试一次 | 只问那台机器自己的 `collie`（`hc exec --on`） | 远端现在装的是 Collie，没有旧版 herdr-task 了 |
+| artifact 的 Python adapter | `mods/collie-artifacts/runtime/artifact_adapter.py` 运行时执行 | 只作 parity 基线，`test/artifacts.test.ts` 拿它对照；运行时是 `service/flows/artifacts.ts` | 运行期不 spawn python |
+
+## 8. 落地结果（2026-12）
+
+### 有意差异清单
+
+vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里。
+
+| 能力 | vendor 的行为 | service 的行为 | 理由 |
+|---|---|---|---|
+| 跨 list / 跨机器的 `--depends-on` | 记录依赖，启动时读另一个 list 或问另一台机器 | `add` / `edit` 拒绝：「a task depends on tasks in its own list」；已经带着这种依赖的任务照旧等待（等待侧本来就移植了） | Collie 的公开契约没有这个能力，仓库里零调用；不给 agent 一个半真半假的入口 |
+| `bin/collie-task` | 转发 shim | 删除，`collie task` 由 `bin/collie` 直接问 service | 目标是零 vendor 依赖，shim 只会留一条解释器的路 |
 | vendor 的 scheduler 常驻进程 | `herdr-automations` + `.scheduler.lock` | 折进 service 的 tick | 不养第二个常驻进程 |
 
 

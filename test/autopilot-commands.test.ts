@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { readSettings } from "../plugins/state/files.ts";
 import { readState } from "../plugins/autopilot/state.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
-import { listCommand, switchCommand } from "../service/flows/autopilot.ts";
+import { listCommand, readCommand, switchCommand } from "../service/flows/autopilot.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = 1_700_000_000_000;
@@ -117,6 +117,18 @@ describe("collie autopilot", () => {
       .rejects.toThrow("change Autopilot in Settings there");
   });
 
+  test("show and heartbeat read a space's Autopilot without writing", async () => {
+    const box = sandbox();
+    await switchCommand({ ...options(box, ["--space", "sp1"]), sub: "on" });
+    const shown = await readCommand({ ...options(box, ["--space", "sp1"]), sub: "show" });
+    expect([shown.view.space, shown.view.on]).toEqual(["sp1", true]);
+    expect(shown.text).toContain("Collie: Autopilot on");
+    // heartbeat is Everywhere's own when no space is named, and it makes the file when it is missing.
+    const beat = await readCommand({ ...options(box, []), sub: "heartbeat" });
+    expect(beat.view.everywhere).toBe(true);
+    expect(existsSync(join(box.home, ".config", "herdr-core", "autopilot", "everywhere.md"))).toBe(true);
+  });
+
   test("list asks the other machines the window lists", async () => {
     const box = sandbox();
     const asked: string[][] = [];
@@ -161,7 +173,9 @@ describe("the vendored command's own answers", () => {
     const steps = [];
     for (const step of vendor.steps as { argv: string[] }[]) {
       const [sub, ...args] = step.argv;
-      const result = sub === "list" ? await listCommand({ ...box, args }) : await switchCommand({ ...box, args, sub: sub as "on" | "off" | "set" | "run-now" });
+      const result = sub === "list" ? await listCommand({ ...box, args })
+        : sub === "show" || sub === "heartbeat" ? await readCommand({ ...box, args, sub })
+          : await switchCommand({ ...box, args, sub: sub as "on" | "off" | "set" | "run-now" });
       const record = ((readState(box.root).spaces ?? {}) as Record<string, Json>).sp1 ?? {};
       // The probe says "no settings file" as {}; a file that is there says what each level holds.
       const file = existsSync(box.settings) ? readSettings(box.settings) : null;

@@ -47,7 +47,7 @@ import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
 import { browserPass } from "./flows/browser.ts";
 import { autoCommand, automationsRound } from "./flows/automations.ts";
-import { autopilotPass, checkCommand, completeCommand, listCommand, progressCommand, switchCommand } from "./flows/autopilot.ts";
+import { autopilotPass, checkCommand, completeCommand, listCommand, progressCommand, readCommand, switchCommand } from "./flows/autopilot.ts";
 import { artifactRead } from "./flows/artifacts.ts";
 import { feedbackCommand } from "./flows/feedback.ts";
 import { homeCommand, homePass } from "./flows/home.ts";
@@ -915,9 +915,10 @@ export class CollieService {
       : sub === "complete" ? await completeCommand({ ...options, args: rest })
         : sub === "check" ? checkCommand({ args: rest, now: options.now })
           : sub === "list" ? await listCommand({ ...options, args: rest })
+            : sub === "show" || sub === "heartbeat" ? await readCommand({ ...options, args: rest, sub })
             : ["on", "off", "run-now", "set"].includes(sub)
               ? await switchCommand({ ...options, args: rest, sub: sub as "on" | "off" | "run-now" | "set" })
-              : (() => { throw new Error(`autopilot supports only list/on/off/set/run-now/progress/complete/check, not ${sub}`); })();
+              : (() => { throw new Error(`autopilot supports only list/show/heartbeat/on/off/set/run-now/progress/complete/check, not ${sub}`); })();
     return { ...result.view, text: result.text };
   }
 
