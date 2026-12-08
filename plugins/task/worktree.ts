@@ -138,6 +138,38 @@ export function branchTaken(input: {
   return null;
 }
 
+/** --base: the branch a worktree task branches from and compares its delivery against. Without it
+ *  a new task takes its space's base branch (captured when added, so a later change only touches
+ *  new tasks); unset, the folder's current branch, kept unmarked. "" goes back to the folder's. */
+export function setBase(input: {
+  run: GitRunner; main: string; task: Json; ref: string; base?: string; spaceBase?: string; isNew?: boolean;
+}): void {
+  const { task, run, main } = input;
+  if (input.base === undefined) {
+    const own = input.isNew && task.mode === "worktree" ? (input.spaceBase ?? "").trim() : "";
+    if (own && own !== currentBase(run, main)) {
+      try {
+        baseRef(run, main, own);
+      } catch (error) {
+        throw new Error(`This space's base branch is ${own} (Shepherdr settings > Tasks > Base branch), but: `
+          + `${error instanceof Error ? error.message : String(error)} Change the setting, or pass --base.`);
+      }
+      task.base = own;
+      task.base_set = true;
+      task.base_by = "space";
+    }
+    return;
+  }
+  delete task.base_by;
+  const base = input.base.trim();
+  if (task.worktree) throw new Error(`${input.ref} already has its worktree from ${task.base}; its base can't change now.`);
+  if (!base) { delete task.base; delete task.base_set; return; }
+  if (task.mode !== "worktree") throw new Error("--base is for tasks in a worktree; this one works in the folder itself.");
+  baseRef(run, main, base);
+  if (base === currentBase(run, main)) { delete task.base; delete task.base_set; }
+  else { task.base = base; task.base_set = true; }
+}
+
 /** --branch: the task's exact branch name instead of its folder's pattern. Checked as git does,
  *  and refused when that branch exists already (here, on the remote, or another task's): never a
  *  silent suffix. "" goes back to the pattern. */
