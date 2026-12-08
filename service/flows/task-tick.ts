@@ -1,9 +1,9 @@
 // The tick's own pass: a scheduled task that is due joins the queue, and a queued task starts
 // while its list has room.
 //
-// What it cannot answer goes back to the vendored tick: a dependency on another machine, and
-// whether this machine has room (that is the machine's own sampling, which the service does not
-// judge here — a caller passes it, and a caller that cannot declines).
+// What it cannot answer it declines, with the reason: a dependency on another machine, and whether
+// this machine has room (that is the machine's own sampling, which the service does not judge here
+// — a caller passes it, and a caller that cannot declines).
 
 import { atWork, pendingDependencies, startedMomentsAgo } from "../../kernel/queue.ts";
 import { MAX_RUNNING, settingsFor, settingsLayers } from "../../kernel/settings.ts";

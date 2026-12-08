@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   ASK_TIMEOUT, CLEAN_ENV, cleanEnv, inShell, LOW, lowPriority, ownArgv, ownRules, pyJson, resumeArgv, shellQuote,
 } from "../kernel/launch-argv.ts";
 
-// The words an agent's argv carries are compared byte for byte by the parity harness, so the
-// expectations below are what the vendored command itself writes (launch.py, run with the same
-// entry path).
+// The words an agent's argv carries, for an entry path as an install puts it. The parity goldens
+// were recorded with the vendored command's own words for the same argv.
 
-const REPO = new URL("../", import.meta.url).pathname;
-const ENTRY = "/Users/mi/work/system-weaver/tmp/collie-74-start/vendor/herdr-task/herdr-task";
+const ENTRY = "/home/me/.local/bin/collie";
 const RULES = [
   "Bash(collie alert:*)", "Bash(collie feedback:*)", "Bash(collie task status:*)", "Bash(collie task ready:*)",
   "Bash(collie task show:*)", "Bash(collie task list:*)", "Bash(collie secret ask:*)", "Bash(collie secret run:*)",
@@ -45,7 +41,9 @@ describe("launch argv", () => {
     expect(argv.slice(0, 5)).toEqual(["codex", "--disable", "in_app_updates", "--disable", "daemon_updates"]);
     expect(argv[5]).toBe("-c");
     expect(argv[6]).toBe(`hooks.PermissionRequest=[{hooks=[{type="command",command="${ENTRY} _allow --command ${ENTRY}",timeout=${ASK_TIMEOUT}}]}]`);
-    expect(argv[8]).toBe('hooks.state={"/<session-flags>/config.toml:permission_request:0:0"={trusted_hash="sha256:8dc9f8ffd50328d2da38160fc5d43ae232595010bbbd40c1903e4e311552f7d9"}}');
+    // The trust is a digest of this hook line alone (the identity Codex hashes): nothing else is
+    // trusted by it.
+    expect(argv[8]).toBe('hooks.state={"/<session-flags>/config.toml:permission_request:0:0"={trusted_hash="sha256:0b567e9336626dafe6bcd1d62bd5d51ac5822a4b09dfc83ba06df0a93b438db8"}}');
     expect(argv.at(-1)).toBe("--no-daemon");
     // A different hook is a different hash: nothing else is trusted by it.
     const other = ownArgv(["codex"], { entry: `${ENTRY}-elsewhere`, browserPath: null });
@@ -66,18 +64,13 @@ describe("launch argv", () => {
     expect(CLEAN_ENV).toContain("CLAUDE_CODE_(USE|SKIP|DISABLE|ENABLE|MAX|OAUTH|CLIENT|API)_");
   });
 
-  test("every copy of the clean-env line says the same thing", () => {
-    // Python cannot import this module, so the copies are kept equal by this test: one line, in the
-    // vendored command, the installer and the one-shot coordinator runtime.
+  test("every copy of the clean-env line says the same thing", async () => {
     const head = "for v in $(env | sed -nE 's/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_[A-Za-z0-9_]+)=.*/\\1/p'";
     const tail = "grep -vE '^CLAUDE_CODE_(USE|SKIP|DISABLE|ENABLE|MAX|OAUTH|CLIENT|API)_'); do unset \"$v\"; done;";
     expect(CLEAN_ENV).toBe(`${head} | ${tail}`);
-    // In a Python source file the same words are written escaped, and split wherever the line ends.
-    const source = [head, tail].map((part) => part.replaceAll("\\", "\\\\").replaceAll('"', '\\"'));
-    for (const path of ["vendor/herdr-task/herdr_task/launch.py"]) {
-      const text = readFileSync(join(REPO, path), "utf8");
-      for (const part of source) expect(`${path}: ${text.includes(part)}`).toBe(`${path}: true`);
-    }
+    // The chat mod keeps its own copy, for the commands it builds: the two have to say the same words.
+    const chat = await import("../mods/collie-chat/core/clean-env.js");
+    expect(chat.CLEAN_ENV).toBe(CLEAN_ENV);
   });
 
   test("the agent runs in the person's shell, which stays when the agent exits", () => {

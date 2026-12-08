@@ -11,7 +11,7 @@ import { coordinatorIn } from "../herdr/launch.ts";
 import { isTaskList, readList, storeFiles, type StoreRoot } from "../task/store.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
-const REMOTE = 'exec "$HOME/.local/bin/herdr-task" "$@"';
+const REMOTE = 'exec "$HOME/.local/bin/collie" "$@"';
 
 /** ps times ([[dd-]hh:]mm:ss[.xx]) in seconds. */
 export function secs(text: string): number {

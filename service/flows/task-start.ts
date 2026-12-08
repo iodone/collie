@@ -3,8 +3,8 @@
 // Answered here: a start that schedules (the moment and the plan it will run), and a start that
 // launches a task's first agent (`--now` on a todo task that needs no worktree). Everything else —
 // an agent already at work, resuming or restarting, a branch, an argv of its own, a worktree to
-// create, a Space to work out, whether it has to wait — goes back to the vendored command, decided
-// before the list is opened for writing.
+// create, a Space to work out, whether it has to wait — is declined, decided before the list is
+// opened for writing.
 
 import { brief } from "../../kernel/task-brief.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";

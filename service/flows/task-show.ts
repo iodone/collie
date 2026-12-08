@@ -3,7 +3,7 @@
 // Only what this port can project is answered here: a running or ready task is projected over its
 // live agents, a queued todo explains why it waits, --evidence reads commits and checks, a live
 // agent's session is recorded from its process, and a list that still needs an id prefix renames
-// its tabs. Those go back to the vendored command until their pieces are ported.
+// its tabs. What this port cannot project it declines, and the caller says so.
 
 import { existsSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
