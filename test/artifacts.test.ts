@@ -18,6 +18,8 @@ import { defaultRuntimeRunner } from "../plugins/runtime/runner.ts";
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const MOD = resolve(import.meta.dir, "../mods/collie-artifacts");
+// The adapter is a baseline, not a mod file: nothing in Collie runs it, and the installer does not
+// ship it (it reads the mod's own guide and recipe files, so it stays beside them here).
 const ADAPTER = join(MOD, "runtime", "artifact_adapter.py");
 // The adapter is the baseline this file compares the service against, so where there is no
 // interpreter to run it these comparisons are skipped; the CLI itself is covered end to end by

@@ -28,12 +28,14 @@ export type Trace = {
 
 const REPO = join(new URL("./", import.meta.url).pathname, "../..");
 const VENDOR = join(REPO, "vendor", "herdr-task", "herdr-task");
-const FAKE_HC = join(REPO, "test/parity/fake-hc.py");
+const FAKE_HC = join(REPO, "test/parity/fake-hc.ts");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
-const PYTHON = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout?.trim() || "python3";
+// The vendored layer's own interpreter: asked for without starting it, and only to scrub the paths
+// its recorded traces carry. A machine without it runs the ported scenarios all the same.
+const PYTHON = Bun.which("python3") ?? "";
 const BUN = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout?.trim() || "bun";
 // A launcher records the interpreter it really ran, which is not always the one on PATH.
-const PYTHON_REAL = spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || "";
+const PYTHON_REAL = PYTHON ? spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || "" : "";
 // The fake itself and the harness's own bookkeeping are not effects of a command.
 const NOT_EFFECTS = new Set(["bin/hc", "state.json", "trace.jsonl"]);
 
@@ -82,7 +84,8 @@ function sandbox(scenario: Scenario): Sandbox {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text.split("{{folder}}").join(folder));
   }
-  writeFileSync(join(root, "bin/hc"), readFileSync(FAKE_HC));
+  // The sandbox PATH holds no interpreter by name, so the fake carries the one that runs it.
+  writeFileSync(join(root, "bin/hc"), `#!${BUN}\n${readFileSync(FAKE_HC, "utf8")}`);
   chmodSync(join(root, "bin/hc"), 0o755);
   writeFileSync(join(root, "state.json"), JSON.stringify({ next: 1, terminals: {} }, null, 2));
   writeFileSync(join(root, "trace.jsonl"), "");

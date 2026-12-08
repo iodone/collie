@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,11 +13,13 @@ import type { Sh } from "../plugins/machines/reach.ts";
 // What a backup would recreate: this test runs the vendored command on a fixed backup folder
 // (test/vendor-restore.py, which also writes it) and compares the ported reader with it; then the
 // machines round's reach refresh.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-restore.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-restore.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 
-describe("what a backup would recreate", () => {
+describe.skipIf(!vendorPresent)("what a backup would recreate", () => {
   test("the plan and the words are the vendored command's", () => {
     expect(restorePlan(vendor.folder)).toEqual(vendor.plan);
     const { plan, text } = restoreSpaces({ appHome: "/nonexistent", backup: vendor.folder });
@@ -45,7 +48,7 @@ describe("what a backup would recreate", () => {
   });
 });
 
-describe("the machines round", () => {
+describe.skipIf(!vendorPresent)("the machines round", () => {
   test("the reach map is refreshed in the background when it is old, and never twice at once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-machines-"));
     try {

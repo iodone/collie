@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,9 +12,11 @@ import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // Automations: this test runs the vendored command on fixed records (test/vendor-auto.py) and
 // compares the ported words, lookups, events and next times with it, then fires them.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-auto.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-auto.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 const NOW = vendor.now as number;
 
 const AUTO: Json = {
@@ -24,7 +27,7 @@ const AUTO: Json = {
 const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, runs: [], space: null };
 const view = (automation: Json, enabled = true) => autoView({ prefix: "FOLD", folder: "/repo/collie", automation, enabled });
 
-describe("an automation", () => {
+describe.skipIf(!vendorPresent)("an automation", () => {
   test("its words, its id, its view and its line are the vendored command's", () => {
     expect({
       ready: parseOn("ready"), "ready,failed": parseOn("ready,failed"), "ready failed": parseOn("ready failed"), " READY , failed ": parseOn(" READY , failed "),
@@ -98,7 +101,7 @@ describe("an automation", () => {
   });
 });
 
-describe("the automations pass", () => {
+describe.skipIf(!vendorPresent)("the automations pass", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-auto-"));
     mkdirSync(join(dir, "folder"), { recursive: true });

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,9 +10,11 @@ import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // What an agent tells the person when something can't wait: this test runs the vendored command on
 // fixed callers (test/vendor-alert.py) and compares the ported alert with it.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-alert.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-alert.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 const NOW = vendor.now as number;
 
 const sandbox = () => {
@@ -43,7 +46,7 @@ const alertOf = async (input: { labels?: Record<string, string>; title: string; 
   }
 };
 
-describe("an alert", () => {
+describe.skipIf(!vendorPresent)("an alert", () => {
   test("the label it writes and its refusals are the vendored command's", async () => {
     for (const [name, input] of Object.entries({
       plain: { title: "  Deploy   is down ", body: "Checks fail on main since 12:40" },

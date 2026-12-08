@@ -11,6 +11,7 @@ import { readSettings } from "../plugins/state/files.ts";
 import { readState } from "../plugins/autopilot/state.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
 import { listCommand, readCommand, switchCommand } from "../service/flows/autopilot.ts";
+import { vendorPresent } from "./vendor.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = 1_700_000_000_000;
@@ -165,7 +166,7 @@ function scrub(value: unknown, home: string, folder: string): unknown {
 }
 
 describe("the vendored command's own answers", () => {
-  test("list, on, off and set say and write what it says and writes", async () => {
+  test.skipIf(!vendorPresent)("list, on, off and set say and write what it says and writes", async () => {
     const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-autopilot-commands.py", import.meta.url).pathname], {
       cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
     }).stdout);

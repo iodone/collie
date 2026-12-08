@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,9 +17,11 @@ import type { Json } from "../plugins/agent/provider.ts";
 // What an Assistant knows of the person's settings, and what every agent is taught about
 // Reactions: this test runs the vendored command on fixed settings (test/vendor-settings.py) and
 // compares the ported kernel with it, then drives the two passes.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-settings.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-settings.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 const NOW = vendor.now as number;
 
 const BASE: Json = { tasks: { worktrees: true, base: "main", start_notes: "Read the README", finish_notes: "" },
@@ -48,7 +51,7 @@ const CASES: [string, string | null, string][] = [
   ["space", "alpha", "on_direction"], ["old_reactions", null, "off"], ["argv_driver", null, "off"], ["notes_both", null, "off"],
 ];
 
-describe("what an Assistant knows of the person's settings", () => {
+describe.skipIf(!vendorPresent)("what an Assistant knows of the person's settings", () => {
   test("the layers, the values that apply and an agent pick are the vendored command's", () => {
     expect(Object.fromEntries([["empty", null], ["machine", "alpha"], ["space", "alpha"], ["old_reactions", null]]
       .map(([name, space]) => [`${name}/${pyKey(space as string | null)}`, layers(SETTINGS[name as string], space as string | null)]))).toEqual(vendor.layers);
@@ -78,7 +81,7 @@ describe("what an Assistant knows of the person's settings", () => {
   });
 });
 
-describe("schedules, Autopilot and Reactions", () => {
+describe.skipIf(!vendorPresent)("schedules, Autopilot and Reactions", () => {
   test("a rule from plain words, and what sets a thing off, are the vendored command's", () => {
     const texts = ["hourly", "every hour", "every 30 minutes", "every 2 hours on weekdays from 8:00 to 18:00",
       "weekdays 9:00", "daily 9:00,17:30", "mon,thu 8:15", "at 9:00", "every 5 minutes"];
@@ -122,7 +125,7 @@ describe("schedules, Autopilot and Reactions", () => {
   });
 });
 
-describe("the settings and reactions passes", () => {
+describe.skipIf(!vendorPresent)("the settings and reactions passes", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-settings-"));
     mkdirSync(join(dir, "tasks"), { recursive: true });

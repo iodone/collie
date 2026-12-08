@@ -19,6 +19,7 @@ import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
 import { logReader } from "../../plugins/agent/words.ts";
+import { argValue, argValues, hasFlag } from "../../kernel/args.ts";
 
 export type AddFlags = {
   prompt?: string; promptFile?: string; space?: string;
@@ -33,17 +34,12 @@ export type AddResult = { ok: true; view: Json } | { ok: false; reason: string }
 
 /** add's flags, as the command line carries them. */
 export function addFlagsFromArgv(rest: string[]): AddFlags {
-  const value = (name: string): string | undefined => {
-    const index = rest.indexOf(name);
-    return index >= 0 ? rest[index + 1] : undefined;
-  };
-  const values = (name: string): string[] => rest.flatMap((arg, index) => (arg === name && rest[index + 1] !== undefined ? [rest[index + 1]] : []));
   return {
-    prompt: value("--prompt"), promptFile: value("--prompt-file"), space: value("--space"),
-    agent: value("--agent"), model: value("--model"), effort: value("--effort"), fast: value("--fast"), perm: value("--perm"),
-    set: values("--set"), startNotes: value("--start-notes"), finishNotes: value("--finish-notes"),
-    dependsOn: value("--depends-on"), here: rest.includes("--here"), worktree: rest.includes("--worktree"),
-    base: value("--base"), branch: value("--branch"), at: value("--at"), in: value("--in"),
+    prompt: argValue(rest, "--prompt"), promptFile: argValue(rest, "--prompt-file"), space: argValue(rest, "--space"),
+    agent: argValue(rest, "--agent"), model: argValue(rest, "--model"), effort: argValue(rest, "--effort"), fast: argValue(rest, "--fast"), perm: argValue(rest, "--perm"),
+    set: argValues(rest, "--set"), startNotes: argValue(rest, "--start-notes"), finishNotes: argValue(rest, "--finish-notes"),
+    dependsOn: argValue(rest, "--depends-on"), here: hasFlag(rest, "--here"), worktree: hasFlag(rest, "--worktree"),
+    base: argValue(rest, "--base"), branch: argValue(rest, "--branch"), at: argValue(rest, "--at"), in: argValue(rest, "--in"),
   };
 }
 

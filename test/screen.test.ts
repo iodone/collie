@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { vendorPresent } from "./vendor.ts";
 import { spawnSync } from "node:child_process";
 import { screenRows, typedInput } from "../plugins/agent/screen.ts";
 
 // Whether the person is typing into an agent's input line decides whether a cut-off turn is nudged
 // now: this test runs the vendored command on fixed repaints (test/vendor-screen.py) and compares
 // the ported parser with it.
-const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-screen.py", import.meta.url).pathname], {
+// The vendored command's answer for fixed inputs, where it can be run: without it these
+// comparisons are skipped (npm run test:baseline runs them).
+const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-screen.py", import.meta.url).pathname], {
   cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout);
+}).stdout) : {};
 
 const RAWS: Record<string, string> = {
   empty_prompt: "\x1b[2J\x1b[H\x1b[1;1H❯ \x1b[2mtry \"fix the login\"\x1b[0m",
@@ -31,7 +34,7 @@ const portedRows = (raw: string): Record<string, Record<string, [string, boolean
   return out;
 };
 
-describe("a terminal's screen", () => {
+describe.skipIf(!vendorPresent)("a terminal's screen", () => {
   test("every repaint's rows are the vendored command's", () => {
     for (const [name, raw] of Object.entries(RAWS)) expect(portedRows(raw)).toEqual(vendor.rows[name]);
   });
