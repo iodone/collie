@@ -300,8 +300,10 @@ describe("ported edit", () => {
       tasks: [task({ prompt: "First brief" }), task({ id: 2, state: "done", done_at: 1_700_000_004_000 }), task({ id: 3 })],
     });
   };
+  // The machine's room is not these tests' subject: it is always there, unless one says otherwise.
   const options = (root: StoreRoot, folder: string, over: Json = {}) => ({
-    root, settings: {}, folder, ref: "1", flags: {}, now: 1_700_000_000_000, run: hc(), ...over,
+    root, settings: {}, folder, ref: "1", flags: {}, now: 1_700_000_000_000, run: hc(),
+    machineHold: () => null, ...over,
   });
 
   test("a task's prompt, title and notes change, and nothing is left to rename", async () => {
@@ -794,7 +796,7 @@ describe("ported start: what a start decides before an agent exists", () => {
     return JSON.stringify({ terminals: (key && map[key]) || [] });
   };
 
-  test("a todo task that must wait is queued with the reason, and a start that could go is left to the vendored command", async () => {
+  test("a todo task that must wait is queued with the reason, and the machine's room is the last question", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const key = `${slugOf(root, folder)}#2`;
@@ -818,10 +820,14 @@ describe("ported start: what a start decides before an agent exists", () => {
       expect(third.ok).toBe(true);
       if (third.ok) expect(third.reason).toBe("1 task is running here");
 
-      // With room in the list, nothing this layer sees holds it: the machine's own room is the
-      // vendored command's to judge, so the start goes back and the task stays as it was.
+      // With room in the list, nothing in the list holds it: the machine's own room is the last
+      // question, and here it has none, so it waits with that as the reason.
       const queuedAt = stored(root, folder, 3).queued_at;
-      expect((await startTask(options(root, folder, { flags: {}, run, settings: {}, ref: "3" }))).ok).toBe(false);
+      const held = await startTask(options(root, folder, {
+        flags: {}, run, settings: {}, ref: "3", machineHold: () => "This computer's memory is 92% full",
+      }));
+      expect(held.ok).toBe(true);
+      if (held.ok) expect(held.reason).toBe("This computer's memory is 92% full");
       expect(stored(root, folder, 3).queued_at).toBe(queuedAt);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -880,9 +886,14 @@ describe("ported start: what a start decides before an agent exists", () => {
       expect(started.ok).toBe(true);
       if (started.ok) expect(started.started?.terminal).toBe("t1");
       expect(stored(root, folder).state).toBe("running");
-      // Without an answer to give, a todo task's start goes back to the vendored command.
+      // With no answer from the caller, the machine's own is the last question: the hold file
+      // beside its store says memory is over 1%, which this machine is always over.
+      writeFileSync(join(dirname(root.dir), "machine-hold.json"), JSON.stringify({ limits: { start_memory: 1 } }));
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
-      expect((await startTask(options(root, folder, { flags: {}, run }))).ok).toBe(false);
+      const own = await startTask(options(root, folder, { flags: {}, run, machineHold: undefined }));
+      expect(own.ok).toBe(true);
+      if (own.ok) expect(own.reason).toMatch(/memory is \d+% full/);
+      expect(stored(root, folder).state).toBe("todo");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -921,10 +932,8 @@ describe("ported start: what a start decides before an agent exists", () => {
     try {
       seedStates(root, folder);
       const before = readFileSync(storePath(root, folder).path, "utf8");
-      for (const flags of [{}, { at: "2030-01-02 09:00", in: "6h" }]) {
-        const result = await startTask(options(root, folder, { flags }));
-        expect(result.ok).toBe(false);
-      }
+      // --at and --in together are the command line's own refusal; everything else is answered here.
+      expect((await startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", in: "6h" } }))).ok).toBe(false);
       // --branch is answered: a task that works in the folder itself cannot have one.
       await expect(startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", branch: "ABC-1" } })))
         .rejects.toThrow("--branch is for tasks in a worktree; this one works in the folder itself.");
@@ -1279,12 +1288,16 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("what it cannot answer goes back to the vendored tick", async () => {
+  test("the machine's room is its own answer, and a dependency it cannot ask waits", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } })] });
-      // No machine answer at all.
-      expect((await tickRunnable(tick(root, folder, { machineHold: null }).options)).ok).toBe(false);
+      // With no answer from the caller, the hold file beside the store is the machine's own: its
+      // memory is over 1%, which this machine is always over, so nothing starts.
+      writeFileSync(join(dirname(root.dir), "machine-hold.json"), JSON.stringify({ limits: { start_memory: 1 } }));
+      const held = await tickRunnable(tick(root, folder, { machineHold: null }).options);
+      expect(held.ok).toBe(true);
+      if (held.ok) expect(held.report.started).toEqual([]);
       // A dependency on another machine that cannot be asked: it is unknown, so the task waits.
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ queued_at: NOW - 5000, depends_on: ["vm:ABC-1"], queue: { argv: ["claude"], space: "alpha", parent: null } })] });
       const foreign = await tickRunnable(tick(root, folder).options);
