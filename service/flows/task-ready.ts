@@ -17,6 +17,7 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 export type ReadyFlags = { summary?: string; details?: string; proof?: string; agentsMd?: string };
 export type ReadyOptions = {
@@ -99,6 +100,7 @@ export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, running: [], known: false, now, mutable: false,
+      read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
     committed = true;
     return { ok: true, view };

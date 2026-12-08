@@ -14,6 +14,7 @@ import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { startAgain } from "./task-again.ts";
 import { resolveFolder } from "./task-show.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 export type SwitchOptions = {
   root: StoreRoot; settings: Json; folder?: string; ref: string; now?: number; run: RuntimeRunner;
@@ -73,6 +74,7 @@ export async function switchTask(options: SwitchOptions): Promise<SwitchResult> 
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: loc.folder },
       task, running: [], known: false, now, mutable: false,
+      read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
     // The new agent took over: end the old one, its terminal and shell and all, once the list is saved.
     if (old && !options.keep) ended.push(String(old.address));

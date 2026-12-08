@@ -19,6 +19,7 @@ import { locate, openStore, readList, storePath, type Json, type StoreRoot } fro
 import { resolveFolder } from "./task-show.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 export type EditFlags = {
   title?: string; prompt?: string; promptFile?: string;
@@ -121,6 +122,7 @@ export async function editTask(options: EditOptions): Promise<EditResult> {
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, running: [], known: false, now, mutable: false,
+      read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
     view.rename = [];
     committed = true;

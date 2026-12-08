@@ -22,6 +22,7 @@ import { beginTask, startAgain } from "./task-again.ts";
 import { waitReason } from "./task-wait.ts";
 import { defaultSpace } from "../../plugins/herdr/space.ts";
 import { machineHold } from "../../plugins/machine/sample.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 export type StartFlags = {
   at?: string; in?: string; here?: boolean; worktree?: boolean;
@@ -142,6 +143,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       const view = viewTask({
         identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
         task: current, running: [], known: false, now, mutable: false,
+        read: logReader({ task: current, now, home: process.env.HOME ?? "" }),
       });
       committed = true;
       return { ok: true, view, reason: startsWords(at!, now) };
@@ -172,6 +174,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
         const view = viewTask({
           identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
           task: current, running: [], known: false, now, mutable: false,
+          read: logReader({ task: current, now, home: process.env.HOME ?? "" }),
         });
         committed = true;
         return { ok: true, view, reason };
@@ -213,6 +216,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     const view = viewTask({
       identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
       task: current, running: [], known: false, now, mutable: false,
+      read: logReader({ task: current, now, home: process.env.HOME ?? "" }),
     });
     ending = existing.filter((old) => old.address && old.address !== agent.address).map((old) => String(old.address));
     committed = true;

@@ -3,8 +3,8 @@ import { LABELS } from "./labels.ts";
 // Pure: the task, its live agents and the clock are passed in.
 //
 // Two branches read an agent's session log (a blocked agent's question, a quiet agent's own work
-// and last words). They are answered through the StatusReader the caller passes in; without one
-// they are reported as unported rather than answered differently.
+// and last words). They are answered through the StatusReader the caller passes in, which every
+// caller has: the projection is total.
 
 export type Json = Record<string, any>;
 
@@ -100,7 +100,7 @@ export function retryLine(retry: Json, now: number): string {
   return `${retry.reason} · retrying`;
 }
 
-export type StatusResult = { status: string; needs: string | null; why: string | null } | { unported: string };
+export type StatusResult = { status: string; needs: string | null; why: string | null };
 
 /** What a task's status needs read from its agents' session logs and Herdr's held asks. */
 export type StatusReader = {
@@ -115,7 +115,7 @@ export type StatusReader = {
 };
 
 /** (status, needs, why): a live projection over the four stored Task states. */
-export function taskStatus(task: Json, live: Json[], now: number, read?: StatusReader): StatusResult {
+export function taskStatus(task: Json, live: Json[], now: number, read: StatusReader): StatusResult {
   const state = task.state;
   if (state !== "running" && state !== "ready") return { status: state, needs: null, why: null };
   const states = live.map(statusWord);
@@ -127,7 +127,6 @@ export function taskStatus(task: Json, live: Json[], now: number, read?: StatusR
     return retry.over ? { status: "needs", needs: "provider", why: retry.reason ?? null } : { status: "working", needs: null, why: retryLine(retry, now) };
   }
   if (states.includes("blocked")) {
-    if (!read) return { unported: "a blocked agent's question is read from its log" };
     const blocked = live.find((agent) => statusWord(agent) === "blocked")!;
     return { status: "needs", needs: "asks", why: read.askReason(blocked) };
   }
@@ -139,18 +138,12 @@ export function taskStatus(task: Json, live: Json[], now: number, read?: StatusR
   if (starting(task, now)) return { status: "working", needs: null, why: null };
   // Quiet without saying ready, but on its own work: Working, unless its last message asks the
   // person something.
-  if (read && live.length > 0 && read.ownWork(live)) return { status: "working", needs: null, why: null };
+  if (live.length > 0 && read.ownWork(live)) return { status: "working", needs: null, why: null };
   if (live.length > 0) {
     // Just gone quiet: still Working for a grace period, then its own work or its last words decide.
     if (settling(live, now)) return { status: "working", needs: null, why: null };
-    if (!read) return { unported: "a quiet agent's own work and last words are read from its log" };
     return { status: "needs", needs: "reply", why: read.ownLine() ?? read.lastWords() };
   }
   return { status: "needs", needs: "stopped", why: STOPPED };
 }
 
-/** Why this task's status cannot be projected here yet, or null when it can. */
-export function unportedReason(task: Json, live: Json[], now: number, read?: StatusReader): string | null {
-  const result = taskStatus(task, live, now, read);
-  return "unported" in result ? result.unported : null;
-}

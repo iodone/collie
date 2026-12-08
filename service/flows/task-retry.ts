@@ -22,6 +22,7 @@ import { refreshSessions, sessionOf } from "../../plugins/herdr/sessions.ts";
 import { git } from "../../plugins/task/worktree.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 const STALE_CUT_MS = 30 * 60_000;
 const CHECK_EVERY = 15 * 60_000;
@@ -311,10 +312,9 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
           else delete task.retry;
           store.dirty = true;
         }
-        // Pause the estimated-time clock while the task needs input; a status this port can't
-        // project yet is left to the vendored tick, which still runs this pass.
-        const projected = taskStatus(task, mine.filter(agentRunning), now);
-        if (!("unported" in projected) && progressClock(task, projected.status, now)) store.dirty = true;
+        // Pause the estimated-time clock while the task needs input.
+        const projected = taskStatus(task, mine.filter(agentRunning), now, logReader({ task, now, home: options.home ?? process.env.HOME ?? "" }));
+        if (progressClock(task, projected.status, now)) store.dirty = true;
       }
       committed = store.dirty;
     } finally {
