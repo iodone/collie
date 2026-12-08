@@ -223,7 +223,7 @@ export function pullPage(owner, t) {
       .filter(([, source]) => mine.has(source.connection ?? ""));
     const activity = owner.ingressState.activity?.sources ?? {};
     return v_flex()
-      .child(pageHeading(`Pull · ${label}`, `Collie 主动读 ${label};它不向 Collie 推送。`))
+      .child(pageHeading(label, `Collie 主动读 ${label};它不向 Collie 推送。`))
       .child(sectionLabel("Connection"))
       .child(owner.connectionCard(t, connections[0]?.[0] ?? provider, connections[0]?.[1] ?? { provider, enabled: true }, checks.connections?.[connections[0]?.[0] ?? provider] ?? null))
       .child(sectionLabel("Repositories"))

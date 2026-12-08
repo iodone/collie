@@ -432,7 +432,8 @@ describe("Settings › Connections", () => {
     await click("collie-settings-pull-gitlab");
     const shown = texts();
     // A source is one repository now: its row carries the Space, the events and the check.
-    expect(shown).toContain("Pull · GitLab");
+    expect(shown).toContain("GitLab");
+    expect(shown).not.toContain("Pull · GitLab");
     expect(shown).not.toContain("Applies to");
     // The card is named by the provider and, once the check answers, by who it is.
     // No token configured yet: the card says unconnected, not the provider with a placeholder.

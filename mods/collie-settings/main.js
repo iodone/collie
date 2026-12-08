@@ -757,7 +757,7 @@ export default class InboxSettings extends View {
 
   providerItem(t, provider, label) {
     const on = this.section === "pull" && this.pullProvider === provider;
-    return h_flex().id(`collie-settings-pull-${provider}`).h(28).gap(8).pl(26).pr(8).flex_none().items_center().rounded(RADIUS.card)
+    return h_flex().id(`collie-settings-pull-${provider}`).h(30).gap(8).px(8).flex_none().items_center().rounded(RADIUS.card)
       .when(on, (el) => el.bg(t.raised))
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => { this.section = "pull"; this.pullProvider = provider; this.repoSpaceOpen = null; cx.notify(); })
