@@ -1,0 +1,9 @@
+{
+  "name": "edit-names-a-live-tab",
+  "ported": true,
+  "steps": [
+    { "argv": ["add", "Ship the release", "--folder", "{{folder}}", "--space", "sp1"] },
+    { "argv": ["start", "1", "--folder", "{{folder}}", "--space", "sp1", "--now"] },
+    { "argv": ["edit", "1", "--folder", "{{folder}}", "--title", "Ship it twice"] }
+  ]
+}

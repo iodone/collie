@@ -62,7 +62,8 @@ export const serviceRun: StepRunner = async (argv, box) => {
         title: rest[0], flags: addFlagsFromArgv(rest), run: box.runtime, window: noWindow,
       });
       if (!result.ok) throw new Error(`declined: ${result.reason}`);
-      return { status: 0, stdout: JSON.stringify(result.view) };
+      // A scheduled start says when it starts, the way the command it ports does.
+      return { status: 0, stdout: JSON.stringify({ ...result.view, ...(result.reason ? { reason: result.reason } : {}) }) };
     }
     if (command === "status") {
       const done = argValue(rest, "--done");

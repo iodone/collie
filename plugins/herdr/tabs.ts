@@ -50,7 +50,7 @@ export const realWindow: Window = {
 export const noWindow: Window = { has: () => false, tabs: () => new Map(), rename: () => false };
 
 /** The tabs a task's live agents are in (hc ls leaves labels out: hc get has them). */
-async function taskTabs(store: Store, task: Json, run: RuntimeRunner): Promise<string[]> {
+export async function taskTabs(store: Store, task: Json, run: RuntimeRunner): Promise<string[]> {
   const { agents } = await liveOfTask(run, store.key(task), task.created_at);
   const tabs = new Set<string>();
   for (const agent of agents) {
@@ -58,6 +58,18 @@ async function taskTabs(store: Store, task: Json, run: RuntimeRunner): Promise<s
     if (tab) tabs.add(String(tab));
   }
   return [...tabs].sort();
+}
+
+/** Names a task's live agents' tabs; returns the pairs this machine could not name, for the one
+ *  with the window. */
+export async function nameTaskTabs(input: {
+  store: Store; task: Json; run: RuntimeRunner; name: string; window?: Window;
+}): Promise<{ tab: string; name: string }[]> {
+  const window = input.window ?? realWindow;
+  const tabs = await taskTabs(input.store, input.task, input.run);
+  // Without the window there is nothing to try, and nothing to wait for either.
+  if (!window.has()) return tabs.map((tab) => ({ tab, name: input.name }));
+  return tabs.filter((tab) => !window.rename(tab, input.name)).map((tab) => ({ tab, name: input.name }));
 }
 
 /** Renames the tabs of a list that just got its prefix; returns the ones left for the machine
