@@ -3,13 +3,18 @@
 import { LABELS } from "../../kernel/labels.ts";
 import { runtimeJson, type RuntimeRunner } from "../runtime/runner.ts";
 
+/** The caller's own labels (its pane's, or the chat it is behind), or {} when it has none. */
+export async function callerLabels(run: RuntimeRunner): Promise<Record<string, string>> {
+  const me = process.env.HC_TERMINAL_ID;
+  if (!me) return {};
+  const terminal = await runtimeJson(run, "hc", ["get", me, "--json"]).catch(() => null);
+  return (terminal?.labels ?? {}) as Record<string, string>;
+}
+
 /** The caller's own space from its labels (a pane's, a coordinator's behind a chat, a task
  *  agent's), or null. */
 export async function callerSpace(run: RuntimeRunner): Promise<string | null> {
-  const me = process.env.HC_TERMINAL_ID;
-  if (!me) return null;
-  const terminal = await runtimeJson(run, "hc", ["get", me, "--json"]).catch(() => null);
-  const labels = terminal?.labels ?? {};
+  const labels = await callerLabels(run);
   return labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
 }
 

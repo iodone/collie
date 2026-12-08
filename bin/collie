@@ -465,7 +465,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "reach": return { route: "/reach", payload: rest.includes("--refresh") ? { refresh: true } : {} };
     case "home": return { route: "/home", payload: { argv: rest } };
     case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] ? { backup: rest[0] } : {} };
-    case "autopilot": return ["progress", "complete", "check"].includes(rest[0]) ? { route: "/autopilot", payload: { argv: rest } } : null;
+    case "autopilot": return { route: "/autopilot", payload: { argv: rest } };
     default: return null;
   }
 }
