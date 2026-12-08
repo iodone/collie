@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { buildEvent, gitlabListUrl, lookbackFor, parseEvery, spaceFor } from "../service/poll.ts";
+import { buildEvent, lookbackFor, parseEvery, spaceFor } from "../service/poll.ts";
+import { providers } from "../service/providers/index.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const connection = { provider: "gitlab", api_base_url: "https://git.n.xiaomi.com/api/v4", token_ref: "gitlab-readonly" };
@@ -84,7 +85,7 @@ describe("pull sources", () => {
     expect(parseEvery("1s")).toBe(5_000);
     expect(lookbackFor(60_000)).toBe(300_000);
     expect(lookbackFor(600_000)).toBe(1_200_000);
-    const url = gitlabListUrl(connection, "olap/miergo", "merge_request", "opened", "2026-12-07T11:55:00.000Z");
+    const url = providers.gitlab.listUrl(connection, "olap/miergo", "merge_request", "opened", "2026-12-07T11:55:00.000Z");
     expect(url).toBe("https://git.n.xiaomi.com/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=2026-12-07T11%3A55%3A00.000Z&order_by=updated_at&sort=desc&per_page=50");
   });
 

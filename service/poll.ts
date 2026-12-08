@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
+import { providerFor } from "./providers/index.ts";
 
 type Json = Record<string, any>;
 
@@ -11,8 +12,6 @@ const compact = (value: unknown, max: number): string => String(value ?? "").rep
 /** A title the Event invariants accept: no braces, and no leading blank or dash. */
 const eventTitle = (value: unknown): string => compact(String(value ?? "").replace(/[{}]/g, ""), 200).replace(/^[\s-]+/, "");
 
-const KINDS: Record<string, true> = { merge_request: true, issue: true };
-const STATES: Record<string, true> = { opened: true, closed: true, all: true };
 
 /** "60s", "2m", "500ms"; anything else is the default. */
 export function parseEvery(value: string | undefined): number {
@@ -45,11 +44,6 @@ export function cloneUrl(connection: ConnectionConfig, repo: string): string {
   return `${new URL(baseUrl(connection)).origin}/${repo}.git`;
 }
 
-export function gitlabListUrl(connection: ConnectionConfig, repo: string, kind: string, state: string, since: string): string {
-  const path = kind === "merge_request" ? "merge_requests" : "issues";
-  const query = new URLSearchParams({ state, updated_after: since, order_by: "updated_at", sort: "desc", per_page: "50" });
-  return `${baseUrl(connection)}/projects/${encodeURIComponent(repo)}/${path}?${query}`;
-}
 
 /**
  * The body an Event points at. It is rendered from a fixed field order so the same revision
@@ -144,14 +138,13 @@ export async function pollSource(input: {
   const fetchItems = input.fetchItems ?? httpFetch;
   const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
   if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"] };
-  const kinds = (source.kinds?.length ? source.kinds : ["merge_request"]).filter((kind) => KINDS[kind] === true);
+  const system = providerFor(provider);
+  const kinds = (source.kinds?.length ? source.kinds : ["merge_request"]).filter((kind) => system.kinds[kind] === true);
   if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"] };
-  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => STATES[state] === true);
+  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
   if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"] };
   const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
-  const headers = provider === "gitlab"
-    ? { "private-token": token, accept: "application/json" }
-    : { authorization: `Bearer ${token}`, accept: "application/json" };
+  const headers = system.headers(token);
   const events: Json[] = [];
   const refused: string[] = [];
   const errors: string[] = [];
@@ -160,7 +153,7 @@ export async function pollSource(input: {
       for (const state of states) {
         let items: Json[];
         try {
-          items = await fetchItems(gitlabListUrl(connection, repo, kind, state, since), headers);
+          items = await fetchItems(system.listUrl(connection, repo, kind, state, since), headers);
         } catch (error) {
           errors.push(`${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
           continue;
