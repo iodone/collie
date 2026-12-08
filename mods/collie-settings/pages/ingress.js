@@ -5,6 +5,27 @@ import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sect
 
 
 
+/** A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM. */
+export function when(iso) {
+  if (!iso) return "never";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return String(iso);
+  return at.toLocaleString("en-US", {
+    month: "2-digit", day: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+  });
+}
+
+/** One error per repository: the same cause said once, and not again below the badge that shows it. */
+function oneError(record, check) {
+  const shown = check && !check.ok ? (check.error ?? "") : "";
+  const causes = (record?.last_error ?? "")
+    .split("; ")
+    .map((line) => line.replace(/^\S+ \S+: /, "").trim())
+    .filter(Boolean);
+  return [...new Set(causes)].filter((cause) => cause !== shown).join(" · ");
+}
+
 export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
@@ -18,7 +39,7 @@ export function appRow(owner, t, name, app, record = null) {
           .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("sk-************", { color: t.dim, mono: true })))
           .child(owner.appKeyAction(t, name, key))
           .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
-        .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
+        .when(Boolean(oneError(record, null)), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${oneError(record, null)}`, { color: t.ansi1 })))))
       .child(iconButton(`app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeApp(name, cx)));
 }
 
@@ -84,8 +105,9 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const seen = record ?? owner.ingressState.activity?.sources?.[name] ?? null;
     const counts = seen?.counts ?? {};
     const status = seen
-      ? `last poll ${seen.last_polled_at ?? "never"} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
+    const cause = oneError(seen, check);
     const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : `✗ ${check.error ?? "检查失败"}`;
     const bad = Boolean(check && !check.ok);
     const picked = spaces.find((space) => space.id === source.space) ?? null;
@@ -101,7 +123,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
           onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
-      .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
+      .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
 }
 
 export function exampleBox(owner, t, id, state, text, note) {

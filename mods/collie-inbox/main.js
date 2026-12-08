@@ -834,7 +834,12 @@ export default class Inbox extends View {
 
   receiptTime(receipt) {
     const at = Date.parse(receipt?.received_at ?? receipt?.task?.ready_at ?? "");
-    return Number.isFinite(at) ? new Date(at).toLocaleString() : "";
+    return Number.isFinite(at)
+      ? new Date(at).toLocaleString("en-US", {
+          month: "2-digit", day: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+        })
+      : "";
   }
 
   openProof(receipt) {
@@ -1010,6 +1015,13 @@ export default class Inbox extends View {
     const stage = ticketStage(work, live);
     const created = work.request?.created_at
       ?? (Number.isFinite(work.task?.created_at) ? new Date(work.task.created_at).toISOString() : null);
+    // A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM.
+    const createdLocal = created
+      ? new Date(created).toLocaleString("en-US", {
+          month: "2-digit", day: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+        })
+      : null;
     const rows = [
       ["request", "Request", work.request_id],
       ["task", "Task", work.task_ref ? ticketRef(work, target) : null],
