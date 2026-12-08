@@ -381,7 +381,11 @@ export default class InboxSettings extends View {
   /** Save what was edited on the connection: the token first, then the interval. */
   saveConnectionFields(name, cx) {
     // The click's cx is gone after the first await: the save runs in its own spawn.
-    cx.spawn(async (cx) => {
+    cx.spawn(async (cx) => { try { await this.flushConnection(name, cx); } catch { /* the card shows it */ } });
+  }
+
+  /** What the connection card holds, written: the vault entry, the connection, the interval. */
+  async flushConnection(name, cx) {
     try {
       if (this.dirty.has("token")) {
         const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
@@ -405,9 +409,8 @@ export default class InboxSettings extends View {
       }
       this.dirty.clear();
       await this.readSnapshotState(cx);
-    } catch (error) { this.error = String(error?.message ?? error); }
+    } catch (error) { this.error = String(error?.message ?? error); throw error; }
     cx.notify();
-    });
   }
 
   /** The field is the token itself: it goes into the vault, and the config keeps its name. */
@@ -439,18 +442,26 @@ export default class InboxSettings extends View {
   addRepo(cx) {
     const repo = this.newSource.content().text.trim();
     if (!repo) return;
-    const connection = this.pullConnection();
-    if (!connection) { this.sourceError = "先在上面加一个连接"; cx.notify(); return; }
     if (this.ingressState.sources?.[repo]) { this.sourceError = `${repo} 已经在列表里`; cx.notify(); return; }
-    const source = {
-      connection, repos: [repo], kinds: ["merge_request"], states: ["opened"],
-      space: this.pullSpace ?? "", enabled: true,
-    };
-    this.sourceError = null;
-    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
-    this.saveIngress({ source: repo, value: source }, cx);
-    this.newSource.set_value("");
-    cx.notify();
+    // The card may hold a connection the person has typed but not saved: it is saved first, so the
+    // repository belongs to it exactly as it would on a page whose connection is already there.
+    cx.spawn(async (cx) => {
+      try {
+        const name = this.pullConnection() || this.pullProvider;
+        if (this.dirty.size) await this.flushConnection(name, cx);
+        const connection = this.pullConnection();
+        if (!connection) { this.sourceError = "先在上面加一个连接"; cx.notify(); return; }
+        const source = {
+          connection, repos: [repo], kinds: ["merge_request"], states: ["opened"],
+          space: this.pullSpace ?? "", enabled: true,
+        };
+        this.sourceError = null;
+        this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
+        this.saveIngress({ source: repo, value: source }, cx);
+        this.newSource.set_value("");
+      } catch (error) { this.sourceError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   pullConnection() {
