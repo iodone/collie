@@ -899,6 +899,10 @@ export class CollieService {
   /** `auto ...`: a folder's saved task that a time or an event adds again. */
   async autoCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.auto(this.#commands(), args, ...rest); }
 
+  /** `machines sync [machine…] [--check] [--force]`: the same Collie on every machine herdr-core
+   *  links to. */
+  async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
+
   /** Every live Assistant on every machine reachable from here (`collie assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
@@ -1283,7 +1287,7 @@ export class CollieService {
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
       }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
       // The reach map, refreshed in the background: the round never waits on another machine.
-      machinesPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home });
+      machinesPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report });
       await homePass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         appHome: join(pass.home, ".config", "herdr-app"),
