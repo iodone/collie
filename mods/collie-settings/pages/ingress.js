@@ -72,9 +72,7 @@ export function connectionCard(owner, t, name, connection, check = null) {
         .child(field("Token", inputs.token, github
           ? "github.com/settings/tokens · 只读:Contents / Pull requests / Issues"
           : "GitLab → User settings → Access tokens · 只勾 read_api(只读)"))
-        .child(field("拉取间隔", owner.pollEvery)))
-      .when(Boolean(owner.ingressState.secrets_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`token 无效: ${owner.ingressState.secrets_error.error}`, { size: TEXT.label, color: t.ansi1 }))))
-      .when(Boolean(owner.error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`保存失败: ${owner.error}`, { size: TEXT.label, color: t.ansi1 }))));
+        .child(field("拉取间隔", owner.pollEvery)))      .when(Boolean(owner.error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`保存失败: ${owner.error}`, { size: TEXT.label, color: t.ansi1 }))));
 }
 
 export function repoRow(owner, t, name, source, spaces, record = null, check = null) {

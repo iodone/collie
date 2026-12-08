@@ -195,15 +195,8 @@ export class CollieService {
         const connectionName = typeof queued.connection === "string" ? queued.connection : "";
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
         if (!value) throw new Error("a secret needs a value");
-        if (connectionName) {
-          const connection = loadIngressConfig(this.configDir).connections[connectionName];
-          if (!connection) throw new Error(`no connection ${connectionName}`);
-          const verdict = await validateToken(connection, value, new Date());
-          if (!verdict.ok) {
-            this.#secretsError = { connection: connectionName, error: verdict.error ?? "the token was refused" };
-            unlinkSync(path);
-            continue;
-          }
+        if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) {
+          throw new Error(`no connection ${connectionName}`);
         }
         mkdirSync(home, { recursive: true, mode: 0o700 });
         const vault = join(home, "vault.json");
