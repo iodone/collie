@@ -418,13 +418,12 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Poll now");
     expect(shown).toContain("not polled yet");
     expect(shown).toContain("Token");
-    expect(shown).toContain("Merge request");
-    expect(shown).toContain("opened");
+    expect(shown).toContain("merge_request · issue · opened / closed / all");
     expect(shown).toContain("拉取间隔");
     expect(byId("ingress-add-source")).not.toBeNull();
     expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
-    expect(byId("kinds-miergo-mrs-merge_request")).not.toBeNull();
-    expect(byId("states-miergo-mrs-opened")).not.toBeNull();
+    expect(byId("kinds-miergo-mrs-merge_request")).toBeNull();
+    expect(byId("states-miergo-mrs-opened")).toBeNull();
     // One connection per provider: with one already there, there is nothing to add.
     expect(byId("ingress-add-connection")).toBeNull();
     expect(shown).not.toContain("Space id");
