@@ -207,6 +207,8 @@ export class CollieService {
 
   /** What the last check said about each connection and each repository, kept for the page. */
   #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
+  #checking = false;
+  #polling = false;
   #checksAt = 0;
 
   /** One call per connection and per repository, at most every five minutes. */
@@ -214,7 +216,6 @@ export class CollieService {
     const now = (this.#options.now ?? (() => new Date()))();
     if (!force && now.getTime() - this.#checksAt < 300_000) return;
     this.#checksAt = now.getTime();
-    console.log("refreshChecks at", now.toISOString());
     let config;
     try { config = loadIngressConfig(this.configDir); } catch { return; }
     const connections: Record<string, ConnectionCheck> = {};
@@ -1475,11 +1476,20 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
-    await this.refreshChecks().catch(() => {});
+    // The checks and the poll are network work: they must not hold up an API request, so they
+    // run in the background and the tick returns at once.
+    if (!this.#checking) {
+      this.#checking = true;
+      void this.refreshChecks().catch(() => {}).finally(() => { this.#checking = false; });
+    }
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
     // External events are read, never pushed: a source that is due is polled here.
-    await this.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`));
+    if (!this.#polling) {
+      this.#polling = true;
+      void this.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`))
+        .finally(() => { this.#polling = false; });
+    }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // A tick touches every store on this machine: it gets each space's
     // already-resolved task-store settings, picked by exact id, instead of reading a file.
