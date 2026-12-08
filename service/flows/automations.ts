@@ -51,7 +51,7 @@ export async function taskFacts(input: { store: Store; task: Json; run: RuntimeR
   return {
     id: task.id, ref: store.ref(task), title: task.title, branch: task.branch ?? null, state: task.state,
     status: task.state === "running" ? statusOf(task, working) : task.state,
-    needs: "unported" in projected ? null : projected.needs,
+    needs: projected.needs,
     attention: task.attention ?? null, automation: task.automation ?? null,
     starting: Boolean(task.state === "running" && starting(task, now)),
   };

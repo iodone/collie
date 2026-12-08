@@ -44,25 +44,23 @@ export type TaskIdentity = { key: string; prefix: string; ref: string; folder: s
 
 /**
  * The document a command prints for one task. `live` is the task's running agents, already
- * detailed; `helpers` its live helper agents, for the subagent rows. A status this port cannot
- * project yet throws: the caller asks unportedReason() first.
+ * detailed; `helpers` its live helper agents, for the subagent rows; `read` what the status
+ * projection reads from those agents' logs.
  */
 export function viewTask(input: {
   identity: TaskIdentity; task: Json; running?: Json[]; helpers?: Json[]; known?: boolean;
-  /** What the status projection reads from its agents' logs; without it, it declines those. */
-  read?: StatusReader;
+  /** What the status projection reads from its agents' logs. */
+  read: StatusReader;
   now: number; mutable?: boolean; onChange?: () => void;
 }): Json {
   const { identity, task, now } = input;
   const running = input.running ?? [];
-  const projected = taskStatus(task, running, now, input.read);
-  if ("unported" in projected) throw new Error(projected.unported);
-  const { status, needs, why } = projected;
+  const { status, needs, why } = taskStatus(task, running, now, input.read);
   const view: Json = { ...task, depends_on: [...(task.depends_on ?? [])], key: identity.key, folder: identity.folder, status, needs, why };
   // Quiet on its own background work: Working in the Tasks panel too.
   view.own_work = status === "working" && task.state === "running" && running.length > 0
     && running.every((agent) => ["idle", "done"].includes(statusWord(agent) ?? ""))
-    && (input.read ? input.read.ownWork(running) : false);
+    && input.read.ownWork(running);
   if (input.mutable !== false && progressClock(task, status, now)) input.onChange?.();
   view.report = reportOf(task, status, now);
   view.status_text = STATUSES[status];

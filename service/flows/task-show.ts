@@ -60,7 +60,6 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
       task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true,
       store, home: options.home ?? process.env.HOME ?? "",
     });
-    if (live.reason) return { ok: false, reason: live.reason };
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, running: live.running, helpers: live.helpers, read: live.read, known: true,

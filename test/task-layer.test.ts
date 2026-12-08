@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { progressClock, reportOf, viewTask } from "../kernel/task.ts";
 import { startsWords } from "../kernel/when.ts";
-import { parseLeft, fit, taskStatus, unportedReason } from "../kernel/task-status.ts";
+import { parseLeft, fit, taskStatus, type StatusReader } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
@@ -150,27 +150,35 @@ describe("ported view", () => {
     }
   });
 
+  // What the projection reads from an agent's log: its question, its own work, its last words.
+  const read: StatusReader = {
+    askReason: () => "its question",
+    ownWork: () => false,
+    ownLine: () => null,
+    lastWords: () => "its last words",
+  };
+
   test("a running task with no agent left reads as Needs you: the agent stopped", () => {
     // Long started: past the starting window, so nothing says it is still starting.
-    const projected = taskStatus(task({ state: "running", started_at: 1 }), [], 1_700_000_000_000);
+    const projected = taskStatus(task({ state: "running", started_at: 1 }), [], 1_700_000_000_000, read);
     expect(projected).toEqual({ status: "needs", needs: "stopped", why: "Agent stopped" });
-    expect(taskStatus(task({ state: "running", started_at: 1_700_000_000_000 }), [], 1_700_000_000_000))
+    expect(taskStatus(task({ state: "running", started_at: 1_700_000_000_000 }), [], 1_700_000_000_000, read))
       .toEqual({ status: "working", needs: null, why: null });
   });
 
   test("a running task whose agent works reads as Working; a ready one at work again says so", () => {
     const working = [{ address: "t1", status: { state: "working" }, foreground: { name: "claude" } }];
-    expect(taskStatus(task({ state: "running", started_at: 1 }), working, 1_700_000_000_000)).toEqual({ status: "working", needs: null, why: null });
-    expect(taskStatus(task({ state: "ready", ready_at: 1 }), working, 1_700_000_000_000)).toEqual({ status: "working", needs: null, why: "Working again" });
+    expect(taskStatus(task({ state: "running", started_at: 1 }), working, 1_700_000_000_000, read)).toEqual({ status: "working", needs: null, why: null });
+    expect(taskStatus(task({ state: "ready", ready_at: 1 }), working, 1_700_000_000_000, read)).toEqual({ status: "working", needs: null, why: "Working again" });
     const quiet = [{ address: "t1", status: { state: "idle" }, foreground: { name: "claude" } }];
-    expect(taskStatus(task({ state: "ready", ready_at: 1 }), quiet, 1_700_000_000_000)).toEqual({ status: "ready", needs: null, why: null });
+    expect(taskStatus(task({ state: "ready", ready_at: 1 }), quiet, 1_700_000_000_000, read)).toEqual({ status: "ready", needs: null, why: null });
   });
 
-  test("a status that reads an agent's log is reported, not answered differently", () => {
+  test("a status that reads an agent's log answers with what the log says", () => {
     const blocked = [{ address: "t1", status: { state: "blocked" }, foreground: { name: "claude" } }];
-    expect(unportedReason(task({ state: "running" }), blocked, 1_700_000_000_000)).toBe("a blocked agent's question is read from its log");
+    expect(taskStatus(task({ state: "running" }), blocked, 1_700_000_000_000, read)).toEqual({ status: "needs", needs: "asks", why: "its question" });
     const quiet = [{ address: "t1", status: { state: "idle" }, foreground: { name: "claude" } }];
-    expect(unportedReason(task({ state: "running", started_at: 1 }), quiet, 1_700_000_000_000)).toBe("a quiet agent's own work and last words are read from its log");
+    expect(taskStatus(task({ state: "running", started_at: 1 }), quiet, 1_700_000_000_000, read)).toEqual({ status: "needs", needs: "reply", why: "its last words" });
   });
 
   test("a status line is cut at a word, and a time left is read as an agent writes it", () => {

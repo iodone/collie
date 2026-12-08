@@ -6,7 +6,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { viewTask } from "../../kernel/task.ts";
-import { unportedReason, type StatusReader } from "../../kernel/task-status.ts";
+import type { StatusReader } from "../../kernel/task-status.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/herdr/agents.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
@@ -39,14 +39,12 @@ export async function liveProjection(input: {
   task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean;
   /** The list to record sessions in, and the home whose session files are read. */
   store?: Store; home?: string;
-}): Promise<{
-  running: Json[]; helpers: Json[]; read: StatusReader; reason: string | null;
-}> {
+}): Promise<{ running: Json[]; helpers: Json[]; read: StatusReader }> {
   const { task, key, run, now } = input;
   const inFlight = task.state === "running" || task.state === "ready";
   // A list only reads the agents of a task in flight; show reads them whatever its state.
   const home = input.home ?? process.env.HOME ?? "";
-  const none = { running: [] as Json[], helpers: [] as Json[], read: logReader({ task: input.task, now, home }), reason: null };
+  const none = { running: [] as Json[], helpers: [] as Json[], read: logReader({ task: input.task, now, home }) };
   if (!inFlight && !input.always) return none;
   const { agents } = await liveOfTask(run, key, task.created_at);
   const detailed: Json[] = [];
@@ -62,10 +60,7 @@ export async function liveProjection(input: {
     const found = await liveOfTask(run, key);
     for (const helper of found.helpers) helpers.push(subagentView(await detail(run, helper)));
   }
-  const read = logReader({ task, now, home, helpers });
-  const reason = inFlight ? unportedReason(task, running, now, read) : null;
-  if (reason) return { ...none, reason };
-  return { running, helpers, read, reason: null };
+  return { running, helpers, read: logReader({ task, now, home, helpers }) };
 }
 
 export async function listTasks(options: ListOptions): Promise<ListResult> {
@@ -101,7 +96,6 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
       for (const task of store.data.tasks) {
         if (Boolean(task.archived) !== Boolean(options.archived)) continue;
         const live = await liveProjection({ task, key: store.key(task), run: options.run, now, store, home: options.home ?? process.env.HOME ?? "" });
-        if (live.reason) return { ok: false, reason: live.reason };
         let view = viewTask({
           identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
           task, running: live.running, helpers: live.helpers, read: live.read, known: true, now,

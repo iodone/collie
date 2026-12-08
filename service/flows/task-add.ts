@@ -15,6 +15,7 @@ import { locate, openStore, readList, storePath, type Json, type StoreRoot } fro
 import { LABELS } from "../../kernel/labels.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
+import { logReader } from "../../plugins/agent/words.ts";
 
 export type AddFlags = {
   prompt?: string; promptFile?: string; space?: string;
@@ -101,6 +102,7 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
     const view = viewTask({
       identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
       task, now, mutable: false,
+      read: logReader({ task, now, home: process.env.HOME ?? "" }),
     });
     committed = true;
     return { ok: true, view };

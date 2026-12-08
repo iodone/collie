@@ -41,7 +41,6 @@ export async function statusTask(options: StatusOptions): Promise<StatusResult> 
       throw new Error(`${store.ref(task)} is ${task.state}; only a running task can report progress.`);
     }
     const live = await liveProjection({ task, key: store.key(task), run: options.run, now });
-    if (live.reason) return { ok: false, reason: live.reason };
 
     const shown = fit(text);
     // set: when it was said ("at" moves on while it waits, for the minutes left).
