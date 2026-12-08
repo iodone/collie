@@ -1,0 +1,269 @@
+{
+ "cases": [
+  {
+   "name": "reads",
+   "steps": [
+    {
+     "name": "version",
+     "out": "1\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "guide",
+     "out": "# Artifacts: show the person something\n\nAn artifact is a recipe you write: a `recipe.json` (blocks of headings, text, tables, charts,\npictures, forms) and its pictures beside it, in one folder. Herdr draws it natively twice from\nthat one file: in the window, and in the web app on the person's phone. The person finds it in\nthe Artifacts tab of the right sidebar and in your chat.\n\n```sh\ncollie artifact new ./my-report          # writes a starting recipe.json\ncollie artifact publish ./my-report --title \"Coverage by package\"     # prints its id\ncollie artifact update <id> ./my-report --note \"adds the API package\" # a new version, same artifact\ncollie artifact list                     # this folder's artifacts\ncollie artifact rm <id>\ncollie artifact open <id>                # show it to the person where they are, and print its link\ncollie artifact link <id>                # only its link in the web app\ncollie artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>\n```\n\n- **Store**: artifacts live in `$COLLIE_ARTIFACTS_HOME` (default `~/.local/share/collie/artifacts`):\n  `<slug>.json` per folder and `files/<id>/v<n>/` per version. Collie reads only this store;\n  Shepherdr's old stores are not read.\n- **Download**: `export` copies a version's files to `DIR/<id>-v<n>` and prints the path (or\n  `{\"path\": ...}` with `--json`); it never changes the store. `pack` (tar on stdout) stays internal.\n- **Web link**: `open`/`link` use Shepherdr's web app when this machine is linked to one. Collie has\n  no web app of its own yet, so with none they print a note and succeed: `export` is the local\n  way to get the files.\n\n- Change an artifact with `update` (a new version, the same card), not a second `publish`. The\n  last 20 versions are kept; the person can step back through them. An open copy reloads by\n  itself.\n- It belongs to the folder you run in (the repo root), like tasks; `--folder` picks another.\n  A task's agent gets its task in front of the title (\"HAT-2: Coverage by package\").\n- Publish checks it first (every block, every picture there); a broken one is refused with why.\n- Don't open it on the person's screen unasked; tell them it's there. Asked to show it: `open`, and give\n  them the link it prints.\n\n## The recipe\n\n```json\n{\n  \"recipe\": 1,\n  \"blocks\": [\n    { \"type\": \"text\", \"md\": \"**92%** of lines are covered, up from 81%.\" },\n    { \"type\": \"stats\", \"items\": [{ \"label\": \"Lines\", \"value\": \"92%\", \"note\": \"+11\" }, { \"label\": \"Files\", \"value\": \"148\" }] },\n    { \"type\": \"table\", \"columns\": [\"Package\", { \"label\": \"Coverage\", \"align\": \"right\" }], \"rows\": [[\"api\", \"88%\"], [\"web\", \"95%\"]] },\n    { \"type\": \"image\", \"src\": \"after.png\", \"caption\": \"The new chart, in the window at 1440 px\" },\n    { \"type\": \"choice\", \"question\": \"Ship it?\", \"options\": [{ \"label\": \"Ship\", \"description\": \"merge today\" }, { \"label\": \"Wait\" }] }\n  ]\n}\n```\n\nBlocks, top to bottom (each may carry an `\"id\"`; the person's notes point at blocks):\n\n| type | fields |\n|---|---|\n| `heading` | `text`, `level` 1-3 |\n| `text` | `md` (Markdown: bold, links, `code`, lists) |\n| `list` | `items` (Markdown each), `ordered` |\n| `table` | `columns` (labels, or `{ label, align }`), `rows` (lists of cells) |\n| `chart` | `kind` bar, line or pie, `labels`, `series` [{ `name`, `values` (numbers) }] |\n| `stats` | `items` [{ `label`, `value`, `note` }]: a row of big numbers |\n| `image` | `src` (a picture beside recipe.json), `caption`, `w`, `h` |\n| `pair` | `before` and `after`, each { `src`, `caption` }: side by side, stacked on a phone |\n| `code` | `text`, `lang`: command output, a diff, a log |\n| `callout` | `tone` info, good, warn or bad, `title`, `md` |\n| `columns` | `columns`: lists of blocks, side by side (stacked on a phone) |\n| `tabs` | `tabs` [{ `label`, `blocks` }] |\n| `details` | `summary`, `blocks`: folded until opened |\n| `divider` | nothing |\n| `choice` | `question`, `options` [{ `label`, `description` }]: the person picks one |\n| `form` | `fields` [{ `name`, `label`, `kind` text, textarea, select or checkbox, `options` }], `submit` |\n| `button` | `label`, `reply`: a press sends `reply` |\n\n- **Pictures**: PNG, JPEG, GIF, WebP or SVG files in the folder, named in `src` (no paths up or\n  out). Screenshots go in as they are; crop them to what matters first (`magick`).\n- **Forms and answers**: a `choice`, a `form` or a `button` sends the person's words to you as\n  `<hc from=\"artifact\" id=… version=… title=…>Ship it?: Ship</hc>`, in the window and on the web\n  alike.\n- **Update**: change recipe.json (and pictures), then `collie artifact update <id> <dir> --note\n  \"what changed\"`. Each version is kept with its note.\n- **Mark up**: the person can point at a block (or a spot) and write what should change. It\n  reaches you as `<hc from=\"artifact\" id=… version=… title=… on=\"the table “Coverage”\">note</hc>`,\n  sometimes with a path to a picture of it. Change it and `update`.\n- Don't repeat the title inside it: the viewer shows it right above. Start with the content (a\n  one-line summary, the numbers, the picture). No emojis. Data goes in the recipe; it isn't read\n  live.\n- Only `.json` and pictures (plus `.txt`, `.md`, `.csv`), at most 4 MB.\n\n## A task's proof\n\nA proof is a recipe, always (the person accepts tasks from their phone too): titled \"<the task's\nfull title> · Proof\"; a `text` block saying what changed in one to three plain lines; then each\nproof as an `image`, `pair` or `code` block with a one-line `caption` (or a `text` line above it);\nthen a `heading` \"Not proven\" and a `list`. `collie artifact publish` refuses a proof that isn't a\nrecipe.\n\n## A custom panel, only when a recipe truly can't\n\nA recipe covers reports, boards, proofs, plans, forms and choices. Only something that must run\ncode while the person looks (a game, a live terminal view, a drawing tool) is a custom panel: a\nHerdr mod (`main.js` in GPUI) that only the window can run. The web app shows just a picture of\nit, taken when the window last showed it, and \"open it in the Herdr window\". So:\n\n```sh\ncollie artifact new ./my-tool --custom   # a starting main.js\ncollie artifact publish ./my-tool --title \"Tic-tac-toe\" --custom      # --custom on every publish and update\n```\n\nRead `~/.config/herdr-app/AGENTS.md` (Mods, UI, the `herdr` module) and the type files\n`gpui-kit.d.ts` and `herdr.d.ts` there. `./artifact.js` is written for you (`id`, `version`,\n`asset(name)`, `reply(text)`, from a click only). Colors from `theme()` only, text 12-15 px, fill\nthe panel (`size_full()`), scroll long content, work from 320 px wide, no timers\n(`cx.timer.every` rarely), never keep a `cx`. Publish checks it with `herdr-app check` in light\nand dark and at 320 px, and lists what to fix.\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list",
+     "out": "No artifacts.\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list-json",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list-all-json",
+     "out": "{\"artifacts\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "where",
+     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/store/{DASHED}-work.json\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "where-json",
+     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/store/{DASHED}-work.json\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "show-missing",
+     "out": "",
+     "err": "collie-artifact: No artifact 'nope' on this machine. `collie artifact list --all` shows them.\n",
+     "code": 1
+    },
+    {
+     "name": "show-missing-json",
+     "out": "{\"error\": \"No artifact 'nope' on this machine. `collie artifact list --all` shows them.\"}\n",
+     "err": "",
+     "code": 1
+    }
+   ]
+  },
+  {
+   "name": "lifecycle",
+   "steps": [
+    {
+     "name": "publish-json",
+     "out": "{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"], \"mod\": \"art-{ID}\", \"installed\": true, \"warnings\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list",
+     "out": "{ID}         v1   Coverage by package\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list-json",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list-all-json",
+     "out": "{\"artifacts\": [{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "show",
+     "out": "Coverage by package  ({ID}, v1)\n  v1  {STAMP}  \n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "show-json",
+     "out": "{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "note",
+     "out": "",
+     "err": "collie-artifact: The agent that made this artifact has ended.\n",
+     "code": 1
+    },
+    {
+     "name": "note-json",
+     "out": "{\"error\": \"The agent that made this artifact has ended.\"}\n",
+     "err": "",
+     "code": 1
+    },
+    {
+     "name": "update-json",
+     "out": "{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 2, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}, {\"v\": 2, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\", \"note\": \"second\"}], \"files\": [\"pic.svg\", \"recipe.json\"], \"mod\": \"art-{ID}\", \"installed\": true, \"warnings\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "show-after-update",
+     "out": "Coverage by package  ({ID}, v2)\n  v2  {STAMP}  second\n  v1  {STAMP}  \n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "export",
+     "out": "{\"id\": \"{ID}\", \"version\": 2, \"path\": \"{BASE}/out/{ID}-v2\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "export-v1",
+     "out": "{\"id\": \"{ID}\", \"version\": 1, \"path\": \"{BASE}/out2/{ID}-v1\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "export-v9",
+     "out": "{\"error\": \"v9 of {ID} isn't kept (only the last 20 versions are). `collie artifact show {ID}` lists them.\"}\n",
+     "err": "",
+     "code": 1
+    },
+    {
+     "name": "link",
+     "out": "No web link here: Shepherdr's web app isn't served or hasn't linked this machine (collie has no web app yet). The artifact itself is in the collie store; `export` copies its files out.\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "link-json",
+     "out": "{\"id\": \"{ID}\", \"link\": null, \"note\": \"No web link here: Shepherdr's web app isn't served or hasn't linked this machine (collie has no web app yet). The artifact itself is in the collie store; `export` copies its files out.\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "rm-json",
+     "out": "{\"removed\": \"{ID}\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "rm",
+     "out": "",
+     "err": "collie-artifact: No artifact '{ID}' on this machine. `collie artifact list --all` shows them.\n",
+     "code": 1
+    },
+    {
+     "name": "list-after-rm",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "rm-missing",
+     "out": "{\"error\": \"No artifact 'nope' on this machine. `collie artifact list --all` shows them.\"}\n",
+     "err": "",
+     "code": 1
+    }
+   ]
+  },
+  {
+   "name": "new",
+   "steps": [
+    {
+     "name": "new",
+     "out": "Wrote {BASE}/fresh/recipe.json. Put your blocks (and pictures beside it) in, then: collie artifact publish {BASE}/fresh --title \"...\"\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "new-again",
+     "out": "",
+     "err": "collie-artifact: {BASE}/fresh/recipe.json exists already.\n",
+     "code": 1
+    },
+    {
+     "name": "new-custom",
+     "out": "Wrote {BASE}/panel/main.js, a custom panel only the window runs (the web shows a picture of it). Edit it, then: collie artifact publish {BASE}/panel --title \"...\" --custom\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "new-custom-again",
+     "out": "",
+     "err": "collie-artifact: {BASE}/panel/main.js exists already.\n",
+     "code": 1
+    }
+   ]
+  },
+  {
+   "name": "refusals",
+   "steps": [
+    {
+     "name": "wrong-recipe",
+     "out": "{\"error\": \"herdr-app check failed, nothing was published:\\nrecipe.json needs \\\"recipe\\\": 1.\"}\n",
+     "err": "",
+     "code": 1
+    },
+    {
+     "name": "wrong-recipe-text",
+     "out": "",
+     "err": "collie-artifact: herdr-app check failed, nothing was published:\nrecipe.json needs \"recipe\": 1.\n",
+     "code": 1
+    },
+    {
+     "name": "custom-without-flag",
+     "out": "",
+     "err": "collie-artifact: {BASE}/work/panel is a custom panel (main.js): only the Herdr window runs it, so the web app on the person's phone shows just a picture of it. Write it as a recipe instead (recipe.json: text, tables, charts, pictures, forms; `collie artifact guide`). Only when a recipe truly can't do it (a game, a live tool), publish it with --custom.\n",
+     "code": 1
+    },
+    {
+     "name": "no-such-folder",
+     "out": "",
+     "err": "collie-artifact: {BASE}/work/missing has no recipe.json (or main.js). An artifact is a folder with a recipe.json (`collie artifact new <dir>` makes one).\n",
+     "code": 1
+    },
+    {
+     "name": "export-missing",
+     "out": "{\"error\": \"No artifact 'nope' on this machine. `collie artifact list --all` shows them.\"}\n",
+     "err": "",
+     "code": 1
+    }
+   ]
+  },
+  {
+   "name": "task-binding",
+   "steps": [
+    {
+     "name": "publish",
+     "out": "{\"id\": \"{ID}\", \"title\": \"WORK-1: Bound\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": \"WORK-1\", \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"], \"mod\": \"art-{ID}\", \"installed\": true, \"warnings\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "show-json",
+     "out": "{\"id\": \"{ID}\", \"title\": \"WORK-1: Bound\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": \"WORK-1\", \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "list-json",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"WORK-1: Bound\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": \"WORK-1\", \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
+     "err": "",
+     "code": 0
+    }
+   ]
+  }
+ ]
+}
