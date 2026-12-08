@@ -10,7 +10,9 @@ describe("README implementation claims", () => {
     expect(text.includes("Task + pending Request")).toBe(true);
     expect(text.includes("todo / running / ready / done")).toBe(true);
     expect(text.includes("Terminal 与 Receipts")).toBe(true);
-    expect(text.includes("Python 3.10+")).toBe(true);
+    // Nothing runs the vendored layer any more: the README says Python is not needed at all.
+    expect(text.includes("不需要 Python")).toBe(true);
+    expect(text.includes("Python 3.10+")).toBe(false);
     expect(text.includes("Message、Case、Decision、Request、Receipt、Delivery")).toBe(true);
     expect(text.includes("source` adapter 仍需写代码")).toBe(true);
     expect(text.includes("`Queued`")).toBe(false);

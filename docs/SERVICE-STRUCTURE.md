@@ -93,7 +93,7 @@ Review 按这六条卡，违反即退回：
 
 ## 4. 差分 harness
 
-- **沙箱**：临时 store、settings、templates、artifacts，以及 PATH 上的 **fake `hc`**。`test/vendor-task.test.py` 已有雏形，扩展成可复用的记录器。
+- **沙箱**：临时 store、settings、templates、artifacts，以及 PATH 上的 **fake `hc`**。记录器是 `test/parity/fake-hc.ts`；`test/parity/golden` 里是当时录下的 trace。
 - **两个实现各跑一份独立沙箱副本**，同一 fixture、同一脚本化 herdr 状态，然后 diff 六类效果。差异要么是回归，要么进「有意差异清单」。
 - **场景夹具**优先于单元测试。一个场景 = 一串命令 + 脚本化的 herdr 状态：agent 正常退出、resume 失败、worktree dirty、`max_running` 满、依赖未满足、远端机器、driver 崩溃。
 - **vendor 是 oracle**：迁移期每个 PR 跑 parity 套件；vendor 删除前它就是真值。
@@ -147,11 +147,11 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 |---|---|---|---|
 | 跨 list / 跨机器的 `--depends-on` | 记录依赖，启动时读另一个 list 或问另一台机器 | `add` / `edit` 拒绝：「a task depends on tasks in its own list」；已经带着这种依赖的任务照旧等待（等待侧本来就移植了） | Collie 的公开契约没有这个能力，仓库里零调用；不给 agent 一个半真半假的入口 |
 | `bin/collie-task` | 转发 shim | 删除，`collie task` 由 `bin/collie` 直接问 service | 目标是零 vendor 依赖，shim 只会留一条解释器的路 |
-| `collie vendored` | 直接运行 vendored task 层 | 删除；入口说「the vendored task layer is gone」 | 同上。vendor 留在仓库里只作对齐基线，测试从它自己的入口运行它 |
+| `collie vendored` | 直接运行 vendored task 层 | 删除；入口说「the vendored task layer is gone」 | 同上。vendor 留在仓库里只作参考，没有任何测试运行它 |
 | vendor 的 scheduler 常驻进程 | `herdr-automations` + `.scheduler.lock` | 折进 service 的 tick | 不养第二个常驻进程 |
 | vendor 独有的 CLI verb（`where` / `unarchive` / `takeover` / `hold-news` / `scheduler`） | `collie-task <verb>` | 没有入口；它们所属的 pass（machines、backup、news、scheduler）都是 service 自己的 | 公开命令面只有 `collie task` 的十二个 verb，仓库里零调用 |
 | `autopilot forward` 对旧版远端的重试 | 远端是旧版 herdr-task 时去掉 `--name` / `--space-folder` 再试一次 | 只问那台机器自己的 `collie`（`hc exec --on`） | 远端现在装的是 Collie，没有旧版 herdr-task 了 |
-| artifact 的 Python adapter | `mods/collie-artifacts/runtime/artifact_adapter.py` 运行时执行 | 只作 parity 基线，`test/artifacts.test.ts` 拿它对照；运行时是 `service/flows/artifacts.ts` | 运行期不 spawn python |
+| artifact 的 Python adapter | `mods/collie-artifacts/runtime/artifact_adapter.py` 运行时执行 | 只作参考留在仓库里，没有测试运行它；运行时是 `service/flows/artifacts.ts` | 运行期不 spawn python |
 
 ## 8. 落地结果（2026-12）
 
@@ -176,6 +176,6 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 
 验收：`rg 'collie vendored|herdr_task' service plugins kernel bin mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
 
-对齐基线怎么用：`npm test` 是 Collie 自己的门槛，不需要解释器——把 service 与 Python 基线（vendored task 层、artifact adapter）逐字节对照的那几组测试，在基线或 python 不在的机器上 skip；`npm run test:baseline` 专门跑它们，加上 vendored 自己的套件。
+对齐基线怎么用：已经不再用。`vendor/herdr-task/**` 与 artifact adapter 作为参考留在仓库里，没有任何测试运行它们；`npm test` 是唯一的门槛，不需要解释器。`test/goldens/**` 与 `test/parity/golden/**` 是当时录下的答案与 trace，移植层仍然逐字节对着它们。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
 - 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。

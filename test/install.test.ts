@@ -1,6 +1,5 @@
-// The installer, end to end: a source checkout, a temporary HOME, a fake herdr-task/bun/git on PATH.
-// The same cases the Python suite ran, now without Python anywhere in them (the vendored command
-// the installed entry falls back to still runs under the machine's python).
+// The installer, end to end: a source checkout, a temporary HOME, a fake bun/git on PATH, and no
+// interpreter anywhere on it.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -11,7 +10,6 @@ import { dirname, join, resolve } from "node:path";
 const REPO = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
 const BUN_DIR = dirname(BUN);
-const PYTHON_DIR = dirname(Bun.which("python3") ?? "/usr/bin/python3");
 let base = "";
 let home = "";
 let root = "";
@@ -75,7 +73,7 @@ beforeEach(() => {
 
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
-const sandboxPath = (): string => `${BUN_DIR}:${fakeBin}:${PYTHON_DIR}:/usr/bin:/bin`;
+const sandboxPath = (): string => `${BUN_DIR}:${fakeBin}:/usr/bin:/bin`;
 
 type Result = { code: number; out: string; err: string };
 
@@ -340,7 +338,7 @@ describe("the installer", () => {
   test("a missing dependency stops before any write", async () => {
     unlinkSync(join(fakeBin, "bun"));
     // No bun at all on this PATH: not the fake one, and not the real one standing in for it.
-    const result = await install([], { expected: 2, path: `${fakeBin}:${PYTHON_DIR}:/usr/bin:/bin` });
+    const result = await install([], { expected: 2, path: `${fakeBin}:/usr/bin:/bin` });
     expect(result.err).toContain("missing dependency");
     expect(existsSync(join(root, ".config/herdr-app/installed.collie.json"))).toBe(false);
     expect(existsSync(join(root, ".config/herdr-core"))).toBe(false);

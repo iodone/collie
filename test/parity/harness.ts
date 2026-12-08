@@ -1,10 +1,9 @@
 // Parity runs for the task layer: one scenario, one sandbox, one trace of everything observable.
 //
-// The task layer is what `collie task` delegates to the vendored collie-task for. Two
-// implementations of it must produce the same six effects (docs/SERVICE-STRUCTURE.md §3):
-// stdout JSON and exit codes, the task store, herdr.* labels, the terminals started and killed,
-// the files written, and the sequence of hc calls. Until a command is ported into the service,
-// the vendor is the only implementation, and its trace is the golden baseline.
+// The task layer has to leave the same six effects (docs/SERVICE-STRUCTURE.md §3): stdout JSON and
+// exit codes, the task store, herdr.* labels, the terminals started and killed, the files written,
+// and the sequence of hc calls. test/parity/golden holds those traces, recorded while the vendored
+// layer was still the baseline; the service's own layer is compared against them.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,15 +26,14 @@ export type Trace = {
 };
 
 const REPO = join(new URL("./", import.meta.url).pathname, "../..");
-const VENDOR = join(REPO, "vendor", "herdr-task", "herdr-task");
 const FAKE_HC = join(REPO, "test/parity/fake-hc.ts");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
-// The vendored layer's own interpreter: asked for without starting it, and only to scrub the paths
-// its recorded traces carry. A machine without it runs the ported scenarios all the same.
+// A recorded golden trace carries the interpreter its baseline ran under: this only scrubs that path
+// out, and never starts one.
 const PYTHON = Bun.which("python3") ?? "";
 const BUN = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout?.trim() || "bun";
 // A launcher records the interpreter it really ran, which is not always the one on PATH.
-const PYTHON_REAL = PYTHON ? spawnSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim() || "" : "";
+const PYTHON_REAL = PYTHON.startsWith("/") ? realpathSync(PYTHON) : "";
 // The fake itself and the harness's own bookkeeping are not effects of a command.
 const NOT_EFFECTS = new Set(["bin/hc", "state.json", "trace.jsonl"]);
 
@@ -106,7 +104,6 @@ function sandbox(scenario: Scenario): Sandbox {
     COLLIE_PARITY_STATE: statePath,
     COLLIE_PARITY_TRACE: tracePath,
     PATH: `${join(root, "bin")}:/usr/bin:/bin`,
-    PYTHONDONTWRITEBYTECODE: "1",
   } as Record<string, string>;
   const runtime: RuntimeRunner = async (file, args) => {
     const run = spawnSync(join(root, "bin", file), args.map((arg) => String(arg)), { cwd: folder, env, encoding: "utf8" });
@@ -249,13 +246,6 @@ function filesUnder(root: string, folder: string): Record<string, string> {
   return out;
 }
 
-export const vendorRun: StepRunner = (argv, box) => {
-  // The vendored task layer, run from the entry it ships with: nothing in Collie starts it.
-  const run = spawnSync(PYTHON, [VENDOR, ...argv], { cwd: box.folder, env: box.env, encoding: "utf8" });
-  if (run.error) throw new Error(`the vendored layer did not start for ${argv.join(" ")}: ${run.error.message}`);
-  return { status: run.status ?? -1, stdout: run.stdout ?? "" };
-};
-
 // Runs one scenario against an implementation of the task layer and returns everything it did.
 export async function runScenario(scenario: Scenario, run: StepRunner): Promise<Trace> {
   const box = sandbox(scenario);
@@ -308,5 +298,3 @@ export async function runScenario(scenario: Scenario, run: StepRunner): Promise<
   }
 }
 
-// The vendored task layer: the baseline every ported command is compared against.
-export const runVendor = (scenario: Scenario): Promise<Trace> => runScenario(scenario, vendorRun);
