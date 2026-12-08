@@ -99,8 +99,20 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
         .child(button(`ingress-poll-${name}`, "Poll now", { kind: "secondary", onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
+      .child(h_flex().gap(10).items_center()
+        .child(div().w(96).text_size(TEXT.label).text_color(t.dim).child(copyable("评论", { size: TEXT.label, color: t.dim })))
+        .child(h_flex().id(`note-${name}`).h(H.sm).px(8).items_center().rounded(RADIUS.control).cursor_pointer()
+          .text_size(TEXT.label)
+          .when(kinds.includes("note"), (el) => el.bg(t.raised).text_color(t.foreground))
+          .when(!kinds.includes("note"), (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            const next = kinds.includes("note") ? kinds.filter((k) => k !== "note") : [...kinds, "note"];
+            owner.saveSource(name, { kinds: next }, cx);
+            cx.notify();
+          })
+          .child(copyable("拉取评论", { size: TEXT.label, color: kinds.includes("note") ? t.foreground : t.muted }))))
       .when(Boolean(seen?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${seen.last_error}`, { size: TEXT.label, color: t.ansi1 }))))
-
 }
 
 export function exampleBox(owner, t, id, state, text, note) {
