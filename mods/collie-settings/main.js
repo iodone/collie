@@ -342,10 +342,9 @@ export default class InboxSettings extends View {
       if (this.connectionInputs[name]) continue;
       const provider = InputState.new({ placeholder: "gitlab" });
       const apiBase = InputState.new({ placeholder: "https://host/api/v4" });
-      const token = InputState.new({ placeholder: "vault token name" });
+      const token = InputState.new({ placeholder: "paste the token" });
       provider.set_value(connection.provider ?? "");
       apiBase.set_value(connection.api_base_url ?? "");
-      token.set_value(connection.token_ref ?? "");
       provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
       apiBase.on("blur", (_e, cx) => this.saveConnection(name, { api_base_url: apiBase.content().text.trim() }, cx));
       token.on("blur", (_e, cx) => this.saveToken(name, token.content().text.trim(), cx));
@@ -397,6 +396,7 @@ export default class InboxSettings extends View {
       try {
         await writeTextFile(path, JSON.stringify({ name: ref, value }));
         this.saveConnection(name, { token_ref: ref }, cx);
+        this.connectionInputs[name]?.token.set_value("");
       } catch (error) { this.tokenError = String(error?.message ?? error); }
       cx.notify();
     });
