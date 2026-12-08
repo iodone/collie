@@ -130,6 +130,9 @@ export class CollieService {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
+    // The page pastes a token here; it is 0700 from the start, before anything is written.
+    mkdirSync(join(this.stateDir, "secrets-write"), { recursive: true, mode: 0o700 });
+    chmodSync(join(this.stateDir, "secrets-write"), 0o700);
     // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
     // mirror of Herdr's Spaces, and an explicit option stands in for it.
     this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
@@ -180,8 +183,6 @@ export class CollieService {
   applyPendingSecretWrite(): void {
     const directory = join(this.stateDir, "secrets-write");
     if (!existsSync(directory)) return;
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    chmodSync(directory, 0o700);
     const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
     for (const file of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, file);
