@@ -809,8 +809,7 @@ export default class InboxSettings extends View {
     this.definitionError = null;
     cx.spawn(async (cx) => {
       try {
-        const response = await fetch(`http://127.0.0.1:8787/v1/collaboration/definition?file=${encodeURIComponent(file)}`);
-        const text = response.ok ? (await response.json()).text : null;
+        const text = await readTextFile(file);
         if (generation !== this.definitionGeneration) return;
         if (text === null) throw new Error("file disappeared");
         const role = kind === "roles" ? this.roles.find((item) => item.file === file) : null;
@@ -828,11 +827,6 @@ export default class InboxSettings extends View {
   }
 
   // New is one file: a valid template is written, the service reloads it, and the whole file opens.
-  async readDefinitionExists(path) {
-    const response = await fetch(`http://127.0.0.1:8787/v1/collaboration/definition?file=${encodeURIComponent(path)}`);
-    return response.ok && (await response.json()).text !== null;
-  }
-
   /** A role or playbook file is written by the service; this page only queues it. */
   writeDefinition(payload, done, cx) {
     this.queueSave("definitions", async (cx) => {
@@ -857,17 +851,17 @@ export default class InboxSettings extends View {
         const base = kind === "roles" ? "role" : "playbook";
         const taken = new Set((kind === "roles" ? this.roles : this.playbooks).map((item) => item.name));
         let n = 1, id = `${base}-${n}`, path = definitionFile(home(), kind, id);
-        while (taken.has(id) || (await this.readDefinitionExists(path))) {
+        while (taken.has(id) || await readTextFile(path) !== null) {
           n += 1;
           id = `${base}-${n}`;
           path = definitionFile(home(), kind, id);
         }
-        this.writeDefinition({ file: kind, name: `${id}.md`, create: true, text: kind === "roles" ? blankRoleText(id) : blankPlaybookText(id) }, async (cx) => {
-          await this.load();
-          this.viewTab = kind === "roles" ? "runner" : "prompt";
-          this.confirmDelete = false;
-          this.openDefinition(kind, path, cx);
-        }, cx);
+        await writeTextFile(path, kind === "roles" ? blankRoleText(id) : blankPlaybookText(id), null);
+        await this.load();
+        this.viewTab = kind === "roles" ? "runner" : "prompt";
+        this.confirmDelete = false;
+        this.openDefinition(kind, path, cx);
+        this.flashSaved(cx);
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       cx.notify();
     });
@@ -885,13 +879,18 @@ export default class InboxSettings extends View {
     const doc = this.doc;
     if (!doc) return;
     this.confirmDelete = false;
-    this.writeDefinition({ file: doc.kind, name: this.fileName(doc.file), text: null }, async (cx) => {
-      this.doc = null;
-      delete this.picks[doc.kind];
-      this.fileEditor.set_value("");
-      this.fileNameInput.set_value("");
-      await this.load();
-    }, cx);
+    cx.spawn(async (cx) => {
+      try {
+        await exec("rm", [doc.file]);
+        this.doc = null;
+        delete this.picks[doc.kind];
+        this.fileEditor.set_value("");
+        this.fileNameInput.set_value("");
+        await this.load();
+        this.flashSaved(cx);
+      } catch (error) { this.definitionError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   deleteConfirm(...args) { return deleteConfirm(this, ...args); }
@@ -910,17 +909,30 @@ export default class InboxSettings extends View {
       cx.notify();
       return;
     }
-    const from = this.fileName(doc.file);
-    const file = `${doc.file.slice(0, doc.file.lastIndexOf("/"))}/${name}`;
-    this.writeDefinition({ file: doc.kind, name, ...(from === name ? {} : { from }), text }, async (cx) => {
-      this.doc = { ...this.doc, file, original: text };
-      this.picks[doc.kind] = file;
-      this.fileNameInput.set_value(name);
-      await this.load();
-      const role = doc.kind === "roles" ? this.roles.find((item) => item.file === file) : null;
-      this.doc = { ...this.doc, roleId: role?.name ?? null };
-      if (role) this.syncRunner(role.name);
-    }, cx);
+    cx.spawn(async (cx) => {
+      try {
+        const dir = doc.file.slice(0, doc.file.lastIndexOf("/"));
+        let file = doc.file;
+        const next = `${dir}/${name}`;
+        if (next !== file) {
+          if (await readTextFile(next) !== null) throw new Error(`${name} already exists`);
+          await exec("mv", [file, next]);
+          file = next;
+          this.doc = { ...this.doc, file };
+          this.picks[doc.kind] = file;
+        }
+        await writeTextFile(file, text, doc.original);
+        this.doc = { ...this.doc, file, original: text };
+        this.fileNameInput.set_value(name);
+        await this.load();
+        const role = doc.kind === "roles" ? this.roles.find((item) => item.file === file) : null;
+        this.doc = { ...this.doc, roleId: role?.name ?? null };
+        if (role) this.syncRunner(role.name);
+        this.definitionError = null;
+        this.flashSaved(cx);
+      } catch (error) { this.definitionError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   filePicker(...args) { return filePicker(this, ...args); }
