@@ -137,7 +137,7 @@ export type PollResult = { events: Json[]; refused: string[]; errors: string[] }
  */
 export async function pollSource(input: {
   connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; now: Date;
-  provider?: string; fetchItems?: Fetcher;
+  every?: string; provider?: string; fetchItems?: Fetcher;
 }): Promise<PollResult> {
   const { connection, source, token, stateDir, now } = input;
   const provider = input.provider ?? connection.provider ?? "gitlab";
@@ -148,7 +148,7 @@ export async function pollSource(input: {
   if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"] };
   const states = (source.states?.length ? source.states : ["opened"]).filter((state) => STATES[state] === true);
   if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"] };
-  const since = new Date(now.getTime() - lookbackFor(parseEvery(source.every))).toISOString();
+  const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
   const headers = provider === "gitlab"
     ? { "private-token": token, accept: "application/json" }
     : { authorization: `Bearer ${token}`, accept: "application/json" };

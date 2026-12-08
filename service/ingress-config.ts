@@ -39,6 +39,8 @@ export type IngressConfig = {
   apps: Record<string, AppConfig>;
   /** Clients from before apps: their token cannot be verified any more, so they have to be recreated. */
   legacyClients: string[];
+  /** How often every source is read: one pace for the machine, not a property of a repository. */
+  poll: { every?: string };
 };
 
 export const APP_KEY_PATTERN = /^collie_sk_[A-Za-z0-9_-]{16,}$/;
@@ -50,7 +52,7 @@ const asMap = (value: unknown): Json => (value && typeof value === "object" && !
 
 export function loadIngressConfig(configDir: string): IngressConfig {
   const path = configPath(configDir);
-  if (!existsSync(path)) return { connections: {}, sources: {}, apps: {}, legacyClients: [] };
+  if (!existsSync(path)) return { connections: {}, sources: {}, apps: {}, legacyClients: [], poll: {} };
   const raw = JSON.parse(readFileSync(path, "utf8"));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("sources.json must be an object");
   return {
@@ -58,6 +60,9 @@ export function loadIngressConfig(configDir: string): IngressConfig {
     sources: asMap(raw.sources) as Record<string, SourceConfig>,
     apps: asMap(raw.apps) as Record<string, AppConfig>,
     legacyClients: Object.keys(asMap(raw.clients)),
+    // One interval for every source: how often Collie reads is a machine-wide pace, not a
+    // property of a repository.
+    poll: { every: typeof raw.poll?.every === "string" ? raw.poll.every : undefined },
   };
 }
 

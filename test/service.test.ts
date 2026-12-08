@@ -1052,6 +1052,19 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
 
+  test("how often sources are read is one interval, written at the root of sources.json", () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    const service = new CollieService({ stateDir: dir, ruleset, configDir });
+    service.writeWorkspaceSetting({ kind: "ingress", every: "2m" });
+    expect(JSON.parse(readFileSync(join(configDir, "sources.json"), "utf8")).poll).toEqual({ every: "2m" });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    // A source's own interval no longer counts: the pace belongs to the machine.
+    service.writeWorkspaceSetting({ kind: "ingress", source: "s", value: { connection: "c", repos: ["g/p"], every: "5s" } });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    expect(service.ingressView().sources.s.every).toBe("5s");
+  });
+
   test("a role or playbook file is written by the service: create, save, rename, delete", () => {
     const dir = scratch();
     const configDir = join(dir, "config");
@@ -1324,6 +1337,7 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
+      poll: {},
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       apps: {},

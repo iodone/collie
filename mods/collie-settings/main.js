@@ -58,6 +58,7 @@ export default class InboxSettings extends View {
     this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
+    this.pollEvery = InputState.new({ placeholder: "60s" });
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
     this.copied = null;

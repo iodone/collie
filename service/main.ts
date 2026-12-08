@@ -177,12 +177,12 @@ export class CollieService {
       const config = loadIngressConfig(this.configDir);
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
-        legacy_clients: config.legacyClients,
+        legacy_clients: config.legacyClients, poll: config.poll,
         activity: readActivity(this.stateDir), listener: this.listener,
       };
     } catch {
       return {
-        connections: {}, sources: {}, apps: {}, legacy_clients: [],
+        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {},
         activity: { sources: {}, clients: {} }, listener: null,
       };
     }
@@ -670,7 +670,7 @@ export class CollieService {
   /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
    * (null removes it) and the service merges just that entry, so a change made meanwhile is not
    * overwritten by a map the page read earlier. */
-  writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null }): Json {
+  writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Json {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
@@ -684,6 +684,10 @@ export class CollieService {
       sources: { ...asMap(current.sources) },
       apps: { ...asMap(current.apps) },
     };
+    if (typeof input.every === "string") {
+      // The pace every source is read at: one value, above the sources.
+      next.poll = { ...asMap(current.poll), every: input.every };
+    }
     if (input.app !== undefined) {
       // An app's key is hashed on the way in: the file keeps a hash and a prefix, never the key.
       const name = input.app;
@@ -725,7 +729,7 @@ export class CollieService {
       if (source.enabled === false) continue;
       if (force && force !== name) continue;
       const record = state[name] ?? emptySourceActivity();
-      const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(source.every);
+      const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
       if (!force && !due) continue;
       record.last_polled_at = now.toISOString();
       const connection = config.connections[source.connection ?? ""];
@@ -739,7 +743,8 @@ export class CollieService {
         continue;
       }
       const result = await pollSource({
-        connection, source, token, stateDir: this.stateDir, now, fetchItems: this.#options.poll?.fetchItems,
+        connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
+        fetchItems: this.#options.poll?.fetchItems,
       });
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
@@ -824,7 +829,7 @@ export class CollieService {
     source?: string; client?: string;
   }): Json {
     // Ingress connections, sources and clients are not layered: they are one file's three maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null });
+    if (input.kind === "ingress") return this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
     if (input.kind === "definition") return this.writeDefinition(input as { file?: string; name?: string; from?: string; text?: string | null; create?: boolean });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);

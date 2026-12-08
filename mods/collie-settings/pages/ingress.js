@@ -3,7 +3,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
-import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel } from "../lib/ui.js";
+import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, settingRow } from "../lib/ui.js";
 
 export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
@@ -87,7 +87,6 @@ export function sourceCard(owner, t, name, source, spaceId = null, record = null
         .child(field("Kinds", inputs.kinds, "merge_request, issue"))
         .child(field("Repositories", inputs.repos, "group/project, group/other"))
         .child(field("States", inputs.states, "opened, closed, all"))
-        .child(field("Every", inputs.every, "60s, 2m — the read window is two intervals, never under five minutes"))
         .child(field("Default space", inputs.space, owner.spaceHint()))
         .child(field("Space map", inputs.map, "repo=space, repo=space — an unmapped repository is refused")));
 }
@@ -184,6 +183,8 @@ export function pullPage(owner, t) {
     const list = owner.liveSpaces();
     const picked = list.find((space) => space.id === owner.pullSpace) ?? list[0] ?? null;
     if (picked && owner.pullSpace !== picked.id) owner.pullSpace = picked.id;
+    const saved = owner.ingressState.poll?.every;
+    if (saved && !owner.pollEvery.content().text) owner.pollEvery.set_value(saved);
     const connections = Object.entries(owner.ingressState.connections ?? {});
     const sources = Object.entries(owner.ingressState.sources ?? {});
     const activity = owner.ingressState.activity?.sources ?? {};
@@ -194,6 +195,12 @@ export function pullPage(owner, t) {
       .child(owner.scopeGroup(t, "pull", list, picked, owner.pullScopeOpen,
         () => { owner.pullScopeOpen = !owner.pullScopeOpen; },
         (id, cx) => { owner.pullSpace = id; owner.pullScopeOpen = false; cx.notify(); }))
+      .child(settingRow("拉取间隔", "所有 source 共用;读窗口 = 两个间隔,最少五分钟。",
+        h_flex().gap(8).items_center()
+          .child(div().w(120).child(Input.new(owner.pollEvery)))
+          .child(button("ingress-poll-every", "Apply", { kind: "secondary", onClick: (_e, cx) => {
+            owner.saveIngress({ every: owner.pollEvery.content().text.trim() || "60s" }, cx);
+          } }))))
       .child(sectionLabel("Connections", "所有 Space 共用"))
       .when(!connections.length, (el) => el.child(owner.connectionGuide(t)))
       .children(connections.map(([name, connection]) => owner.connectionCard(t, name, connection)))
