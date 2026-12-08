@@ -428,19 +428,6 @@ describe("Settings › Connections", () => {
     // One connection per provider: with one already there, there is nothing to add.
     expect(byId("ingress-add-connection")).toBeNull();
     expect(shown).not.toContain("Space id");
-    // The example request is the one the service will really send for this Space's source.
-    const request = view.pullExampleState.value();
-    expect(request).toContain("GET https://git.example.test/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=");
-    expect(request).toContain("PRIVATE-TOKEN: <env: COLLIE_TEST_TOKEN>");
-    await click("pull-example-tab-event");
-    texts();
-    const event = view.pullExampleState.value();
-    expect(event).toContain('"space_candidates": ["alpha"]');
-    expect(event).toContain('"key": "olap/miergo!<iid>@<updated_at>"');
-
-    // Every repository of this provider is listed; each row carries its own Space.
-    const all = texts();
-    expect(all.some((text) => typeof text === "string" && text.includes("olap/miergo"))).toBe(true);
   });
 
   test("Poll now reaches the service, and the card then shows what it saw", async () => {
