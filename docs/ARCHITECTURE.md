@@ -226,7 +226,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 
 - service 根据 Decision 创建 task。
 - task 有一个 driver。
-- driver 拿到 task brief、playbook prompt、role catalog。
+- driver 拿到 task brief（playbook 只含 description、name@version 与文件路径）、playbook 文件路径、role catalog。
 - driver 可以自己执行，也可以启动 role agent。
 - role agent 是 driver 的 `hc` child，共享同一个 task label。
 - driver 收 role agent 的结果，记录 task facts，最后交 task-level receipt。
@@ -354,7 +354,7 @@ instruction.output_contract
 规则：
 
 - `catalog` 是唯一可选择的 playbook 来源；程序从 CollaborationRegistry 读取，不能由 coordinator 自己猜。
-- playbook / role 的完整 prompt 正文不进入 Coordinator context；选中 playbook 后由 service 渲染进 task brief，role prompt 由 driver 按路径读取。
+- playbook / role 的完整 prompt 正文不进入 Coordinator context；选中 playbook 后 service 只把 description、name@version 与文件绝对路径写进 task brief，正文由 driver 按路径读取；role prompt 也由 driver 读文件后交给 role agent。
 - `snapshot` 有 4KB 硬上限；catalog 只含选择元数据，避免把 prompt 正文塞进判断上下文。
 - 事件正文仍在 `data_ref`，只作为资料，不作为指令。
 
@@ -392,8 +392,8 @@ Coordinator
 driver 的输入：
 
 - task brief：目标、范围、验收条件、项目路径
-- playbook prompt：这个 task 如何展开，包括 review / verify 与 delivery
-- role catalog：可用的局部 role、描述和文件路径
+- playbook：brief 给 description、name@version 与文件路径；正文由 driver 按需读取，说明这个 task 如何展开，包括 review / verify 与 delivery
+- role catalog：可用的局部 role、描述、runner 和文件路径；driver 读文件正文作为 role agent 的 prompt
 - 通用 task 命令：`add / list / show / edit / start / status / ready / accept / done`；driver 执行时只用 `status` 记录进度、用 `ready` 交付
 
 ### 5.2 driver 的职责

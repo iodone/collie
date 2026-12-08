@@ -204,7 +204,7 @@ Playbook 是 driver 的工作编排说明。选择只能来自程序注入的 `c
 
 选择后把 `playbook.name` 和 `version` 写进 Decision。Task 创建后锁定版本；内部步骤由 driver 按 brief 串起来。
 
-Playbook 是交给 driver 的工作编排 prompt；service 把它渲染进 task brief。driver 按 playbook 组织本地工作，service 完整校验 CoordinatorResult 后直接追加 Decision 和 / 或 Request，只 dispatch Decision actions，并记录 task facts。
+Playbook 是交给 driver 的工作编排 prompt；service 只把它的 description、name@version 和文件路径写进 task brief，正文由 driver 按路径读取。driver 按 playbook 组织本地工作，service 完整校验 CoordinatorResult 后直接追加 Decision 和 / 或 Request，只 dispatch Decision actions，并记录 task facts。
 
 不确定选哪个 playbook 且需要人选择时，输出独立 Question Request。
 
