@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { vendorPresent } from "./vendor.ts";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,19 +8,16 @@ import { storeRoot } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Sh } from "../plugins/machines/reach.ts";
 
-// What a backup would recreate: this test runs the vendored command on a fixed backup folder
-// (test/vendor-restore.py, which also writes it) and compares the ported reader with it; then the
+// What a backup would recreate: the ported reader is compared with the vendored command's answers
+// for a fixed backup folder, which it also wrote (test/goldens/restore, captured once); then the
 // machines round's reach refresh.
-// The vendored command's answer for fixed inputs, where it can be run: without it these
-// comparisons are skipped (npm run test:baseline runs them).
-const vendor = vendorPresent ? JSON.parse(spawnSync("python3", [new URL("./vendor-restore.py", import.meta.url).pathname], {
-  cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-}).stdout) : {};
+const folder = join(import.meta.dir, "goldens", "restore", "backup");
+const vendor = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "restore", "answers.json"), "utf8").replaceAll("{FOLDER}", folder));
 
-describe.skipIf(!vendorPresent)("what a backup would recreate", () => {
+describe("what a backup would recreate", () => {
   test("the plan and the words are the vendored command's", () => {
-    expect(restorePlan(vendor.folder)).toEqual(vendor.plan);
-    const { plan, text } = restoreSpaces({ appHome: "/nonexistent", backup: vendor.folder });
+    expect(restorePlan(folder)).toEqual(vendor.plan);
+    const { plan, text } = restoreSpaces({ appHome: "/nonexistent", backup: folder });
     expect(plan).toEqual(vendor.plan);
     expect(text).toBe(vendor.text);
     // A dry run: it says so, and names what each pane was and what it would run again.
@@ -48,7 +43,7 @@ describe.skipIf(!vendorPresent)("what a backup would recreate", () => {
   });
 });
 
-describe.skipIf(!vendorPresent)("the machines round", () => {
+describe("the machines round", () => {
   test("the reach map is refreshed in the background when it is old, and never twice at once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-machines-"));
     try {

@@ -3,7 +3,6 @@
 // command in test/autopilot.test.ts; this drives the commands over a fixed state and settings file.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import { readSettings } from "../plugins/state/files.ts";
 import { readState } from "../plugins/autopilot/state.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
 import { listCommand, readCommand, switchCommand } from "../service/flows/autopilot.ts";
-import { vendorPresent } from "./vendor.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = 1_700_000_000_000;
@@ -166,10 +164,8 @@ function scrub(value: unknown, home: string, folder: string): unknown {
 }
 
 describe("the vendored command's own answers", () => {
-  test.skipIf(!vendorPresent)("list, on, off and set say and write what it says and writes", async () => {
-    const vendor = JSON.parse(spawnSync("python3", [new URL("./vendor-autopilot-commands.py", import.meta.url).pathname], {
-      cwd: new URL("../", import.meta.url).pathname, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-    }).stdout);
+  test("list, on, off and set say and write what it says and writes", async () => {
+    const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-autopilot-commands.json", import.meta.url), "utf8"));
     const box = sandbox();
     const steps = [];
     for (const step of vendor.steps as { argv: string[] }[]) {

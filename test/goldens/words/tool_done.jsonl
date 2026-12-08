@@ -1,0 +1,2 @@
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "npm test"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "content": "ok"}]}}
