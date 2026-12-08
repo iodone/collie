@@ -21,7 +21,8 @@ function oneError(record, check) {
   const shown = check && !check.ok ? (check.error ?? "") : "";
   const causes = (record?.last_error ?? "")
     .split("; ")
-    .map((line) => line.replace(/^\S+ \S+: /, "").trim())
+    // The request URL says nothing a person needs: 401 Unauthorized is the whole cause.
+    .map((line) => line.replace(/^\S+ \S+: /, "").replace(/\s+for\s+\S+$/, "").trim())
     .filter(Boolean);
   return [...new Set(causes)].filter((cause) => cause !== shown).join(" · ");
 }
