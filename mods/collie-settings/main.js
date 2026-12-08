@@ -189,11 +189,17 @@ export default class InboxSettings extends View {
     return body;
   }
 
+  onChannel(step) {
+    const run = (this.channel ?? Promise.resolve()).then(step, step);
+    this.channel = run.catch(() => {});
+    return run;
+  }
+
   queueWrites(payloads) {
     const body = Array.isArray(payloads) ? payloads : [payloads];
-    return (async () => {
+    return this.onChannel(async () => {
       for (const payload of body) await this.post("/settings/workspace/write", payload);
-    })();
+    });
   }
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */

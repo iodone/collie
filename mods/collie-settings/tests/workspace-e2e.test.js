@@ -254,7 +254,6 @@ const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 /** What the service does on its tick: apply the queued write, refresh the snapshot; the page
  * then re-reads it. */
 async function tick() {
-  await service.applyPendingSettingsWrite();
   await service.refreshSettingsSnapshot();
   await view.loadWorkspace(cx);
   await view.loadMachines(cx);
