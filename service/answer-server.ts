@@ -45,6 +45,10 @@ export function apiHandler(service: CollieService) {
     try {
       if (request.method === "GET" && url === "/health") return send(response, 200, health(service, startedAt));
       if (request.method === "GET" && url === "/v1/collaboration") return send(response, 200, service.collaboration.snapshot());
+      if (request.method === "GET" && url === "/v1/collaboration/definition") {
+        const file = query.get("file") ?? "";
+        return send(response, 200, service.readDefinition(file));
+      }
       if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
       if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
       if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());

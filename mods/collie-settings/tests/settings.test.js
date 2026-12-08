@@ -1,6 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 
 const reads = new Map();
+globalThis.fetch = async (url) => {
+  const file = new URL(url).searchParams.get("file") ?? "";
+  const entry = reads.get(file);
+  const text = entry ? await entry.promise : null;
+  return { ok: true, json: async () => ({ text }) };
+};
 const noop = () => {};
 mock.module("herdr", () => ({
   appHome: () => "/app", closeOverlay: noop, exec: async () => ({ code: 0, stdout: "" }), home: () => "/home",

@@ -116,8 +116,8 @@ export default class InboxSettings extends View {
   async load() {
     await this.readSnapshotState();
     try {
-      const result = await exec(`${appHome()}/bin/collie`, ["roles", "list"]);
-      const catalog = JSON.parse(result.stdout || "{}");
+      const response = await fetch("http://127.0.0.1:8787/v1/collaboration");
+      const catalog = response.ok ? await response.json() : {};
       this.roles = Array.isArray(catalog.roles) ? catalog.roles : [];
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
@@ -342,7 +342,11 @@ export default class InboxSettings extends View {
 
   ensureIngressInputs() {
     const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
-    for (const [name, connection] of Object.entries(this.ingressState.connections ?? {})) {
+    const all = { ...(this.ingressState.connections ?? {}) };
+    if (!Object.values(all).some((c) => (c.provider ?? "gitlab") === this.pullProvider)) {
+      all[this.pullProvider] = { provider: this.pullProvider, enabled: true };
+    }
+    for (const [name, connection] of Object.entries(all)) {
       if (this.connectionInputs[name]) continue;
       const provider = InputState.new({ placeholder: "gitlab" });
       const apiBase = InputState.new({ placeholder: "https://host/api/v4" });
@@ -409,6 +413,15 @@ export default class InboxSettings extends View {
       if (this.dirty.has("token")) {
         const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
         if (value && value !== "********") await this.post("/v1/secret", { name: `${name}-token`, value, connection: name });
+      }
+      if (this.dirty.has("endpoint") || this.dirty.has("token") || this.dirty.has("every")) {
+        const inputs = this.connectionInputs[name];
+        const value = {
+          provider: this.pullProvider,
+          api_base_url: inputs?.apiBase.content().text.trim() ?? "",
+          enabled: true,
+        };
+        await this.post("/settings/workspace/write", { kind: "ingress", connection: name, value });
       }
       if (this.dirty.has("every")) {
         const value = this.pollEvery.content().text.trim();
@@ -796,7 +809,8 @@ export default class InboxSettings extends View {
     this.definitionError = null;
     cx.spawn(async (cx) => {
       try {
-        const text = await readTextFile(file);
+        const response = await fetch(`http://127.0.0.1:8787/v1/collaboration/definition?file=${encodeURIComponent(file)}`);
+        const text = response.ok ? (await response.json()).text : null;
         if (generation !== this.definitionGeneration) return;
         if (text === null) throw new Error("file disappeared");
         const role = kind === "roles" ? this.roles.find((item) => item.file === file) : null;
@@ -814,6 +828,11 @@ export default class InboxSettings extends View {
   }
 
   // New is one file: a valid template is written, the service reloads it, and the whole file opens.
+  async readDefinitionExists(path) {
+    const response = await fetch(`http://127.0.0.1:8787/v1/collaboration/definition?file=${encodeURIComponent(path)}`);
+    return response.ok && (await response.json()).text !== null;
+  }
+
   /** A role or playbook file is written by the service; this page only queues it. */
   writeDefinition(payload, done, cx) {
     this.queueSave("definitions", async (cx) => {
@@ -838,7 +857,7 @@ export default class InboxSettings extends View {
         const base = kind === "roles" ? "role" : "playbook";
         const taken = new Set((kind === "roles" ? this.roles : this.playbooks).map((item) => item.name));
         let n = 1, id = `${base}-${n}`, path = definitionFile(home(), kind, id);
-        while (taken.has(id) || await readTextFile(path) !== null) {
+        while (taken.has(id) || (await this.readDefinitionExists(path))) {
           n += 1;
           id = `${base}-${n}`;
           path = definitionFile(home(), kind, id);

@@ -306,6 +306,17 @@ export class CollieService {
     return this.collaboration.snapshot();
   }
 
+  /** A role or playbook file's text, by its path: the page never opens it itself. */
+  readDefinition(file: string): Json {
+    const root = this.collaboration.configDir;
+    const resolved = resolve(file);
+    if (!resolved.startsWith(resolve(root) + "/")) throw new Error("a definition lives under the config directory");
+    if (!/\.md$/.test(resolved)) throw new Error("a definition is a markdown file");
+    try {
+      return { file: resolved, text: readFileSync(resolved, "utf8") };
+    } catch { return { file: resolved, text: null }; }
+  }
+
   /** Settings writes role/playbook files, then asks the running service to read them again. */
   reloadCollaboration(): Json {
     this.collaboration.reload();

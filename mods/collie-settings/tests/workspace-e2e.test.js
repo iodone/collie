@@ -124,6 +124,15 @@ const execCalls = [];
 // The window's fetch: the page posts to the service's API, and the test's service answers.
 globalThis.fetch = async (url, init) => {
   const route = String(url).replace("http://127.0.0.1:8787", "");
+  if (route === "/v1/collaboration") {
+    return { ok: true, status: 200, json: async () => ({ roles: [], playbooks: [] }) };
+  }
+  if (route === "/v1/collaboration/definition") {
+    const file = new URL(url).searchParams.get("file") ?? "";
+    let text = null;
+    try { text = readFileSync(file, "utf8"); } catch { /* not there */ }
+    return { ok: true, status: 200, json: async () => ({ text }) };
+  }
   if (route === "/settings/snapshot") {
     return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(stateDir, "settings-snapshot.json"), "utf8")) };
   }
@@ -564,9 +573,11 @@ describe("Settings › Connections", () => {
     // The provider tabs are there, and an empty connection says what to fill in.
     expect(pull).toContain("GitLab");
     expect(pull).toContain("GitHub");
-    expect(pull.some((text) => typeof text === "string" && text.includes("还没有 GitLab 连接"))).toBe(true);
+    // The connection is a form: empty fields to fill, not an empty state.
+    expect(pull.some((text) => typeof text === "string" && text.includes("API base URL"))).toBe(true);
     expect(byId("ingress-add-source")).not.toBeNull();
-    expect(byId("ingress-add-connection")).not.toBeNull();
+    // The connection is a form: no add button.
+    expect(byId("ingress-add-connection")).toBeNull();
 
     await click("collie-settings-push");
     const push = texts();
