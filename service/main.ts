@@ -362,7 +362,7 @@ export class CollieService {
     };
   }
 
-  #rememberTasks(groups: unknown): void {
+  #rememberTasks(groups: unknown, reconcile = false): void {
     if (!Array.isArray(groups)) return;
     // The store is the truth: a Task a store no longer reports is gone, and keeping it here put
     // removed Tasks in the Inbox and in queue.json forever. Only a store that reported is
@@ -381,10 +381,45 @@ export class CollieService {
       }
       if (folder) reported.set(folder, refs);
     }
+    if (!reconcile || groups.length === 0) return;
+    // A list that reports nothing is not evidence: it may have failed, and the Tasks this process
+    // just spawned must stay actionable. Only a list that reported stores is trusted to remove.
+    const unreported = new Set<string>();
     for (const [ref, task] of [...this.#tasks]) {
-      const refs = reported.get(String(task.folder ?? ""));
-      if (refs && !refs.has(ref)) this.#tasks.delete(ref);
+      const folder = String(task.folder ?? "");
+      const refs = reported.get(folder);
+      if (refs) {
+        if (!refs.has(ref)) this.#tasks.delete(ref);
+      } else if (folder) {
+        unreported.add(folder);
+      }
     }
+    if (!unreported.size) return;
+    // A folder the list does not report is gone when no store file declares it any more: that is
+    // how a deleted store stops showing its Tasks. A store that still exists but could not be
+    // read keeps them.
+    const declared = this.#storeFolders();
+    for (const [ref, task] of [...this.#tasks]) {
+      const folder = String(task.folder ?? "");
+      if (unreported.has(folder) && !declared.has(folder)) this.#tasks.delete(ref);
+    }
+  }
+
+  /** Every folder a store file in the task-store directory still declares. */
+  #storeFolders(): Set<string> {
+    const directory = process.env.COLLIE_TASK_STORE?.trim() || join(homedir(), ".local", "share", "collie", "tasks");
+    const folders = new Set<string>();
+    let names: string[] = [];
+    try { names = readdirSync(directory); } catch { return folders; }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const data = JSON.parse(readFileSync(join(directory, name), "utf8"));
+        const folder = data?.folder ?? (Array.isArray(data) ? data[0]?.folder : null);
+        if (typeof folder === "string" && folder) folders.add(folder);
+      } catch { /* a file that is not a store */ }
+    }
+    return folders;
   }
 
   #queueFacts(): Json {
@@ -402,8 +437,8 @@ export class CollieService {
     };
   }
 
-  #projectQueue(groups?: unknown): void {
-    this.#rememberTasks(groups);
+  #projectQueue(groups?: unknown, reconcile = false): void {
+    this.#rememberTasks(groups, reconcile);
     const path = join(this.stateDir, "queue.json");
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(this.#queueFacts()), { mode: 0o600 });
@@ -527,7 +562,8 @@ export class CollieService {
     // store's resolved values too.
     const groups = await run(["list", "--all", "--json", "--slim", "--task-store",
       JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
-    this.#projectQueue(groups);
+    // The only full list: every store this machine has. It is the one view allowed to remove.
+    this.#projectQueue(groups, true);
     const queue = this.#queueFacts();
     return {
       ...queue,
