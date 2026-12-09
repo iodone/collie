@@ -33,7 +33,7 @@ const dispatchFor = (n: number, origin: "event" | "human" = "event") => {
 };
 const spawn = (access = "edit") => ({
   kind: "spawn_task", risk_tags: [],
-  spawn: { title: "Build", brief_ref: "/tmp/brief.md", base: "main", access },
+  spawn: { title: "Build", brief_ref: "/tmp/brief.md", base: "main", access, repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] },
 });
 const question = (contextRef: string | null = null) => ({
   kind: "question", prompt: "需要选择哪个目标？", context_ref: contextRef,

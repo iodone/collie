@@ -227,8 +227,8 @@
         "spawn": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["title", "brief_ref", "base", "access"],
-          "description": "spawn_task 的执行目标与权限。",
+          "required": ["title", "brief_ref", "base", "access", "repodir", "acceptance", "proof_required"],
+          "description": "spawn_task 的执行目标与权限。Task 描述必须自足：仓库、目录、验收与 proof 要求都写在这里，不靠 Task 自己从正文猜。",
           "properties": {
             "title": {
               "type": "string",
@@ -255,6 +255,36 @@
             "access": {
               "enum": ["read", "edit", "full"],
               "description": "worker 沙箱权限；full 会命中权限护栏。"
+            },
+            "repodir": {
+              "type": ["string", "null"],
+              "pattern": "^(/|~/).+",
+              "maxLength": 500,
+              "description": "Task 运行的仓库目录（绝对路径）。null 表示『Space folder 就是仓库』——不许缺省，缺省就是猜。消息自己指名了仓库时 null 不成立，service 会问。"
+            },
+            "repo": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "来源侧仓库事实，原样带进 brief 的 Repository 段。",
+              "properties": {
+                "path": { "type": "string", "maxLength": 500, "description": "来源侧仓库路径，例如 group/project。" },
+                "url": { "type": "string", "maxLength": 500, "description": "clone URL。" },
+                "name": { "type": "string", "maxLength": 200, "description": "仓库名。" }
+              }
+            },
+            "acceptance": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "description": "验收条件：交付时必须成立的事实。Task 不自己推断。"
+            },
+            "proof_required": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "description": "proof.refs 必须给出的锚点，例如 commit:*、file:tests/…；没有可核对锚点的交付不算交付。"
             }
           },
           "allOf": [

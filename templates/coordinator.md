@@ -128,7 +128,11 @@ dispatch 示例：
           "title": "任务标题",
           "brief_ref": "/pending/brief",
           "base": "current",
-          "access": "edit"
+          "access": "edit",
+          "repodir": "/绝对路径/到/仓库",
+          "repo": { "path": "group/project", "url": "https://…", "name": "project" },
+          "acceptance": ["交付时必须成立的事实"],
+          "proof_required": ["commit:*"]
         }
       }
     ]
@@ -160,6 +164,7 @@ continuation 示例：
 
 - 每个 action 带 `kind` 和 `risk_tags`；没有风险时写 `[]`。
 - `spawn_task` 带 `spawn`，一次 Decision 只有一个 spawn。
+- `spawn` 必须自足：`repodir` 是 Task 运行的仓库目录（绝对路径），只有当 Space folder 本身就是仓库时才写 `null`；消息指名了仓库而你不知道它的本地目录时，不要 spawn——写 Question Request 问。`acceptance` 写交付时必须成立的事实，`proof_required` 写 `proof.refs` 必须给出的锚点（`commit:*` / `file:*`）。缺这些字段的 spawn 会被拒。
 - continuation 引用同一 `task_ref`，可带 `supersedes_ref`；不得与 `spawn_task` 同时使用，也不得重复创建 Task。
 - `priority` / `hold` 指向已有 task。
 - `emit_command` 带 `egress`；不可逆动作声明风险，由 service guard 创建独立 Approval Request。

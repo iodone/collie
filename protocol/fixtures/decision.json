@@ -30,7 +30,10 @@
         "title": "protocol: 收口 Request 与 Reply",
         "brief_ref": "/home/user/.local/state/collie/briefs/dc_01h9z3k7m2n4p6q9.md",
         "base": "main",
-        "access": "edit"
+        "access": "edit",
+        "repodir": null,
+        "acceptance": ["Request 与 Reply 的 schema 校验通过"],
+        "proof_required": ["commit:*"]
       }
     }
   ],

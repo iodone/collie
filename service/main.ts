@@ -5,7 +5,7 @@ import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { judge, needsSpaceChoice, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
 import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
@@ -24,7 +24,7 @@ import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type Coordina
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
+import { approvalError, checkProofRefs, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
@@ -635,6 +635,22 @@ export class CollieService {
     return "";
   }
 
+  /**
+   * The Space folder's own instructions, read from its root and nowhere else: this is how a Space
+   * that holds several repositories says where each one lives. A repository a message names, and
+   * anything an attachment points at, stays data and is never read as instruction.
+   */
+  #workspaceGuide(space: string): { path: string; text: string }[] {
+    const folder = this.spaces.get(space)?.folder;
+    if (!folder) return [];
+    const guide: { path: string; text: string }[] = [];
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(folder, name);
+      try { guide.push({ path, text: readFileSync(path, "utf8").slice(0, 1200) }); } catch {}
+    }
+    return guide;
+  }
+
   #coordinatorSettings(): Json {
     if (this.#options.coordinator?.settingsPath && existsSync(this.#options.coordinator.settingsPath)) {
       return JSON.parse(readFileSync(this.#options.coordinator.settingsPath, "utf8"));
@@ -966,6 +982,7 @@ export class CollieService {
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
+      workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
 
@@ -991,7 +1008,7 @@ export class CollieService {
     return completed.decision ?? decision;
   }
 
-  async #executeSpawn(decision: Json, dispatch: Dispatch): Promise<Json> {
+  async #executeSpawn(decision: Json, dispatch: Dispatch, folder: string): Promise<Json> {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
@@ -1002,7 +1019,6 @@ export class CollieService {
     }
     const workspace = this.spaces.get(decision.space);
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
-    const folder = this.#repoDir(decision.space, decision.repodir);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
@@ -1018,7 +1034,7 @@ export class CollieService {
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(dispatch, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
@@ -1074,6 +1090,29 @@ export class CollieService {
     return completed.decision ?? bound;
   }
 
+  /**
+   * Where a message-driven Task runs. The directory a Decision names is checked, and a message
+   * that names a repository without saying where it lives is asked about — never run in the Space
+   * folder by default, which is how a Task for one repository ends up committing into another.
+   */
+  #locateRepoDir(decision: Json, dispatch: Dispatch): { ok: true; folder: string } | { ok: false; prompt: string } {
+    const workspace = this.spaces.get(decision.space);
+    if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
+    const message = dispatch.message ?? dispatch.event ?? {};
+    if (typeof decision.repodir !== "string") {
+      const repo = message.repo?.path ?? message.repo?.name;
+      if (!repo) return { ok: true, folder: workspace.folder };
+      return {
+        ok: false,
+        prompt: `这条消息指向仓库 ${repo}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
+      };
+    }
+    const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
+    if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
+    return { ok: true, folder: target };
+  }
+
   async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
     this.#notifyResult(result);
     if (!result.decision) return result;
@@ -1081,7 +1120,15 @@ export class CollieService {
     this.#bindLane(decision, dispatch.laneKey);
     if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
-      decision = await this.#executeSpawn(decision, dispatch);
+      const located = this.#locateRepoDir(decision, dispatch);
+      if (!located.ok) {
+        const request = this.ledger.append("request", systemQuestion(dispatch, this.#at(), located.prompt, decision.case_ref ?? null));
+        const asked = { decision: null, request, message: null };
+        this.#notifyResult(asked);
+        this.#projectQueue();
+        return asked;
+      }
+      decision = await this.#executeSpawn(decision, dispatch, located.folder);
     } else if (decision.run?.task_ref && decision.actions.length === 0) {
       const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
       if (persistedReceipt || recovery) {
@@ -1157,6 +1204,11 @@ export class CollieService {
             spawn: {
               title, brief_ref: briefRef, base: "current",
               access: kind === "build" ? "edit" : "read",
+              // A human ticket names its own repository when it names one; otherwise the Space
+              // folder is the repository, and the brief says so instead of leaving it open.
+              repodir: input.repodir ? folder : null,
+              acceptance: ["brief 里写的目标全部达成"],
+              proof_required: ["commit:* 或 file:*"],
             },
           }],
           run: { kind },
@@ -1304,13 +1356,15 @@ export class CollieService {
     return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
   }
 
-  /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
+  /** Each ingress job gets a fresh headless Coordinator, serialized per space, run in the Space's own folder. */
   async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
+    const folder = this.spaces.get(space)?.folder;
     const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
       ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
       timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(folder ? { cwd: folder } : {}),
     }));
     return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
   }
@@ -1960,6 +2014,18 @@ export class CollieService {
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
+    // A delivery nobody can re-open is not a delivery: the receipt is recorded as a fact, and the
+    // person is asked instead of the pipeline continuing on an unverifiable claim.
+    const proof = checkProofRefs(receipt.proof?.refs);
+    if (!proof.ok) {
+      const request = this.ledger.append("request", systemQuestion(
+        dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${proof.reason}`, decision.case_ref ?? null,
+      ));
+      const asked = { decision: null, request, message: null };
+      this.#notifyResult(asked);
+      this.#projectQueue();
+      return asked;
+    }
     const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
     const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
     const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;

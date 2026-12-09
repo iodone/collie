@@ -172,11 +172,12 @@ sequenceDiagram
 | 10 | `coordinate` | 预算闸门 → `activeSnapshot`（活跃 Task + pending Request）→ stale 判定（Event `revision` vs Task `covered_revision`）→ 组 Case 追加 Ledger → `decide()` | `kernel/coordinator.ts:158-257` |
 | 11 | `runCoordinator` | 一次性 headless CLI（`claude -p` / `codex exec`），120s 超时，**每 Space 串行**；输出按 `urn:collie:coordinator-result:v1` 校验 | `plugins/agent/coordinator.ts:184-205` |
 | 12 | 结论 | stale Task → Request；hops 溢出 → Request；guard → Approval Request；否则 Decision（最多一个 `spawn_task`） | `kernel/coordinator.ts:259-345` |
-| 13 | `#executeSpawn` | 渲染 `briefs/<messageId>.md`（可信指令 + 指向**不可信正文**的 `data_ref`）→ `collie-task add` + `collie-task start` | `service/main.ts:941-992`、`kernel/brief.ts:14-45` |
+| 13 | `#executeSpawn` | 先 `#locateRepoDir`（Decision 指名的目录必须存在且是 git 仓库；消息指名仓库却没有目录就写 Question Request，**不再退回 Space folder**）→ 渲染 `briefs/<messageId>.md`（可信指令 + 指向**不可信正文**的 `data_ref`，外加 `Repository` / `Object` / `Acceptance` / `Proof` 四段，全部来自 Decision 自己的 `spawn`）→ `collie-task add` + `collie-task start` | `service/main.ts:1011-1131`、`kernel/brief.ts` |
 | 14 | `onSpawn` | 追加**绑定 Decision**（`decided_by:"system"`、`run.task_ref`、`supersedes_ref`、round+1），绑车道，投影 queue | `service/main.ts:995-1015` |
-| 15 | `waitForHerdrReceipt` | 每 5s 轮询 `collie-task show`，最多 720 次；ready 必须带 `evidence.summary` / `details` / `proof` | `plugins/agent/herdr.ts:156-221` |
-| 16 | `acceptReceipt` | 写 `receipts/<id>.json`，追加 Receipt **和**一条 `task.ready` Message，释放终端，然后**再 coordinate 一次** | `service/main.ts:1849-1935` |
-| 17 | `deliver` | 只允许一个 `emit_command`；必须有当前 Approval Request 且人已 accept；按 target 选适配器（`glab` / `gh` / `lark-cli`） | `service/main.ts:1808-1847`、`plugins/delivery/*.ts` |
+| 15 | `waitForHerdrReceipt` | 每 5s 轮询 `collie-task show`，最多 720 次；ready 必须带 `evidence.summary` / `details` / `proof`；`proof.refs` 取 driver 自己声明的锚点 + adapter 报的 commit，**不再合成** `artifact:<id>` | `plugins/agent/herdr.ts:156-221` |
+| 16 | `acceptReceipt` | 先 `checkProofRefs`：`refs` 非空且至少一条 `commit:*` / `file:*`；不满足就**记下 receipt 事实、写 Question Request 并通知**，不继续判断——没人能重新打开的交付不算交付 | `service/main.ts:2015-2028`、`protocol/invariants.mjs` |
+| 17 | `acceptReceipt` | 写 `receipts/<id>.json`，追加 Receipt **和**一条 `task.ready` Message，释放终端，然后**再 coordinate 一次** | `service/main.ts:1849-1935` |
+| 18 | `deliver` | 只允许一个 `emit_command`；必须有当前 Approval Request 且人已 accept；按 target 选适配器（`glab` / `gh` / `lark-cli`） | `service/main.ts:1808-1847`、`plugins/delivery/*.ts` |
 
 ---
 

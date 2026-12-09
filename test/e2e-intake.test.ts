@@ -92,6 +92,8 @@ describe("Collie native client e2e", () => {
     const dir = scratch();
     const project = join(dir, "projects", "collie");
     mkdirSync(project, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(project, ".git"), { recursive: true });
     const calls: string[][] = [];
     const run = async (args: string[]) => {
       if (args[0] !== "list") calls.push([...args]);
@@ -111,7 +113,7 @@ describe("Collie native client e2e", () => {
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({
         decision: { why: "review collie", repodir: project, actions: [{ kind: "spawn_task", risk_tags: [],
-          spawn: { title: "review collie", brief_ref: "/tmp/brief.md", base: "current", access: "read" } }],
+          spawn: { title: "review collie", brief_ref: "/tmp/brief.md", base: "current", access: "read", repodir: project, acceptance: ["评论已发出"], proof_required: ["commit:*"] } }],
           run: { kind: "review", task_ref: null } }, request: null, message: null,
       }),
     });

@@ -251,6 +251,8 @@ describe("project-aware ticket", () => {
     const dir = scratch();
     const project = join(dir, "projects", "collie");
     mkdirSync(project, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(project, ".git"), { recursive: true });
     const calls: string[][] = [];
     const service = new CollieService({
       stateDir: dir, ruleset,

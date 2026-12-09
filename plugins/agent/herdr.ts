@@ -187,8 +187,11 @@ export async function waitForHerdrReceipt(
     const commits = (evidence.commits?.list ?? []).map((row: unknown) =>
       Array.isArray(row) ? `commit:${row[0]}` : `commit:${String(row)}`,
     );
-    const proofRef = `artifact:${proofId}`;
-    const refs = [...new Set([...commits, proofRef])] as string[];
+    // The driver's own refs, plus the commits the adapter reports. Nothing is invented here: a
+    // synthesized `artifact:<id>` is not an anchor anyone can reopen, so it is not a ref.
+    const declared = (Array.isArray(proof.refs) ? proof.refs : [])
+      .filter((ref: unknown): ref is string => typeof ref === "string" && ref.trim().length > 0);
+    const refs = [...new Set([...declared, ...commits])] as string[];
 
     return {
       id: receiptId(),

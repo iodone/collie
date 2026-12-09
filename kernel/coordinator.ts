@@ -26,6 +26,8 @@ export interface CoordinateOptions {
   playbook?: { name: string; version: number };
   catalog?: Json;
   ignoreBudget?: boolean;
+  /** The Space folder root's own AGENTS.md / CLAUDE.md, truncated, with their paths. */
+  workspaceGuide?: { path: string; text: string }[];
 }
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -106,9 +108,12 @@ function buildDecision(
   const message = messageOf(dispatch);
   const run = { kind: proposal.run?.kind ?? "build", task_ref: proposal.run?.task_ref ?? null };
   const proposalAction = proposal.actions?.find((action: Json) => action.kind === "propose_policy");
-  // The repository directory a Task runs in: the Decision may name one, else the message it
-  // answers, else the Space's own folder.
-  const repodir = proposal.repodir ?? message.repodir;
+  // The repository directory a Task runs in: the Decision may name one, the spawn action says it
+  // (null there means "the Space folder is the repository"), else the message it answers.
+  const spawnRepodir = proposal.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn?.repodir;
+  const repodir = proposal.repodir
+    ?? (typeof spawnRepodir === "string" ? spawnRepodir : undefined)
+    ?? message.repodir;
   if (repodir !== undefined && (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir))) throw new Error("invalid repodir");
   return {
     id: ledgerId("dc"),
@@ -147,10 +152,12 @@ function validateApproval(request: Json | null, decision: Json | null): void {
 }
 
 export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
-  const request = buildRequest(dispatch, at, null, "system", {
-    kind: "question",
-    prompt: `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`,
-  });
+  return systemQuestion(dispatch, at, `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
+}
+
+/** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
+export function systemQuestion(dispatch: Dispatch, at: string, prompt: string, caseRef: string | null = null): Json {
+  const request = buildRequest(dispatch, at, caseRef, "system", { kind: "question", prompt: prompt.slice(0, 200) });
   assertValid(request, "urn:collie:request:v1");
   return request;
 }
@@ -225,6 +232,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       queue, running: options.running ?? [], recent, active, stale,
       rules_version: ruleset.version,
       policy: (options.policy ?? "").slice(0, 2000),
+      ...(options.workspaceGuide?.length ? { workspace_guide: options.workspaceGuide } : {}),
       budget: {
         scope: "global", limit: budget.limit, used: budget.used + (origin === "event" ? 1 : 0), remaining: budget.remaining - (origin === "event" ? 1 : 0),
         window_start: budget.window_start, reset_at: budget.reset_at,
@@ -246,6 +254,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       else if (job.snapshot.space_note) job.snapshot.space_note = job.snapshot.space_note.slice(0, Math.max(0, job.snapshot.space_note.length - 100));
       else if (job.snapshot.active.length) job.snapshot.active.pop();
       else if (job.snapshot.stale.length) job.snapshot.stale.pop();
+      else if (job.snapshot.workspace_guide?.length) {
+        // The guide is what lets the Coordinator say where a repository lives, so it is trimmed
+        // last: first shorten the text, then drop an entry.
+        const last = job.snapshot.workspace_guide.at(-1)!;
+        if (last.text.length > 200) last.text = last.text.slice(0, last.text.length - 200);
+        else job.snapshot.workspace_guide.pop();
+      }
       else break;
     }
   }

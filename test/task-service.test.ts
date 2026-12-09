@@ -61,7 +61,8 @@ class TaskStore {
         summary: "评审交付",
         details: "- 已复核",
         commits: { list: [] },
-        proof: { id: "proof-1", title: "review proof" },
+        // A delivery nobody can re-open is not a delivery: the driver declares its own anchor.
+        proof: { id: "proof-1", title: "review proof", refs: ["file:review.md"] },
       },
     };
   };

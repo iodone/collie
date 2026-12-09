@@ -23,6 +23,7 @@ const spawn = () => ({
     why: "MR update needs a worker",
     actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
       title: event.title, brief_ref: "/tmp/original-brief.md", base: "current", access: "edit",
+      repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
     } }],
     run: { kind: "build", task_ref: null },
   },
@@ -627,7 +628,7 @@ describe("service review regressions", () => {
         shows += 1;
         if (shows === 1) throw new Error("proof temporarily unavailable");
         return { ref: "RETRY-2", state: "ready", started_at: 1, ready_at: 2,
-          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof" } } };
+          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof", refs: ["commit:abc1234"] } } };
       }
       return { ok: true };
     };
@@ -635,6 +636,7 @@ describe("service review regressions", () => {
       space: "collie", turn_id: "turn-retry-spawn",
       result: { decision: { why: "Spawn once", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Retry spawn", brief_ref: "/tmp/retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -738,7 +740,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { state = "running"; return { ref: "EXISTING-1", state }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "EXISTING-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof" } } };
+        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof", refs: ["commit:abc1234"] } } };
     };
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
@@ -771,12 +773,13 @@ describe("service review regressions", () => {
       if (args[0] === "release") return { ok: true };
       if (args[0] === "show" && !args.includes("--evidence")) return { ref: "START-RETRY-1", folder: "/repo", state };
       return { ref: "START-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof", refs: ["commit:abc1234"] } } };
     };
     const input = {
       space: "collie", turn_id: "turn-start-retry",
       result: { decision: { why: "Bind before start", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Start retry", brief_ref: "/tmp/start-retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -801,7 +804,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { starts += 1; return { ref: "RECEIPT-RETRY-1", state: "running" }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "RECEIPT-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof", refs: ["commit:abc1234"] } } };
     };
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
@@ -885,6 +888,8 @@ describe("service review regressions", () => {
     const dir = scratch();
     const web = join(dir, "web");
     mkdirSync(web, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(web, ".git"), { recursive: true });
     const agent = worker();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
@@ -901,7 +906,7 @@ describe("service review regressions", () => {
       result: {
         decision: {
           why: "Build the web project", repodir: web,
-          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: web, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
           run: { kind: "build", task_ref: null },
         },
         request: null, message: null,
@@ -938,7 +943,7 @@ describe("service review regressions", () => {
         result: {
           decision: {
             why: `Build ${space}`,
-            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
             run: { kind: "build", task_ref: null },
           },
           request: null, message: null,
@@ -960,7 +965,7 @@ describe("service review regressions", () => {
       result: {
         decision: {
           why: "Build the space",
-          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
           run: { kind: "build", task_ref: null },
         },
         request: null, message: null,

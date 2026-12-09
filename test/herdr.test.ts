@@ -61,7 +61,7 @@ describe("plugins/agent/herdr", () => {
     expect(fake.calls[0]).not.toContain("review=on");
     expect(receipt.task.previous_state).toBe("running");
     expect(receipt.proof).toMatchObject({ id: "art-proof-1", title: "node --test: 54 passed" });
-    expect(receipt.proof.refs).toEqual(["commit:9f2c1ab", "artifact:art-proof-1"]);
+    expect(receipt.proof.refs).toEqual(["commit:9f2c1ab"]);
     expect(receipt.summary).not.toContain("last message");
     expect(receipt).not.toHaveProperty("review");
     expect(receipt).not.toHaveProperty("verification");

@@ -108,7 +108,7 @@ collie task show <task> --json
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
-| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. |
+| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. The proof's refs must contain at least one `commit:*` or `file:*` anchor: a delivery nobody can re-open is not accepted. |
 | `collie task accept <task>` | Accept a ready delivery: `ready → done`. |
 | `collie task done <task>` | Finish a Task that should not continue. |
 
