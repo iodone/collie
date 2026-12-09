@@ -47,7 +47,7 @@
       "description": "事件绑定的业务对象。归并（同一 object 的多个事件合成一件事）与 priority 计数都以它为键。",
       "properties": {
         "kind": {
-          "enum": ["mr", "issue", "pipeline", "none"],
+          "enum": ["mr", "issue", "note", "pipeline", "none"],
           "description": "对象种类。none 表示事件不绑定对象（cron、纯 IM 消息），此时 id 用来源自身标识填充。"
         },
         "id": {

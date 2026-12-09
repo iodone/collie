@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
+import { judge, needsSpaceChoice, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
@@ -522,17 +523,20 @@ export class CollieService {
     this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
   }
 
-  /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
+  /** The one event boundary: the pipeline judges the Message, the service records and executes. */
   async handleEvent(event: Json): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const result = this.ingress.ingest(event);
-    const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
-    for (const item of normalized) this.ledger.append("event", item);
+    const verdict = judge(event, (message) => this.ingress.ingest(message));
+    if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
+    if (verdict.stage === "lane" && verdict.verdict === "conflict") throw new Error(verdict.reason);
+    this.ledger.append("event", verdict.message);
     this.#projectIngress();
     this.#projectQueue();
     const results: CoordinatorResult[] = [];
-    for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
+    if (verdict.stage !== "lane" || verdict.verdict === "recorded") {
+      results.push(await this.#dispatch(verdict.dispatch, verdict));
+    }
     this.#projectQueue();
-    return { status: result.status, event: result.event, results };
+    return { status: verdict.stage === "lane" ? verdict.verdict : "accepted", event: verdict.message, results };
   }
 
   async process(event: Json): Promise<CoordinatorResult[]> {
@@ -1311,11 +1315,14 @@ export class CollieService {
     return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
   }
 
-  async #dispatch(dispatch: Dispatch): Promise<CoordinatorResult> {
+  async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
       const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
-      const decide = candidates.length > 1
+      // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
+      // same question from the Message itself.
+      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? dispatch.event ?? {});
+      const decide = choose
         ? () => ({
           decision: null,
           request: {

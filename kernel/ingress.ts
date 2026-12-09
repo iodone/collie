@@ -1,4 +1,5 @@
 import { checkEventAcceptable } from "../protocol/invariants.mjs";
+import { laneKeyFor } from "./message-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -18,6 +19,9 @@ interface Lane {
   dispatch: Dispatch | null;
   decisionIds?: string[];
 }
+
+/** The same identity arriving again with different immutable content. */
+export class IngressConflict extends Error {}
 
 const objectKey = (event: Json): string => {
   if (!event.object || typeof event.object.kind !== "string" || typeof event.object.id !== "string") {
@@ -48,13 +52,13 @@ export class Ingress {
     const previous = this.#events.get(dedupeKey);
     if (previous) {
       if (previous.id !== input.id || previous.data_digest !== input.data_digest || previous.object.id !== input.object.id) {
-        throw new Error(`duplicate event key ${dedupeKey} has different immutable content`);
+        throw new IngressConflict(`duplicate event key ${dedupeKey} has different immutable content`);
       }
       return { status: "duplicate", event: previous, dispatches: [] };
     }
 
     const kind = objectKey(input);
-    const laneKey = `coordinator:${kind}`;
+    const laneKey = laneKeyFor(input.object);
     const old = this.#lanes.get(laneKey);
     const occurrences = (old?.event.merge.occurrences ?? 0) + 1;
     const event: Json = {

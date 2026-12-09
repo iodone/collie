@@ -286,7 +286,7 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 - **How to send an event**：两个 tab（`CLI` / `HTTP`），内容随选中的 app 填好：
   - CLI：`export COLLIE_INGRESS_KEY=<key>` → `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`
   - HTTP：`curl -X POST http://<host>:<port>/v1/ingress -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`
-  - 两个 tab 都给出最小 envelope `{"source","event","native_id","subject","space"}`；正文由 Collie 落成 `data_ref`，发送方不用写文件。
+  - 两个 tab 都给出最小 envelope `{"source","event","subject","revision","space"}`；`revision` 必填（身份 = 对象 + 版本），`native_id` 不再是身份也不进正文；正文由 Collie 落成 `data_ref`，发送方不用写文件。
 - 旧配置里的 `clients` 段不再校验，页面会列出它们并要求用 app 重建。
 
 ### Pull

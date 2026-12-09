@@ -1,10 +1,27 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { buildMessage, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** What the envelope says the message is about. A source that names no object says `none`. */
+function objectOf(input: Json): MessageObject {
+  const value = input.object;
+  if (value !== undefined && value !== null) {
+    if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid object");
+    const { kind, id, url } = value as Json;
+    if (typeof kind !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(kind)) throw new Error("invalid object.kind");
+    if (typeof id !== "string" || !id || id.length > 240) throw new Error("invalid object.id");
+    if (url !== undefined && (typeof url !== "string" || !url || url.length > 1000)) throw new Error("invalid object.url");
+    return url === undefined ? { kind, id } : { kind, id, url };
+  }
+  const subject = String(input.subject ?? "").trim().slice(0, 200);
+  if (!subject) throw new Error("intake requires object or subject");
+  return { kind: "none", id: subject };
+}
 
 /** What the source knows about the repository; Collie does not interpret it. */
 function repoOf(input: Json): Json | undefined {
@@ -50,20 +67,22 @@ const now = (): string => new Date().toISOString();
 /**
  * One generic intake for open-ended external envelopes. Collie does not know
  * flume or any vendor schema here: it persists the envelope as data and only
- * derives the small durable Event shell. The coordinator/agent interprets it.
+ * derives the small durable Message shell. The coordinator/agent interprets it.
  */
 export function intakeEvent(input: Json, stateDir: string): Json {
   if (input.id && input.data_ref && input.data_digest && input.merge) return input;
 
-  const body = JSON.stringify(input);
+  // A delivery id is not part of the Message: the same object at the same version, redelivered
+  // under a new id, has to produce the same body and therefore the same digest.
+  const { native_id: _delivery, key: _deliveryKey, ...facts } = input;
+  const body = JSON.stringify(facts);
   const sourceText = String(input.source ?? "external").trim().toLowerCase();
   const source = /^[a-z][a-z0-9_-]{0,63}$/.test(sourceText) ? sourceText : "external";
-  const key = String(input.native_id ?? input.key ?? `sha256:${hash(body)}`).slice(0, 200);
   const typeText = String(input.event ?? input.type ?? "external.event");
   const type = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(typeText) && typeText.length <= 80
     ? typeText
     : "external.event";
-  const subject = String(input.subject ?? `${source}:${key}`).trim().slice(0, 200) || `${source}:${key}`;
+  const object = objectOf(input);
   // A Space is required: nothing may be filed under a Space by default, and Collie does not
   // guess one from a repository or a folder.
   const candidates = Array.isArray(input.space_candidates)
@@ -72,26 +91,25 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   if (!candidates.length) throw new Error("generic intake requires space or space_candidates");
   const spaces = [...new Set(candidates.map((space: unknown) => String(space)))];
   if (spaces.some((space) => !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space))) throw new Error("invalid space");
+  // Identity is the object plus the version it is at. Without a revision Collie cannot tell a
+  // redelivery from an update, so it refuses instead of filing a Case it may never close.
+  const revision = revisionOf(input.revision);
+  if (!revision) throw new Error("intake requires revision {kind, value}: identity is the object plus its version");
 
-  const id = `ev_${hash(`${source}:${type}:${key}`).slice(0, 16)}`;
+  const id = messageId(source, messageKey(object, revision));
   const directory = join(stateDir, "intake");
   mkdirSync(directory, { recursive: true });
   const dataRef = join(directory, `${id}.json`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const received = now();
-  const revision = revisionOf(input.revision);
-  return {
-    id, source, key, type,
-    object: { kind: "none", id: subject },
-    title: `${type} ${subject}`.slice(0, 200),
+  return buildMessage({
+    source, type, object, revision,
+    title: `${type} ${object.id}`.slice(0, 200),
     ...(repoOf(input) ? { repo: repoOf(input) } : {}),
     ...(attachmentsOf(input) ? { attachments: attachmentsOf(input) } : {}),
-    ...(revision ? { revision } : {}),
+    space_candidates: spaces,
     data_ref: dataRef,
     data_digest: `sha256:${hash(body)}`,
-    hops: 0,
     received_at: received,
-    merge: { lane_key: "", object_key: `none:${subject}`, first_seen_at: received, occurrences: 1 },
-    space_candidates: spaces,
-  };
+  });
 }

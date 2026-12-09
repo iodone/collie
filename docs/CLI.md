@@ -324,11 +324,18 @@ collie intake event --file - --space <space> < payload.json
 ```
 
 CLI 会把 payload POST 到 service 的 `/v1/ingress`。
-如果 payload 已经是完整 Collie Event，原样使用；否则由 `intakeEvent` 生成 Event shell，正文写入：
+如果 payload 已经是完整 Collie Message，原样使用；否则由 `intakeEvent` 生成 Message 外壳，正文写入：
 
 ```text
 ~/.local/state/collie/intake/ev_*.json
 ```
+
+**身份是对象加版本，不是投递。** `key` 恒等于 `object.id @ revision.value`，`id` 由 `source + key` 推导，所以：
+
+- payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
+- payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
+- `native_id` / `key` 不再是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
+- 同一身份带不同正文是 `conflict`（拒收），不是第二次判断。
 
 可选 bearer token：
 

@@ -205,7 +205,10 @@ describe("HTTP delivery and authenticated client space", () => {
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
-    const explicit = { ...structuredClone(event), id: "ev_explicits01", key: "explicit-space", space_candidates: ["explicit"] };
+    const explicit = {
+      ...structuredClone(event), id: "ev_explicits01", key: "mr!93@explicit-space",
+      revision: { kind: "git", value: "explicit-space" }, space_candidates: ["explicit"],
+    };
     const refused = await post(base, explicit, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(refused.status).toBe(400);
     expect(refused.body.error).toContain("may only file into configured");

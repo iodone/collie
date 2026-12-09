@@ -258,7 +258,7 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `POST /v1/ingress`（HTTP，app key），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一、`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
+| **Event**         | `POST /v1/ingress`（HTTP，app key），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一成同一个内部 Message（身份 = `object.id @ revision.value`），`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
 - `/v1/ingress` 是唯一的对外 ingress contract，而且只走 HTTP：Collie 只有一个 HTTP API，命令路由与 ingress 路由都在上面，没有 Unix socket。human Message 不走它。

@@ -165,8 +165,8 @@ sequenceDiagram
 | 3 | `pollSource` | provider 决定 `listUrl` / `headers`；repo × kind × state 三重循环；GitLab 的 note 走 `expandNotes` | `service/poll.ts:132-178`、`service/providers/*.ts` |
 | 4 | `buildEvent` | `key = object@updated_at`，`id = ev_` + sha256(`provider:key`)[:16]；正文写 `event-bodies/<id>.md`（0600）；没有 Space 映射则 `{refused: repo}` | `service/poll.ts:75-113` |
 | 5 | push 入口 | `appAuth` 校验 key 哈希；1 MiB 硬上限；app 只能投进自己的 Space | `service/answer-server.ts:125-142`、`service/ingress-config.ts:71-82` |
-| 6 | `intake` | 只补外壳：规范化 `source` / `type`，`key = native_id ?? key ?? sha256(body)`，**Space 必填**，正文写 `intake/<id>.json` | `service/intake.ts:55-99` |
-| 7 | `Ingress.ingest` | `checkEventAcceptable` 查不变式；按 `source:key` 去重（同 key 不同 digest 抛错）；车道 `coordinator:<kind>:<id>`；产出 `accepted` / `merged` / `duplicate` / `recorded` | `kernel/ingress.ts:44-86`、`protocol/invariants.mjs:300-326` |
+| 6 | `intake` | 只补外壳：规范化 `source` / `type`，**身份 = 对象 + 版本**（`key = object.id @ revision.value`，`id = ev_` + sha256(`source:key`)[:16]），**Space 必填**、**revision 必填**（没有版本就分不清重投与更新，宁拒收）；正文写 `intake/<id>.json`，且**不含** `native_id` / `key`——投递 id 属于投递，不属于 Message | `service/intake.ts:67-112`、`kernel/message-shape.ts` |
+| 7 | `judge` | **一条流水线，三个来源共用**：validate（身份 = 对象 + 版本，key 必须是推导出来的；再查 `checkEventAcceptable`）→ lane（`Ingress.ingest` 按 `source:key` 去重，同身份不同正文是 conflict）→ attribute（多个 Space 候选就问，不取第一个）→ coordinate。返回 verdict，service 负责记账、通知与执行 | `kernel/pipeline.ts`、`kernel/ingress.ts:44-86`、`protocol/invariants.mjs:300-326` |
 | 8 | Ledger | `append("event")` 再去一次重（digest 不同则抛错） | `kernel/ledger.ts:38-46` |
 | 9 | `#dispatch` | `record_only` → 系统 Question Request；多个 Space 候选 → Question Request（不调模型）；否则交给 `decide` | `service/main.ts:1265-1288` |
 | 10 | `coordinate` | 预算闸门 → `activeSnapshot`（活跃 Task + pending Request）→ stale 判定（Event `revision` vs Task `covered_revision`）→ 组 Case 追加 Ledger → `decide()` | `kernel/coordinator.ts:158-257` |

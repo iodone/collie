@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
+import { buildMessage, messageId, messageKey, type MessageObject, type MessageRevision } from "../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -85,8 +86,9 @@ export function buildEvent(input: {
   if (!space) return { refused: repo };
   const objectKind = kind === "merge_request" ? "mr" : kind === "note" ? "note" : "issue";
   const objectId = kind === "merge_request" ? `${repo}!${iid}` : kind === "note" ? `${repo}#note:${iid}` : `${repo}#${iid}`;
-  const key = `${objectId}@${updatedAt}`;
-  const id = `ev_${hash(`${provider}:${key}`).slice(0, 16)}`;
+  const object: MessageObject = { kind: objectKind, id: objectId, url };
+  const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
+  const id = messageId(provider, messageKey(object, revision));
   const body = canonicalBody(kind, repo, item);
   const directory = join(stateDir, "event-bodies");
   mkdirSync(directory, { recursive: true });
@@ -94,23 +96,19 @@ export function buildEvent(input: {
   writeFileSync(dataRef, body, { mode: 0o600 });
   const opened = typeof item.created_at === "string" && item.created_at === updatedAt;
   return {
-    event: {
-      id,
+    event: buildMessage({
       source: provider,
-      key,
       type: `${kind}.${opened ? "opened" : "updated"}`,
-      object: { kind: objectKind, id: objectId, url },
+      object,
+      revision,
+      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
       repo: { path: repo, name: repo.split("/").pop() ?? repo, url: cloneUrl(connection, repo) },
       attachments: [{ kind: objectKind, url, title: eventTitle(item.title) }],
-      revision: { kind: "updated_at", value: updatedAt },
-      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
+      space_candidates: [space],
       data_ref: dataRef,
       data_digest: `sha256:${hash(body)}`,
-      hops: 0,
       received_at: now,
-      merge: { lane_key: "", object_key: `${objectKind}:${objectId}`, first_seen_at: now, occurrences: 1 },
-      space_candidates: [space],
-    },
+    }),
   };
 }
 

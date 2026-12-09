@@ -513,7 +513,10 @@ describe("CoordinatorResult service cutover", () => {
     expect(await service.deliver(decision.id)).toEqual(answered.delivery);
     await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
-    const next = await service.process({ ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next" });
+    const next = await service.process({
+      ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next",
+      revision: { kind: "git", value: "delivery-next" },
+    });
     expect(next).toHaveLength(1);
     expect(next[0].decision?.event_ref).toBe("ev_deliverylane1");
     expect(service.ledger.history("decision")).toHaveLength(2);
@@ -554,7 +557,8 @@ describe("CoordinatorResult service cutover", () => {
     const incoming = join(dir, "incoming");
     mkdirSync(incoming, { recursive: true });
     const source = (n: number) => ({
-      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`, key: `drain-${n}`,
+      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`,
+      key: `mr!${n}@drain-${n}`, revision: { kind: "git", value: `drain-${n}` },
       object: { ...event.object, id: `mr!${n}` },
       merge: { ...event.merge, lane_key: `mr-review:mr:mr!${n}`, object_key: `mr:mr!${n}` },
     });
@@ -713,7 +717,10 @@ describe("service review regressions", () => {
     await service.process(event);
     const receipt = service.ledger.receipts[0];
     await service.reply({ task_ref: "HAT-42", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-close-task-lane" });
-    const next = await service.process({ ...event, id: "ev_nextlane00001", key: "mr!93@next-lane" });
+    const next = await service.process({
+      ...event, id: "ev_nextlane00001", key: "mr!93@next-lane",
+      revision: { kind: "git", value: "next-lane" },
+    });
     expect(next).toHaveLength(1);
     expect(service.ledger.decisions.some((decision) => decision.event_ref === "ev_nextlane00001"
       && decision.actions.some((action) => action.kind === "spawn_task"))).toBe(true);
@@ -865,7 +872,10 @@ describe("service review regressions", () => {
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
       if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);
-      const next = await service.process({ ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next` });
+      const next = await service.process({
+        ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next`,
+        revision: { kind: "git", value: `${mode}-next` },
+      });
       expect(next).toHaveLength(1);
       expect(next[0].request?.prompt).toBe("Resolve this Event");
     }

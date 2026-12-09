@@ -256,7 +256,9 @@ describe("public kernel CoordinatorResult", () => {
     const ledger = scratch();
     const jobs: any[] = [];
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
-    await coordinate(dispatchFor(91), {
+    const withoutRevision = dispatchFor(91);
+    delete withoutRevision.message.revision;
+    await coordinate(withoutRevision, {
       ledger, ruleset, now: at, activeTasks,
       decide: (job) => { jobs.push(job); return envelope(); },
     });
