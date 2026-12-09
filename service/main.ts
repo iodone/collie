@@ -364,13 +364,26 @@ export class CollieService {
 
   #rememberTasks(groups: unknown): void {
     if (!Array.isArray(groups)) return;
+    // The store is the truth: a Task a store no longer reports is gone, and keeping it here put
+    // removed Tasks in the Inbox and in queue.json forever. Only a store that reported is
+    // reconciled: a folder the list says nothing about may be one it could not read, and its
+    // Tasks must stay until a list does report them.
+    const reported = new Map<string, Set<string>>();
     for (const group of groups) {
+      const folder = typeof group?.folder === "string" ? group.folder : null;
+      const refs = new Set<string>();
       for (const task of Array.isArray(group?.tasks) ? group.tasks : []) {
         // A list reports the store's folder once, on the group; a Task inherits it.
         if (typeof task?.ref === "string") {
-          this.#tasks.set(task.ref, { ...structuredClone(task), folder: task.folder ?? group?.folder ?? null });
+          refs.add(task.ref);
+          this.#tasks.set(task.ref, { ...structuredClone(task), folder: task.folder ?? folder ?? null });
         }
       }
+      if (folder) reported.set(folder, refs);
+    }
+    for (const [ref, task] of [...this.#tasks]) {
+      const refs = reported.get(String(task.folder ?? ""));
+      if (refs && !refs.has(ref)) this.#tasks.delete(ref);
     }
   }
 
