@@ -37,12 +37,14 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
   let unloaded = null;
   for (const k of terms) {
     if (k.state !== "live" || machineOf(k.address) !== machine) continue;
-    // A Coordinator terminal is the one that names this Space. The role label is not always set
-    // any more, so it is not required: the Space it names is what makes it this Space's Coordinator.
-    const owned = k.labels?.["herdr.coordinator.space"] ?? k.labels?.["herdr.space"] ?? null;
+    // A Coordinator terminal says so itself: herdr.coordinator.space, or the role label. A task
+    // terminal in the same Space carries herdr.space and herdr.tab, and is never a Coordinator:
+    // matching those sent Reply to the task's tab instead of the Coordinator's.
+    const role = k.labels?.["herdr.role"] === "coordinator";
+    const owned = k.labels?.["herdr.coordinator.space"] ?? (role ? k.labels?.["herdr.space"] : null) ?? null;
     if (owned === null || ![space.id, local].includes(owned)) continue;
     const direct = chatPane(k);
-    const tab = k.labels?.["herdr.coordinator.tab"] ?? k.labels?.["herdr.tab"];
+    const tab = k.labels?.["herdr.coordinator.tab"] ?? (role ? k.labels?.["herdr.tab"] : null) ?? null;
     const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
     if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
     if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };

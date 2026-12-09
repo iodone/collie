@@ -575,6 +575,15 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   expect(coordinatorChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
   expect(coordinatorChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
     .toEqual({ pane: null, tab: "coord", terminal: "t1" });
+  // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Coordinator,
+  // and taking its tab is how Reply jumped to a task's tab instead of the Coordinator's.
+  const taskTerminal = [{ address: "t9", state: "live", labels: {
+    "herdr.space": "sp1", "herdr.tab": "task-tab", "herdr.task": "MATE-5",
+  } }];
+  expect(coordinatorChatTarget(space, taskTerminal, panes)).toBeNull();
+  expect(coordinatorChatTarget(space, [...taskTerminal, ...terms], panes))
+    .toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
+
   // A terminal that names another Space is never this Space's Coordinator.
   expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
     "herdr.coordinator.space": "sp9", "herdr.coordinator.tab": "coord",
