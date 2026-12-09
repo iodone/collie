@@ -286,7 +286,7 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
     });
     return false;
   }
-  const chat = coordinatorChat(work.space);
+  let chat = coordinatorChat(work.space);
   if (!chat?.tab) {
     toast({ title: "这个 Space 没有 Coordinator", body: `${work.space} 里没有 Coordinator 终端。`, level: "error" });
     return false;
@@ -295,6 +295,12 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
   const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab)) ?? null;
   if (owner && !owner.active) run("space.select", { id: owner.id });
   run("tab.select", { id: chat.tab });
+  // Herdr materialises a tab's panes when the tab is shown, so the Coordinator's chat pane is not
+  // in panes() until then. Wait for it: it is the chat the person already has, and nothing is created.
+  for (let attempt = 0; attempt < 40 && !chat?.pane && cx; attempt += 1) {
+    await new Promise((resolve) => cx.timer.after(150, () => resolve()));
+    chat = coordinatorChat(work.space);
+  }
 
   const live = liveRoles(target, terminals());
   const turnId = freshTurnId("reply");
@@ -314,11 +320,11 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
       },
     });
   } else if (chat.terminal) {
-    // A Coordinator that is a terminal: jump to it and leave the draft on the clipboard, unsent.
-    // Nothing is created: the chat is the terminal the person already has.
+    // The chat pane never appeared after the tab was shown: jump to the Coordinator's terminal and
+    // leave the draft on the clipboard, unsent. Nothing is created.
     run("pane.focus", { terminal: chat.terminal });
     cx?.write_to_clipboard?.(text);
-    toast({ title: "已跳到 Coordinator", body: "回复内容在剪贴板：粘贴后回车发送。", level: "info" });
+    toast({ title: "已跳到 Coordinator 终端", body: "它的 chat pane 没有加载；回复内容在剪贴板，粘贴后回车发送。", level: "warning" });
   } else {
     toast({ title: "Coordinator 没有可聚焦的 pane", body: "它的 tab 里既没有 chat pane 也没有终端。", level: "error" });
     return false;
