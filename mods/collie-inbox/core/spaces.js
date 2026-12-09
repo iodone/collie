@@ -44,12 +44,12 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
     const direct = chatPane(k);
     const tab = k.labels?.["herdr.coordinator.tab"] ?? k.labels?.["herdr.tab"];
     const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
-    if (chat) return { pane: chat.pane, tab: chat.tab };
-    if (tab) unloaded = { pane: null, tab };
+    if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
+    if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
   }
   for (const record of Object.values(slots)) {
     const chat = record?.space === space.id && ps.find((p) => p.mod === "collie-chat" && p.pane === record.pane);
-    if (chat) return { pane: chat.pane, tab: chat.tab };
+    if (chat) return { pane: chat.pane, tab: chat.tab, terminal: null };
   }
   return unloaded;
 }

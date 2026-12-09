@@ -300,6 +300,17 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
       chat = coordinatorChat(work?.space);
     }
   }
+  if (!chat?.pane && chat?.terminal) {
+    // A Coordinator whose chat pane is gone (its terminal carries no herdr.chat) gets one back:
+    // the chat is opened beside the terminal, and the chat itself parks that terminal.
+    run("pane.focus", { terminal: chat.terminal });
+    await exec("herdr-app", ["do", "pane.split", "--direction", "right", "--mod", "collie-chat",
+      "--props", JSON.stringify({ terminal: chat.terminal, thread: true, title: "Coordinator" })]);
+    for (let attempt = 0; attempt < 20 && !chat?.pane && cx; attempt += 1) {
+      await new Promise((resolve) => cx.timer.after(150, () => resolve()));
+      chat = coordinatorChat(work?.space);
+    }
+  }
   if (!chat?.pane) {
     // Say which Space and which tab: a pane that is not loaded is a tab nobody has opened yet.
     const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat?.tab))
