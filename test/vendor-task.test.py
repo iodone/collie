@@ -295,6 +295,12 @@ class VendorInternalsTest(unittest.TestCase):
             "COLLIE_ARTIFACTS_HOME": str(cls.base / "artifacts"),
         })
         cls.environment.start()
+        # Another class in this process imports the vendored package without isolation, and the
+        # store root is bound at import time (herdr_task.base.STORE). Drop those modules so this
+        # class imports them under its own paths: otherwise every store and lock file it writes
+        # lands in the person's real ~/.local/share/collie/tasks and stays there.
+        for name in [m for m in list(sys.modules) if m == "herdr_task" or m.startswith("herdr_task.")]:
+            del sys.modules[name]
         sys.path.insert(0, str(VENDOR))
         cls.base_module = importlib.import_module("herdr_task.base")
         cls.store = importlib.import_module("herdr_task.store")
@@ -309,6 +315,11 @@ class VendorInternalsTest(unittest.TestCase):
         cls.machines = importlib.import_module("herdr_task.machines")
         cls.commands = importlib.import_module("herdr_task.commands")
         cls.automations = importlib.import_module("herdr_task.automations")
+        # Isolation is not a hope: fail loudly rather than write into the real store.
+        if str(cls.base_module.STORE) != str(cls.base / "tasks"):
+            raise AssertionError(f"the vendored store is not isolated: {cls.base_module.STORE}")
+        if not str(cls.settings.TASK_STORE_FILE).startswith(str(cls.base / "tasks")):
+            raise AssertionError(f"the task-store file is not isolated: {cls.settings.TASK_STORE_FILE}")
 
     @classmethod
     def tearDownClass(cls):
