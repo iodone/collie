@@ -213,7 +213,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
         window_start: budget.window_start, reset_at: budget.reset_at,
       },
     },
-    memory: { ledger_ref: ledger.path, recent_decisions: recent.length },
+    memory: { ledger_ref: ledger.ref, recent_decisions: recent.length },
     instruction: {
       role_prompt_ref: options.rolePromptRef ?? resolve(new URL("../templates/coordinator.md", import.meta.url).pathname),
       output_contract: "urn:collie:coordinator-result:v1",
