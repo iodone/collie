@@ -24,14 +24,6 @@ const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
 const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
-/** One herdr-app command, with its JSON answer. */
-async function appDo(name, args) {
-  const r = await exec("herdr-app", ["do", name, ...Object.entries(args).flatMap(([k, v]) => [`--${k}`, typeof v === "string" ? v : JSON.stringify(v)])]);
-  let out = {};
-  try { out = JSON.parse(r.stdout || "{}"); } catch { /* an empty answer */ }
-  if (r.code !== 0 || out.error) throw new Error(out.error || String(r.stderr ?? "").trim() || `${name} failed`);
-  return out;
-}
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
 const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
@@ -250,7 +242,7 @@ function stateChip(t, work, target) {
 
 // The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
 // with the current Task, expected action and references; it never sends automatically.
-function coordinatorChat(spaceId = null) {
+function coordinatorChat(spaceId) {
   const all = spaces();
   // A Space id may carry a machine prefix in the window and none in the service's facts; both
   // name the same Space, so they are compared by their last segment.
@@ -259,7 +251,7 @@ function coordinatorChat(spaceId = null) {
   // Reply answers the Ticket's own Space. It never falls back to the focused one: that is how a
   // Ticket with no Space ended up replying through another Space's Coordinator.
   const space = wanted === "" ? null : all.find((item) => bare(item.id) === wanted) ?? null;
-  return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
+  return coordinatorChatTarget(space, terminals(), panes());
 }
 
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
@@ -283,7 +275,14 @@ function replyContext(work, target, receipt, message, turnId) {
 
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-async function replyToCoordinator(work, target, receipt, cx = null) {
+/**
+ * Reply: show the Ticket's Space and its Coordinator, and leave the draft there, unsent.
+ *
+ * Nothing here awaits. A click's context stops answering after its first await, so a Reply that
+ * waited for a pane silently stalled: the chat pane is there when the Coordinator is in Chat mode,
+ * and has to be brought back by the pane header's switch when it is in Terminal mode.
+ */
+function replyToCoordinator(work, target, receipt) {
   if (!work?.space) {
     // Without a Space there is no Coordinator to answer through, and guessing one is how a reply
     // reached the wrong Space. Say what is missing instead.
@@ -294,72 +293,63 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
     });
     return false;
   }
-  let chat = coordinatorChat(work.space);
+  const chat = coordinatorChat(work.space);
   if (!chat?.tab) {
     toast({ title: "这个 Space 没有 Coordinator", body: `${work.space} 里没有 Coordinator 终端。`, level: "error" });
     return false;
   }
-  // Show the Space and the Coordinator's tab: nobody has to switch by hand before replying.
   const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab)) ?? null;
   if (owner && !owner.active) run("space.select", { id: owner.id });
   run("tab.select", { id: chat.tab });
-  // Herdr materialises a tab's panes when the tab is shown, so the Coordinator's chat pane is not
-  // in panes() until then. Wait for it: it is the chat the person already has, and nothing is created.
-  for (let attempt = 0; attempt < 40 && !chat?.pane && cx; attempt += 1) {
-    await new Promise((resolve) => cx.timer.after(150, () => resolve()));
-    chat = coordinatorChat(work.space);
-  }
 
   const live = liveRoles(target, terminals());
   const turnId = freshTurnId("reply");
-  const message = replySuggestion(work, live);
-  const text = replyContext(work, target, receipt, message, turnId);
-
-  if (!chat?.pane && chat?.terminal && cx) {
-    // The Coordinator is in Terminal mode: its chat pane is closed and herdr.chat is cleared. Put
-    // the chat back the way the pane header's Chat switch does, so Reply lands in the same chat.
-    const own = panes().find((p) => p.terminal === chat.terminal);
-    if (own) {
-      try {
-        run("pane.focus", { pane: own.pane });
-        const opened = await appDo("pane.split", { direction: "right", pane: own.pane, mod: "collie-chat", props: { terminal: chat.terminal } });
-        for (let attempt = 0; attempt < 40 && !panes().some((p) => p.pane === opened.pane); attempt += 1) {
-          await new Promise((resolve) => cx.timer.after(50, () => resolve()));
-        }
-        await exec("hc", ["label", chat.terminal, `herdr.chat=${opened.pane}`]);
-        await appDo("terminal.park", { terminal: chat.terminal });
-        chat = coordinatorChat(work.space);
-      } catch (error) {
-        toast({ title: "Chat 没有打开", body: String(error?.message ?? error), level: "error" });
-        return false;
-      }
-    }
-  }
+  const text = replyContext(work, target, receipt, replySuggestion(work, live), turnId);
+  const reply = {
+    space: work.space, request_id: work.request_id ?? null,
+    task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
+    turn_id: turnId,
+  };
 
   if (chat.pane) {
-    // A Coordinator with a chat pane takes the draft itself; nothing is sent.
     run("pane.focus", { pane: chat.pane });
-    setShared("collie-chat.request", {
-      pane: chat.pane, at: Date.now(), kind: "prefill",
-      text,
-      reply: {
-        space: work.space, request_id: work.request_id ?? null,
-        task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
-        turn_id: turnId,
-      },
-    });
-  } else if (chat.terminal) {
-    // The chat pane never appeared after the tab was shown: jump to the Coordinator's terminal and
-    // leave the draft on the clipboard, unsent. Nothing is created.
-    run("pane.focus", { terminal: chat.terminal });
-    cx?.write_to_clipboard?.(text);
-    toast({ title: "已跳到 Coordinator 终端", body: "它的 chat pane 没有加载；回复内容在剪贴板，粘贴后回车发送。", level: "warning" });
-  } else {
-    toast({ title: "Coordinator 没有可聚焦的 pane", body: "它的 tab 里既没有 chat pane 也没有终端。", level: "error" });
+    setShared("collie-chat.request", { pane: chat.pane, at: Date.now(), kind: "prefill", text, reply });
+    closeActionOverlay();
+    return true;
+  }
+
+  // Terminal mode: the Coordinator's chat pane is closed and herdr.chat is cleared. The pane
+  // header's Chat switch puts it back; the pane only exists afterwards, so the draft waits in
+  // shared state and the next refresh hands it over.
+  const own = panes().find((p) => p.terminal === chat.terminal) ?? null;
+  if (!own) {
+    toast({ title: "Coordinator 的终端没有 pane", body: "它的 tab 还没加载；点开那个 tab 再 Reply。", level: "error" });
     return false;
   }
+  run("pane.focus", { pane: own.pane });
+  run("collie-pane-chat.toggle");
+  setShared("collie.reply.pending", { at: Date.now(), space: work.space, text, reply });
+  toast({ title: "正在把 Coordinator 切回 Chat", body: "切好后草稿会自动填进去。", level: "info" });
   closeActionOverlay();
   return true;
+}
+
+/** A draft that waited for the Coordinator's chat pane to come back: hand it over, or give up. */
+function finishPendingReply() {
+  const pending = shared("collie.reply.pending");
+  if (!pending) return;
+  const chat = coordinatorChat(pending.space);
+  if (chat?.pane) {
+    run("pane.focus", { pane: chat.pane });
+    setShared("collie-chat.request", { pane: chat.pane, at: Date.now(), kind: "prefill", text: pending.text, reply: pending.reply });
+    setShared("collie.reply.pending", null);
+    toast({ title: "已跳到 Coordinator chat", body: "草稿已填好，回车发送。", level: "success" });
+    return;
+  }
+  if (Date.now() - (pending.at ?? 0) > 12000) {
+    setShared("collie.reply.pending", null);
+    toast({ title: "Coordinator 没有切回 Chat", body: "在它的终端 pane 上点 Chat，再点一次 Reply。", level: "error" });
+  }
 }
 
 function action(id, label, enabled, onClick, t) {
@@ -399,6 +389,8 @@ export default class Inbox extends View {
       // are one cheap read, and a change repaints from the projection we already hold.
       this.seenSpace = currentSpaceId();
       this.seenFilter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+      // A Reply that had to wait for the Coordinator's chat pane is finished here.
+      cx.timer.every(500, () => finishPendingReply());
       cx.timer.every(250, (cx) => {
         const space = currentSpaceId();
         const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
@@ -974,8 +966,8 @@ export default class Inbox extends View {
     });
   }
 
-  openReply(work, target, receipt, cx) {
-    cx.spawn((cx) => replyToCoordinator(work, target, receipt, cx));
+  openReply(work, target, receipt) {
+    replyToCoordinator(work, target, receipt);
   }
 
   openAccept(work, target, receipt) {

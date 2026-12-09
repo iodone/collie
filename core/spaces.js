@@ -28,12 +28,12 @@ export const SLOT = "herdr.chat.slot";
 export const slotOf = (k) => k?.labels?.[SLOT] ?? null;
 
 // Resolve only the Space's Coordinator chat, never whichever chat happens to be focused.
-export function coordinatorChatTarget(space, terms, ps, slots = {}) {
+export function coordinatorChatTarget(space, terms, ps) {
   if (!space) return null;
   const local = String(space.id).split("/").pop();
   const machine = space.machine ?? null;
-  // The tab of a Coordinator whose chat pane is not loaded: Herdr loads tabs lazily, so the pane
-  // is missing until someone opens that tab. Saying which tab is more use than "unavailable".
+  // A Coordinator with no chat pane to be found: its terminal, with the tab it lives in, so the
+  // caller can show that tab and put the chat back.
   let unloaded = null;
   for (const k of terms) {
     if (k.state !== "live" || machineOf(k.address) !== machine) continue;
@@ -52,10 +52,6 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
       ?? (tab ? ps.find((p) => p.mod === "collie-chat" && p.tab === tab) : null);
     if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
     if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
-  }
-  for (const record of Object.values(slots)) {
-    const chat = record?.space === space.id && ps.find((p) => p.mod === "collie-chat" && p.pane === record.pane);
-    if (chat) return { pane: chat.pane, tab: chat.tab, terminal: null };
   }
   return unloaded;
 }

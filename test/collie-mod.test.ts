@@ -562,7 +562,7 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   const panes = [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }, { pane: "chat-pane", tab: "coord", mod: "collie-chat" }];
   expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
   expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
-  expect(coordinatorChatTarget(space, [], panes, { slot: { space: "sp1", pane: "chat-pane", tab: "coord" } })).toEqual({ pane: "chat-pane", tab: "coord", terminal: null });
+  expect(coordinatorChatTarget(space, [], panes)).toBeNull();
 
   // A Coordinator terminal names its Space; the role label is not always set any more.
   const withoutRole = [{ address: "t1", state: "live", labels: {
