@@ -247,9 +247,10 @@ function coordinatorChat(spaceId = null) {
   // A Space id may carry a machine prefix in the window and none in the service's facts; both
   // name the same Space, so they are compared by their last segment.
   const bare = (id) => String(id ?? "").split("/").pop();
-  const space = all.find((item) => bare(item.id) === bare(spaceId) && bare(spaceId) !== "")
-    ?? all.find((item) => item.id === focused()?.space)
-    ?? all.find((item) => item.active);
+  const wanted = bare(spaceId);
+  // Reply answers the Ticket's own Space. It never falls back to the focused one: that is how a
+  // Ticket with no Space ended up replying through another Space's Coordinator.
+  const space = wanted === "" ? null : all.find((item) => bare(item.id) === wanted) ?? null;
   return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
 }
 
@@ -275,6 +276,16 @@ function replyContext(work, target, receipt, message, turnId) {
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 async function replyToCoordinator(work, target, receipt, cx = null) {
+  if (!work?.space) {
+    // Without a Space there is no Coordinator to answer through, and guessing one is how a reply
+    // reached the wrong Space. Say what is missing instead.
+    toast({
+      title: "这条 Ticket 没有 Space",
+      body: `${work?.task_ref ?? work?.request_id ?? work?.id ?? "它"} 没有 Space 归属，Reply 找不到它的 Coordinator。`,
+      level: "error",
+    });
+    return false;
+  }
   let chat = coordinatorChat(work?.space);
   if (!chat?.pane && chat?.tab) {
     // Herdr loads a tab's panes when the tab is shown. So Reply shows the Space and its
