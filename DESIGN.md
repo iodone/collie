@@ -53,7 +53,8 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 | active | `selected` 背景与正文色；顶层 Files 覆盖两个子 tab |
 | disabled | 降低 opacity，无 pointer / hover；busy 禁止重复提交 |
 | loading | 使用现有 busy 文案或 spinner，不伪造完成状态 |
-| error | 在原上下文中显示具体错误；危险操作失败后保留弹窗 |
+| error | 在原上下文中显示具体错误，**且同一个原因只出现一处**；危险操作失败后保留弹窗 |
+| saved | 写操作返回时界面已经能读到结果：检查、快照都在返回前算完，不等定时器 |
 | empty | 显示真实空态，如 `No uncommitted changes`；不填充演示数据 |
 
 ## 6. 动效
@@ -90,6 +91,11 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 | Don't | Ticket 回到旧的错误结构 | layout 必须为 Detail 默认且包含三个 tabs |
 | Don't | 新增硬编码状态色 | canonical UI 状态色只能来自 STATUS |
 | Don't | 共享副本被手改 | `bin/collie-sync --check` 必须全绿 |
+| Don't | 写操作等定时器才反映结果 | `test/settings-write.test.ts`：写 token 后不 sleep 立刻读快照，check 必须已在 |
+| Don't | 局部更新覆盖整个对象 | `test/settings-write.test.ts`：只写 `api_base_url`，`token_ref` 必须还在 |
+| Don't | 同一个原因显示在两处 | **人工检查**：页面文本快照基线尚未建立 |
+| Don't | 可编辑字段没有 `on("change")` | **人工检查**：`rg 'InputState.new'` 逐个核对 |
+| Don't | 跑着早于已安装代码的 service 却当作新行为验证 | `collie doctor` 报 `running service predates the installed code` |
 
 ## 10. 参考源
 
@@ -103,6 +109,7 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 ```bash
 node design/verify.mjs
 ./bin/collie-sync --check
+bun test test/settings-write.test.ts
 herdr-app check mods/collie-tabs
 herdr-app check mods/collie-files
 herdr-app check mods/collie-changes

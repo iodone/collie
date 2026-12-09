@@ -2,9 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request, type Server } from "node:http";
+import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { startApiServer } from "../service/answer-server.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
@@ -43,29 +43,20 @@ function fakeAgent() {
   } };
 }
 
-async function serve(service: CollieService, dir: string): Promise<string> {
-  const socket = join(dir, "service.sock");
-  const server = startAnswerServer(service, socket);
+async function serve(service: CollieService): Promise<string> {
+  const server = startApiServer(service, 0, "127.0.0.1");
   servers.push(server);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  if (server.listening) resolve();
-  else server.once("listening", () => resolve());
-  await promise;
-  return socket;
+  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  return `http://127.0.0.1:${(server.address() as any).port}`;
 }
 
 type Json = Record<string, any>;
 
-function post(socketPath: string, path: string, body: unknown): Promise<{ status: number; body: Json }> {
-  const { promise, resolve, reject } = Promise.withResolvers<{ status: number; body: Json }>();
-  const req = request({ socketPath, path, method: "POST" }, (res) => {
-    let text = "";
-    res.on("data", (chunk) => { text += chunk; });
-    res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) }));
+async function post(base: string, path: string, body: unknown): Promise<{ status: number; body: Json }> {
+  const response = await fetch(`${base}${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
-  req.on("error", reject);
-  req.end(JSON.stringify(body));
-  return promise;
+  return { status: response.status, body: await response.json() };
 }
 
 describe("collie ticket create", () => {
@@ -75,9 +66,9 @@ describe("collie ticket create", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
     });
-    const socket = await serve(service, dir);
+    const base = await serve(service);
     const brief = "# 实现 collie ticket\n\n只走工具，不在 chat 里伪造状态。";
-    const response = await post(socket, "/ticket", { space: "collie", title: "实现 collie ticket", brief, kind: "review" });
+    const response = await post(base, "/ticket", { space: "collie", title: "实现 collie ticket", brief, kind: "review" });
 
     expect(response.status).toBe(200);
     expect(response.body.decision_id).toMatch(/^dc_[0-9a-z]{8,32}$/);
@@ -112,7 +103,7 @@ describe("collie ticket create", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
     });
-    const socket = await serve(service, dir);
+    const base = await serve(service);
     const payloads = [
       { space: "Collie!", title: "ok", brief: "body" },
       { space: "collie", title: "-oops", brief: "body" },
@@ -121,7 +112,7 @@ describe("collie ticket create", () => {
       { space: "collie", title: "ok", brief: "   " },
       { space: "collie", title: "ok", brief: "body", kind: "merge" },
     ];
-    for (const payload of payloads) expect((await post(socket, "/ticket", payload)).status).toBe(400);
+    for (const payload of payloads) expect((await post(base, "/ticket", payload)).status).toBe(400);
     expect(agent.calls).toEqual([]);
     expect(service.ledger.decisions).toEqual([]);
     expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
@@ -165,7 +156,8 @@ describe("collie ticket create", () => {
       const service = new CollieService({
         stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
       });
-      await serve(service, dir);
+      const base = await serve(service);
+      writeFileSync(join(dir, "api.json"), JSON.stringify({ host: "127.0.0.1", port: Number(new URL(base).port) }));
       const briefPath = join(dir, "brief.md");
       writeFileSync(briefPath, "# CLI brief\n");
       const child = Bun.spawn([
@@ -195,15 +187,15 @@ describe("collie ticket adopt", () => {
     const dir = scratch();
     const agent = fakeAgent();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run } });
-    const socket = await serve(service, dir);
-    const response = await post(socket, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
+    const base = await serve(service);
+    const response = await post(base, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ ticket_ref: "work-system-weaver#72", adopted: true });
     expect(agent.calls).toEqual([]);
     const decision = service.ledger.decisions.find((item) => item.id === response.body.decision_id)!;
     expect(decision).toMatchObject({ actions: [], run: { task_ref: "work-system-weaver#72", kind: "review" } });
     expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions).toContainEqual({ ...decision, origin_info: expect.objectContaining({ kind: "human", source: "chat" }) });
-    const again = await post(socket, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
+    const again = await post(base, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
     expect(again.body).toMatchObject({ decision_id: response.body.decision_id, adopted: false });
     expect(service.ledger.decisions).toHaveLength(1);
   });
@@ -272,8 +264,8 @@ describe("project-aware ticket", () => {
       } },
       workspaces: { "system-weaver": { folder: dir } },
     });
-    const socket = await serve(service, dir);
-    const response = await post(socket, "/ticket", { space: "system-weaver", repodir: project, title: "Review collie", brief: "review it", kind: "review" });
+    const base = await serve(service);
+    const response = await post(base, "/ticket", { space: "system-weaver", repodir: project, title: "Review collie", brief: "review it", kind: "review" });
     expect(response.status).toBe(200);
     expect(response.body.ticket_ref).toBe("COLLIE-7");
     const add = calls.find((call) => call[0] === "add")!;
@@ -305,8 +297,8 @@ describe("project-aware ticket", () => {
     const dir = scratch();
     const agent = fakeAgent();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } } });
-    const socket = await serve(service, dir);
-    const response = await post(socket, "/ticket", { space: "collie", repodir: "/nope", title: "x", brief: "y" });
+    const base = await serve(service);
+    const response = await post(base, "/ticket", { space: "collie", repodir: "/nope", title: "x", brief: "y" });
     expect(response.status).toBe(400);
     expect(agent.calls).toEqual([]);
   });
@@ -326,8 +318,8 @@ describe("public command surfaces", () => {
   test("CoordinatorResult transport persists independent Questions without legacy Decision fields", async () => {
     const dir = scratch();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
-    const socket = await serve(service, dir);
-    const response = await post(socket, "/coordinator/result", {
+    const base = await serve(service);
+    const response = await post(base, "/coordinator/result", {
       space: "collie", turn_id: "turn-question",
       result: { decision: null, request: { kind: "question", prompt: "Which scope?", context_ref: null,
         task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null }, message: null },
@@ -342,17 +334,17 @@ describe("public command surfaces", () => {
   test("unknown playbooks fail before commit and turn retries stay idempotent", async () => {
     const dir = scratch();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, workspaces: { collie: { folder: "/repo/collie" } } });
-    const socket = await serve(service, dir);
-    const base = { decision: { why: "noop", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null };
-    const bad = await post(socket, "/coordinator/result", {
+    const base = await serve(service);
+    const envelope = { decision: { why: "noop", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null };
+    const bad = await post(base, "/coordinator/result", {
       space: "collie", turn_id: "turn-retry-1",
-      result: { ...base, decision: { ...base.decision, playbook: { name: "missing", version: 1 } } },
+      result: { ...envelope, decision: { ...envelope.decision, playbook: { name: "missing", version: 1 } } },
     });
     expect(bad.status).toBe(400);
     expect(service.ledger.decisions).toEqual([]);
-    const payload = { space: "collie", turn_id: "turn-retry-1", result: base };
-    const first = await post(socket, "/coordinator/result", payload);
-    const second = await post(socket, "/coordinator/result", payload);
+    const payload = { space: "collie", turn_id: "turn-retry-1", result: envelope };
+    const first = await post(base, "/coordinator/result", payload);
+    const second = await post(base, "/coordinator/result", payload);
     expect(first.status).toBe(200);
     expect(second.body).toEqual(first.body);
     expect(service.ledger.decisions).toHaveLength(1);

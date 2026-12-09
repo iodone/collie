@@ -2,7 +2,7 @@
 // service's snapshot file and leaves its writes in the service's queue file. It never runs the
 // CLI — in a Herdr window `exec` never answers — so this test does not give it one either.
 import { afterAll, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../../../service/main.ts";
@@ -40,9 +40,23 @@ writeFileSync(settingsPath, JSON.stringify({
   machines: { vm: { machine: { start_memory: 50 } } },
 }, null, 2));
 
+const POLL_ITEM = {
+  iid: 187, title: "fix(dt): 工具结果带当前空间", state: "opened",
+  web_url: "https://git.example.test/olap/miergo/-/merge_requests/187",
+  created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
+};
 const service = new CollieService({
   stateDir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
   agent: { run: async () => [] },
+  // The Connections page's Poll now reads a source; here it reads a known object instead of the network.
+  poll: { fetchItems: async () => [POLL_ITEM] },
+  // A polled Event goes to a judgment; this page test is about the page, so the judgment is a stub
+  // that asks a question instead of needing a configured Coordinator runner.
+  decide: async () => ({
+    decision: null,
+    request: { kind: "question", prompt: "这条事件需要怎么处理？", context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null },
+    message: null,
+  }),
   workspaces: Object.fromEntries(SPACES.map((space) => [space.id, { folder: space.folder }])),
   // The health probe is the vendored machine module; here it answers with a known reading.
   runtime: { run: async () => JSON.stringify({ health: HEALTH }) },
@@ -107,6 +121,33 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
+// The window's fetch: the page posts to the service's API, and the test's service answers.
+globalThis.fetch = async (url, init) => {
+  const route = String(url).replace("http://127.0.0.1:8787", "");
+  if (route === "/v1/collaboration") {
+    return { ok: true, status: 200, json: async () => ({ roles: [], playbooks: [] }) };
+  }
+  if (route === "/v1/collaboration/definition") {
+    const file = new URL(url).searchParams.get("file") ?? "";
+    let text = null;
+    try { text = readFileSync(file, "utf8"); } catch { /* not there */ }
+    return { ok: true, status: 200, json: async () => ({ text }) };
+  }
+  if (route === "/settings/snapshot") {
+    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(stateDir, "settings-snapshot.json"), "utf8")) };
+  }
+  const body = JSON.parse(init?.body ?? "{}");
+  const payloads = Array.isArray(body) ? body : [body];
+  for (const item of payloads) {
+    posted.push(item);
+    if (route === "/v1/secret") await service.writeSecret(item);
+    else if (route === "/source/poll") await service.pollSources(item.name);
+    else await service.writeWorkspaceSetting(item);
+  }
+  await service.refreshSettingsSnapshot();
+  return { ok: true, status: 200, statusText: "OK", json: async () => ({ ok: true }) };
+};
+
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
   home: () => appHomePath,
@@ -142,19 +183,35 @@ mock.module("gpui-kit", () => ({
   View: class {}, div: () => element("div"), svg: (path) => { const el = element("svg"); el[NODE].props.path = path; return el; },
   image: () => element("image"),
 }));
+const decodeHtml = (html) => String(html).replace(/<[^>]*>/g, "")
+  .replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 mock.module("gpui-base", () => ({
   v_flex: () => element("v_flex"), h_flex: () => element("h_flex"),
   Scrollbar: { vertical: (id) => { const el = element("scrollbar"); el[NODE].props.id = id; return el; } },
   InputState: field(), TextareaState: field(),
   Input: { new: (state) => { const el = element("input"); el[NODE].props.state = state; return el; } },
   Textarea: { new: (state) => { const el = element("textarea"); el[NODE].props.state = state; return el; } },
+  // Selectable text: the element carries the plain text, so the walk still sees it.
+  TextView: {
+    html: (id, html) => { const el = element("textview"); el[NODE].props.id = id; el[NODE].text = decodeHtml(html); return el; },
+    markdown: (id, markdown) => { const el = element("textview"); el[NODE].props.id = id; el[NODE].text = markdown; return el; },
+  },
+  EditorState: {
+    new: (options = {}) => {
+      let value = options.value ?? "";
+      return { value: () => value, set_value: (next) => { value = next; }, release: () => true };
+    },
+  },
+  Editor: { new: (state) => { const el = element("editor"); el[NODE].props.state = state; return el; } },
 }));
 
 const { default: InboxSettings } = await import("../main.js");
 
 // --- a page harness: the view, the context it schedules on, and tree helpers ---
 const pending = [];
+const copied = [];
 const cx = {
+  write_to_clipboard: (text) => copied.push(text),
   focus_handle: () => ({ focus: noop }),
   spawn: (fn) => track(Promise.resolve().then(() => fn(cx))),
   notify: noop,
@@ -203,13 +260,12 @@ async function click(id) {
   await settle();
 }
 
-const queuePath = join(stateDir, "settings-write.json");
-const queued = () => JSON.parse(readFileSync(queuePath, "utf8"));
+const posted = [];
+const queued = () => posted;
 const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 /** What the service does on its tick: apply the queued write, refresh the snapshot; the page
  * then re-reads it. */
 async function tick() {
-  await service.applyPendingSettingsWrite();
   await service.refreshSettingsSnapshot();
   await view.loadWorkspace(cx);
   await view.loadMachines(cx);
@@ -255,8 +311,8 @@ describe("Settings › Workspace", () => {
 
     await click("ws-max_running-inc");
     expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "task", key: "max_running", value: 3 }]);
-    // Nothing is in settings.json until the service has applied it.
-    expect(settings().spaces?.alpha?.tasks?.max_running).toBeUndefined();
+    // The post applies it at once: the value is in settings.json before the page re-reads.
+    expect(settings().spaces?.alpha?.tasks?.max_running).toBe(3);
     await tick();
     expect(settings().spaces.alpha.tasks.max_running).toBe(3);
     expect(texts()).toContain("Set for this space ·");
@@ -274,7 +330,7 @@ describe("Settings › Workspace", () => {
     expect(byId("ws-notify-alerts")).not.toBeNull();
 
     await click("ws-notify-level-off");
-    expect(queued()).toEqual([{ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" }]);
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "notify", key: "level", value: "off" });
     await tick();
     expect(settings().spaces.alpha.notify.level).toBe("off");
     expect(texts()).toContain("Set for this space ·");
@@ -287,27 +343,23 @@ describe("Settings › Workspace", () => {
     view.saveIngress({ source: "gitlab", value: { adapter: "gitlab", space: "alpha" } }, cx);
     await settle();
 
-    expect(queued()).toEqual([
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
-      { layer: "everywhere", file: "coordinator", kind: "coordinator", key: "effort", value: "xhigh" },
-      { kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "alpha" } },
-    ]);
-    // The page wrote none of the three files: only the service does.
-    expect(readFileSync(settingsPath, "utf8")).toBe(before);
-    expect(existsSync(coordinatorPath)).toBe(false);
-    expect(existsSync(sourcesPath)).toBe(false);
-
-    await tick();
+    const posted = queued();
+    expect(posted.some((item) => item.kind === "role" && item.key === "model" && item.value === "sonnet")).toBe(true);
+    expect(posted.some((item) => item.kind === "role" && item.key === "effort" && item.value === "high")).toBe(true);
+    expect(posted.some((item) => item.kind === "coordinator" && item.key === "effort" && item.value === "xhigh")).toBe(true);
+    expect(posted.some((item) => item.kind === "ingress" && item.source === "gitlab")).toBe(true);
+    // The page wrote none of the three files itself: it posted them, and the service applied them.
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.roles.reviewer)
       .toEqual({ model: "sonnet", effort: "high" });
     expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator).toEqual({ effort: "xhigh" });
     expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources.gitlab.space).toBe("alpha");
 
+    await tick();
+
     // The tabs read the service's snapshot, not the files they used to open themselves.
     expect(view.roleRunners.reviewer).toEqual({ value: { model: "sonnet", effort: "high" }, source: "everywhere", own: true });
     expect(view.coordinatorRunner).toEqual({ value: { effort: "xhigh" }, source: "everywhere", own: true });
-    expect(view.ingress.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
+    expect(view.ingressState.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
     expect(view.pushedFrom).toBeNull();
   });
 
@@ -345,12 +397,196 @@ describe("Settings › Workspace", () => {
     expect(byId("workspace-scope-alpha")).toBeNull();
 
     await click("ws-machine-start_memory-inc");
-    expect(queued()).toEqual([{ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 }]);
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "machine", key: "start_memory", value: 85 });
     await tick();
     expect(settings().everywhere.machine.start_memory).toBe(85);
     // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
-    expect(existsSync(queuePath)).toBe(false);
+  });
+});
+
+describe("Settings › Connections", () => {
+  const pullConfig = {
+    connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
+    sources: {
+      "miergo-mrs": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"], states: ["opened"], every: "60s", space_map: { "olap/miergo": "alpha" } },
+      "stray-issues": { connection: "gitlab-internal", kinds: ["issue"], repos: ["olap/stray"], states: ["opened"], every: "60s" },
+    },
+    clients: {},
+  };
+
+  test("the sidebar lists Client and the two providers, and a provider groups sources by the Space they read into", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    // This tab used to throw "not a function": the page's data field shadowed its own render method.
+    await click("collie-settings-tab-ingress");
+    expect(byId("collie-settings-push")).not.toBeNull();
+    expect(byId("collie-settings-pull-gitlab")).not.toBeNull();
+    expect(byId("collie-settings-pull")).toBeNull();
+
+    await click("collie-settings-pull-gitlab");
+    const shown = texts();
+    // A source is one repository now: its row carries the Space, the events and the check.
+    expect(shown).toContain("GitLab");
+    expect(shown).not.toContain("Pull · GitLab");
+    expect(shown).not.toContain("Applies to");
+    // The card is named by the provider and, once the check answers, by who it is.
+    // No token configured yet: the card says unconnected, not the provider with a placeholder.
+    expect(shown).toContain("未连接");
+    expect(shown).toContain("olap/miergo");
+    expect(shown).toContain("Poll now");
+    expect(shown).toContain("not polled yet");
+    expect(shown).toContain("Token");
+    expect(shown).not.toContain("merge_request · issue");
+    expect(shown).toContain("拉取间隔");
+    expect(byId("ingress-add-source")).not.toBeNull();
+    expect(byId("ingress-poll-miergo-mrs")).not.toBeNull();
+    expect(byId("kinds-miergo-mrs-merge_request")).toBeNull();
+    expect(byId("states-miergo-mrs-opened")).toBeNull();
+    // Nothing to switch: the row says what it reads.
+    expect(byId("read-miergo-mrs-merge_request")).toBeNull();
+    expect(byId("read-miergo-mrs-issue")).toBeNull();
+    expect(byId("read-miergo-mrs-note")).toBeNull();
+    // One connection per provider: with one already there, there is nothing to add.
+    expect(byId("ingress-add-connection")).toBeNull();
+    expect(shown).not.toContain("Space id");
+
+    // Save is grey while nothing was edited, and an edit enables it.
+    const save = byId("connection-save-gitlab-internal");
+    expect(save).not.toBeNull();
+    expect(save.props.opacity).toBe(0.5);
+    view.connectionInputs["gitlab-internal"].token.set_value("not-a-real-token");
+    view.connectionInputs["gitlab-internal"].token.emit("change", cx);
+    expect(byId("connection-save-gitlab-internal").props.opacity).not.toBe(0.5);
+    expect(texts()).toContain("unsaved");
+  });
+
+  test("Poll now reaches the service, and the card then shows what it saw", async () => {
+    await click("collie-settings-pull-gitlab");
+    await click("ingress-poll-miergo-mrs");
+    expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
+    await tick();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    const state = JSON.parse(readFileSync(join(stateDir, "ingress-activity.json"), "utf8"));
+    expect(state.sources["miergo-mrs"].counts.accepted).toBe(1);
+    expect(state.sources["miergo-mrs"].last_error).toBeNull();
+    const status = texts().find((text) => typeof text === "string" && text.startsWith("last poll "));
+    expect(status).toBeDefined();
+    expect(status).toContain("accepted 1");
+    expect(status).toContain("duplicate 0");
+  });
+
+  test("Push lists apps as rows with a copy and a remove icon, and New adds one in place", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      ...pullConfig,
+      apps: { "im-bridge": { key_sha256: "0".repeat(64), key_prefix: "collie_sk_abc", space: "alpha", enabled: true } },
+    }, null, 2));
+    service.recordAppActivity("im-bridge", "accepted");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    await click("collie-settings-push");
+    const shown = texts();
+    expect(shown).toContain("Client");
+    expect(shown).toContain("Apps");
+    expect(shown).not.toContain("Applies to");
+    expect(shown).toContain("im-bridge");
+    expect(shown.some((text) => typeof text === "string" && text.includes("sk-************"))).toBe(true);
+    // An app that has sent nothing says nothing about it.
+    expect(shown.some((text) => typeof text === "string" && text.includes("nothing sent"))).toBe(false);
+    expect(shown.some((text) => typeof text === "string" && text.includes("accepted 1"))).toBe(true);
+    // Two actions per app: the key action and remove. The key action is always there; for an app
+    // whose key this page never held it offers to mint a new one.
+    expect(byId("app-remove-im-bridge")).not.toBeNull();
+    expect(byId("app-copy-im-bridge")).not.toBeNull();
+    await click("app-copy-im-bridge");
+    expect(byId("rotate-confirm")).not.toBeNull();
+    expect(texts().some((text) => typeof text === "string" && text.includes("旧的 key 取不回来"))).toBe(true);
+    await click("rotate-confirm-yes");
+    expect(byId("rotate-confirm")).toBeNull();
+    const rotated = queued().find((item) => item.app === "im-bridge");
+    expect(rotated).toMatchObject({ kind: "ingress", app: "im-bridge" });
+    expect(rotated.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
+    expect(byId("ingress-add-app")).not.toBeNull();
+    expect(byId("app-key-dialog")).toBeNull();
+
+    // The example is a code box holding the real request, not a caption.
+    const cli = view.exampleState.value();
+    expect(cli).toContain("collie intake event --file event.json --token-env COLLIE_INGRESS_KEY");
+    expect(cli).toContain('"space":"alpha"');
+    expect(byId("push-example-copy")).not.toBeNull();
+    await click("example-tab-http");
+    texts();
+    expect(view.exampleState.value()).toContain("curl -X POST http://127.0.0.1:8787/v1/ingress");
+    await click("example-tab-cli");
+    texts();
+
+    // Every app is listed, and the example uses the Space the first one files into.
+    const all = texts();
+    expect(all).toContain("im-bridge");
+    expect(view.exampleState.value()).toContain('"space":"alpha"');
+
+    // New adds an app in place, under the name typed: no dialog, the row shows a masked key, and
+    // the copy icon carries the real one.
+    view.newApp.set_value("im-bridge-2");
+    await click("ingress-add-app");
+    expect(byId("app-key-dialog")).toBeNull();
+    const created = queued().find((item) => item.app === "im-bridge-2");
+    expect(created).toMatchObject({ kind: "ingress", app: "im-bridge-2" });
+    expect(created.value.space).toBe("alpha");
+    expect(created.value.key).toMatch(/^collie_sk_[0-9a-f]{48}$/);
+    expect(texts().some((text) => typeof text === "string" && text.includes(created.value.key))).toBe(false);
+    expect(texts().some((text) => typeof text === "string" && text.includes("sk-************"))).toBe(true);
+    await click("app-copy-im-bridge-2");
+    expect(copied.at(-1)).toBe(created.value.key);
+    texts();
+    expect(texts().some((text) => text === "copied")).toBe(true);
+
+    // Remove is immediate: one write, no confirmation.
+    await click("app-remove-im-bridge-2");
+    expect(queued().filter((item) => item.app === "im-bridge-2").at(-1))
+      .toEqual({ kind: "ingress", app: "im-bridge-2", value: null });
+
+    // An empty name still works: it takes the next free app-N.
+    await click("ingress-add-app");
+    expect(queued().some((item) => item.app === "app_1")).toBe(true);
+
+    // The service keeps a hash and a prefix, never the key.
+    await tick();
+    const stored = JSON.parse(readFileSync(sourcesPath, "utf8"));
+    expect(stored.apps["im-bridge-2"]).toBeUndefined();
+    expect(stored.apps["im-bridge"].key_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(stored)).not.toContain(created.value.key);
+  });
+
+  test("with no connection the Pull page says how to connect one, and Push its empty state", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({ connections: {}, sources: {}, clients: {} }, null, 2));
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+
+    await click("collie-settings-pull-gitlab");
+    const pull = texts();
+    // The provider tabs are there, and an empty connection says what to fill in.
+    expect(pull).toContain("GitLab");
+    expect(pull).toContain("GitHub");
+    // The connection is a form: empty fields to fill, not an empty state.
+    expect(pull.some((text) => typeof text === "string" && text.includes("API base URL"))).toBe(true);
+    expect(byId("ingress-add-source")).not.toBeNull();
+    // The connection is a form: no add button.
+    expect(byId("ingress-add-connection")).toBeNull();
+
+    await click("collie-settings-push");
+    const push = texts();
+    expect(push.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
+    expect(push.some((text) => typeof text === "string" && text.includes("通过 cli/http 请求 collie"))).toBe(true);
   });
 });

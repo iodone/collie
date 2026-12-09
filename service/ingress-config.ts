@@ -1,54 +1,87 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { vaultSecret } from "./vault.ts";
 
-export type SourceConfig = {
+type Json = Record<string, any>;
+
+/** An external system Collie reads events from: which adapter, where it is, which credential opens it. */
+export type ConnectionConfig = {
   adapter?: string;
+  api_base_url?: string;
+  token_ref?: string;
   enabled?: boolean;
-  secret_env?: string;
-  secret?: string;
-  space_map?: Record<string, string>;
-  space?: string;
 };
 
-export type ClientConfig = {
-  enabled?: boolean;
-  token_env?: string;
-  token?: string;
+/** What to read on a connection, how often, and which Space each repository belongs to. */
+export type SourceConfig = {
+  connection?: string;
+  kinds?: string[];
+  repos?: string[];
+  states?: string[];
+  every?: string;
   space?: string;
+  space_map?: Record<string, string>;
+  enabled?: boolean;
+};
+
+/** Something that may post Collie Events. Only the key's hash is kept; the Space is the one it may file into. */
+export type AppConfig = {
+  key_sha256?: string;
+  key_prefix?: string;
+  space?: string;
+  enabled?: boolean;
 };
 
 export type IngressConfig = {
-  sources?: Record<string, SourceConfig>;
-  clients?: Record<string, ClientConfig>;
+  connections: Record<string, ConnectionConfig>;
+  sources: Record<string, SourceConfig>;
+  apps: Record<string, AppConfig>;
+  /** Clients from before apps: their token cannot be verified any more, so they have to be recreated. */
+  legacyClients: string[];
+  /** How often every source is read: one pace for the machine, not a property of a repository. */
+  poll: { every?: string };
 };
+
+export const APP_KEY_PATTERN = /^collie_sk_[A-Za-z0-9_-]{16,}$/;
+export const keyHash = (key: string): string => createHash("sha256").update(key).digest("hex");
 
 export const configPath = (configDir: string): string => join(configDir, "sources.json");
 
+const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+
 export function loadIngressConfig(configDir: string): IngressConfig {
   const path = configPath(configDir);
-  if (!existsSync(path)) return { sources: {}, clients: {} };
+  if (!existsSync(path)) return { connections: {}, sources: {}, apps: {}, legacyClients: [], poll: {} };
   const raw = JSON.parse(readFileSync(path, "utf8"));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("sources.json must be an object");
   return {
-    sources: raw.sources && typeof raw.sources === "object" ? raw.sources : {},
-    clients: raw.clients && typeof raw.clients === "object" ? raw.clients : {},
+    connections: asMap(raw.connections) as Record<string, ConnectionConfig>,
+    sources: asMap(raw.sources) as Record<string, SourceConfig>,
+    apps: asMap(raw.apps) as Record<string, AppConfig>,
+    legacyClients: Object.keys(asMap(raw.clients)),
+    // One interval for every source: how often Collie reads is a machine-wide pace, not a
+    // property of a repository.
+    poll: { every: typeof raw.poll?.every === "string" ? raw.poll.every : undefined },
   };
 }
 
-export function secretOf(value: { secret?: string; secret_env?: string; token?: string; token_env?: string }): string {
-  if (value.secret_env && process.env[value.secret_env]) return process.env[value.secret_env]!;
-  if (value.token_env && process.env[value.token_env]) return process.env[value.token_env]!;
-  return value.secret ?? value.token ?? "";
+/** A pull credential is a reference (vault) or an environment variable name; never a value in the file. */
+export function credentialOf(value: { token_ref?: string; token_env?: string }): string {
+  return vaultSecret(value.token_ref) ?? (value.token_env ? process.env[value.token_env] ?? "" : "");
 }
 
-export function clientAuth(config: IngressConfig, authorization: string | undefined): { ok: boolean; client?: string } {
+/** Every POST /v1/ingress carries an app key; nothing is trusted for being local. */
+export function appAuth(config: IngressConfig, authorization: string | undefined): { ok: boolean; app?: string } {
   const value = String(authorization ?? "");
   if (!value.startsWith("Bearer ")) return { ok: false };
-  const token = value.slice(7).trim();
-  if (!token) return { ok: false };
-  for (const [name, client] of Object.entries(config.clients ?? {})) {
-    if (client.enabled === false) continue;
-    if (secretOf(client) && token === secretOf(client)) return { ok: true, client: name };
+  const key = value.slice(7).trim();
+  if (!APP_KEY_PATTERN.test(key)) return { ok: false };
+  const given = Buffer.from(keyHash(key), "hex");
+  for (const [name, app] of Object.entries(config.apps)) {
+    if (app.enabled === false || !app.key_sha256) continue;
+    const wanted = Buffer.from(app.key_sha256, "hex");
+    if (wanted.length === given.length && timingSafeEqual(wanted, given)) return { ok: true, app: name };
   }
   return { ok: false };
 }

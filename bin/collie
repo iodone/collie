@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 NAME = "collie"
 APP = Path(".config/herdr-app")
@@ -472,6 +472,7 @@ def install(args, source_override: Path | None = None) -> int:
     target_path(root, STATE).mkdir(parents=True, exist_ok=True, mode=0o700)
     write_json(manifest_path(root), manifest)
     print(f"manifest: {manifest_path(root)}")
+    args.installing = True
     return doctor(args)
 
 
@@ -518,6 +519,15 @@ def without_dynamic_terminals(value):
     return out
 
 
+def service_running(root: Path) -> bool:
+    """Is a service running for this root? A process for another root is not this one's business."""
+    try:
+        entry = str(target_path(root, RUNTIME / "service/main.ts"))
+        return subprocess.run(["pgrep", "-f", entry], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
 def doctor(args) -> int:
     root = args.root.expanduser().resolve()
     validate_root(root)
@@ -556,6 +566,23 @@ def doctor(args) -> int:
         check(True, "initial ruleset is valid JSON")
     except InstallError as exc:
         check(False, str(exc))
+    # A service that started before the last install is running the old code: every check a person
+    # makes against it is about a version that is no longer installed.
+    if service_running(root):
+        installed = target_path(root, RUNTIME / "service/main.ts")
+        try:
+            booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+        except (InstallError, OSError):
+            booted = 0.0
+        fresh = booted >= installed.stat().st_mtime - 1
+        if fresh:
+            check(True, "running service loaded the installed code")
+        elif getattr(args, "installing", False):
+            # Install has just replaced the files: the running process is stale by construction.
+            print("WARN running service predates the installed code: restart it to run what was installed")
+        else:
+            check(False, "running service predates the installed code: restart it")
+
     source = Path(manifest.get("source", ""))
     for rel, expected in sorted(manifest.get("files", {}).items()):
         path = target_path(root, rel)
@@ -591,6 +618,37 @@ def doctor(args) -> int:
         layout = read_json(app_root(root) / "layouts/collie.json")
         for mod in sorted(layout_mods(layout) - HERDR_MODS):
             check((app_root(root) / "mods" / mod).is_dir(), f"layout mod `{mod}` is installed")
+    except InstallError as exc:
+        check(False, str(exc))
+    api_path = target_path(root, STATE / "api.json")
+    try:
+        api = read_json(api_path) if api_path.is_file() else None
+        if api:
+            print(f"INFO collie API: http://{api['host']}:{api['port']}")
+            if api["host"] not in ("127.0.0.1", "::1", "localhost"):
+                print("WARN collie API is not on loopback: its command routes are reachable from the network")
+        else:
+            print("INFO collie API: starts with the service")
+    except InstallError as exc:
+        check(False, str(exc))
+    sources_path = target_path(root, CONFIG / "sources.json")
+    try:
+        config = read_json(sources_path) if sources_path.is_file() else {}
+        apps = config.get("apps") or {}
+        check(True, f"apps that may post Events: {len(apps)}")
+        legacy = config.get("clients") or {}
+        check(not legacy, "no legacy clients in sources.json" + ("" if not legacy else f": {len(legacy)} client(s) cannot be verified any more; recreate them with `collie app create` and delete the clients block"))
+        connections = config.get("connections") or {}
+        sources = config.get("sources") or {}
+        poll_path = target_path(root, STATE / "poll.json")
+        poll = (read_json(poll_path) if poll_path.is_file() else {}).get("sources") or {}
+        enabled = [name for name, value in sources.items() if (value or {}).get("enabled") is not False]
+        broken = [name for name in enabled if not connections.get((sources.get(name) or {}).get("connection") or "")]
+        check(not broken, "every enabled source names an existing connection" + ("" if not broken else ": " + ", ".join(broken)))
+        for name in enabled:
+            record = poll.get(name) or {}
+            error = record.get("last_error")
+            print(f"INFO source {name}: last poll {record.get('last_polled_at') or 'never'}" + (f" · {error}" if error else ""))
     except InstallError as exc:
         check(False, str(exc))
     if failures:
@@ -707,33 +765,11 @@ def service_uninstall(args) -> int:
     return 0
 
 def service_health(root: Path):
-    socket_path = target_path(root, STATE / "service.sock")
-    if not socket_path.exists():
-        return False, {"error": f"collie service is not running (no socket at {socket_path})"}
-    import socket
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(3)
+    url = _api_url(root)
     try:
-        client.connect(str(socket_path))
-        client.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        chunks = []
-        while True:
-            chunk = client.recv(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-    except OSError as exc:
-        return False, {"error": f"collie service did not answer: {exc}"}
-    finally:
-        client.close()
-    raw = b"".join(chunks)
-    head, _, body = raw.partition(b"\r\n\r\n")
-    if b" 200 " not in head.split(b"\r\n", 1)[0]:
-        return False, {"error": f"collie service health failed: {head.decode(errors='replace')}"}
-    try:
-        return True, json.loads(body or b"{}")
-    except ValueError:
-        return False, {"error": "collie service returned invalid JSON"}
+        return True, _api_request("GET", url, "/health")
+    except InstallError as exc:
+        return False, {"error": str(exc)}
 
 
 def service_start(args) -> int:
@@ -848,39 +884,48 @@ def uninstall(args) -> int:
     return 0
 
 
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, socket_path: Path):
-        super().__init__("localhost", timeout=20)
-        self.socket_path = socket_path
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(120)
-        self.sock.connect(str(self.socket_path))
-
-
-def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+def _api_url(root: Path, state_dir: Path | None = None) -> str:
+    """Where the collie API listens: the service writes it, the environment can override it."""
+    override = os.environ.get("COLLIE_API_URL")
+    if override:
+        return override.rstrip("/")
     state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    body = json.dumps(payload).encode("utf-8")
+    path = state / "api.json"
+    if path.exists():
+        try:
+            api = json.loads(path.read_text())
+            return f"http://{api['host']}:{api['port']}"
+        except (ValueError, KeyError):
+            pass
+    # No guessing a port: a stray default would talk to whatever else listens there.
+    raise InstallError(f"the collie API is not running (no api.json at {path}; start the service or set COLLIE_API_URL)")
+
+
+def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None) -> dict:
+    parsed = urlparse(url)
+    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
     try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("POST", route, body=body, headers={"content-type": "application/json", "connection": "close", **(headers or {})})
+        connection.request(method, route, body=body, headers={"connection": "close", **(headers or {})})
         response = connection.getresponse()
         raw = response.read()
         status = response.status
-        connection.close()
     except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
+        raise InstallError(f"can't reach the collie API at {url}: {exc}") from exc
+    finally:
+        connection.close()
     try:
         data = json.loads(raw.decode("utf-8") or "{}")
     except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
+        raise InstallError("collie API returned invalid JSON") from exc
     if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
+        raise InstallError(str(data.get("error") or f"collie API returned {status}"))
     return data
+
+
+def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+    url = _api_url(root, state_dir)
+    body = json.dumps(payload).encode("utf-8")
+    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})})
 
 
 def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: Path | None = None, attempts: int = 3) -> dict:
@@ -901,26 +946,7 @@ def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: P
 
 
 def _service_get(root: Path, route: str, state_dir: Path | None = None) -> dict:
-    state = Path(state_dir or os.environ.get("COLLIE_STATE_DIR")).expanduser().resolve() if (state_dir or os.environ.get("COLLIE_STATE_DIR")) else target_path(root, STATE)
-    socket_path = state / "service.sock"
-    if not socket_path.exists():
-        raise InstallError(f"collie service is not running (no socket at {socket_path})")
-    try:
-        connection = _UnixHTTPConnection(socket_path)
-        connection.request("GET", route, headers={"connection": "close"})
-        response = connection.getresponse()
-        raw = response.read()
-        status = response.status
-        connection.close()
-    except OSError as exc:
-        raise InstallError(f"can't reach collie service: {exc}") from exc
-    try:
-        data = json.loads(raw.decode("utf-8") or "{}")
-    except ValueError as exc:
-        raise InstallError("collie service returned invalid JSON") from exc
-    if status != 200:
-        raise InstallError(str(data.get("error") or f"collie service returned {status}"))
-    return data
+    return _api_request("GET", _api_url(root, state_dir), route)
 
 
 def task_command(args) -> int:
@@ -1018,6 +1044,19 @@ def settings_write(args) -> int:
 
 def roles_reload(args) -> int:
     print(json.dumps(_service_post(args.root, "/v1/collaboration/reload", {}, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def source_poll(args) -> int:
+    payload = {"name": args.name} if args.name else {}
+    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def source_list(args) -> int:
+    # The service owns sources.json and the activity file; the CLI never reads them itself.
+    print(json.dumps(_service_get(args.root.expanduser().resolve(), "/ingress", args.state_dir), ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1200,8 +1239,32 @@ def intake_event(args) -> int:
     if args.space:
         event["space_candidates"] = [args.space]
     token = args.token or (os.environ.get(args.token_env) if args.token_env else None)
-    result = _service_post(args.root, "/v1/ingress", event, args.state_dir,
-                           {"authorization": f"Bearer {token}"} if token else None)
+    if not token:
+        raise InstallError("an app key is required: --token or --token-env (collie app create <name> --space <id>)")
+    result = _service_post(args.root, "/v1/ingress", event, args.state_dir, {"authorization": f"Bearer {token}"})
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_list(args) -> int:
+    print(json.dumps(_service_get(args.root.expanduser().resolve(), "/apps", args.state_dir), ensure_ascii=False, indent=2))
+    return 0
+
+
+def app_create(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app", {"name": args.name, "space": args.space}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_rotate(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app/rotate", {"name": args.name}, args.state_dir)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def app_remove(args) -> int:
+    result = _service_post(args.root.expanduser().resolve(), "/app/remove", {"name": args.name}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1376,6 +1439,39 @@ def parser() -> argparse.ArgumentParser:
     retry.add_argument("--state-dir", type=Path)
     retry.add_argument("--message", required=True)
     retry.set_defaults(function=coordinator_retry)
+    source = sub.add_parser("source", help="the external event sources Collie reads (pull only)")
+    source_sub = source.add_subparsers(dest="source_command", required=True)
+    source_poll_command = source_sub.add_parser("poll", help="read one source now, or every source that is due")
+    source_poll_command.add_argument("name", nargs="?", help="source name; omit to poll every source that is due")
+    source_poll_command.add_argument("--root", type=Path, default=Path.home())
+    source_poll_command.add_argument("--state-dir", type=Path)
+    source_poll_command.set_defaults(function=source_poll)
+    source_list_command = source_sub.add_parser("list", help="connections, sources, and what polling has seen")
+    source_list_command.add_argument("--root", type=Path, default=Path.home())
+    source_list_command.add_argument("--state-dir", type=Path)
+    source_list_command.set_defaults(function=source_list)
+    app = sub.add_parser("app", help="the apps that may post Collie Events; every call needs an app key")
+    app_sub = app.add_subparsers(dest="app_command", required=True)
+    app_list_command = app_sub.add_parser("list", help="apps, their key prefixes, Spaces and activity")
+    app_list_command.add_argument("--root", type=Path, default=Path.home())
+    app_list_command.add_argument("--state-dir", type=Path)
+    app_list_command.set_defaults(function=app_list)
+    app_create_command = app_sub.add_parser("create", help="mint an app key; it is printed once")
+    app_create_command.add_argument("name")
+    app_create_command.add_argument("--space", required=True, help="the only Space this app may file into")
+    app_create_command.add_argument("--root", type=Path, default=Path.home())
+    app_create_command.add_argument("--state-dir", type=Path)
+    app_create_command.set_defaults(function=app_create)
+    app_rotate_command = app_sub.add_parser("rotate", help="mint a new key for an app; the old one stops working")
+    app_rotate_command.add_argument("name")
+    app_rotate_command.add_argument("--root", type=Path, default=Path.home())
+    app_rotate_command.add_argument("--state-dir", type=Path)
+    app_rotate_command.set_defaults(function=app_rotate)
+    app_remove_command = app_sub.add_parser("remove", help="remove an app; its key stops working at once")
+    app_remove_command.add_argument("name")
+    app_remove_command.add_argument("--root", type=Path, default=Path.home())
+    app_remove_command.add_argument("--state-dir", type=Path)
+    app_remove_command.set_defaults(function=app_remove)
     command = sub.add_parser("uninstall")
     common(command)
     command.set_defaults(function=uninstall)

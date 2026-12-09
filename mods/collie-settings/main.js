@@ -1,71 +1,39 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
-import { blankPlaybookText, blankRoleText, configDirectory, definitionFile } from "./lib/definition-files.js";
-import { TEXT, RADIUS, H, button, segmented, menuRow, dialogFooter, link, toggleSwitch } from "./lib/ui.js";
+import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
+import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
+import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
+import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock } from "./pages/workspace.js";
+import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
+import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
+import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
-const sectionIcon = "mods/collie-chrome/network.svg";
 // The one place the page names the service's settings channel.
-const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
-const SNAPSHOT = () => channelFile("settings-snapshot.json");
-const WRITE_QUEUE = () => channelFile("settings-write.json");
-const PAGE_LOG = () => channelFile("settings-page.log");
-const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
-const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 // The Task settings group: exactly these four keys, in this order. kind is "number" (a stepper),
 // "text" (one line) or "multiline".
-const TASK_ROWS = [
-  ["max_running", "Tasks at once",
-    "More than this wait in the queue and start by themselves. Counted per folder.", "number"],
-  ["base", "Base branch",
-    "New tasks branch from it and their delivery is compared against it. Empty or missing: the branch the folder has checked out.", "text"],
-  ["start_notes", "Before you start",
-    "Steps the driver does before the work, and again on every continuation.", "multiline"],
-  ["finish_notes", "Before you say ready",
-    "Steps the driver does before it delivers its Receipt.", "multiline"],
-];
 // The Notify settings group: what a Space's Coordinator pushes, and whether this device shows it.
 // kind is "level" (a segmented control) or "toggle".
-const NOTIFY_ROWS = [
-  ["level", "Notify",
-    "What reaches you from this space's Coordinator. Tasks always alert.", "level"],
-  ["alerts", "Alerts on this device",
-    "Off: this device gets no alerts.", "toggle"],
-];
 // The Machines group: the rows the vendored adapter reads on every machine. A Space is not a
 // layer here. kind "percent" (a share, shown with %), "load" (a share of the cores, shown as a
 // percentage and written back as a share), "toggle" and "gb" (0 is Off).
-const MACHINE_ROWS = [
-  ["start_memory", "Memory busy above",
-    "New tasks there wait while more memory is in use.", "percent", 10, 100, 5],
-  ["start_load", "CPU busy above",
-    "The 1-minute load, as a share of all its cores.", "load", 25, 400, 25],
-  ["start_disk", "Disk busy above",
-    "Its home or /tmp, whichever is fuller.", "percent", 10, 100, 5],
-  ["low_priority", "Workers run at low priority",
-    "Task agents start below the Assistant and your apps, and are ended first when memory runs out.", "toggle"],
-  ["worker_memory", "Memory cap per worker",
-    "A worker over it is slowed down, not ended. Applies to tasks started after a change.", "gb", 0, null, 1],
-];
 // Where a value in force comes from, in the person's words.
-const SOURCE_WORD = {
-  default: "Default",
-  everywhere: "Everywhere",
-  machine: "This machine",
-  space: "This Space",
-};
+
+/** Text a person can select and copy. Every label on these pages goes through it. */
 
 export default class InboxSettings extends View {
   init(_props, cx) {
+    this.appKeys = {};
+    this.rotateApp = null;
     this.tab = "collaboration";
     this.section = "coordinator";
     // What the service's snapshot says about the Collaboration and Ingress tabs.
     this.coordinatorRunner = { value: {}, source: "default", own: false };
     this.roleRunners = {};
-    this.ingress = { sources: {}, clients: {} };
+    this.ingressState = { connections: {}, sources: {}, clients: {}, poll: {} };
     this.pushedFrom = null;
     this.roles = [];
     this.playbooks = [];
@@ -85,10 +53,43 @@ export default class InboxSettings extends View {
     this.coordinatorCoord = null;
     this.runnerCoords = new Map();
     this.modelSigs = new Map();
-    this.saveQueues = {};
+    this.connectionInputs = {};
     this.sourceInputs = {};
-    this.clientInputs = {};
+    this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
+    this.pollEvery = InputState.new({ placeholder: "60s" });
+    this.polling = null;
+    this.dirty = new Set();
+    const saveEvery = (cx) => {
+      const value = this.pollEvery.content().text.trim();
+      if (value) this.saveIngress({ every: value }, cx);
+    };
+    this.pollEvery.on("change", (_e, cx) => { this.dirty.add("every"); cx.notify(); });
+    this.pollEvery.on("blur", (_e, cx) => saveEvery(cx));
+    this.pollEvery.on("submit", (_e, cx) => saveEvery(cx));
+    this.pullProvider = "gitlab";
+    this.repoSpaceOpen = null;
+    this.sourceError = null;
+    this.tokenError = null;
+    this.newApp = InputState.new({ placeholder: "app name" });
+    // Keys this page minted, kept only here so a new app can be copied until the page reloads.
+    this.copied = null;
+    // Push filters by Space too, and both pages end in a code box holding the real request.
+    this.pushSpace = null;
+    this.appSpaceOpen = false;
+    this.pushScopeOpen = false;
+    this.exampleTab = "cli";
+    this.pullExampleTab = "request";
+    // The example is code: a read-only editor, so it can be read and copied but not edited.
+    this.exampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
+    this.pullExampleState = EditorState.new({ language: "sh", readonly: true, line_numbers: false, soft_wrap: true, font_size: 12 });
+    // An app files into one Space; its key is minted here and shown once.
+    this.appSpace = null;
+    this.appScopeOpen = false;
+    this.exampleTab = "cli";
+    // Pull is grouped by the Space a source reads into; null is "the first live Space".
+    this.pullSpace = null;
+    this.pullScopeOpen = false;
     // The Workspace page's "Applies to" scope: null is Everywhere, anything else a Space id.
     this.scope = null;
     this.scopeMenuOpen = false;
@@ -115,8 +116,8 @@ export default class InboxSettings extends View {
   async load() {
     await this.readSnapshotState();
     try {
-      const result = await exec(`${appHome()}/bin/collie`, ["roles", "list"]);
-      const catalog = JSON.parse(result.stdout || "{}");
+      const response = await fetch("http://127.0.0.1:8787/v1/collaboration");
+      const catalog = response.ok ? await response.json() : {};
       this.roles = Array.isArray(catalog.roles) ? catalog.roles : [];
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
@@ -135,21 +136,18 @@ export default class InboxSettings extends View {
     }
   }
 
-  saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child("Saved") : null; }
+  saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child(copyable("Saved", { size: TEXT.label })) : null; }
 
-  queueSave(key, task, cx) {
-    const previous = this.saveQueues[key] ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(async () => {
-      try {
-        await task();
-        this.savedAt = Date.now();
-      } catch (error) { this.error = String(error?.message ?? error); }
-    });
-    this.saveQueues[key] = run;
+  /** Every write is a post to the service's API; the page re-reads when it has answered. */
+  write(payloads, cx) {
     cx.spawn(async (cx) => {
-      await run;
+      try {
+        for (const payload of Array.isArray(payloads) ? payloads : [payloads]) {
+          await this.post("/settings/workspace/write", payload);
+        }
+        await this.readSnapshotState(cx);
+      } catch (error) { this.error = String(error?.message ?? error); }
       cx.notify();
-      cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
     });
   }
 
@@ -161,87 +159,46 @@ export default class InboxSettings extends View {
     this.pushedFrom = collaboration.pushed_from ?? null;
     this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
     this.roleRunners = collaboration.roles ?? {};
-    this.ingress = snapshot?.ingress ?? { sources: {}, clients: {} };
+    this.ingressState = snapshot?.ingress ?? { connections: {}, sources: {}, clients: {}, poll: {} };
     this.ensureIngressInputs();
     this.applyWorkspace(snapshot);
     this.applyMachines(snapshot);
     cx?.notify?.();
   }
 
-  /** Every read-append-write on a channel file goes through this one chain, so the queue and the
-   * log never lose each other's line. */
-  onChannel(step) {
-    this.channel = (this.channel ?? Promise.resolve()).then(step, step);
-    return this.channel;
-  }
 
-  /** One line to the page log, written with the file API rather than exec: a window whose exec
-   * never answers can still say how far it got. */
-  pageLog(line) {
-    const text = `${new Date().toISOString()} ${line}\n`;
-    return this.onChannel(async () => {
-      const previous = await readTextFile(PAGE_LOG()).catch(() => "");
-      await writeTextFile(PAGE_LOG(), `${previous ?? ""}${text}`);
-    }).catch(() => {});
-  }
 
   /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
    * and sources.json. */
-  queueWrites(payloads) {
-    return this.onChannel(async () => {
-      const previous = await readTextFile(WRITE_QUEUE()).catch(() => null);
-      let queued = [];
-      try { queued = JSON.parse(previous || "[]"); } catch { queued = []; }
-      if (!Array.isArray(queued)) queued = [queued];
-      await writeTextFile(WRITE_QUEUE(), JSON.stringify([...queued, ...payloads]));
-      // Logged after this step, not awaited inside it: the log shares this chain.
-      this.pageLog(`writes queued: ${payloads.map((item) => `${item.kind}${item.key ? `.${item.key}` : ""}`).join(", ")}`);
+  /** One file per request: nothing the page wrote can be overwritten under it, and the service
+   * takes each file away once it has applied it. Returns the path to wait on. */
+  /** The service's API is the only writer of settings, sources and the vault. */
+  async post(route, payload) {
+    const response = await fetch(`http://127.0.0.1:8787${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
     });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
+    return body;
   }
+
+
 
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
-  queueSetting(payloads, reload, cx) {
-    this.queueSave("settings", async () => {
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, reload);
-    }, cx);
-  }
 
-  /** The service applies the queue on its next tick and takes the file away; re-read when it is
-   * gone rather than after a guessed delay. */
-  reloadWhenApplied(cx, reload, tries = 20) {
-    const step = () => {
-      readTextFile(WRITE_QUEUE()).then((pending) => {
-        if (pending === null || tries <= 0) { reload(); return; }
-        tries -= 1;
-        cx?.timer?.after(1000, step);
-      }).catch(() => reload());
-    };
-    cx?.timer?.after(1000, step);
-  }
 
   saveCoordinator(patch, cx) {
+    if (this.pushedFrom) { this.error = "These settings are a copy pushed from the machine whose window sets them: change them there."; cx.notify(); return; }
     const payloads = Object.entries(patch).map(([key, value]) => ({
       layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
     }));
-    this.queueSave("coordinator", async () => {
-      if (this.pushedFrom) {
-        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
-      }
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
-    }, cx);
+    this.write(payloads, cx);
   }
 
   saveRole(role, patch, cx) {
+    if (this.pushedFrom) { this.error = "These settings are a copy pushed from the machine whose window sets them: change them there."; cx.notify(); return; }
     const payloads = Object.entries(patch).map(([key, value]) => ({ layer: "everywhere", kind: "role", role, key, value }));
-    this.queueSave("tasks", async () => {
-      if (this.pushedFrom) {
-        throw new Error("These settings are a copy pushed from the machine whose window sets them: change them there.");
-      }
-      await this.queueWrites(payloads);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
-    }, cx);
+    this.write(payloads, cx);
   }
 
   /** The Spaces a person can pick: live folders, never a task's worktree. */
@@ -262,20 +219,19 @@ export default class InboxSettings extends View {
       this.workspace = view;
       this.workspaceError = null;
       this.syncTaskInputs();
-      this.pageLog(`workspace: snapshot scope=${scope ?? "everywhere"}`);
     } else {
       this.workspace = null;
       this.workspaceError = snapshot
         ? "The service has no settings for this scope yet; it refreshes them on its next tick."
         : "The service's settings snapshot is not there: is the Collie service running?";
-      this.pageLog(`workspace: no view (${this.workspaceError})`);
     }
   }
 
   /** The service's snapshot of every scope, read with the file API. */
   async readSnapshot() {
     try {
-      return JSON.parse((await readTextFile(SNAPSHOT())) || "{}");
+      const response = await fetch("http://127.0.0.1:8787/settings/snapshot");
+      return response.ok ? await response.json() : null;
     } catch {
       return null;
     }
@@ -290,11 +246,9 @@ export default class InboxSettings extends View {
     if (snapshot?.machines) {
       this.machines = snapshot.machines;
       this.machinesError = null;
-      this.pageLog("machines: snapshot");
     } else {
       this.machines = null;
       this.machinesError = "The service's settings snapshot is not there: is the Collie service running?";
-      this.pageLog(`machines: no view (${this.machinesError})`);
     }
   }
 
@@ -344,157 +298,349 @@ export default class InboxSettings extends View {
       key,
       value,
     };
-    this.queueSetting([payload], () => this.loadWorkspace(cx), cx);
+    this.write([payload], cx);
   }
 
   /** Write one machine row: these are the same for every Space and every machine. */
   writeMachineSetting({ key, value }, cx) {
-    this.queueSetting([{ layer: "everywhere", kind: "machine", key, value }], () => this.loadMachines(cx), cx);
+    this.write([{ layer: "everywhere", kind: "machine", key, value }], cx);
   }
 
   ensureIngressInputs() {
-    const make = (source) => {
-      const adapter = InputState.new({ placeholder: source.adapter ?? "gitlab" });
-      const space = InputState.new({ placeholder: "space (optional)" });
-      const secret = InputState.new({ placeholder: "secret env name" });
-      const map = InputState.new({ placeholder: "repo=space, repo=space" });
-      adapter.set_value(source.adapter ?? "");
-      space.set_value(source.space ?? "");
-      secret.set_value(source.secret_env ?? "");
-      map.set_value(Object.entries(source.space_map ?? {}).map(([key, value]) => `${key}=${value}`).join(", "));
-      return { adapter, space, secret, map };
-    };
-    for (const [name, source] of Object.entries(this.ingress.sources ?? {})) {
+    const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
+    // Both providers' forms exist, so switching the tab never shows a card without fields.
+    const all = { ...(this.ingressState.connections ?? {}) };
+    for (const provider of ["gitlab", "github"]) {
+      if (!Object.values(all).some((connection) => (connection.provider ?? "gitlab") === provider)) {
+        all[provider] = { provider, enabled: true };
+      }
+    }
+    for (const [name, connection] of Object.entries(all)) {
+      if (this.connectionInputs[name]) continue;
+      const provider = InputState.new({ placeholder: "gitlab" });
+      const apiBase = InputState.new({
+        placeholder: (connection.provider ?? "gitlab") === "github" ? "https://api.github.com" : "https://host/api/v4",
+      });
+      const token = InputState.new({ placeholder: "paste the token" });
+      provider.set_value(connection.provider ?? "");
+      apiBase.set_value(connection.api_base_url ?? ((connection.provider ?? "gitlab") === "github" ? "https://api.github.com" : ""));
+      // A configured token shows as a mask; the field is where a new one is pasted.
+      token.set_value(connection.token_ref ? "********" : "");
+      token.on("focus", () => { if (token.content().text === "********") token.set_value(""); });
+      token.on("change", (_e, cx) => { this.dirty.add("token"); cx.notify(); });
+      provider.on("blur", (_e, cx) => this.saveConnection(name, { provider: provider.content().text.trim() }, cx));
+      // Typing marks the connection unsaved; Save writes it, like the token and the interval.
+      apiBase.on("change", (_e, cx) => { this.dirty.add("endpoint"); cx.notify(); });
+      const save = (cx) => {
+        const value = token.content().text.trim();
+        if (!value) { token.set_value(connection.token_ref ? "********" : ""); return; }
+        if (value === "********") return;
+        this.saveToken(name, value, cx);
+      };
+      token.on("blur", (_e, cx) => save(cx));
+      token.on("submit", (_e, cx) => save(cx));
+      this.connectionInputs[name] = { provider, apiBase, token };
+    }
+    for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
       if (this.sourceInputs[name]) continue;
-      const inputs = make(source);
-      inputs.adapter.on("blur", (_e, cx) => this.saveSource(name, { adapter: inputs.adapter.content().text.trim() }, cx));
-      inputs.space.on("blur", (_e, cx) => this.saveSource(name, { space: inputs.space.content().text.trim() }, cx));
-      inputs.secret.on("blur", (_e, cx) => this.saveSource(name, { secret_env: inputs.secret.content().text.trim() }, cx));
-      inputs.map.on("blur", (_e, cx) => {
+      const connection = InputState.new({ placeholder: "connection name" });
+      const kinds = InputState.new({ placeholder: "merge_request, issue" });
+      const repos = InputState.new({ placeholder: "group/project, group/other" });
+      const states = InputState.new({ placeholder: "opened" });
+      const every = InputState.new({ placeholder: "60s" });
+      const space = InputState.new({ placeholder: "space (optional)" });
+      const map = InputState.new({ placeholder: "repo=space, repo=space" });
+      connection.set_value(source.connection ?? "");
+      kinds.set_value((source.kinds ?? []).join(", "));
+      repos.set_value((source.repos ?? []).join(", "));
+      states.set_value((source.states ?? []).join(", "));
+      every.set_value(source.every ?? "");
+      space.set_value(source.space ?? "");
+      map.set_value(Object.entries(source.space_map ?? {}).map(([key, value]) => `${key}=${value}`).join(", "));
+      connection.on("blur", (_e, cx) => this.saveSource(name, { connection: connection.content().text.trim() }, cx));
+      kinds.on("blur", (_e, cx) => this.saveSource(name, { kinds: list(kinds.content().text) }, cx));
+      repos.on("blur", (_e, cx) => this.saveSource(name, { repos: list(repos.content().text) }, cx));
+      states.on("blur", (_e, cx) => this.saveSource(name, { states: list(states.content().text) }, cx));
+      every.on("blur", (_e, cx) => this.saveSource(name, { every: every.content().text.trim() }, cx));
+      space.on("blur", (_e, cx) => this.saveSource(name, { space: space.content().text.trim() }, cx));
+      map.on("blur", (_e, cx) => {
         const space_map = {};
-        for (const part of inputs.map.content().text.split(",")) {
+        for (const part of map.content().text.split(",")) {
           const [key, value] = part.split("=").map((item) => item.trim());
           if (key && value) space_map[key] = value;
         }
         this.saveSource(name, { space_map }, cx);
       });
-      this.sourceInputs[name] = inputs;
+      this.sourceInputs[name] = { connection, kinds, repos, states, every, space, map };
     }
-    for (const [name, client] of Object.entries(this.ingress.clients ?? {})) {
-      if (this.clientInputs[name]) continue;
-      const token = InputState.new({ placeholder: "token env name" });
-      const space = InputState.new({ placeholder: "space" });
-      token.set_value(client.token_env ?? "");
-      space.set_value(client.space ?? "");
-      token.on("blur", (_e, cx) => this.saveClient(name, { token_env: token.content().text.trim() }, cx));
-      space.on("blur", (_e, cx) => this.saveClient(name, { space: space.content().text.trim() }, cx));
-      this.clientInputs[name] = { token, space };
-    }
+  }
+
+  saveConnection(name, patch, cx) {
+    this.saveIngress({ connection: name, value: { ...(this.ingressState.connections?.[name] ?? {}), ...patch } }, cx);
+  }
+
+  /** Save what was edited on the connection: the token first, then the interval. */
+  saveConnectionFields(name, cx) {
+    // The click's cx is gone after the first await: the save runs in its own spawn.
+    cx.spawn(async (cx) => { try { await this.flushConnection(name, cx); } catch { /* the card shows it */ } });
+  }
+
+  /** What the connection card holds, written: the vault entry, the connection, the interval. */
+  async flushConnection(name, cx) {
+    try {
+      // The connection first: the vault entry names it, and the service refuses a token for a
+      // connection that does not exist yet.
+      if (this.dirty.has("endpoint") || this.dirty.has("token") || this.dirty.has("every")) {
+        const inputs = this.connectionInputs[name];
+        const value = {
+          provider: this.pullProvider,
+          api_base_url: inputs?.apiBase.content().text.trim() ?? "",
+          enabled: true,
+        };
+        await this.post("/settings/workspace/write", { kind: "ingress", connection: name, value });
+      }
+      if (this.dirty.has("token")) {
+        const value = this.connectionInputs[name]?.token.content().text.trim() ?? "";
+        if (value && value !== "********") {
+          await this.post("/v1/secret", { name: `${name}-token`, value, connection: name });
+          this.connectionInputs[name]?.token.set_value("********");
+        }
+      }
+      if (this.dirty.has("every")) {
+        const value = this.pollEvery.content().text.trim();
+        if (value) await this.post("/settings/workspace/write", { kind: "ingress", every: value });
+      }
+      this.dirty.clear();
+      await this.readSnapshotState(cx);
+    } catch (error) { this.error = String(error?.message ?? error); throw error; }
+    cx.notify();
+  }
+
+  /** The field is the token itself: it goes into the vault, and the config keeps its name. */
+  saveToken(name, value, cx) {
+    const ref = `${name}-token`;
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/v1/secret", { name: ref, value, connection: name });
+        this.connectionInputs[name]?.token.set_value("********");
+      } catch (error) { this.tokenError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
   saveSource(name, patch, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
   }
 
-  saveClient(name, patch, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), ...patch } }, cx);
-  }
-
-  addSource(cx) {
-    const name = this.newSource.content().text.trim();
-    if (!name || this.ingress.sources?.[name]) return;
-    const source = { adapter: name, enabled: true };
-    this.ingress = { ...this.ingress, sources: { ...(this.ingress.sources ?? {}), [name]: source } };
+  addConnection(cx) {
+    const name = this.newConnection.content().text.trim() || this.pullProvider;
+    if (this.ingressState.connections?.[name]) return;
+    const connection = { provider: this.pullProvider, enabled: true };
+    this.ingressState = { ...this.ingressState, connections: { ...(this.ingressState.connections ?? {}), [name]: connection } };
     this.ensureIngressInputs();
-    this.saveIngress({ source: name, value: source }, cx);
-    this.newSource.set_value("");
+    this.saveIngress({ connection: name, value: connection }, cx);
+    this.newConnection.set_value("");
   }
 
-  field(t, label, state) {
-    return v_flex().gap(3).py(7).child(div().text_size(TEXT.label).text_color(t.dim).child(label))
-      .child(div().w(320).child(Input.new(state)));
+  addRepo(cx) {
+    const repo = this.newSource.content().text.trim();
+    if (!repo) return;
+    if (this.ingressState.sources?.[repo]) { this.sourceError = `${repo} 已经在列表里`; cx.notify(); return; }
+    // The card may hold a connection the person has typed but not saved: it is saved first, so the
+    // repository belongs to it exactly as it would on a page whose connection is already there.
+    cx.spawn(async (cx) => {
+      try {
+        const name = this.pullConnection() || this.pullProvider;
+        if (this.dirty.size) await this.flushConnection(name, cx);
+        const connection = this.pullConnection();
+        if (!connection) { this.sourceError = "先在上面加一个连接"; cx.notify(); return; }
+        const source = {
+          connection, repos: [repo], kinds: ["merge_request"], states: ["opened"],
+          space: this.pullSpace ?? "", enabled: true,
+        };
+        this.sourceError = null;
+        this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
+        this.saveIngress({ source: repo, value: source }, cx);
+        this.newSource.set_value("");
+      } catch (error) { this.sourceError = String(error?.message ?? error); }
+      cx.notify();
+    });
   }
 
-  sourceCard(t, name, source) {
-    const inputs = this.sourceInputs[name];
-    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
-        .child(segmented(`ingress-source-${name}`, [["off", "Off"], ["on", "On"]], source.enabled === false ? "off" : "on",
-          (v, _e, cx) => this.setSourceEnabled(name, v === "on", cx))))
-      .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Adapter", inputs.adapter))
-        .child(this.field(t, "Default space", inputs.space))
-        .child(this.field(t, "Secret env", inputs.secret))
-        .child(this.field(t, "Space map", inputs.map)));
+  pullConnection() {
+    const entry = Object.entries(this.ingressState.connections ?? {})
+      .find(([, connection]) => (connection.provider ?? "gitlab") === this.pullProvider);
+    return entry?.[0] ?? "";
   }
 
-  clientCard(t, name, client) {
-    const inputs = this.clientInputs[name];
-    return v_flex().w_full().py(10).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().items_center().gap(10)
-        .child(div().flex_1().text_size(TEXT.body).font_medium().text_color(t.foreground).child(name))
-        .child(segmented(`ingress-client-${name}`, [["off", "Off"], ["on", "On"]], client.enabled === false ? "off" : "on",
-          (v, _e, cx) => this.setClientEnabled(name, v === "on", cx))))
-      .when(Boolean(inputs), (el) => el
-        .child(this.field(t, "Token env", inputs.token))
-        .child(this.field(t, "Space", inputs.space)));
+
+
+  /** A key the page mints: the service keeps only its hash, and this is the one time it is shown. */
+  mintAppKey() {
+    const bytes = new Uint8Array(24);
+    if (typeof crypto === "undefined" || !crypto.getRandomValues) {
+      throw new Error("this window cannot mint a key; run: collie app create <name> --space <id>");
+    }
+    crypto.getRandomValues(bytes);
+    // Hex, not base64url: the window's Buffer does not know that encoding.
+    return `collie_sk_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   }
+
+  createApp(cx) {
+    const space = this.pushSpace ?? this.liveSpaces()[0]?.id ?? null;
+    if (!space) { this.appError = "pick a Space first"; cx.notify(); return; }
+    let key;
+    try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); cx.notify(); return; }
+    this.appError = null;
+    const apps = this.ingressState.apps ?? {};
+    const typed = this.newApp.content().text.trim();
+    if (typed && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(typed)) {
+      this.appError = "an app name is letters, digits, . _ or -, and starts with a letter or digit";
+      cx.notify();
+      return;
+    }
+    if (typed && apps[typed]) { this.appError = `app ${typed} already exists`; cx.notify(); return; }
+    let name = typed;
+    if (!name) {
+      name = "app_1";
+      for (let n = 1; apps[name]; n += 1) name = `app_${n + 1}`;
+    }
+    this.appKeys[name] = key;
+    this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { key_prefix: key.slice(0, 16), space, enabled: true } } };
+    this.saveIngress({ app: name, value: { key, space } }, cx);
+    this.newApp.set_value("");
+    cx.notify();
+  }
+
+  removeApp(name, cx) {
+    const apps = { ...(this.ingressState.apps ?? {}) };
+    delete apps[name];
+    delete this.appKeys[name];
+    this.ingressState = { ...this.ingressState, apps };
+    this.saveIngress({ app: name, value: null }, cx);
+    cx.notify();
+  }
+
+  /** Copy, and say so: the icon becomes a check and the word shows for a moment. */
+  copy(text, id, cx) {
+    cx.write_to_clipboard(text);
+    this.copied = id;
+    cx.timer.after(1200, (cx) => { if (this.copied === id) { this.copied = null; cx.notify(); } });
+  }
+
+
+
+
+  /** The shared copy action, with this page's "just copied" state. */
+  copyAction(id, text, { word = true } = {}) {
+    return copyButton(id, text, { done: this.copied === id, onCopy: (cx) => this.copy(text, id, cx), word });
+  }
+
+  /** The key action on an app row: copy the key this page holds, or offer to mint a new one. */
+  appKeyAction(t, name, key) {
+    return key
+      ? this.copyAction(`app-copy-${name}`, key)
+      : iconButton(`app-copy-${name}`, "mods/collie-chrome/copy.svg", (cx) => { this.rotateApp = name; cx.notify(); });
+  }
+
+  /** Collie keeps a hash, so an old key cannot be shown again: minting a new one is the only way. */
+  rotateDialog(t) {
+    const name = this.rotateApp;
+    return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
+      .child(v_flex().id("rotate-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
+        .on_click((_e, c) => c.stop_propagation())
+        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground)
+          .child(copyable(`重新生成 ${name} 的 key？`, { size: TEXT.title, color: t.foreground })))
+        .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
+          .child(copyable("Collie 只保存 key 的 hash，旧的 key 取不回来。重新生成后旧 key 立即失效，正在使用它的接入会收到 401。", { size: TEXT.label, color: t.muted })))
+        .child(div().h(8))
+        .child(dialogFooter({
+          onCancel: (_e, cx) => { this.rotateApp = null; cx.notify(); },
+          primary: { id: "rotate-confirm-yes", label: "重新生成", kind: "danger", onClick: (_e, cx) => this.rotateKey(name, cx) },
+        })));
+  }
+
+  rotateKey(name, cx) {
+    let key;
+    try { key = this.mintAppKey(); } catch (error) { this.appError = String(error?.message ?? error); this.rotateApp = null; cx.notify(); return; }
+    const apps = { ...(this.ingressState.apps ?? {}) };
+    this.appKeys[name] = key;
+    this.ingressState = { ...this.ingressState, apps: { ...apps, [name]: { ...(apps[name] ?? {}), key_prefix: key.slice(0, 16) } } };
+    this.rotateApp = null;
+    this.saveIngress({ app: name, value: { key } }, cx);
+    cx.notify();
+  }
+
+  appRow(...args) { return appRow(this, ...args); }
+
+
+  pollNow(name, cx) {
+    // A poll is a read: it does not wait behind the writes, and it always clears its own state.
+    this.polling = name;
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/source/poll", { name });
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+      } finally {
+        this.polling = null;
+      }
+      cx.notify();
+    });
+  }
+
+  spaceOfRepo(...args) { return spaceOfRepo(this, ...args); }
+
+  routedRepos(...args) { return routedRepos(this, ...args); }
+
+  unmappedRepos(...args) { return unmappedRepos(this, ...args); }
+
+
+  connectionGuide(...args) { return connectionGuide(this, ...args); }
+
+  spaceHint(...args) { return spaceHint(this, ...args); }
+
+  connectionCard(...args) { return connectionCard(this, ...args); }
+
+
+  exampleBox(...args) { return exampleBox(this, ...args); }
+
+  scopeGroup(...args) { return scopeGroup(this, ...args); }
+
+  exampleSection(...args) { return exampleSection(this, ...args); }
+
+  examples(...args) { return examples(this, ...args); }
+
+  pullExamples(...args) { return pullExamples(this, ...args); }
 
   saveIngress(patch, cx) {
-    this.queueSave("ingress", async () => {
-      await this.queueWrites([{ kind: "ingress", ...patch }]);
-      this.reloadWhenApplied(cx, () => this.readSnapshotState(cx));
-    }, cx);
+    this.write([{ kind: "ingress", ...patch }], cx);
   }
 
-  setSourceEnabled(name, enabled, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingress.sources?.[name] ?? {}), enabled } }, cx);
+  removeSource(name, cx) {
+    const sources = { ...(this.ingressState.sources ?? {}) };
+    delete sources[name];
+    delete this.sourceInputs[name];
+    this.ingressState = { ...this.ingressState, sources };
+    this.saveIngress({ source: name, value: null }, cx);
+    cx.notify();
   }
 
-  setClientEnabled(name, enabled, cx) {
-    this.saveIngress({ client: name, value: { ...(this.ingress.clients?.[name] ?? {}), enabled } }, cx);
+  removeConnection(name, cx) {
+    const connections = { ...(this.ingressState.connections ?? {}) };
+    delete connections[name];
+    delete this.connectionInputs[name];
+    this.ingressState = { ...this.ingressState, connections };
+    this.saveIngress({ connection: name, value: null }, cx);
+    cx.notify();
   }
 
   close() { closeOverlay(props().overlay); }
 
-  row(t, title, about, control, under = null) {
-    return v_flex().w_full().gap(10).py(12).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().gap(16).items_center()
-        .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
-          .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(about))
-          .when(Boolean(under), (el) => el.child(under)))
-        .child(div().flex_none().child(control)));
-  }
 
-  heading(t, title, about = null) {
-    return v_flex().pb(8).gap(4)
-      .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).child(about)));
-  }
 
-  roleSummary(t, id) {
-    const text = id === "coordinator" ? {
-      purpose: "负责看消息、判断下一步，并把要做的事交给执行的人。",
-      duties: ["看外部消息或你的话", "判断是新建事情、继续已有事情，还是先问你", "把要做的事交给负责执行的人", "需要你决定时向你确认"],
-      not: ["不直接写代码", "不审查、不验证", "不替你接受结果"],
-    } : id === "driver" ? {
-      purpose: "负责把一件任务做完，并按需要找其他人帮忙。",
-      duties: ["读懂任务说明和工作方式", "自己完成，或找适合的人协作", "把结果整理好交回来"],
-      not: ["不修改系统规则", "不替你做最终决定", "不跨项目协调"],
-    } : null;
-    if (!text) return v_flex();
-    const list = (items) => v_flex().gap(3).children(items.map((item) => h_flex().gap(6).items_start()
-      .child(div().w(8).flex_none().text_size(TEXT.label).text_color(t.dim).child("•"))
-      .child(div().flex_1().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(item))));
-    return v_flex().pb(12).gap(6)
-      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.muted).child(text.purpose))
-      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child("它负责"))
-        .child(list(text.duties)))
-      .child(v_flex().gap(3).child(div().text_size(TEXT.label).font_medium().text_color(t.foreground).child("它不负责"))
-        .child(list(text.not)));
-  }
+  roleSummary(...args) { return roleSummary(this, ...args); }
 
   makeCoord(role, profile) {
     const sel = choiceFor(profile, this.modelData);
@@ -513,36 +659,7 @@ export default class InboxSettings extends View {
     return this.roleRunners?.[role]?.value ?? {};
   }
 
-  modelControl(t, role, coord) {
-    if (this.modelError) return div().text_size(TEXT.label).text_color(t.ansi1).child(this.modelError);
-    if (!coord) return div().text_size(TEXT.label).text_color(t.dim).child("Loading agents…");
-    const agent = coord.sel.agent;
-    const menu = coord.data.menus[agent] ?? { models: [] };
-    const current = coord.sel.model && menu.models.find((item) => item.id === coord.sel.model);
-    const open = this.modelMenu === role;
-    return v_flex().gap(6)
-      .child(h_flex().id(`model-${role}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((e, cx) => {
-          cx.stop_propagation();
-          this.modelMenu = open ? null : role;
-          cx.notify();
-        })
-        .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(current ? t.foreground : t.dim)
-          .child(current?.name ?? coord.sel.model ?? "CLI default"))
-        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card)
-        .border_1().border_color(t.border).bg(t.popover)
-        .when(!menu.models.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("No models.")))
-        .children(menu.models.map((item) => menuRow(`model-${role}-${item.id}`, item.name, {
-          check: item.id === coord.sel.model,
-          onClick: (_e, cx) => {
-            coord.sel = { ...coord.sel, model: item.id };
-            this.modelMenu = null;
-            cx.notify();
-          },
-        })))));
-  }
+  modelControl(...args) { return modelControl(this, ...args); }
 
   syncModelChoices(cx) {
     for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...this.runnerCoords.entries()]) {
@@ -555,81 +672,20 @@ export default class InboxSettings extends View {
     }
   }
 
-  coordinator(t) {
-    const current = this.coordinatorRunner.value ?? {};
-    const coord = this.coordinatorCoord;
-    return v_flex()
-      .child(this.heading(t, "Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
-      .child(this.roleSummary(t, "coordinator"))
-      .child(this.row(t, "工具", "运行 Coordinator 时使用的工具。",
-        segmented("coordinator-agent", AGENTS, current.cli ?? "claude", (cli, _e, cx) => {
-          if (coord) coord.sel = { ...coord.sel, agent: cli };
-          this.modelMenu = null;
-          this.saveCoordinator({ cli }, cx);
-        })))
-      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        this.modelControl(t, "coordinator", coord), this.saved()))
-      .child(this.row(t, "思考强度", "每次判断时投入多少思考。",
-        segmented("coordinator-effort", EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
-          if (coord) coord.sel = { ...coord.sel, effort };
-          this.saveCoordinator({ effort }, cx);
-        }, { size: "lg" })))
-      .child(this.row(t, "权限", "Coordinator 默认可以做什么。",
-        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], current.perm ?? "auto",
-          (perm, _e, cx) => {
-            if (coord) coord.sel = { ...coord.sel, perm };
-            this.saveCoordinator({ perm }, cx);
-          })));
-  }
+  coordinator(...args) { return coordinator(this, ...args); }
 
   syncRunner(roleId) {
     this.runnerRole = roleId;
     this.modelMenu = null;
   }
 
-  runnerRows(t, role) {
-    const current = this.everywhereRole(role);
-    const coord = this.roleCoord(role);
-    return v_flex()
-      .child(this.row(t, "工具", "执行这个角色时使用的工具。",
-        segmented(`${role}-agent`, AGENTS, current.agent ?? "claude", (agent, _e, cx) => {
-          if (coord) coord.sel = { ...coord.sel, agent };
-          this.modelMenu = null;
-          this.saveRole(role, { agent }, cx);
-        })))
-      .child(this.row(t, "模型", "使用工具默认模型，或指定一个模型。",
-        this.modelControl(t, role, coord), this.saved()))
-      .child(this.row(t, "思考强度", "执行这个角色时投入多少思考。",
-        segmented(`${role}-effort`, EFFORTS, current.effort ?? "high", (effort, _e, cx) => {
-          if (coord) coord.sel = { ...coord.sel, effort };
-          this.saveRole(role, { effort }, cx);
-        }, { size: "lg" })));
-  }
+  runnerRows(...args) { return runnerRows(this, ...args); }
 
-  driver(t) {
-    return v_flex()
-      .child(this.heading(t, "Driver", "系统固定，不能改；这里只调整它怎么运行。"))
-      .child(this.roleSummary(t, "driver"))
-      .child(this.runnerRows(t, "driver"));
-  }
+  driver(...args) { return driver(this, ...args); }
 
-  /** The Task page: the picked scope, then the four Task fields. */
-  taskSection(t) {
-    const { picked, remote } = this.scopeState();
-    return v_flex()
-      .child(this.heading(t, "Task", "How tasks run in the scope you pick."))
-      .child(this.scopeHeader(t))
-      .child(this.taskBody(t, picked, remote));
-  }
+  taskSection(...args) { return taskSection(this, ...args); }
 
-  /** The Notify page: the same scope, and what reaches the person from it. */
-  notifySection(t) {
-    const { picked, remote } = this.scopeState();
-    return v_flex()
-      .child(this.heading(t, "Notify", "What reaches you, and where."))
-      .child(this.scopeHeader(t))
-      .child(this.notifyBody(t, picked, remote));
-  }
+  notifySection(...args) { return notifySection(this, ...args); }
 
   /** The picked Space, and whether this window may write here at all. */
   scopeState() {
@@ -643,253 +699,48 @@ export default class InboxSettings extends View {
     return { list, picked, remote, machine };
   }
 
-  /** "Applies to" and its hint lines: shared by the Task and Notify pages. */
-  scopeHeader(t) {
-    const { list, picked, remote, machine } = this.scopeState();
-    return v_flex()
-      .child(h_flex().w_full().gap(8).py(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Applies to"))
-        .child(this.scopeMenu(t, list, picked))
-        .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
-          .text_size(TEXT.id).text_color(t.dim).child(`${machine} · read-only`))))
-      .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
-        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
-          ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."
-          : "Every space, unless it sets its own."))
-        .when(Boolean(picked?.folder), (el) => el.child(div().font_family("JetBrains Mono").text_size(TEXT.id)
-          .text_color(t.dim).truncate().child(picked.folder))));
-  }
+  scopeHeader(...args) { return scopeHeader(this, ...args); }
 
-  /** The "Applies to" dropdown: Everywhere, then every live Space with its machine as a hint. */
-  scopeMenu(t, list, picked) {
-    const open = this.scopeMenuOpen;
-    const pick = (scope, cx) => { this.scope = scope; this.scopeMenuOpen = false; this.loadWorkspace(cx); cx.notify(); };
-    return v_flex().relative()
-      .child(h_flex().id("workspace-scope-pick").h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.input).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.scopeMenuOpen = !open; cx.notify(); })
-        .child(div().min_w(140).max_w(260).truncate().text_size(TEXT.label).text_color(t.foreground)
-          .child(picked ? picked.name ?? picked.id : "Everywhere"))
-        .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .child(menuRow("workspace-scope-everywhere", "Everywhere", {
-          check: !picked,
-          onClick: (_e, cx) => pick(null, cx),
-        }))
-        .children(list.map((space) => menuRow(`workspace-scope-${space.id}`, space.name ?? space.id, {
-          hint: space.machine ?? null,
-          check: space.id === picked?.id,
-          onClick: (_e, cx) => pick(space.id, cx),
-        })))));
-  }
+  spaceControl(...args) { return spaceControl(this, ...args); }
 
-  /** The four Task fields, each with the value in force and the layer that holds it. */
-  taskBody(t, picked, remote) {
-    const view = this.workspaceBody(t);
-    if (!view) return view;
-    const tasks = view.tasks ?? {};
-    const setWord = picked ? "Set for this space" : "Set for Everywhere";
-    return v_flex().children(TASK_ROWS.map(([key, label, about, kind]) => {
-      const resolved = tasks[key] ?? { value: "", source: "default", own: false };
-      const control = kind === "number"
-        ? this.stepper(t, {
-          id: `ws-${key}`, value: resolved?.value, min: 1, step: 1, remote,
-          onChange: (value, cx) => this.writeSetting({ key, value }, cx),
-        })
-        : remote ? div().w(260).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
-          .child(String(resolved?.value ?? "") || "—")
-        : kind === "multiline" ? div().w(320).child(Textarea.new(this.taskInput(key)).w_full().text_size(TEXT.body))
-          : div().w(260).child(Input.new(this.taskInput(key)));
-      return this.row(t, label, about, control, this.provenance(t, {
-        id: `ws-${key}`, resolved, setWord, remote,
-        onReset: (cx) => this.writeSetting({ key, value: null }, cx),
-      }));
-    }));
-  }
+  spaceList(...args) { return spaceList(this, ...args); }
 
-  /** The two Notify fields, each with the value in force and the layer that holds it. */
-  notifyBody(t, picked, remote) {
-    const view = this.workspaceBody(t);
-    if (!view) return view;
-    const notify = view.notify ?? {};
-    const setWord = picked ? "Set for this space" : "Set for Everywhere";
-    return v_flex().children(NOTIFY_ROWS.map(([key, label, about, kind]) => {
-      const resolved = notify[key] ?? { value: null, source: "default", own: false };
-      const control = kind === "level"
-        ? segmented(`ws-notify-${key}`, [["all", "All"], ["needs_me", "Needs me"], ["off", "Off"]],
-          String(resolved.value ?? "all"), (value, _e, cx) => this.writeSetting({ kind: "notify", key, value }, cx),
-          { disabled: remote })
-        : toggleSwitch(`ws-notify-${key}`, resolved.value !== false,
-          (on, _e, cx) => this.writeSetting({ kind: "notify", key, value: on }, cx), { disabled: remote });
-      return this.row(t, label, about, control, this.provenance(t, {
-        id: `ws-notify-${key}`, resolved, setWord, remote,
-        onReset: (cx) => this.writeSetting({ kind: "notify", key, value: null }, cx),
-      }));
-    }));
-  }
+  scopeMenu(...args) { return scopeMenu(this, ...args); }
 
-  /** The values in force for the picked scope, or the page's own error and loading lines. */
-  workspaceBody(t) {
-    if (this.workspaceError) {
-      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.workspaceError);
-    }
-    if (!this.workspace) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
-    return this.workspace;
-  }
+  taskBody(...args) { return taskBody(this, ...args); }
 
-  /** Under a row: the layer that holds the value, or where it is inherited from. */
-  provenance(t, { id, resolved, setWord, remote, onReset }) {
-    const own = Boolean(resolved?.own);
-    const source = SOURCE_WORD[resolved?.source ?? "default"] ?? "Everywhere";
-    if (!own) return div().text_size(TEXT.label).text_color(t.dim).child(`Inherited from ${source}`);
-    if (remote) return div().text_size(TEXT.label).text_color(t.dim).child(setWord);
-    return h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
-      .child(`${setWord} ·`)
-      .child(link(`${id}-reset`, "Reset", (_e, cx) => onReset(cx)));
-  }
+  notifyBody(...args) { return notifyBody(this, ...args); }
 
-  /** A stepper: −, the value in force, +. One step at a time, never outside its range. */
-  stepper(t, { id, value, min = 1, max = null, step = 1, show = String, remote = false, onChange }) {
-    const current = Number.isFinite(Number(value)) ? Number(value) : min;
-    const clamp = (next) => Math.min(max ?? Infinity, Math.max(min, next));
-    return h_flex().h(H.sm).gap(4).items_center()
-      .child(button(`${id}-dec`, "−", { kind: "secondary", disabled: remote || current <= min,
-        onClick: (_e, cx) => onChange(clamp(current - step), cx) }))
-      .child(div().min_w(40).flex().justify_center().text_size(TEXT.body).text_color(t.foreground).child(show(current)))
-      .child(button(`${id}-inc`, "+", { kind: "secondary", disabled: remote || current >= (max ?? Infinity),
-        onClick: (_e, cx) => onChange(clamp(current + step), cx) }));
-  }
+  workspaceBody(...args) { return workspaceBody(this, ...args); }
 
-  /** The Machines page: these rows are the same for every Space and every machine, so there is
-   * nothing to pick. */
-  machinesSection(t) {
-    try {
-      return this.machinesBody(t);
-    } catch (error) {
-      // A page that cannot be drawn says so here instead of leaving the window blank, and leaves
-      // the reason in the log.
-      const message = String(error?.message ?? error);
-      this.pageLog(`machines render failed: ${message}`);
-      return v_flex().py(12).gap(6)
-        .child(div().text_size(TEXT.body).text_color(t.ansi1).child("The Machines page could not be drawn."))
-        .child(div().text_size(TEXT.label).text_color(t.dim).child(message));
-    }
-  }
+  provenance(...args) { return provenance(this, ...args); }
 
-  machinesBody(t) {
-    const remote = Boolean(this.machines?.pushed_from);
-    return v_flex()
-      .child(div().pt(4).pb(10).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("The same for every space."))
-      .child(this.heading(t, "Machines"))
-      .child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim).child("When new tasks wait, on every machine"))
-      .when(remote, (el) => el.child(div().pb(8).text_size(TEXT.label).line_height("17px").text_color(t.dim)
-        .child(`${this.machines.pushed_from} holds this machine's settings file: change them where that machine's window is.`)))
-      .child(this.machineBody(t, remote));
-  }
+  stepper(...args) { return stepper(this, ...args); }
 
-  /** The five machine rows, then what this computer reports about itself. */
-  machineBody(t, remote) {
-    if (this.machinesError) {
-      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(this.machinesError);
-    }
-    const view = this.machines;
-    if (!view) return div().py(12).text_size(TEXT.label).text_color(t.dim).child("Loading settings…");
-    const limits = view.limits ?? {};
-    const setWord = "Set for Everywhere";
-    return v_flex()
-      .child(v_flex().children(MACHINE_ROWS.map(([key, label, about, kind, min, max, step]) => {
-        const resolved = limits[key] ?? { value: null, source: "default", own: false };
-        return this.row(t, label, about, this.machineControl(t, { key, kind, resolved, min, max, step, remote }),
-          this.provenance(t, {
-            id: `ws-machine-${key}`, resolved, setWord, remote,
-            onReset: (cx) => this.writeMachineSetting({ key, value: null }, cx),
-          }));
-      })))
-      .child(this.healthBlock(t, view.health));
-  }
+  machinesSection(...args) { return machinesSection(this, ...args); }
 
-  /** One machine row's control. A share of the cores is shown as a percentage and written back as a share. */
-  machineControl(t, { key, kind, resolved, min, max, step, remote }) {
-    const id = `ws-machine-${key}`;
-    const value = resolved?.value;
-    if (kind === "toggle") {
-      return toggleSwitch(id, value !== false,
-        (on, _e, cx) => this.writeMachineSetting({ key, value: on }, cx), { disabled: remote });
-    }
-    if (kind === "load") {
-      return this.stepper(t, {
-        id, value, min, max, step, remote,
-        show: (current) => `${Math.round(current * 100)}%`,
-        onChange: (next, cx) => this.writeMachineSetting({ key, value: next / 100 }, cx),
-      });
-    }
-    if (kind === "gb") {
-      return this.stepper(t, {
-        id, value, min, max, step, remote,
-        show: (current) => (current === 0 ? "Off" : `${current} GB`),
-        onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
-      });
-    }
-    return this.stepper(t, {
-      id, value, min, max, step, remote,
-      show: (current) => `${current}%`,
-      onChange: (next, cx) => this.writeMachineSetting({ key, value: next }, cx),
-    });
-  }
+  machinesBody(...args) { return machinesBody(this, ...args); }
 
-  /** What this computer reports about itself: three meters, or a plain line when it reports nothing. */
-  healthBlock(t, health) {
-    const head = v_flex().pt(18)
-      .child(this.heading(t, "This computer"))
-      .child(h_flex().w_full().py(10).items_center().justify_between()
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child("Health"))
-        .child(div().text_size(TEXT.label).text_color(t.dim).child("Read just now")));
-    if (!health) {
-      return v_flex().child(head)
-        .child(div().pb(10).text_size(TEXT.label).text_color(t.dim).child("Health unavailable"));
-    }
-    const gb = (bytes) => (Number(bytes) / 1024 ** 3).toFixed(1);
-    const disks = Array.isArray(health.disks) ? health.disks : [];
-    const disk = disks.find((item) => item.path === "home") ?? disks[0] ?? null;
-    const meter = (label, pct, detail) => v_flex().w_full().gap(6).py(10).border_b(1).border_color(t.border)
-      .child(h_flex().w_full().items_center().gap(16)
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(label))
-        .child(div().flex_1().h(6).rounded(3).bg(t.raised)
-          .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.min(100, Math.max(0, Number(pct) || 0))}%`)))
-        .child(div().w(56).flex_none().text_right().text_size(TEXT.body).text_color(t.foreground).child(`${pct}%`)))
-      .child(div().pl(136).text_size(TEXT.label).text_color(t.dim).child(detail));
-    return v_flex().child(head)
-      .child(meter("CPU", health.cpu, `Load ${health.load} on ${health.cores} cores`))
-      .child(meter("Memory", health.memory, `${gb(health.mem_used)} of ${gb(health.mem_total)} GB`))
-      .child(meter("Disk", health.disk, disk ? `home ${disk.pct}% · ${disk.free_gb} GB free` : "—"));
-  }
+  machineBody(...args) { return machineBody(this, ...args); }
+
+  machineControl(...args) { return machineControl(this, ...args); }
+
+  healthBlock(...args) { return healthBlock(this, ...args); }
 
   diagnostics(t) {
     return v_flex()
-      .child(this.heading(t, "Diagnostics", "Paths and service state; runtime data is not editable here."))
-      .child(this.row(t, "Config directory", "Coordinator, roles, ingress and workspace configuration.",
-        div().text_size(TEXT.label).text_color(t.dim).child("~/.config/collie")))
-      .child(this.row(t, "State directory", "Ledger, queue, ingress snapshot, pending notifications and sockets.",
-        div().text_size(TEXT.label).text_color(t.dim).child("~/.local/state/collie")))
-      .child(this.row(t, "Event ingress", "Native POST /v1/ingress and vendor POST /v1/in/<source>.",
-        div().text_size(TEXT.label).text_color(t.dim).child("service.sock")));
+      .child(pageHeading("Diagnostics", "Paths and service state; runtime data is not editable here."))
+      .child(settingRow("Config directory", "Coordinator, roles, ingress and workspace configuration.",
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim }))))
+      .child(settingRow("State directory", "Ledger, queue, ingress snapshot, pending notifications and sockets.",
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim }))))
+      .child(settingRow("Event ingress", "Native POST /v1/ingress; external events are read from connections, never pushed.",
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("service.sock", { size: TEXT.label, color: t.dim }))));
   }
 
-  ingress(t) {
-    const sources = Object.entries(this.ingress.sources ?? {});
-    const clients = Object.entries(this.ingress.clients ?? {});
-    return v_flex()
-      .child(this.heading(t, "Ingress", "Native Collie Event clients and vendor webhook adapters."))
-      .child(this.row(t, "Native clients", "Clients that already speak the Collie Event contract; use /v1/ingress.",
-        div().text_size(TEXT.label).text_color(t.dim).child("Unix socket / TCP")))
-      .when(Boolean(clients.length), (el) => el.child(v_flex().py(4).children(clients.map(([name, client]) => this.clientCard(t, name, client)))))
-      .child(this.row(t, "Vendor sources", "Webhook adapters for GitLab/GitHub-style payloads; use /v1/in/<source>.",
-        div().text_size(TEXT.label).text_color(t.dim).child("Adapter + space map")))
-      .when(Boolean(sources.length), (el) => el.child(v_flex().py(4).children(sources.map(([name, source]) => this.sourceCard(t, name, source)))))
-      .child(h_flex().pt(12).gap(8).items_center()
-        .child(div().w(180).child(Input.new(this.newSource)))
-        .child(button("ingress-add-source", "Add source", { kind: "secondary", onClick: (_e, cx) => this.addSource(cx) })));
-  }
+  pullPage(...args) { return pullPage(this, ...args); }
+
+  pushPage(...args) { return pushPage(this, ...args); }
 
   topTab(t, id, label) {
     const on = this.tab === id;
@@ -898,37 +749,45 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "connections" ? "ingress" : id === "workspace" ? "task" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push" : id === "workspace" ? "task" : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
-      .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label));
+      .child(div().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })));
+  }
+
+  providerItem(t, provider, label) {
+    const on = this.section === "pull" && this.pullProvider === provider;
+    return h_flex().id(`collie-settings-pull-${provider}`).h(30).gap(8).px(8).flex_none().items_center().rounded(RADIUS.card)
+      .when(on, (el) => el.bg(t.raised))
+      .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
+      .on_click((_e, cx) => { this.section = "pull"; this.pullProvider = provider; this.repoSpaceOpen = null; cx.notify(); })
+      .child(div().flex_1().text_size(TEXT.label).text_color(on ? t.foreground : t.muted)
+        .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : t.muted })));
   }
 
   sidebar(t) {
     const item = (id, label, badge = null) => this.navItem(t, id, label, null, badge);
-    if (this.tab === "connections") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("ingress", "Ingress")]);
+    if (this.tab === "ingress") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
+      .child(item("push", "Client"))
+      .child(this.providerItem(t, "gitlab", "GitLab"))
+      .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("System"))
+      .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
       .child(item("coordinator", "Coordinator"))
       .child(item("driver", "Driver"))
       .child(div().h(1).mx(8).my(6).bg(t.border))
-      .child(div().px(8).pt(2).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child("User"))
+      .child(div().px(8).pt(2).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("User", { size: TEXT.label, color: t.dim })))
       .child(item("roles", "Roles"))
       .child(item("playbooks", "Playbooks"));
   }
 
-  definitionFiles(kind) {
-    return (kind === "roles" ? this.roles : this.playbooks).filter((item) => item.origin === "config").map((item) => item.file);
-  }
+  definitionFiles(...args) { return definitionFiles(this, ...args); }
 
-  definitionDirectory(kind) {
-    const first = this.definitionFiles(kind)[0];
-    return first ? first.slice(0, first.lastIndexOf("/")) : `${home()}/.config/collie/${kind}`;
-  }
+  definitionDirectory(...args) { return definitionDirectory(this, ...args); }
 
   fileName(file) { return file?.split("/").at(-1) ?? ""; }
 
@@ -959,10 +818,27 @@ export default class InboxSettings extends View {
   }
 
   // New is one file: a valid template is written, the service reloads it, and the whole file opens.
+  /** A role or playbook file is written by the service; this page only queues it. */
+  writeDefinition(payload, done, cx) {
+    this.write([{ kind: "definition", ...payload }], cx);
+    cx.spawn(async (cx) => {
+      try {
+        await done(cx);
+        this.definitionError = null;
+      } catch (error) { this.definitionError = String(error?.message ?? error); }
+      this.flashSaved(cx);
+      cx.notify();
+    });
+  }
+
+  flashSaved(cx) {
+    this.savedAt = Date.now();
+    cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+  }
+
   createNewDefinition(kind, cx) {
     cx.spawn(async (cx) => {
       try {
-        const dir = configDirectory(home(), kind);
         const base = kind === "roles" ? "role" : "playbook";
         const taken = new Set((kind === "roles" ? this.roles : this.playbooks).map((item) => item.name));
         let n = 1, id = `${base}-${n}`, path = definitionFile(home(), kind, id);
@@ -971,28 +847,18 @@ export default class InboxSettings extends View {
           id = `${base}-${n}`;
           path = definitionFile(home(), kind, id);
         }
-        await exec("mkdir", ["-p", dir]);
         await writeTextFile(path, kind === "roles" ? blankRoleText(id) : blankPlaybookText(id), null);
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
         await this.load();
         this.viewTab = kind === "roles" ? "runner" : "prompt";
         this.confirmDelete = false;
         this.openDefinition(kind, path, cx);
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+        this.flashSaved(cx);
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       cx.notify();
     });
   }
 
-  editorTab(t, id, label, on, cx) {
-    return h_flex().id(`definition-tab-${id}`).h(30).px(12).gap(6).items_center().rounded(RADIUS.card).cursor_pointer()
-      .text_size(TEXT.body).when(on, (el) => el.bg(t.raised).text_color(t.foreground).font_medium())
-      .when(!on, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .on_click((e, c) => { c.stop_propagation(); this.viewTab = id; c.notify(); })
-      .child(label);
-  }
+  editorTab(...args) { return editorTab(this, ...args); }
 
   requestDelete(cx) {
     if (!this.doc) return;
@@ -1006,68 +872,21 @@ export default class InboxSettings extends View {
     this.confirmDelete = false;
     cx.spawn(async (cx) => {
       try {
-        const removed = await exec("rm", [doc.file]);
-        if (removed.code !== 0) throw new Error((removed.stderr || removed.stdout || "delete failed").trim());
+        await exec("rm", [doc.file]);
         this.doc = null;
         delete this.picks[doc.kind];
         this.fileEditor.set_value("");
         this.fileNameInput.set_value("");
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
         await this.load();
-        this.definitionError = null;
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+        this.flashSaved(cx);
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       cx.notify();
     });
   }
 
-  deleteConfirm(t, cx) {
-    const doc = this.doc;
-    if (!doc) return div();
-    const noun = doc.kind === "roles" ? "role" : "playbook";
-    return div().absolute().inset_0().flex().items_center().justify_center().bg(t.background)
-      .on_click((_e, c) => { c.stop_propagation(); this.confirmDelete = false; c.notify(); })
-      .child(v_flex().id("delete-confirm").w(440).rounded(12).border_1().border_color(t.border).bg(t.popover).p(18).gap(8)
-        .on_click((_e, c) => c.stop_propagation())
-        .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Delete ${noun}?`))
-        .child(div().text_size(TEXT.label).line_height("18px").text_color(t.muted)
-          .child(`This removes ${this.fileName(doc.file)} from ~/.config/collie/${doc.kind}. It cannot be undone.`))
-        .child(div().h(8))
-        .child(dialogFooter({
-          onCancel: (_e, cx) => { this.confirmDelete = false; cx.notify(); },
-          primary: { id: "delete-confirm-yes", label: `Delete ${noun}`, onClick: (_e, cx) => this.deleteDefinition(cx) },
-        })));
-  }
+  deleteConfirm(...args) { return deleteConfirm(this, ...args); }
 
-  definitionEditor(t, kind, cx) {
-    const doc = this.doc;
-    if (!doc || doc.kind !== kind) return v_flex().pt(14).text_size(TEXT.label).text_color(t.dim)
-      .child(`选择一个 ${kind === "roles" ? "role" : "playbook"}，或新建一个。`);
-    const showRunner = kind === "roles" && Boolean(doc.roleId) && this.viewTab !== "prompt";
-    const active = showRunner ? "runner" : "prompt";
-    return v_flex().w_full().pt(14).gap(10)
-      .child(h_flex().w_full().items_center().gap(8)
-        .child(div().w(300).h(H.sm).flex_none().px(6).flex().items_center().rounded(RADIUS.control)
-          .hover((s) => s.bg(t.hover)).child(Input.new(this.fileNameInput)))
-        .child(div().flex_1())
-        .when(Boolean(this.savedAt), (el) => el.child(this.saved()))
-        .child(button("definition-delete", "Delete", { kind: "secondary", onClick: (_e, cx) => this.requestDelete(cx) }))
-        .child(button("definition-cancel", "Cancel", { kind: "plain", onClick: (_e, cx) => { this.doc = null; this.definitionError = null; this.confirmDelete = false; cx.notify(); } }))
-        .child(button("definition-save", "Save", { kind: "primary", onClick: (_e, cx) => this.saveDefinition(cx) })))
-      .child(v_flex().gap(0)
-        .child(h_flex().h(34).gap(2).items_end()
-          .when(kind === "roles", (el) => el.child(this.editorTab(t, "runner", "Runner", active === "runner", cx)))
-          .child(this.editorTab(t, "prompt", "Prompt", active === "prompt", cx)))
-        .child(div().h(1).flex_none().mt(6).bg(t.border)))
-      .when(active === "runner", (el) => el.child(v_flex().pt(12).pb(20)
-        .child(this.runnerRows(t, doc.roleId))))
-      .when(active === "prompt", (el) => el.child(v_flex().pt(12).pb(20)
-        .child(div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.background).p(8)
-          .child(Textarea.new(this.fileEditor).w_full().h(440).text_size(TEXT.body)))))
-      .when(this.definitionError, (el) => el.child(div().pt(2).text_size(TEXT.label).text_color(t.ansi1).child(this.definitionError)));
-  }
+  definitionEditor(...args) { return definitionEditor(this, ...args); }
 
   saveDefinition(cx) {
     const doc = this.doc;
@@ -1075,12 +894,14 @@ export default class InboxSettings extends View {
     const text = this.fileEditor.value();
     let name = this.fileNameInput.content().text.trim();
     if (name && !name.endsWith(".md")) name += ".md";
+    if (!text.trim()) { this.definitionError = "文件不能为空"; cx.notify(); return; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(name) || name.includes("..")) {
+      this.definitionError = "文件名只能包含字母、数字、点、-、_，并以 .md 结尾";
+      cx.notify();
+      return;
+    }
     cx.spawn(async (cx) => {
       try {
-        if (!text.trim()) throw new Error("文件不能为空");
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(name) || name.includes("..")) {
-          throw new Error("文件名只能包含字母、数字、点、-、_，并以 .md 结尾");
-        }
         const dir = doc.file.slice(0, doc.file.lastIndexOf("/"));
         let file = doc.file;
         const next = `${dir}/${name}`;
@@ -1088,56 +909,26 @@ export default class InboxSettings extends View {
           if (await readTextFile(next) !== null) throw new Error(`${name} already exists`);
           await exec("mv", [file, next]);
           file = next;
-          // The move happened; keep the editor pointed at it even if the following write fails.
           this.doc = { ...this.doc, file };
           this.picks[doc.kind] = file;
         }
         await writeTextFile(file, text, doc.original);
         this.doc = { ...this.doc, file, original: text };
         this.fileNameInput.set_value(name);
-        const reloaded = await exec(`${appHome()}/bin/collie`, ["roles", "reload"]);
-        if (reloaded.code !== 0) throw new Error((reloaded.stderr || reloaded.stdout || "reload failed").trim());
         await this.load();
         const role = doc.kind === "roles" ? this.roles.find((item) => item.file === file) : null;
         this.doc = { ...this.doc, roleId: role?.name ?? null };
         if (role) this.syncRunner(role.name);
         this.definitionError = null;
-        this.savedAt = Date.now();
-        cx.timer.after(2200, (cx) => { this.savedAt = 0; cx.notify(); });
+        this.flashSaved(cx);
       } catch (error) { this.definitionError = String(error?.message ?? error); }
       cx.notify();
     });
   }
 
-  filePicker(t, kind, files, cx) {
-    const key = kind;
-    const picked = this.picks[key];
-    const title = kind === "roles" ? "Roles" : "Playbooks";
-    const open = this.menu === key;
-    return v_flex().gap(6).py(10).border_b(1).border_color(t.border)
-      .child(h_flex().gap(10).items_center()
-        .child(div().w(120).flex_none().text_size(TEXT.body).font_medium().text_color(t.foreground).child(title))
-        .child(div().flex_1().min_w(0).text_size(TEXT.label).text_color(t.dim).child(this.definitionDirectory(kind)))
-        .child(h_flex().id(`pick-${key}`).h(H.sm).px(8).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).on_click((_e, c) => { c.stop_propagation(); this.menu = open ? null : key; c.notify(); })
-          .child(div().min_w(110).max_w(220).truncate().text_size(TEXT.label).text_color(picked ? t.foreground : t.dim).child(picked ? this.fileName(picked) : "Select file"))
-          .child(svg("mods/collie-chrome/chevron-down.svg").size(12).text_color(t.dim)))
-        .child(button(`new-${key}`, "New", { kind: "secondary", onClick: (_e, c) => this.createNewDefinition(kind, c) })))
-      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
-        .when(!files.length, (x) => x.child(div().px(8).py(6).text_size(TEXT.label).text_color(t.dim).child("没有可显示的文件。")))
-        .children(files.map((file) => menuRow(`pick-${key}-${file}`, this.fileName(file), { check: picked === file, onClick: (_e, c) => {
-          this.openDefinition(kind, file, c); c.notify();
-        } })))));
-  }
+  filePicker(...args) { return filePicker(this, ...args); }
 
-  definitionPage(t, kind, cx) {
-    const title = kind === "roles" ? "Roles" : "Playbooks";
-    const label = kind === "roles" ? "角色" : "工作流程";
-    return v_flex()
-      .child(this.heading(t, title, `用户级${label}全部存放在 ~/.config/collie/${kind}；可以直接编辑或新建。`))
-      .child(this.filePicker(t, kind, this.definitionFiles(kind), cx))
-      .child(this.definitionEditor(t, kind, cx));
-  }
+  definitionPage(...args) { return definitionPage(this, ...args); }
 
   navItem(t, id, label, icon = null, badge = null) {
     const on = this.section === id;
@@ -1146,7 +937,6 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.section = id;
-        this.pageLog(`nav: ${id}`);
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
         // The three Workspace groups read two different service routes.
@@ -1155,8 +945,8 @@ export default class InboxSettings extends View {
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
-      .child(div().flex_1().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(label))
-      .when(Boolean(badge), (el) => el.child(div().h(16).px(5).flex().items_center().rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(badge)));
+      .child(div().flex_1().text_size(TEXT.body).text_color(on ? t.foreground : t.muted).child(copyable(label, { size: TEXT.body, color: on ? t.foreground : t.muted })))
+      .when(Boolean(badge), (el) => el.child(div().h(16).px(5).flex().items_center().rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(copyable(badge, { size: 10, color: t.dim }))));
   }
 
   body(t) {
@@ -1164,7 +954,8 @@ export default class InboxSettings extends View {
     if (this.section === "playbooks") return this.definitionPage(t, "playbooks", this._cx);
     if (this.section === "coordinator") return this.coordinator(t);
     if (this.section === "driver") return this.driver(t);
-    if (this.section === "ingress") return this.ingress(t);
+    if (this.section === "push") return this.pushPage(t);
+    if (this.section === "pull") return this.pullPage(t);
     if (this.section === "task") return this.taskSection(t);
     if (this.section === "notify") return this.notifySection(t);
     if (this.section === "machines") return this.machinesSection(t);
@@ -1178,17 +969,18 @@ export default class InboxSettings extends View {
     const t = theme();
     const nav = this.sidebar(t);
     const tabs = h_flex().flex_none().h(42).px(12).gap(4).items_center().border_b_1().border_color(t.border)
-      .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Collie"))
-      .child(this.topTab(t, "collaboration", "协作模式"))
-      .child(this.topTab(t, "connections", "连接"))
-      .child(this.topTab(t, "workspace", "工作区"))
-      .child(this.topTab(t, "system", "系统"));
+      .child(div().px(8).text_size(TEXT.title).font_semibold().text_color(t.foreground).child(copyable("Collie", { size: TEXT.title, color: t.foreground })))
+      .child(this.topTab(t, "collaboration", "Harness"))
+      .child(this.topTab(t, "ingress", "Connectors"))
+      .child(this.topTab(t, "workspace", "Spaces"))
+      .child(this.topTab(t, "system", "Systems"));
     const content = div().relative().flex_1().min_w(0).h_full()
       .child(div().id("collie-settings-body").size_full().overflow_y_scroll()
         .child(div().px(28).py(22)
           .child(this.body(t))
-          .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(this.error)))))
-      .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0());
+          .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1 }))))))
+      .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0())
+      .when(Boolean(this.rotateApp), (el) => el.child(this.rotateDialog(t)));
     const card = v_flex().id("collie-settings").track_focus(this.handle).w_full().h_full().max_h(900).min_h(0)
       .rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg().overflow_hidden()
       .on_click((_e, cx) => cx.stop_propagation())

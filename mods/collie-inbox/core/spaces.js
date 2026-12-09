@@ -28,21 +28,30 @@ export const SLOT = "herdr.chat.slot";
 export const slotOf = (k) => k?.labels?.[SLOT] ?? null;
 
 // Resolve only the Space's Coordinator chat, never whichever chat happens to be focused.
-export function coordinatorChatTarget(space, terms, ps, slots = {}) {
+export function coordinatorChatTarget(space, terms, ps) {
   if (!space) return null;
   const local = String(space.id).split("/").pop();
   const machine = space.machine ?? null;
+  // A Coordinator with no chat pane to be found: its terminal, with the tab it lives in, so the
+  // caller can show that tab and put the chat back.
+  let unloaded = null;
   for (const k of terms) {
-    if (k.state !== "live" || k.labels?.["herdr.role"] !== "coordinator" || machineOf(k.address) !== machine) continue;
-    if (![space.id, local].includes(k.labels?.["herdr.coordinator.space"] ?? k.labels?.["herdr.space"])) continue;
-    const direct = chatPane(k);
-    const tab = k.labels?.["herdr.coordinator.tab"] ?? k.labels?.["herdr.tab"];
-    const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
-    if (chat) return { pane: chat.pane, tab: chat.tab };
+    if (k.state !== "live" || machineOf(k.address) !== machine) continue;
+    // A Coordinator terminal says so itself: herdr.coordinator.space, or the role label. A task
+    // terminal in the same Space carries herdr.space and herdr.tab, and is never a Coordinator:
+    // matching those sent Reply to the task's tab instead of the Coordinator's.
+    const role = k.labels?.["herdr.role"] === "coordinator";
+    const owned = k.labels?.["herdr.coordinator.space"] ?? (role ? k.labels?.["herdr.space"] : null) ?? null;
+    if (owned === null || ![space.id, local].includes(owned)) continue;
+    const tab = k.labels?.["herdr.coordinator.tab"] ?? (role ? k.labels?.["herdr.tab"] : null) ?? null;
+    // A Coordinator has exactly one chat, and its terminal names it: herdr.chat, while that pane
+    // exists. In Terminal mode the label is cleared and the chat pane is closed, so there is
+    // nothing to find and the caller switches the Coordinator back to Chat.
+    const named = chatPane(k);
+    const chat = (named && ps.find((p) => p.pane === named && p.mod === "collie-chat"))
+      ?? (tab ? ps.find((p) => p.mod === "collie-chat" && p.tab === tab) : null);
+    if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
+    if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
   }
-  for (const record of Object.values(slots)) {
-    const chat = record?.space === space.id && ps.find((p) => p.mod === "collie-chat" && p.pane === record.pane);
-    if (chat) return { pane: chat.pane, tab: chat.tab };
-  }
-  return null;
+  return unloaded;
 }

@@ -17,13 +17,14 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
-bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startAnswerServer } from '$PROJECT/service/answer-server.ts'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); startAnswerServer(service, '$COLLIE_STATE_DIR/service.sock'); setInterval(() => {}, 1000);" &
-SERVICE_PID=$!
-for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep 0.1; done
-[ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
-
 fail() { echo "FAIL: $*" >&2; exit 1; }
 json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+
+# The one HTTP API on a free port; the CLI finds it through api.json, the way the service writes it.
+bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startApiServer } from '$PROJECT/service/answer-server.ts'; import { writeFileSync } from 'node:fs'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); const port = 18000 + Math.floor(Math.random() * 2000); startApiServer(service, port, '127.0.0.1'); writeFileSync('$COLLIE_STATE_DIR/api.json', JSON.stringify({ host: '127.0.0.1', port })); setInterval(() => {}, 1000);" &
+SERVICE_PID=$!
+for _ in $(seq 1 50); do [ -f "$COLLIE_STATE_DIR/api.json" ] && break; sleep 0.1; done
+[ -f "$COLLIE_STATE_DIR/api.json" ] || fail "service did not start"
 
 # ---- a recipe folder ---------------------------------------------------------------------
 WORK="$TMP/work"

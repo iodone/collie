@@ -155,7 +155,7 @@ class InstallTest(unittest.TestCase):
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertNotIn("ModuleNotFoundError", result.stderr)
-            self.assertRegex(result.stderr, "can't reach collie service|collie service is not running")
+            self.assertRegex(result.stderr, "the collie API is not running")
 
     def test_installed_task_lifecycle_commands(self):
         self.install()
@@ -197,7 +197,7 @@ class InstallTest(unittest.TestCase):
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertRegex(result.stderr, "can't reach collie service|collie service is not running")
+        self.assertRegex(result.stderr, "the collie API is not running")
         self.assertNotIn("Cannot find module", result.stderr)
 
     def test_installed_task_cli_finds_protocol_and_reports_missing_installation(self):
@@ -211,7 +211,7 @@ class InstallTest(unittest.TestCase):
             capture_output=True, text=True, env=environment, timeout=20, check=False,
         )
         self.assertNotIn("FileNotFoundError", result.stderr)
-        self.assertIn("collie service is not running", result.stderr)
+        self.assertIn("the collie API is not running", result.stderr)
 
         protocol.unlink()
         result = subprocess.run(

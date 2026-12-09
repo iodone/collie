@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -1051,6 +1052,60 @@ describe("Workspace settings surface", () => {
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
   });
 
+
+  test("a connection and a repository are checked against the provider, without ever returning a token", async () => {
+    const { checkConnection, checkRepo } = await import("../service/verify.ts");
+    const now = new Date("2026-01-01T00:00:00Z");
+    const seen: string[] = [];
+    const ok = (body: unknown) => async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push(`${url} ${JSON.stringify(init.headers)}`);
+      return { ok: true, status: 200, statusText: "OK", json: async () => body };
+    };
+    const missing = async () => ({ ok: false, status: 404, statusText: "Not Found", json: async () => ({}) });
+    const gitlab = { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "gl" };
+    const github = { provider: "github", api_base_url: "https://api.github.com", token_ref: "gh" };
+
+    process.env.COLLIE_SECRETS_HOME = scratch();
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(`${process.env.COLLIE_SECRETS_HOME}/`, { recursive: true });
+    writeFileSync(`${process.env.COLLIE_SECRETS_HOME}/vault.json`, JSON.stringify({ secrets: { gl: "glpat-x", gh: "ghp-y" } }));
+
+    // The token travels in the provider's own header and never comes back in the answer.
+    const who = await checkConnection(gitlab, now, ok({ username: "zhang" }) as never);
+    expect(who).toEqual({ vault: true, api: { ok: true, who: "zhang", at: now.toISOString() }, at: now.toISOString() });
+    expect(JSON.stringify(who)).not.toContain("glpat-x");
+    expect(seen.at(-1)).toContain("private-token");
+    expect(await checkConnection(github, now, ok({ login: "mi" }) as never)).toMatchObject({ api: { who: "mi" } });
+    expect(seen.at(-1)).toContain("Bearer");
+
+    // A repository is one call: GitLab by encoded path, GitHub by owner/name.
+    expect(await checkRepo(gitlab, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/projects/olap%2Fmiergo");
+    expect(await checkRepo(github, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/repos/olap/miergo");
+    expect(await checkRepo(gitlab, "nope/nope", now, missing as never)).toEqual({ ok: false, error: "404 not found", at: now.toISOString() });
+
+    // No token in the vault: nothing is called.
+    const before = seen.length;
+    expect(await checkConnection({ provider: "gitlab", api_base_url: "https://x/api/v4", token_ref: "absent" }, now, ok({}) as never))
+      .toEqual({ vault: false, at: now.toISOString() });
+    expect(seen.length).toBe(before);
+  });
+
+  test("how often sources are read is one interval, written at the root of sources.json", () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    const service = new CollieService({ stateDir: dir, ruleset, configDir });
+    service.writeWorkspaceSetting({ kind: "ingress", every: "2m" });
+    expect(JSON.parse(readFileSync(join(configDir, "sources.json"), "utf8")).poll).toEqual({ every: "2m" });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    // A source's own interval no longer counts: the pace belongs to the machine.
+    service.writeWorkspaceSetting({ kind: "ingress", source: "s", value: { connection: "c", repos: ["g/p"], every: "5s" } });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    expect(service.ingressView().sources.s.every).toBe("5s");
+  });
+
+
   test("a write naming another machine's Space is refused, and this machine's passes", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
@@ -1125,37 +1180,6 @@ describe("Notify and Machines settings", () => {
 });
 
 describe("the settings snapshot and queued writes", () => {
-  test("the snapshot holds every scope, and a write the page could not send is applied on the tick", async () => {
-    const dir = scratch();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({
-      everywhere: { tasks: { max_running: 1 } },
-      spaces: { collie: { tasks: { base: "release" } } },
-    }));
-    const service = new CollieService({
-      stateDir: dir, ruleset, settingsPath,
-      workspaces: { collie: { folder: "/repo/collie" }, philip: { folder: "/repo/philip" } },
-      runtime: { run: async () => JSON.stringify({ health: { cpu: 12, cores: 4, load: 0.5, memory: 30, mem_total: 100, mem_used: 30, disk: 40, disks: [] } }) },
-    });
-    await service.refreshSettingsSnapshot();
-    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(snapshot.workspace.everywhere.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
-    expect(snapshot.workspace.collie.tasks.base).toEqual({ value: "release", source: "space", own: true });
-    expect(snapshot.workspace.philip.tasks.base).toEqual({ value: "", source: "default", own: false });
-    expect(snapshot.machines.health).toMatchObject({ cpu: 12 });
-    expect(snapshot.machines.limits.start_memory).toEqual({ value: 80, source: "default", own: false });
-
-    // A page that could not run the CLI leaves the write for the service.
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify({
-      layer: "space", space: "collie", kind: "task", key: "max_running", value: 4,
-    }));
-    await service.applyPendingSettingsWrite();
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
-    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(4);
-    await service.refreshSettingsSnapshot();
-    const next = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(next.workspace.collie.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
-  });
 });
 
 describe("every configuration write goes through the service", () => {
@@ -1178,72 +1202,8 @@ describe("every configuration write goes through the service", () => {
       .toEqual({ cli: "claude", effort: "xhigh" });
   });
 
-  test("ingress sources and clients are written by the service, and a queued batch applies in order", async () => {
-    const dir = scratch();
-    const service = new CollieService({
-      stateDir: dir, ruleset, configDir: dir, runtime: { run: async () => "{}" },
-    });
-    service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", source: "gitlab", value: { adapter: "gitlab", space: "collie" },
-    });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")))
-      .toEqual({ sources: { gitlab: { adapter: "gitlab", space: "collie" } }, clients: {} });
-    // One named entry at a time: a client added now does not replace the source added before.
-    service.writeWorkspaceSetting({
-      layer: "everywhere", kind: "ingress", client: "laptop", value: { space: "collie" },
-    });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8"))).toEqual({
-      sources: { gitlab: { adapter: "gitlab", space: "collie" } },
-      clients: { laptop: { space: "collie" } },
-    });
-    service.writeWorkspaceSetting({ layer: "everywhere", kind: "ingress", source: "gitlab", value: null });
-    expect(JSON.parse(readFileSync(join(dir, "sources.json"), "utf8")).sources).toEqual({});
-
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "sonnet" },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" },
-      { layer: "everywhere", kind: "task", key: "max_running", value: 4 },
-      { layer: "everywhere", kind: "role", role: "reviewer", key: "model", value: "opus" },
-    ]));
-    await service.applyPendingSettingsWrite();
-    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
-    // In order: the last write for a key wins.
-    expect(settings.everywhere.roles.reviewer).toEqual({ model: "opus", effort: "high" });
-    expect(settings.everywhere.tasks.max_running).toBe(4);
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
-  });
 });
 
-describe("a tick applies what the page queued", () => {
-  test("it writes what it can, refuses the rest, and says so in the snapshot", async () => {
-    const dir = scratch();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
-    const service = new CollieService({
-      stateDir: dir, ruleset, configDir: dir, settingsPath,
-      agent: { run: async () => ({}) },
-      runtime: { run: async () => "{}" },
-      workspaces: {},
-    });
-    writeFileSync(join(dir, "settings-write.json"), JSON.stringify([
-      { layer: "space", space: "alpha", kind: "task", key: "max_running", value: 4 },
-      { layer: "everywhere", kind: "task", key: "worktrees", value: false },
-    ]));
-    await service.tickTasks();
-
-    expect(existsSync(join(dir, "settings-write.json"))).toBe(false);
-    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-    expect(settings.spaces.alpha.tasks.max_running).toBe(4);
-    // The refused key never reaches the file.
-    expect(settings.everywhere.tasks.worktrees).toBeUndefined();
-
-    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
-    expect(snapshot.last_write.ok).toBe(false);
-    expect(snapshot.last_write.error).toContain("unknown task setting: worktrees");
-    expect(snapshot.last_write.keys).toEqual(["task.max_running", "task.worktrees"]);
-    expect(snapshot.workspace.alpha.tasks.max_running).toEqual({ value: 4, source: "space", own: true });
-  });
-});
 
 describe("the snapshot carries what the Collaboration and Ingress tabs show", () => {
   test("roles, Coordinator and ingress, each with the layer it came from", async () => {
@@ -1274,8 +1234,13 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
+      poll: {}, checks: { connections: {}, repos: {} }, secrets_error: null,
+      connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
-      clients: { native: { token_env: "COLLIE_TOKEN" } },
+      apps: {},
+      legacy_clients: ["native"],
+      activity: { sources: {}, clients: {} },
+      listener: null,
     });
   });
 });

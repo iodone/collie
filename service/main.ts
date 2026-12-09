@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -11,12 +11,16 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { startApiServer } from "./answer-server.ts";
 import { intakeEvent } from "./intake.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
+import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
+import { checkConnection, checkRepo, validateToken, type Check, type ConnectionCheck } from "./verify.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
@@ -88,6 +92,9 @@ export interface CollieServiceOptions {
    * for the Settings window to find them. Defaults to the state dir. */
   settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
+  /** How a source is read; tests hand in their own fetch instead of the network. */
+  poll?: { fetchItems?: Fetcher };
+  check?: { fetch?: unknown };
 }
 
 const argValue = (args: string[], name: string): string | undefined => {
@@ -111,6 +118,8 @@ export class CollieService {
   readonly stateDir: string;
   readonly configDir: string;
   readonly settingsFilesDir: string;
+  /** Where the optional TCP ingress listens, once it has been started; null when it is not. */
+  listener: { host: string; port: number } | null = null;
   #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
   #health: { at: number; value: Json | null } | null = null;
   readonly collaboration: CollaborationRegistry;
@@ -164,13 +173,78 @@ export class CollieService {
     };
   }
 
-  /** Ingress sources and clients as the page shows them. */
+  /**
+   * A token the page pasted: it lands in a 0700 queue file, the service moves it into the vault
+   * and takes the file away. The value is never logged, returned or kept anywhere else.
+   */
+  #secretsError: { connection?: string; error: string } | null = null;
+
+  /** A token posted to the API: kept in the vault, the connection points at it, checks refresh. */
+  async writeSecret(input: { name?: string; value?: string; connection?: string }): Promise<Json> {
+    const name = String(input.name ?? "");
+    const value = String(input.value ?? "");
+    const connectionName = String(input.connection ?? "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
+    if (!value) throw new Error("a secret needs a value");
+    if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) {
+      throw new Error(`no connection ${connectionName}`);
+    }
+    const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const vault = join(home, "vault.json");
+    let secrets: Json = {};
+    try { secrets = asMap(JSON.parse(readFileSync(vault, "utf8"))?.secrets); } catch { /* a new vault */ }
+    const temporary = `${vault}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
+    renameSync(temporary, vault);
+    chmodSync(vault, 0o600);
+    this.#secretsError = null;
+    if (connectionName) await this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
+    return { ok: true, name };
+  }
+
+
+  /** What the last check said about each connection and each repository, kept for the page. */
+  #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
+  #checking = false;
+  #polling = false;
+  #checksAt = 0;
+
+  /** One call per connection and per repository, at most every five minutes. */
+  async refreshChecks(force = false): Promise<void> {
+    const now = (this.#options.now ?? (() => new Date()))();
+    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    this.#checksAt = now.getTime();
+    let config;
+    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    const connections: Record<string, ConnectionCheck> = {};
+    for (const [name, connection] of Object.entries(config.connections)) {
+      connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
+    }
+    const repos: Record<string, Check> = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      const connection = config.connections[source.connection ?? ""];
+      const repo = (source.repos ?? [])[0];
+      if (!connection || !repo) continue;
+      repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
+    }
+    this.#checks = { connections, repos };
+  }
+
+  /** Connections, sources and clients as the page shows them, with what polling has seen. */
   ingressView(): Json {
     try {
-      const parsed = JSON.parse(readFileSync(join(this.configDir, "sources.json"), "utf8"));
-      return { sources: asMap(parsed.sources), clients: asMap(parsed.clients) };
+      const config = loadIngressConfig(this.configDir);
+      return {
+        connections: config.connections, sources: config.sources, apps: config.apps,
+        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
+        activity: readActivity(this.stateDir), listener: this.listener,
+      };
     } catch {
-      return { sources: {}, clients: {} };
+      return {
+        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
+        activity: { sources: {}, clients: {} }, listener: null,
+      };
     }
   }
 
@@ -178,6 +252,13 @@ export class CollieService {
    * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
    * still shows the values in force. Refreshed at boot, on every tick and after every write.
    */
+  /** The same snapshot the page reads, over the API instead of the file. */
+  settingsSnapshot(): Json {
+    try {
+      return JSON.parse(readFileSync(join(this.settingsFilesDir, "settings-snapshot.json"), "utf8"));
+    } catch { return null; }
+  }
+
   async refreshSettingsSnapshot(withHealth = true): Promise<void> {
     try {
       const workspace: Json = { everywhere: this.workspaceSettings() };
@@ -199,31 +280,17 @@ export class CollieService {
    * to them is kept as the snapshot's `last_write`, so a refused write is something the page can
    * show instead of silently keeping the old value.
    */
-  async applyPendingSettingsWrite(): Promise<void> {
-    const path = join(this.settingsFilesDir, "settings-write.json");
-    if (!existsSync(path)) return;
-    let queued: unknown;
+
+
+  /** A role or playbook file's text, by its path: the page never opens it itself. */
+  readDefinition(file: string): Json {
+    const root = this.collaboration.configDir;
+    const resolved = resolve(file);
+    if (!resolved.startsWith(resolve(root) + "/")) throw new Error("a definition lives under the config directory");
+    if (!/\.md$/.test(resolved)) throw new Error("a definition is a markdown file");
     try {
-      queued = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      unlinkSync(path);
-      this.#lastWrite = { at: Date.now(), ok: false, keys: [], error: "the queued write was not JSON" };
-      return;
-    }
-    unlinkSync(path);
-    const keys: string[] = [];
-    let error: string | undefined;
-    for (const input of Array.isArray(queued) ? queued : [queued]) {
-      if (!input || typeof input !== "object") continue;
-      const item = input as Json;
-      keys.push(`${String(item.kind ?? "setting")}${item.key ? `.${String(item.key)}` : ""}`);
-      try {
-        await this.writeWorkspaceSetting(item);
-      } catch (failure) {
-        error = error ?? String(failure instanceof Error ? failure.message : failure);
-      }
-    }
-    this.#lastWrite = { at: Date.now(), ok: !error, keys, ...(error ? { error } : {}) };
+      return { file: resolved, text: readFileSync(resolved, "utf8") };
+    } catch { return { file: resolved, text: null }; }
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -295,16 +362,64 @@ export class CollieService {
     };
   }
 
-  #rememberTasks(groups: unknown): void {
+  #rememberTasks(groups: unknown, reconcile = false): void {
     if (!Array.isArray(groups)) return;
+    // The store is the truth: a Task a store no longer reports is gone, and keeping it here put
+    // removed Tasks in the Inbox and in queue.json forever. Only a store that reported is
+    // reconciled: a folder the list says nothing about may be one it could not read, and its
+    // Tasks must stay until a list does report them.
+    const reported = new Map<string, Set<string>>();
     for (const group of groups) {
+      const folder = typeof group?.folder === "string" ? group.folder : null;
+      const refs = new Set<string>();
       for (const task of Array.isArray(group?.tasks) ? group.tasks : []) {
         // A list reports the store's folder once, on the group; a Task inherits it.
         if (typeof task?.ref === "string") {
-          this.#tasks.set(task.ref, { ...structuredClone(task), folder: task.folder ?? group?.folder ?? null });
+          refs.add(task.ref);
+          this.#tasks.set(task.ref, { ...structuredClone(task), folder: task.folder ?? folder ?? null });
         }
       }
+      if (folder) reported.set(folder, refs);
     }
+    if (!reconcile || groups.length === 0) return;
+    // A list that reports nothing is not evidence: it may have failed, and the Tasks this process
+    // just spawned must stay actionable. Only a list that reported stores is trusted to remove.
+    const unreported = new Set<string>();
+    for (const [ref, task] of [...this.#tasks]) {
+      const folder = String(task.folder ?? "");
+      const refs = reported.get(folder);
+      if (refs) {
+        if (!refs.has(ref)) this.#tasks.delete(ref);
+      } else if (folder) {
+        unreported.add(folder);
+      }
+    }
+    if (!unreported.size) return;
+    // A folder the list does not report is gone when no store file declares it any more: that is
+    // how a deleted store stops showing its Tasks. A store that still exists but could not be
+    // read keeps them.
+    const declared = this.#storeFolders();
+    for (const [ref, task] of [...this.#tasks]) {
+      const folder = String(task.folder ?? "");
+      if (unreported.has(folder) && !declared.has(folder)) this.#tasks.delete(ref);
+    }
+  }
+
+  /** Every folder a store file in the task-store directory still declares. */
+  #storeFolders(): Set<string> {
+    const directory = process.env.COLLIE_TASK_STORE?.trim() || join(homedir(), ".local", "share", "collie", "tasks");
+    const folders = new Set<string>();
+    let names: string[] = [];
+    try { names = readdirSync(directory); } catch { return folders; }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const data = JSON.parse(readFileSync(join(directory, name), "utf8"));
+        const folder = data?.folder ?? (Array.isArray(data) ? data[0]?.folder : null);
+        if (typeof folder === "string" && folder) folders.add(folder);
+      } catch { /* a file that is not a store */ }
+    }
+    return folders;
   }
 
   #queueFacts(): Json {
@@ -322,8 +437,8 @@ export class CollieService {
     };
   }
 
-  #projectQueue(groups?: unknown): void {
-    this.#rememberTasks(groups);
+  #projectQueue(groups?: unknown, reconcile = false): void {
+    this.#rememberTasks(groups, reconcile);
     const path = join(this.stateDir, "queue.json");
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(this.#queueFacts()), { mode: 0o600 });
@@ -447,7 +562,8 @@ export class CollieService {
     // store's resolved values too.
     const groups = await run(["list", "--all", "--json", "--slim", "--task-store",
       JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
-    this.#projectQueue(groups);
+    // The only full list: every store this machine has. It is the one view allowed to remove.
+    this.#projectQueue(groups, true);
     const queue = this.#queueFacts();
     return {
       ...queue,
@@ -623,7 +739,7 @@ export class CollieService {
   /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
    * (null removes it) and the service merges just that entry, so a change made meanwhile is not
    * overwritten by a map the page read earlier. */
-  writeIngressConfig(input: { source?: string; client?: string; value?: Json | null }): Json {
+  async writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Promise<Json> {
     const path = join(this.configDir, "sources.json");
     let current: Json = {};
     try {
@@ -631,16 +747,153 @@ export class CollieService {
     } catch {
       // No file yet, or one that is not JSON: it starts empty.
     }
-    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
-    const next: Json = { ...current, sources: { ...asMap(current.sources) }, clients: { ...asMap(current.clients) } };
-    const group = input.source !== undefined ? next.sources : input.client !== undefined ? next.clients : null;
-    const name = input.source ?? input.client;
-    if (group && name) {
-      if (input.value === null || input.value === undefined) delete group[name];
-      else group[name] = input.value;
+    const next: Json = {
+      ...current,
+      connections: { ...asMap(current.connections) },
+      sources: { ...asMap(current.sources) },
+      apps: { ...asMap(current.apps) },
+    };
+    this.#checksAt = 0;
+    if (typeof input.every === "string") {
+      // The pace every source is read at: one value, above the sources.
+      next.poll = { ...asMap(current.poll), every: input.every };
+    }
+    if (input.app !== undefined) {
+      // An app's key is hashed on the way in: the file keeps a hash and a prefix, never the key.
+      const name = input.app;
+      if (input.value === null || input.value === undefined) delete next.apps[name];
+      else {
+        const { key, ...rest } = input.value as Json;
+        const value: Json = { ...(next.apps[name] ?? {}), ...rest };
+        if (typeof key === "string" && key) {
+          if (!APP_KEY_PATTERN.test(key)) throw new Error("invalid app key");
+          value.key_sha256 = keyHash(key);
+          value.key_prefix = key.slice(0, 16);
+        }
+        next.apps[name] = value;
+      }
+    } else {
+      const group = input.connection !== undefined ? next.connections : input.source !== undefined ? next.sources : null;
+      const name = input.connection ?? input.source;
+      if (group && name) {
+        if (input.value === null || input.value === undefined) delete group[name];
+        // A partial update keeps what it does not name: writing a connection must not drop its
+        // token_ref, and writing a source must not drop its repositories.
+        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
+      }
     }
     this.#writeJson(path, next);
+    // The person who just saved is waiting: check and refresh before this answers, so the page's
+    // next read is current. Nothing waits for a tick.
+    await this.refreshChecks(true);
+    await this.refreshSettingsSnapshot();
     return next;
+  }
+
+  /**
+   * Read every source that is due, or the one named. Nothing is remembered between polls except
+   * the counts the page shows: a repeated object is dropped by Ingress on `source + key`, so a
+   * missed poll heals itself on the next one.
+   */
+  async pollSources(force?: string): Promise<Json> {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.stateDir);
+    const state = activity.sources;
+    const now = (this.#options.now ?? (() => new Date()))();
+    const polled: Json = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      if (source.enabled === false) continue;
+      if (force && force !== name) continue;
+      const record = state[name] ?? emptySourceActivity();
+      const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
+      if (!force && !due) continue;
+      record.last_polled_at = now.toISOString();
+      const connection = config.connections[source.connection ?? ""];
+      const token = connection ? credentialOf(connection) : "";
+      if (!connection || connection.enabled === false || !token) {
+        record.last_error = !connection || connection.enabled === false
+          ? `source names no enabled connection (${source.connection ?? "none"})`
+          : `connection ${source.connection} has no token in the vault (token_ref)`;
+        state[name] = record;
+        polled[name] = { error: record.last_error };
+        continue;
+      }
+      const result = await pollSource({
+        connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
+        fetchItems: this.#options.poll?.fetchItems,
+      });
+      for (const repo of result.refused) {
+        this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
+      }
+      for (const event of result.events) {
+        try {
+          const outcome = await this.handleEvent(event);
+          countActivity(record, outcome.status);
+          record.last_event_at = event.received_at;
+        } catch (error) {
+          result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      record.counts.refused += result.refused.length;
+      record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      state[name] = record;
+      polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
+    }
+    writeActivity(this.stateDir, activity);
+    // The page reads the snapshot: a poll that just ran must show up there without waiting.
+    await this.refreshSettingsSnapshot();
+    return { polled };
+  }
+
+  /** What one native client did, for the Push page: counts, the last event and the last refusal. */
+  recordAppActivity(name: string, status: string, error: string | null = null): void {
+    const activity = readActivity(this.stateDir);
+    const record = activity.clients[name] ?? emptyClientActivity();
+    countActivity(record, status);
+    record.last_event_at = this.#at();
+    record.last_error = error;
+    activity.clients[name] = record;
+    writeActivity(this.stateDir, activity);
+  }
+
+  /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
+  async createApp(input: { name?: string; space?: string; key?: string }): Json {
+    const name = String(input.name ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
+    const space = String(input.space ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
+    if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
+    const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app: name, value: { key, space } });
+    return { app: name, space, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async rotateApp(name: unknown): Json {
+    const app = String(name ?? "").trim();
+    const config = loadIngressConfig(this.configDir);
+    if (!config.apps[app]) throw new Error(`unknown app ${app}`);
+    const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app, value: { key } });
+    return { app, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async removeApp(name: unknown): Json {
+    const app = String(name ?? "").trim();
+    if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
+    await this.writeIngressConfig({ app, value: null });
+    return { app, removed: true };
+  }
+
+  appList(): Json {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.stateDir).clients;
+    return {
+      apps: Object.entries(config.apps).map(([name, app]) => ({
+        name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
+        activity: activity[name] ?? null,
+      })),
+      legacy_clients: config.legacyClients,
+    };
   }
 
   /**
@@ -648,13 +901,13 @@ export class CollieService {
    * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
    * machine: the settings file belongs to the machine whose window set it.
    */
-  writeWorkspaceSetting(input: {
+  async writeWorkspaceSetting(input: {
     file?: string; layer: string; space?: string; machine?: string;
     kind: string; role?: string; key?: string; value?: unknown;
     source?: string; client?: string;
   }): Json {
-    // Ingress sources and clients are not layered: they are one file's two maps.
-    if (input.kind === "ingress") return this.writeIngressConfig(input as { source?: string; client?: string; value?: Json | null });
+    // Ingress connections, sources and clients are not layered: they are one file's three maps.
+    if (input.kind === "ingress") return await this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
     const layer = input.layer as "everywhere" | "machine" | "space";
     if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
     const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
@@ -1279,8 +1532,20 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
+    // The checks and the poll are network work: they must not hold up an API request, so they
+    // run in the background and the tick returns at once.
+    if (!this.#checking) {
+      this.#checking = true;
+      void this.refreshChecks().catch(() => {}).finally(() => { this.#checking = false; });
+    }
     // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
     if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
+    // External events are read, never pushed: a source that is due is polled here.
+    if (!this.#polling) {
+      this.#polling = true;
+      void this.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`))
+        .finally(() => { this.#polling = false; });
+    }
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     // A tick touches every store on this machine: it gets each space's
     // already-resolved task-store settings, picked by exact id, instead of reading a file.
@@ -1310,7 +1575,6 @@ export class CollieService {
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
-    await this.applyPendingSettingsWrite();
     await this.refreshSettingsSnapshot();
     return { ...result, reaped };
   }
@@ -1748,14 +2012,23 @@ if (import.meta.main) {
   });
   // Collie reads its own workspaces.json; keep it current from Herdr's core API before serving.
   await service.refreshSpaces();
-  const socketPath = join(stateDir, "service.sock");
-  if (existsSync(socketPath)) unlinkSync(socketPath);
-  startAnswerServer(service, socketPath);
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
-  if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
-    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
+  // A socket from an older build is not an API any more: drop it so nothing keeps looking for one.
+  rmSync(join(stateDir, "service.sock"), { force: true });
+  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
+  // writes where it listens, so the CLI and the Settings page can find it.
+  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
+  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const api = startApiServer(service, apiPort, apiHost);
+  api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
+  service.listener = { host: apiHost, port: apiPort };
+  // `code_mtime` is the code this process loaded: a service started before an install is stale.
+  let codeMtime = 0;
+  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
+  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
   }
+  console.error(`collie API listening on http://${apiHost}:${apiPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {
@@ -1768,6 +2041,9 @@ if (import.meta.main) {
   await drain();
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
+  // A pasted token is validated as soon as it lands, not on the next task tick.
+  setInterval(() => {
+  }, 2_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }

@@ -59,7 +59,7 @@ bun tmp/shep-proxy.ts          # 监听 127.0.0.1:7799
 
 **风险要写清楚**：代理把 token 注入到每一个请求里，所以任何能连上 `127.0.0.1:7799` 的进程都等于拿到 shepherdr 设置的完整读写权。它只绑本机回环，不对外网暴露，但仍然不该长期留着。
 
-**它不影响 collie**：代理只转发到 `127.0.0.1:7788`，不碰 `~/.config/herdr-app`，不碰 collie 的 service（unix socket 在 `~/.local/state/collie/service.sock`，见 `service/main.ts:1349`），也不碰 collie 自己 vendor 的 task adapter。collie 的设置界面照常在 Herdr 窗口里开。
+**它不影响 collie**：代理只转发到 `127.0.0.1:7788`，不碰 `~/.config/herdr-app`，不碰 collie 的 service（HTTP API 的端点写在 `~/.local/state/collie/api.json`），也不碰 collie 自己 vendor 的 task adapter。collie 的设置界面照常在 Herdr 窗口里开。
 
 ---
 
@@ -109,9 +109,9 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 - **herdr**：窗口应用（`/Applications/Herdr.app`）加 `herdr-core`。`~/.config/herdr-app` 是它的插件目录——layout、mods、CLI、manifest 都装在这里。
 - **shepherdr**：一个 add-on 加一个常驻 service。3.1.33 还是「Herdr-window 安装」——它的 mods、artifacts add-on、layout、hooks 都在 `~/.config/herdr-app` 里；3.2.33 改成只留 service 和 web app，窗口里那些视图换成一个「Shepherdr lives in the web app」的提示。
-- **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（unix socket）和自己 vendor 的 task adapter。
+- **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（一个 HTTP API，端点在 `~/.local/state/collie/api.json`）和自己 vendor 的 task adapter。
 
-所以两边都 vendor 了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task` 和 `~/.local/share/collie/vendor/herdr-task/herdr_task`。升 shepherdr 不会改 collie 的那份；会冲突的是 `~/.config/herdr-app` 和 `~/.config/herdr-core/templates` 这两块。
+所以两边都 vendor 了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task` 和 `~/.local/share/collie/vendor/herdr-task/herdr_task`。升 shepherdr 不会改 collie 的那份；会冲突的是 `~/.config/herdr-app` 这一块（collie 的角色提示词装在它自己的 `~/.local/share/collie/templates/`，不再写 `~/.config/herdr-core/templates`）。
 
 ---
 
@@ -123,7 +123,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 要 web 化，需要的是 shepherdr 那套结构，而不是把 mod 搬过去：
 
-- service 侧 collie 已经有了——`service/main.ts` 监听 `~/.local/state/collie/service.sock`，设置读写走 `GET /settings/workspace`、`POST /settings/workspace/write`。
+- service 侧 collie 已经有了——`service/main.ts` 监听一个 HTTP API（端点写进 `~/.local/state/collie/api.json`），设置读写走 `GET /settings/workspace`、`POST /settings/workspace/write`。
 - 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Ticket 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
 
 结论：herdr 的执行底座（herdr-core + 终端 + 机器互联）本身与界面形态无关，shepherdr 已经证明可以整套搬到 web；collie 要跟上，得先把自己的 mod UI 从窗口 API 上解耦。
