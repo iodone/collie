@@ -45,7 +45,13 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
     if (owned === null || ![space.id, local].includes(owned)) continue;
     const direct = chatPane(k);
     const tab = k.labels?.["herdr.coordinator.tab"] ?? (role ? k.labels?.["herdr.tab"] : null) ?? null;
-    const chat = ps.find((p) => p.mod === "collie-chat" && (p.pane === direct || (!direct && p.tab === tab)));
+    // The chat pane this terminal claims, else a chat pane in its tab that no other live terminal
+    // claims: a tab can hold more than one chat, and the Coordinator's is the unclaimed one.
+    const claimed = new Set(terms.filter((x) => x.state === "live").map((x) => chatPane(x)).filter(Boolean));
+    const inTab = ps.filter((p) => p.mod === "collie-chat" && p.tab === tab);
+    const chat = (direct && ps.find((p) => p.pane === direct && p.mod === "collie-chat"))
+      ?? inTab.find((p) => !claimed.has(p.pane))
+      ?? inTab[0];
     if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
     if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
   }
