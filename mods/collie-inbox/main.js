@@ -286,61 +286,43 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
     });
     return false;
   }
-  let chat = coordinatorChat(work?.space);
-  if (!chat?.pane && chat?.tab) {
-    // Herdr loads a tab's panes when the tab is shown. So Reply shows the Space and its
-    // Coordinator tab itself, then looks for the pane the tab has just loaded: nobody has to
-    // switch by hand before replying.
-    const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab))
-      ?? spaces().find((item) => String(item.id).split("/").pop() === String(work?.space ?? "").split("/").pop());
-    if (owner && !owner.active) run("space.select", { id: owner.id });
-    run("tab.select", { id: chat.tab });
-    for (let attempt = 0; attempt < 12 && !chat?.pane && cx; attempt += 1) {
-      await new Promise((resolve) => cx.timer.after(150, () => resolve()));
-      chat = coordinatorChat(work?.space);
-    }
-  }
-  if (!chat?.pane && chat?.terminal) {
-    // A Coordinator whose chat pane is gone (its terminal carries no herdr.chat) gets one back:
-    // the chat is opened beside the terminal, and the chat itself parks that terminal.
-    run("pane.focus", { terminal: chat.terminal });
-    await exec("herdr-app", ["do", "pane.split", "--direction", "right", "--mod", "collie-chat",
-      "--props", JSON.stringify({ terminal: chat.terminal, thread: true, title: "Coordinator" })]);
-    for (let attempt = 0; attempt < 20 && !chat?.pane && cx; attempt += 1) {
-      await new Promise((resolve) => cx.timer.after(150, () => resolve()));
-      chat = coordinatorChat(work?.space);
-    }
-  }
-  if (!chat?.pane) {
-    // Say which Space and which tab: a pane that is not loaded is a tab nobody has opened yet.
-    const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat?.tab))
-      ?? spaces().find((item) => String(item.id).split("/").pop() === String(work?.space ?? "").split("/").pop());
-    const where = space?.name ?? work?.space ?? "这个 Space";
-    toast({
-      title: "Coordinator chat 没有加载",
-      body: chat?.tab
-        ? `已经切到 ${where} 的 Coordinator tab，但它没有 chat pane；重开一次 Coordinator chat 再试。`
-        : `${where} 没有 Coordinator 终端。`,
-      level: "error",
-    });
+  const chat = coordinatorChat(work.space);
+  if (!chat?.tab) {
+    toast({ title: "这个 Space 没有 Coordinator", body: `${work.space} 里没有 Coordinator 终端。`, level: "error" });
     return false;
   }
-  const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));
-  if (space && !space.active) run("space.select", { id: space.id });
+  // Show the Space and the Coordinator's tab: nobody has to switch by hand before replying.
+  const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab)) ?? null;
+  if (owner && !owner.active) run("space.select", { id: owner.id });
   run("tab.select", { id: chat.tab });
-  run("pane.focus", { pane: chat.pane });
+
   const live = liveRoles(target, terminals());
   const turnId = freshTurnId("reply");
   const message = replySuggestion(work, live);
-  setShared("collie-chat.request", {
-    pane: chat.pane, at: Date.now(), kind: "prefill",
-    text: replyContext(work, target, receipt, message, turnId),
-    reply: {
-      space: work.space, request_id: work.request_id ?? null,
-      task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
-      turn_id: turnId,
-    },
-  });
+  const text = replyContext(work, target, receipt, message, turnId);
+
+  if (chat.pane) {
+    // A Coordinator with a chat pane takes the draft itself; nothing is sent.
+    run("pane.focus", { pane: chat.pane });
+    setShared("collie-chat.request", {
+      pane: chat.pane, at: Date.now(), kind: "prefill",
+      text,
+      reply: {
+        space: work.space, request_id: work.request_id ?? null,
+        task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
+        turn_id: turnId,
+      },
+    });
+  } else if (chat.terminal) {
+    // A Coordinator that is a terminal: jump to it and leave the draft on the clipboard, unsent.
+    // Nothing is created: the chat is the terminal the person already has.
+    run("pane.focus", { terminal: chat.terminal });
+    cx?.write_to_clipboard?.(text);
+    toast({ title: "已跳到 Coordinator", body: "回复内容在剪贴板：粘贴后回车发送。", level: "info" });
+  } else {
+    toast({ title: "Coordinator 没有可聚焦的 pane", body: "它的 tab 里既没有 chat pane 也没有终端。", level: "error" });
+    return false;
+  }
   closeActionOverlay();
   return true;
 }
