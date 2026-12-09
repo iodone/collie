@@ -24,6 +24,21 @@ export const gitlab: Provider = {
   read(item) {
     return { iid: item.iid ?? item.id, url: item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
   },
+  facts(item) {
+    const names = (list: unknown): string[] =>
+      (Array.isArray(list) ? list : []).map((person: any) => String(person?.username ?? person?.name ?? "")).filter(Boolean);
+    return {
+      state: typeof item.state === "string" ? item.state : null,
+      author: typeof item.author?.username === "string" ? item.author.username : null,
+      labels: (Array.isArray(item.labels) ? item.labels : []).map(String).sort(),
+      draft: typeof item.draft === "boolean" ? item.draft : null,
+      assignees: names(item.assignees),
+      reviewers: names(item.reviewers),
+      milestone: typeof item.milestone?.title === "string" ? item.milestone.title : null,
+      merge_status: typeof item.detailed_merge_status === "string" ? item.detailed_merge_status
+        : typeof item.merge_status === "string" ? item.merge_status : null,
+    };
+  },
   expandNotes(connection, repo, item) {
     return `${baseUrl(connection)}/projects/${encodeURIComponent(repo)}/merge_requests/${item.iid}/notes`;
   },

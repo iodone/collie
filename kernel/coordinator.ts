@@ -10,6 +10,8 @@ export interface CoordinatorResult {
   decision: Json | null;
   request: Json | null;
   message: string | null;
+  /** "This does not belong on the work surface": closes the lane, spawns nothing, notifies. */
+  dismissed?: Json | null;
 }
 export interface CoordinateOptions {
   ledger: Ledger;
@@ -225,6 +227,17 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       occurrences: message.merge?.occurrences ?? 1,
       ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
       ...(message.revision ? { revision: message.revision } : {}),
+      // What the source says about the object, and what changed this time: the Coordinator judges
+      // from these, not from the body.
+      ...(message.state !== undefined ? { state: message.state } : {}),
+      ...(message.author !== undefined ? { author: message.author } : {}),
+      ...(message.labels !== undefined ? { labels: message.labels } : {}),
+      ...(message.draft !== undefined ? { draft: message.draft } : {}),
+      ...(message.assignees !== undefined ? { assignees: message.assignees } : {}),
+      ...(message.reviewers !== undefined ? { reviewers: message.reviewers } : {}),
+      ...(message.milestone !== undefined ? { milestone: message.milestone } : {}),
+      ...(message.merge_status !== undefined ? { merge_status: message.merge_status } : {}),
+      ...(message.change !== undefined ? { change: message.change } : {}),
     },
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
@@ -274,9 +287,26 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const proposal = output.decision ?? null;
   const outputRequest = output.request ?? null;
   const naturalMessage = output.message ?? null;
-  if (!proposal && !outputRequest && naturalMessage === null) throw new Error("CoordinatorResult requires at least one non-null field");
+  const dismissed = output.dismissed ?? null;
+  if (!proposal && !outputRequest && naturalMessage === null && dismissed === null) {
+    throw new Error("CoordinatorResult requires at least one non-null field");
+  }
   if (origin !== "human" && naturalMessage !== null) throw new Error("natural message is allowed only for human origin");
   if (naturalMessage !== null && typeof naturalMessage !== "string") throw new Error("CoordinatorResult.message must be a string or null");
+  if (dismissed !== null) {
+    // A dismissal is a verdict, not a Decision: it records nothing, spawns nothing, and the
+    // service closes the lane and tells the person once.
+    if (proposal || outputRequest || naturalMessage !== null) {
+      throw new Error("dismissed cannot be combined with a Decision, a Request or a message");
+    }
+    if (typeof dismissed !== "object" || Array.isArray(dismissed)
+      || typeof dismissed.reason !== "string" || !dismissed.reason.trim() || dismissed.reason.length > 200) {
+      throw new Error("CoordinatorResult.dismissed requires reason ≤ 200 chars");
+    }
+    const verdict = { decision: null, request: null, message: null, dismissed: { reason: dismissed.reason } };
+    assertValid(verdict, "urn:collie:coordinator-result:v1");
+    return verdict;
+  }
 
   let decision: Json | null = null;
   let request: Json | null = null;

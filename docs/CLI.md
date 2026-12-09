@@ -335,7 +335,9 @@ CLI 会把 payload POST 到 service 的 `/v1/ingress`。
 - payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
 - payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
 - `native_id` / `key` 不再是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
-- 同一身份带不同正文是 `conflict`（拒收），不是第二次判断。
+- 同一身份带不同正文也是 `duplicate`（第一次的正文仍然有效），drift 会记成一条 fyi 通知。
+- `change` 说明这一次变了什么：声明 `change: {action, fields}`，或给 webhook 的 `action` / `changes`；都没有就写 `unknown`（来源知道但没说）。
+- 对象事实 `state` / `author` / `labels` / `draft` / `assignees` / `reviewers` / `milestone` / `merge_status` 声明了就带，没声明就是 `null`（这个来源不知道）。
 
 可选 bearer token：
 

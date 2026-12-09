@@ -169,6 +169,7 @@ continuation 示例：
 - `priority` / `hold` 指向已有 task。
 - `emit_command` 带 `egress`；不可逆动作声明风险，由 service guard 创建独立 Approval Request。
 - `noop` 表示不行动，不创建 Inbox Work 或通知。
+- `dismissed: { "reason": "…" }` 表示这条消息**不属于工作面**：service 关闭泳道、不派 Task、只发一条 fyi 通知。它与 `noop` 不同——`noop` 是判断过、无需行动；`dismissed` 是这条不该在这里。不得与 Decision / Request / message 同时出现。
 - Accept / Archive / drop / finalization 不是 Decision action；它们只由 human Reply + Task `done` facts 表示，外部结果使用 Delivery facts。
 - 评审任务的 MR 评论是任务交付物时，driver 按 review playbook 直接发布，不需要独立 delivery 或额外 Approval Request。需要外发非评审交付物的评论或其他高风险 delivery 时，使用 `emit_command` 并等待 Approval Request 的结构化 final Reply。
 

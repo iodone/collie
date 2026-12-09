@@ -18,10 +18,19 @@ interface Lane {
   open: boolean;
   dispatch: Dispatch | null;
   decisionIds?: string[];
+  /** Until when updates of this object only coalesce; one re-judgment is owed afterwards. */
+  cooldown_until?: string;
+  /** An update arrived while the lane was closed and inside its cooldown. */
+  owed?: boolean;
 }
 
-/** The same identity arriving again with different immutable content. */
-export class IngressConflict extends Error {}
+/** The same identity arriving again. `drift` says the body differs from the first one. */
+export type Ingested = {
+  status: "accepted" | "merged" | "recorded" | "duplicate";
+  event: Json;
+  dispatches: Dispatch[];
+  drift?: { digest: string; previous_digest: string };
+};
 
 const objectKey = (event: Json): string => {
   if (!event.object || typeof event.object.kind !== "string" || typeof event.object.id !== "string") {
@@ -45,16 +54,18 @@ export class Ingress {
   readonly #events = new Map<string, Json>();
   readonly #lanes = new Map<string, Lane>();
 
-  ingest(input: Json): { status: "accepted" | "merged" | "recorded" | "duplicate"; event: Json; dispatches: Dispatch[] } {
+  ingest(input: Json): Ingested {
     const acceptable = checkEventAcceptable(input);
     if (!acceptable.ok) throw new Error(acceptable.reasons.join("; "));
     const dedupeKey = `${input.source}:${input.key}`;
     const previous = this.#events.get(dedupeKey);
     if (previous) {
-      if (previous.id !== input.id || previous.data_digest !== input.data_digest || previous.object.id !== input.object.id) {
-        throw new IngressConflict(`duplicate event key ${dedupeKey} has different immutable content`);
-      }
-      return { status: "duplicate", event: previous, dispatches: [] };
+      // Identity is the object plus its version, so this is the same Message however it was
+      // delivered. The first body stands; a body that differs is drift the pipeline reports.
+      const drift = previous.data_digest !== input.data_digest
+        ? { digest: input.data_digest, previous_digest: previous.data_digest }
+        : undefined;
+      return { status: "duplicate", event: previous, dispatches: [], ...(drift ? { drift } : {}) };
     }
 
     const kind = objectKey(input);
@@ -85,8 +96,15 @@ export class Ingress {
       return { status: "merged", event, dispatches: [] };
     }
 
+    // A lane that was just judged does not wake the Coordinator again for every update of the same
+    // object: the updates coalesce, and one re-judgment is owed when the cooldown runs out.
+    if (old?.cooldown_until && Date.parse(old.cooldown_until) > Date.parse(String(input.received_at ?? ""))) {
+      this.#lanes.set(laneKey, { ...old, event, owed: true });
+      return { status: "merged", event, dispatches: [] };
+    }
+
     const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), message: event, event };
-    this.#lanes.set(laneKey, { event, open: true, dispatch });
+    this.#lanes.set(laneKey, { event, open: true, dispatch, cooldown_until: undefined, owed: false });
     return { status: "accepted", event, dispatches: [dispatch] };
   }
 
@@ -126,9 +144,26 @@ export class Ingress {
   }
 
   /** Completion closes only this lane; the next event starts a new judgment with history intact. */
-  completeLane(laneKey: string): void {
+  completeLane(laneKey: string, at?: string, cooldownMs = 0): void {
     const lane = this.#lanes.get(laneKey);
     if (!lane) throw new Error(`unknown lane: ${laneKey}`);
     lane.open = false;
+    if (at && cooldownMs > 0) lane.cooldown_until = new Date(Date.parse(at) + cooldownMs).toISOString();
+  }
+
+  /**
+   * Lanes whose cooldown has run out and that are owed one re-judgment: the object moved while the
+   * lane was closed, and several updates have to become a single judgment.
+   */
+  dueLanes(at: string): { laneKey: string; event: Json; space: string }[] {
+    const due: { laneKey: string; event: Json; space: string }[] = [];
+    for (const [laneKey, lane] of this.#lanes) {
+      if (lane.open || !lane.owed) continue;
+      if (lane.cooldown_until && Date.parse(lane.cooldown_until) > Date.parse(at)) continue;
+      lane.open = true;
+      lane.owed = false;
+      due.push({ laneKey, event: lane.event, space: spaceFor(lane.event) });
+    }
+    return due;
   }
 }

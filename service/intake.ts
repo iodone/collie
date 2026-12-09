@@ -7,6 +7,53 @@ type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+/** What changed this time: a declared `change`, else the webhook's action and changed keys. */
+function changeOf(input: Json): Json | "unknown" {
+  const declared = input.change;
+  if (declared === "unknown") return "unknown";
+  if (declared !== undefined && declared !== null) {
+    if (typeof declared !== "object" || Array.isArray(declared)) throw new Error("invalid change");
+    const { action, fields } = declared as Json;
+    if (typeof action !== "string" || !action || action.length > 40) throw new Error("invalid change.action");
+    if (!Array.isArray(fields) || fields.some((field) => typeof field !== "string" || !field || field.length > 40)) {
+      throw new Error("invalid change.fields");
+    }
+    return { action, fields: fields.map(String) };
+  }
+  const action = typeof input.action === "string" && input.action ? input.action.slice(0, 40) : null;
+  if (!action) return "unknown";
+  const changed = input.changes && typeof input.changes === "object" && !Array.isArray(input.changes)
+    ? Object.keys(input.changes).sort().slice(0, 40)
+    : [];
+  return { action, fields: changed };
+}
+
+/** What the envelope says about the object itself; a field it does not carry is `null`. */
+function factsOf(input: Json): Json {
+  const names = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : []).map((item) => String(item)).filter(Boolean).slice(0, 20);
+  const text = (value: unknown, max: number): string | null =>
+    typeof value === "string" && value ? value.slice(0, max) : null;
+  return {
+    state: text(input.state, 40),
+    author: text(input.author, 200),
+    labels: (Array.isArray(input.labels) ? input.labels : []).map(String).filter(Boolean).slice(0, 50),
+    draft: typeof input.draft === "boolean" ? input.draft : null,
+    assignees: names(input.assignees),
+    reviewers: names(input.reviewers),
+    milestone: text(input.milestone, 200),
+    merge_status: text(input.merge_status, 40),
+  };
+}
+
+/** The local directory the envelope says the repository lives in; declared, never inferred. */
+function repodirOf(input: Json): string | undefined {
+  const value = input.repodir;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !/^(\/|~\/)/.test(value) || value.length > 500) throw new Error("invalid repodir");
+  return value;
+}
+
 /** What the envelope says the message is about. A source that names no object says `none`. */
 function objectOf(input: Json): MessageObject {
   const value = input.object;
@@ -107,6 +154,9 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     title: `${type} ${object.id}`.slice(0, 200),
     ...(repoOf(input) ? { repo: repoOf(input) } : {}),
     ...(attachmentsOf(input) ? { attachments: attachmentsOf(input) } : {}),
+    facts: factsOf(input),
+    change: changeOf(input),
+    ...(repodirOf(input) ? { repodir: repodirOf(input) } : {}),
     space_candidates: spaces,
     data_ref: dataRef,
     data_digest: `sha256:${hash(body)}`,

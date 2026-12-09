@@ -26,6 +26,20 @@
       "pattern": "\\S",
       "maxLength": 20000,
       "description": "仅用于交互 Chat 的非空自然语言回复；Event 必须为 null。"
+    },
+    "dismissed": {
+      "description": "这条消息不属于工作面：关闭泳道、不派 Task、只通知。与 noop 不同——noop 是判断过、无需行动。",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason"],
+          "properties": {
+            "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
+          }
+        },
+        { "type": "null" }
+      ]
     }
   },
   "anyOf": [
@@ -40,6 +54,10 @@
     {
       "required": ["message"],
       "properties": { "message": { "type": "string" } }
+    },
+    {
+      "required": ["dismissed"],
+      "properties": { "dismissed": { "type": "object" } }
     }
   ]
 }

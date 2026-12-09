@@ -5,6 +5,21 @@ type Json = Record<string, any>;
 export interface MessageObject { kind: string; id: string; url?: string }
 export interface MessageRevision { kind: string; value: string; ref?: string }
 
+/** What the source says about the object itself. `null` is "this source cannot know". */
+export interface ObjectFacts {
+  state?: string | null;
+  author?: string | null;
+  labels?: string[];
+  draft?: boolean | null;
+  assignees?: string[];
+  reviewers?: string[];
+  milestone?: string | null;
+  merge_status?: string | null;
+}
+
+/** What changed this time; `"unknown"` is "this source knows and did not say". */
+export type MessageChange = { action: string; fields: string[] } | "unknown";
+
 /** What an adapter knows. The key and the id are never declared: they are derived from these. */
 export interface MessageInput {
   source: string;
@@ -20,6 +35,8 @@ export interface MessageInput {
   attachments?: Json[];
   repodir?: string;
   hops?: number;
+  facts?: ObjectFacts;
+  change?: MessageChange;
 }
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -76,6 +93,8 @@ export function buildMessage(input: MessageInput): Json {
     ...(input.repo === undefined ? {} : { repo: input.repo }),
     ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
     ...(input.repodir === undefined ? {} : { repodir: input.repodir }),
+    ...(input.facts === undefined ? {} : { ...input.facts }),
+    ...(input.change === undefined ? {} : { change: input.change }),
     data_ref: input.data_ref,
     data_digest: input.data_digest,
     hops: input.hops ?? 0,

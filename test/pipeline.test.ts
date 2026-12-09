@@ -49,10 +49,10 @@ const cases: Case[] = [
     expect: ["coordinate/judge", "lane/merged"],
   },
   {
-    name: "the same identity with a different body is a conflict",
+    name: "the same identity with a different body is a duplicate, and the drift is reported",
     steps: [message(), broken({ data_digest: digest("1") })],
-    expect: ["coordinate/judge", "lane/conflict"],
-    reason: "different immutable content",
+    expect: ["coordinate/judge", "lane/duplicate"],
+    reason: "previous_digest",
   },
   {
     name: "a Message with no revision is refused: identity is the object plus its version",
@@ -111,6 +111,40 @@ describe("the judgment pipeline", () => {
       if (item.reason) expect(JSON.stringify(verdicts.at(-1))).toContain(item.reason);
     });
   }
+
+  test("a source's own rules dismiss a Message before the Coordinator is asked", () => {
+    const ingress = new Ingress();
+    const labelled = message({ facts: { labels: ["skip"], author: "someone" } });
+    const verdict = judge(labelled, (input) => ingress.ingest(input), { exclude: { labels: ["skip"] } });
+    expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed", opened: true });
+    expect(verdict.stage === "relevance" && verdict.reason).toContain("label skip");
+    // The service closes the lane a dismissal opened, so a later update of the same object can be
+    // judged instead of merging into a lane nobody is working on.
+    if (verdict.stage === "relevance") ingress.completeLane(verdict.laneKey);
+    const later = judge(message({ revision: { kind: "updated_at", value: "2026-12-07T13:00:00.000+08:00" } }), (input) => ingress.ingest(input));
+    expect(later).toMatchObject({ stage: "coordinate", verdict: "judge" });
+  });
+
+  test("an include rule that nothing in the Message satisfies dismisses it too", () => {
+    const ingress = new Ingress();
+    const verdict = judge(message({ facts: { labels: ["chore"], author: "someone" } }), (input) => ingress.ingest(input), {
+      include: { labels: ["needs-work"] },
+    });
+    expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed" });
+  });
+
+  test("a bot author is a rule like any other", () => {
+    const ingress = new Ingress();
+    const verdict = judge(message({ facts: { author: "dependabot[bot]" } }), (input) => ingress.ingest(input), { exclude: { bot: true } });
+    expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed" });
+    expect(verdict.stage === "relevance" && verdict.reason).toContain("bot=true");
+  });
+
+  test("a Message with no rules is judged whatever it carries", () => {
+    const ingress = new Ingress();
+    const verdict = judge(message({ facts: { labels: ["skip"], author: "dependabot[bot]", draft: true } }), (input) => ingress.ingest(input));
+    expect(verdict).toMatchObject({ stage: "coordinate", verdict: "judge" });
+  });
 
   test("the verdict depends on the Message, not on the adapter that produced it", () => {
     const sources = ["gitlab", "flume", "cli"];
