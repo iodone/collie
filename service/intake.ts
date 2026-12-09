@@ -1,11 +1,19 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { buildMessage, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** A source-controlled string that ends up in a brief or a prompt: one line, no control characters. */
+function line(value: unknown, field: string, max: number): string {
+  if (typeof value !== "string" || !value || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error(`invalid ${field}`);
+  }
+  return value;
+}
 
 /** What changed this time: a declared `change`, else the webhook's action and changed keys. */
 function changeOf(input: Json): Json | "unknown" {
@@ -46,14 +54,6 @@ function factsOf(input: Json): Json {
   };
 }
 
-/** The local directory the envelope says the repository lives in; declared, never inferred. */
-function repodirOf(input: Json): string | undefined {
-  const value = input.repodir;
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || !/^(\/|~\/)/.test(value) || value.length > 500) throw new Error("invalid repodir");
-  return value;
-}
-
 /** What the envelope says the message is about. A source that names no object says `none`. */
 function objectOf(input: Json): MessageObject {
   const value = input.object;
@@ -62,8 +62,8 @@ function objectOf(input: Json): MessageObject {
     const { kind, id, url } = value as Json;
     if (typeof kind !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(kind)) throw new Error("invalid object.kind");
     if (typeof id !== "string" || !id || id.length > 240) throw new Error("invalid object.id");
-    if (url !== undefined && (typeof url !== "string" || !url || url.length > 1000)) throw new Error("invalid object.url");
-    return url === undefined ? { kind, id } : { kind, id, url };
+    if (url !== undefined && url !== null) return { kind, id, url: line(url, "object.url", 1000) };
+    return { kind, id };
   }
   const subject = String(input.subject ?? "").trim().slice(0, 200);
   if (!subject) throw new Error("intake requires object or subject");
@@ -78,8 +78,7 @@ function repoOf(input: Json): Json | undefined {
   const out: Json = {};
   for (const key of ["url", "path", "name"]) {
     if (value[key] === undefined || value[key] === null) continue;
-    if (typeof value[key] !== "string" || !value[key] || value[key].length > 500) throw new Error(`invalid repo.${key}`);
-    out[key] = value[key];
+    out[key] = line(value[key], `repo.${key}`, 500);
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -91,11 +90,12 @@ function attachmentsOf(input: Json): Json[] | undefined {
   if (!Array.isArray(value) || value.length > 20) throw new Error("invalid attachments");
   return value.map((item) => {
     if (typeof item !== "object" || Array.isArray(item) || typeof item.kind !== "string"
-      || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.kind) || typeof item.url !== "string" || !item.url || item.url.length > 1000) {
+      || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.kind)) {
       throw new Error("invalid attachment");
     }
+    const url = line(item.url, "attachment url", 1000);
     if (item.title !== undefined && (typeof item.title !== "string" || item.title.length > 300)) throw new Error("invalid attachment title");
-    return item.title === undefined ? { kind: item.kind, url: item.url } : { kind: item.kind, url: item.url, title: item.title };
+    return item.title === undefined ? { kind: item.kind, url } : { kind: item.kind, url, title: item.title };
   });
 }
 
@@ -116,8 +116,26 @@ const now = (): string => new Date().toISOString();
  * flume or any vendor schema here: it persists the envelope as data and only
  * derives the small durable Message shell. The coordinator/agent interprets it.
  */
+/**
+ * A caller-supplied body is read by the Coordinator and by a Task, so it may only be a file Collie
+ * itself wrote: without this an app key (or a file dropped into the intake directory) could point
+ * `data_ref` at any absolute path on the machine.
+ */
+export function assertBodyInside(stateDir: string, input: Json): void {
+  const ref = typeof input.data_ref === "string" ? input.data_ref : "";
+  if (!ref.startsWith("/")) return; // the invariants refuse this later
+  const root = resolve(stateDir);
+  const target = resolve(ref);
+  if (target !== root && !target.startsWith(root + sep)) {
+    throw new Error(`data_ref must be a file inside ${root}, got ${target}`);
+  }
+}
+
 export function intakeEvent(input: Json, stateDir: string): Json {
-  if (input.id && input.data_ref && input.data_digest && input.merge) return input;
+  if (input.id && input.data_ref && input.data_digest && input.merge) {
+    assertBodyInside(stateDir, input);
+    return input;
+  }
 
   // A delivery id is not part of the Message: the same object at the same version, redelivered
   // under a new id, has to produce the same body and therefore the same digest.
@@ -144,9 +162,12 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   if (!revision) throw new Error("intake requires revision {kind, value}: identity is the object plus its version");
 
   const id = messageId(source, messageKey(object, revision));
+  const digest = hash(body);
   const directory = join(stateDir, "intake");
   mkdirSync(directory, { recursive: true });
-  const dataRef = join(directory, `${id}.json`);
+  // Named by its own digest: a later delivery of the same identity cannot overwrite the body the
+  // ledger recorded, and every data_ref keeps matching its own data_digest.
+  const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.json`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const received = now();
   return buildMessage({
@@ -156,10 +177,9 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     ...(attachmentsOf(input) ? { attachments: attachmentsOf(input) } : {}),
     facts: factsOf(input),
     change: changeOf(input),
-    ...(repodirOf(input) ? { repodir: repodirOf(input) } : {}),
     space_candidates: spaces,
     data_ref: dataRef,
-    data_digest: `sha256:${hash(body)}`,
+    data_digest: `sha256:${digest}`,
     received_at: received,
   });
 }

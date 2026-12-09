@@ -4,11 +4,13 @@ import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
 import { buildMessage, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
-import { changedFields, readPollState, writePollState } from "./poll-state.ts";
+import { changedFields, readPollState, type Sighting } from "./poll-state.ts";
 
 type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+/** A provider decides how large a body is; this is where that stops being unbounded. */
+const MAX_BODY_BYTES = 512 * 1024;
 const compact = (value: unknown, max: number): string => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 /** A title the Event invariants accept: no braces, and no leading blank or dash. */
@@ -85,10 +87,15 @@ export type Built = { event: Json } | { refused: string } | { error: string };
 export function buildEvent(input: {
   connection: ConnectionConfig; source: SourceConfig; repo: string; kind: string;
   item: Json; stateDir: string; now: string; provider: string;
+  /** The source's name in sources.json; its Messages and its remembered objects live under it. */
+  name?: string;
   /** What this source last reported about the object, when it has reported before. */
   previous?: { revision: string; facts: ObjectFacts };
 }): Built {
   const { connection, source, repo, kind, item, stateDir, now, provider } = input;
+  // A source is the unit that declares things (its Space, its repo_dirs, its rules), so it is also
+  // the dedupe namespace: two sources reading one repository are two Messages, not one.
+  const sourceName = input.name ?? provider;
   const updatedAt = typeof item.updated_at === "string" ? item.updated_at : "";
   const url = typeof item.web_url === "string" ? item.web_url : typeof item.html_url === "string" ? item.html_url : "";
   const iid = kind === "note" ? item.id : item.iid;
@@ -99,11 +106,15 @@ export function buildEvent(input: {
   const objectId = objectIdFor(repo, kind, item);
   const object: MessageObject = { kind: objectKind, id: objectId, url };
   const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
-  const id = messageId(provider, messageKey(object, revision));
+  const id = messageId(sourceName, messageKey(object, revision));
   const body = canonicalBody(kind, repo, item);
+  if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
+  const digest = hash(body);
   const directory = join(stateDir, "event-bodies");
   mkdirSync(directory, { recursive: true });
-  const dataRef = join(directory, `${id}.md`);
+  // Named by its own digest: a provider that reports a volatile field for an unchanged revision
+  // cannot overwrite the body the ledger recorded.
+  const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.md`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const opened = typeof item.created_at === "string" && item.created_at === updatedAt;
   const facts = providerFor(provider).facts(item);
@@ -113,7 +124,7 @@ export function buildEvent(input: {
   const repodir = typeof source.repo_dirs?.[repo] === "string" && source.repo_dirs[repo] ? source.repo_dirs[repo] : undefined;
   return {
     event: buildMessage({
-      source: provider,
+      source: sourceName,
       type: `${kind}.${opened ? "opened" : "updated"}`,
       object,
       revision,
@@ -129,7 +140,7 @@ export function buildEvent(input: {
         ? { action: "updated", fields: changedFields(seenBefore.facts, facts) }
         : opened || !input.previous ? { action: "opened", fields: [] } : "unknown",
       data_ref: dataRef,
-      data_digest: `sha256:${hash(body)}`,
+      data_digest: `sha256:${digest}`,
       received_at: now,
     }),
   };
@@ -144,7 +155,7 @@ const httpFetch: Fetcher = async (url, headers) => {
   return Array.isArray(payload) ? payload : [];
 };
 
-export type PollResult = { events: Json[]; refused: string[]; errors: string[] };
+export type PollResult = { events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[] };
 
 /**
  * Read one source once: every repository, every kind, every state. What is remembered between
@@ -162,15 +173,16 @@ export async function pollSource(input: {
   const fetchItems = input.fetchItems ?? httpFetch;
   const stateName = input.name ?? provider;
   const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
-  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"] };
+  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], remembered: [] };
   const system = providerFor(provider);
   const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
-  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"] };
+  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], remembered: [] };
   const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
-  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"] };
+  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [] };
   const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
   const headers = system.headers(token);
   const state = readPollState(stateDir, stateName);
+  const remembered: Sighting[] = [];
   const events: Json[] = [];
   const refused: string[] = [];
   const errors: string[] = [];
@@ -196,25 +208,19 @@ export async function pollSource(input: {
           const objectId = objectIdFor(repo, kind, item);
           const built = buildEvent({
             connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,
+            name: stateName,
             ...(state.objects[objectId] ? { previous: state.objects[objectId] } : {}),
           });
           if ("event" in built) {
             events.push(built.event);
-            // Remember only a version this poll actually reported, so a re-read of an old revision
-            // never rewrites what the source last said.
-            if (state.objects[objectId]?.revision !== built.event.revision.value) {
-              state.objects[objectId] = {
-                revision: built.event.revision.value,
-                facts: system.facts(item),
-                seen_at: now.toISOString(),
-              };
-            }
+            // Every sighting refreshes seen_at, so eviction drops what a source stopped reporting
+            // rather than what it has been reporting unchanged for the longest.
+            remembered.push({ objectId, revision: built.event.revision.value, facts: system.facts(item), seen_at: now.toISOString() });
           } else if ("refused" in built) { if (!refused.includes(built.refused)) refused.push(built.refused); }
           else errors.push(built.error);
         }
       }
     }
   }
-  writePollState(stateDir, stateName, state);
-  return { events, refused, errors };
+  return { events, refused, errors, remembered };
 }

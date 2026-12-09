@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
+import { occurrenceKey } from "./message-shape.ts";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -130,7 +131,7 @@ function buildDecision(
     decided_by: decidedBy,
     decided_at: at,
     occurrence: {
-      object_key: message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
+      object_key: occurrenceKey(message),
       kind: message.object?.kind ?? "none",
       round,
       hops: message.hops ?? 0,
@@ -171,8 +172,8 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const at = (options.now ?? (() => new Date()))().toISOString();
   const message = messageOf(dispatch);
   const origin = options.origin ?? (message.source === "human" ? "human" : "event");
-  const occurrenceKey = message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`;
-  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === occurrenceKey).length + 1;
+  const objectKeyOfMessage = occurrenceKey(message);
+  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfMessage).length + 1;
 
   const budget = checkBudget(ledger.cases, at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
@@ -223,7 +224,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       ...(message.reply ? { reply: message.reply } : {}),
       hops: message.hops ?? 0, received_at: message.received_at,
       lane_key: message.merge?.lane_key ?? `message:${message.id}`,
-      object_key: occurrenceKey,
+      object_key: objectKeyOfMessage,
       occurrences: message.merge?.occurrences ?? 1,
       ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
       ...(message.revision ? { revision: message.revision } : {}),

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { buildEvent, lookbackFor, parseEvery, pollSource, spaceFor } from "../service/poll.ts";
+import { readPollState, rememberSightings, writePollState } from "../service/poll-state.ts";
 import { providers } from "../service/providers/index.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -81,11 +82,19 @@ describe("pull sources", () => {
   test("a polled object carries what the source says about it, and what changed since last time", async () => {
     const dir = scratch("collie-poll-facts-");
     try {
-      const read = async (items: unknown[], now: string) => pollSource({
-        connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir,
-        now: new Date(now), every: "60s", provider: "gitlab", name: "miergo-mrs",
-        fetchItems: async () => items as any,
-      });
+      // pollSource reports what it saw; remembering it is the caller's job, and only for a Message
+      // the pipeline took — exactly what the service does after handleEvent.
+      const read = async (items: unknown[], now: string) => {
+        const result = await pollSource({
+          connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir,
+          now: new Date(now), every: "60s", provider: "gitlab", name: "miergo-mrs",
+          fetchItems: async () => items as any,
+        });
+        const state = readPollState(dir, "miergo-mrs");
+        rememberSightings(state, result.remembered);
+        writePollState(dir, "miergo-mrs", state);
+        return result;
+      };
       const first = await read([item], "2026-12-07T12:00:00.000Z");
       expect(first.events).toHaveLength(1);
       const event = first.events[0];

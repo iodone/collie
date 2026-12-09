@@ -3,14 +3,14 @@ import { join } from "node:path";
 
 type Json = Record<string, any>;
 
-export type ActivityCounts = { accepted: number; merged: number; duplicate: number; recorded: number; refused: number };
+export type ActivityCounts = { accepted: number; merged: number; duplicate: number; recorded: number; dismissed: number; refused: number };
 /** What polling has seen of one source. Nothing here steers a poll: it is what the page shows. */
 export type SourceActivity = { last_polled_at: string | null; last_event_at: string | null; last_error: string | null; counts: ActivityCounts };
 /** What one native client has sent. */
 export type ClientActivity = { last_event_at: string | null; last_error: string | null; counts: ActivityCounts };
 export type IngressActivity = { sources: Record<string, SourceActivity>; clients: Record<string, ClientActivity> };
 
-const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 0, recorded: 0, refused: 0 });
+const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 0, recorded: 0, dismissed: 0, refused: 0 });
 export const emptySourceActivity = (): SourceActivity => ({ last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts() });
 export const emptyClientActivity = (): ClientActivity => ({ last_event_at: null, last_error: null, counts: emptyCounts() });
 

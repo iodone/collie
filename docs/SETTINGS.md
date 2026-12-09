@@ -294,7 +294,7 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 Collie 主动读的外部系统，按 **Space** 分组：顶部是和工作区「Applies to」同一个 Space 下拉（通用 `spaceMenu`，Pull 用 `pull-scope-*`，没有 Everywhere）。
 
 - **Connections**（所有 Space 共用）：provider（首期 `gitlab`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
-- **Sources in \<Space\>**：只列读进这个 Space 的 source。字段是 `connection`、`kinds`（`merge_request` / `issue`）、`repos`、`states`（`opened` / `closed` / `all`）、`every`（`60s` / `2m`）、默认 `space` 与 `space_map`（repo → space）；`Add source` 预填当前 Space。每张卡有 `Poll now`、状态行（上次轮询 + 计数）、`→ this Space: <repo> (space_map | default space)`，以及最近错误。
+- **Sources in \<Space\>**：只列读进这个 Space 的 source。字段是 `connection`、`kinds`（`merge_request` / `issue`）、`repos`、`states`（`opened` / `closed` / `all`）、`every`（`60s` / `2m`）、默认 `space` 与 `space_map`（repo → space）、`repo_dirs`（repo → 本地目录，**只声明不推断**）、`include` / `exclude`（labels / authors / assignees / draft / bot；命中就不建 Case）；`Add source` 预填当前 Space。每张卡有 `Poll now`、状态行（上次轮询 + 计数）、`→ this Space: <repo> (space_map | default space)`，以及最近错误。
 - **Unmapped repositories**：配了但没有 Space 的 repo 会被列出来 —— 它们会被拒绝并通知。
 - 没有任何 connection 时，页面给出三步引导：GitLab 只读 token（`read_api`）→ `collie secret set <name>` → 建 connection 与 source → `Poll now`。
 

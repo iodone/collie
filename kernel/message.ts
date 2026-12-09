@@ -1,3 +1,5 @@
+import { laneKeyFor, objectKey } from "./message-shape.ts";
+
 type Json = Record<string, any>;
 
 export interface HumanMessageInput {
@@ -26,8 +28,8 @@ export function humanMessage(input: HumanMessageInput): Json {
     hops: 0,
     received_at: input.at,
     merge: {
-      lane_key: `coordinator:none:${input.id}`,
-      object_key: `none:${input.id}`,
+      lane_key: laneKeyFor({ kind: "none", id: input.id }),
+      object_key: objectKey({ kind: "none", id: input.id }),
       first_seen_at: input.at,
       occurrences: 1,
     },

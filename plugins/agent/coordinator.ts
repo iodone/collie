@@ -118,7 +118,7 @@ function parseOutput(stdout: string): { result: unknown; session: string | null 
   try {
     const direct = JSON.parse(trimmed);
     const session = direct?.session_id ?? direct?.session ?? direct?.thread_id ?? null;
-    if (direct && typeof direct === "object" && ("decision" in direct || "request" in direct)) {
+    if (direct && typeof direct === "object" && ("decision" in direct || "request" in direct || "dismissed" in direct)) {
       const result = { ...direct };
       delete result.session_id;
       delete result.session;

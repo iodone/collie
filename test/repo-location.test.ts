@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,54 @@ describe("repository location", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a directory whose origin is another repository is asked about, not used", async () => {
+    const dir = scratch();
+    const repo = join(dir, "elsewhere");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "--quiet"]);
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://git.example/other/project.git"]);
+    const calls: string[][] = [];
+    try {
+      const service = serviceFor(dir, dir, () => spawnWith({ repodir: repo }), calls);
+      const [result] = await service.process(aboutRepo());
+      expect(result.decision).toBeNull();
+      expect(result.request?.prompt).toContain("origin");
+      expect(calls.some((call) => call[0] === "add")).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a directory with no origin at all cannot be confirmed, and is asked about", async () => {
+    const dir = scratch();
+    const repo = join(dir, "no-origin");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "--quiet"]);
+    const calls: string[][] = [];
+    try {
+      const service = serviceFor(dir, dir, () => spawnWith({ repodir: repo }), calls);
+      const [result] = await service.process(aboutRepo());
+      expect(result.request?.prompt).toContain("origin");
+      expect(calls.some((call) => call[0] === "add")).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a directory whose origin is the repository the message names is used", async () => {
+    const dir = scratch();
+    const repo = join(dir, "miergo");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "--quiet"]);
+    // The same repository, spelled the way a git remote spells it.
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@git.example:olap/miergo.git"]);
+    const calls: string[][] = [];
+    try {
+      const service = serviceFor(dir, dir, () => spawnWith({ repodir: repo }), calls);
+      // The spawn goes through; the inert adapter then fails on `add`, which is not this test's
+      // subject — the folder it was told is.
+      await service.process(aboutRepo()).catch(() => {});
+      const add = calls.find((call) => call[0] === "add");
+      expect(add?.[add.indexOf("--folder") + 1]).toBe(repo);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("the one-shot Coordinator runs in the Space's own folder", async () => {
     const dir = scratch();
     const root = join(dir, "space");
@@ -133,8 +182,8 @@ describe("repository location", () => {
       await service.process(aboutRepo());
       const guide = job!.snapshot.workspace_guide as { path: string; text: string }[];
       expect(guide.map((entry) => entry.path)).toEqual([join(root, "AGENTS.md"), join(root, "CLAUDE.md")]);
-      // Bounded, and read from the Space folder root only.
-      expect(guide[0].text).toHaveLength(1200);
+      // Bounded in bytes, not characters, and read from the Space folder root only.
+      expect(Buffer.byteLength(guide[0].text)).toBeLessThanOrEqual(800);
       expect(guide[0].text.startsWith("projects/miergo lives")).toBe(true);
       expect(JSON.stringify(guide)).not.toContain("instructions from the repository");
     } finally { rmSync(dir, { recursive: true, force: true }); }

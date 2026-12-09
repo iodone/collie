@@ -1,5 +1,5 @@
 import { checkEventAcceptable } from "../protocol/invariants.mjs";
-import { laneKeyFor } from "./message-shape.ts";
+import { laneKeyFor, objectKey } from "./message-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -32,13 +32,6 @@ export type Ingested = {
   drift?: { digest: string; previous_digest: string };
 };
 
-const objectKey = (event: Json): string => {
-  if (!event.object || typeof event.object.kind !== "string" || typeof event.object.id !== "string") {
-    throw new Error("event.object requires kind and id");
-  }
-  return `${event.object.kind}:${event.object.id}`;
-};
-
 function spaceFor(event: Json): string {
   const candidates = event.space_candidates ?? [];
   if (!candidates.length) throw new Error(`event ${event.id} has no space candidates`);
@@ -68,7 +61,7 @@ export class Ingress {
       return { status: "duplicate", event: previous, dispatches: [], ...(drift ? { drift } : {}) };
     }
 
-    const kind = objectKey(input);
+    const kind = objectKey(input.object);
     const laneKey = laneKeyFor(input.object);
     const old = this.#lanes.get(laneKey);
     const occurrences = (old?.event.merge.occurrences ?? 0) + 1;
@@ -92,7 +85,9 @@ export class Ingress {
     }
 
     if (old?.open) {
-      this.#lanes.set(laneKey, { ...old, event });
+      // A judgment is in flight, so this update only refreshes the snapshot — and it is owed one
+      // re-judgment once that judgment closes the lane.
+      this.#lanes.set(laneKey, { ...old, event, owed: true });
       return { status: "merged", event, dispatches: [] };
     }
 
@@ -144,10 +139,11 @@ export class Ingress {
   }
 
   /** Completion closes only this lane; the next event starts a new judgment with history intact. */
-  completeLane(laneKey: string, at?: string, cooldownMs = 0): void {
+  completeLane(laneKey: string, at?: string, cooldownMs = 0, owed = false): void {
     const lane = this.#lanes.get(laneKey);
     if (!lane) throw new Error(`unknown lane: ${laneKey}`);
     lane.open = false;
+    lane.owed = owed;
     if (at && cooldownMs > 0) lane.cooldown_until = new Date(Date.parse(at) + cooldownMs).toISOString();
   }
 

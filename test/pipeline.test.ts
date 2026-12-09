@@ -115,7 +115,7 @@ describe("the judgment pipeline", () => {
   test("a source's own rules dismiss a Message before the Coordinator is asked", () => {
     const ingress = new Ingress();
     const labelled = message({ facts: { labels: ["skip"], author: "someone" } });
-    const verdict = judge(labelled, (input) => ingress.ingest(input), { exclude: { labels: ["skip"] } });
+    const verdict = judge(labelled, (input) => ingress.ingest(input), { rules: { exclude: { labels: ["skip"] } } });
     expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed", opened: true });
     expect(verdict.stage === "relevance" && verdict.reason).toContain("label skip");
     // The service closes the lane a dismissal opened, so a later update of the same object can be
@@ -128,14 +128,14 @@ describe("the judgment pipeline", () => {
   test("an include rule that nothing in the Message satisfies dismisses it too", () => {
     const ingress = new Ingress();
     const verdict = judge(message({ facts: { labels: ["chore"], author: "someone" } }), (input) => ingress.ingest(input), {
-      include: { labels: ["needs-work"] },
+      rules: { include: { labels: ["needs-work"] } },
     });
     expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed" });
   });
 
   test("a bot author is a rule like any other", () => {
     const ingress = new Ingress();
-    const verdict = judge(message({ facts: { author: "dependabot[bot]" } }), (input) => ingress.ingest(input), { exclude: { bot: true } });
+    const verdict = judge(message({ facts: { author: "dependabot[bot]" } }), (input) => ingress.ingest(input), { rules: { exclude: { bot: true } } });
     expect(verdict).toMatchObject({ stage: "relevance", verdict: "dismissed" });
     expect(verdict.stage === "relevance" && verdict.reason).toContain("bot=true");
   });

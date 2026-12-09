@@ -13,15 +13,19 @@ const stripFrontmatter = (value: string): string =>
 const list = (values: unknown): string[] =>
   (Array.isArray(values) ? values : []).map((value) => String(value)).filter((value) => value.trim().length > 0);
 
+/** Source-controlled values are printed as one JSON-quoted line, so they can never become sections. */
+const data = (value: unknown): string => (value === undefined || value === null || value === "" ? "（来源未给出）" : JSON.stringify(String(value)));
+
 /**
  * Trusted instructions reference external data by path; the message body is never interpolated.
- * The four fixed sections come from the Decision's own spawn payload, so a Task reads what it is
- * about instead of inferring it from the body.
+ * The four fixed sections come from the Decision's own spawn payload, and the directory is the one
+ * the service actually starts the Task in — never re-derived here from another field.
  */
 export function renderBrief(
   dispatch: Dispatch,
   decision: Json,
   directory: string,
+  folder: string,
   playbook?: BriefPlaybook,
   driverPrompt?: string,
   catalog?: BriefCatalog,
@@ -37,19 +41,23 @@ export function renderBrief(
     `正文 SHA-256：${message.data_digest}。读取后先核对，不匹配就停止。`,
     [
       "## Repository",
-      `repo: ${spawn.repo?.path ?? message.repo?.path ?? "（来源未给出）"}`,
-      `clone: ${spawn.repo?.url ?? message.repo?.url ?? "（来源未给出）"}`,
-      `repodir: ${typeof spawn.repodir === "string" ? spawn.repodir : "Space folder（Decision 声明它就是仓库）"}`,
-      `base: ${spawn.base ?? "current"}`,
+      `repo: ${data(spawn.repo?.path ?? message.repo?.path)}`,
+      `clone: ${data(spawn.repo?.url ?? message.repo?.url)}`,
+      `repodir: ${data(folder)}`,
+      `base: ${data(spawn.base ?? "current")}`,
     ].join("\n"),
     [
       "## Object",
-      `object: ${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
-      `url: ${message.object?.url ?? "（来源未给出）"}`,
-      `title: ${message.title ?? "（无标题）"}`,
+      `object: ${data(`${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`)}`,
+      `url: ${data(message.object?.url)}`,
+      `title: ${data(message.title)}`,
     ].join("\n"),
     ["## Acceptance", ...list(spawn.acceptance).map((item) => `- ${item}`)].join("\n"),
-    ["## Proof", "proof.refs 必须包含：", ...list(spawn.proof_required).map((item) => `- ${item}`)].join("\n"),
+    [
+      "## Proof",
+      "交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；它必须包含：",
+      ...list(spawn.proof_required).map((item) => `- ${item}`),
+    ].join("\n"),
   ];
   if (playbook) {
     sections.push(`## Playbook: ${playbook.description} (${playbook.name}@${playbook.version})`);

@@ -60,9 +60,10 @@ class TaskStore {
       evidence: {
         summary: "评审交付",
         details: "- 已复核",
-        commits: { list: [] },
-        // A delivery nobody can re-open is not a delivery: the driver declares its own anchor.
-        proof: { id: "proof-1", title: "review proof", refs: ["file:review.md"] },
+        // The Task layer reports commits as objects and cannot declare refs of its own: the
+        // anchors Collie checks are derived from these.
+        commits: { list: [{ sha: "abc1234", subject: "review" }] },
+        proof: { id: "proof-1", title: "review proof" },
       },
     };
   };

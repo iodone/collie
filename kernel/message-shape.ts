@@ -58,6 +58,12 @@ export function laneKeyFor(object: MessageObject): string {
   return `coordinator:${objectKey(object)}`;
 }
 
+/** The key a Decision's occurrence and a lane's snapshot are counted by; one owner for both. */
+export function occurrenceKey(message: Json): string {
+  return message?.merge?.object_key
+    ?? `${message?.object?.kind ?? "none"}:${message?.object?.id ?? message?.id}`;
+}
+
 export function messageId(source: string, key: string): string {
   return `ev_${hash(`${source}:${key}`).slice(0, 16)}`;
 }

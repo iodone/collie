@@ -561,6 +561,9 @@ describe("CoordinatorResult service cutover", () => {
       ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`,
       key: `mr!${n}@drain-${n}`, revision: { kind: "git", value: `drain-${n}` },
       object: { ...event.object, id: `mr!${n}` },
+      // A file dropped into the intake directory is an outside party: its body has to be a file
+      // Collie itself wrote.
+      data_ref: join(dir, `drain-${n}.json`),
       merge: { ...event.merge, lane_key: `mr-review:mr:mr!${n}`, object_key: `mr:mr!${n}` },
     });
     writeFileSync(join(incoming, "02-second.json"), JSON.stringify(source(2)));
@@ -628,7 +631,7 @@ describe("service review regressions", () => {
         shows += 1;
         if (shows === 1) throw new Error("proof temporarily unavailable");
         return { ref: "RETRY-2", state: "ready", started_at: 1, ready_at: 2,
-          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof", refs: ["commit:abc1234"] } } };
+          evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-retry", title: "proof" } } };
       }
       return { ok: true };
     };
@@ -740,7 +743,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { state = "running"; return { ref: "EXISTING-1", state }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "EXISTING-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof", refs: ["commit:abc1234"] } } };
+        evidence: { summary: "continued", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-existing", title: "proof" } } };
     };
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
@@ -773,7 +776,7 @@ describe("service review regressions", () => {
       if (args[0] === "release") return { ok: true };
       if (args[0] === "show" && !args.includes("--evidence")) return { ref: "START-RETRY-1", folder: "/repo", state };
       return { ref: "START-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof", refs: ["commit:abc1234"] } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-start-retry", title: "proof" } } };
     };
     const input = {
       space: "collie", turn_id: "turn-start-retry",
@@ -804,7 +807,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { starts += 1; return { ref: "RECEIPT-RETRY-1", state: "running" }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "RECEIPT-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof", refs: ["commit:abc1234"] } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
     };
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Ingress } from "../kernel/ingress.ts";
@@ -86,6 +87,61 @@ describe("adapter conformance", () => {
       expect(conforming(again, ingress)).toMatchObject({ stage: "lane", verdict: "duplicate" });
       // One Message in the lane: a redelivery never opens a second Case.
       expect(ingress.snapshot().events).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the same object at the same version reaches the same verdict from every adapter", () => {
+    const dir = scratch("collie-conformance-equal-");
+    try {
+      // One object, one version, built by two different adapters.
+      const pulled = buildEvent({
+        connection: { provider: "gitlab", api_base_url: "https://git.example/api/v4" },
+        source: { space_map: { "olap/miergo": "spf57" } }, repo: "olap/miergo", kind: "merge_request",
+        item: { ...item, iid: 187, updated_at: "2026-12-07T11:38:58.555+08:00" },
+        stateDir: dir, now: "2026-12-07T12:00:00.000Z", provider: "gitlab", name: "miergo-mrs",
+      });
+      const pushed = intakeEvent({
+        native_id: "delivery-9", event: "merge_request.updated", source: "gitlab",
+        object: { kind: "mr", id: "olap/miergo!187", url: item.web_url },
+        revision: { kind: "updated_at", value: "2026-12-07T11:38:58.555+08:00" },
+        space: "spf57", payload: {},
+      }, dir);
+      expect("event" in pulled).toBe(true);
+      if (!("event" in pulled)) return;
+      // Identity is the object plus its version, so both adapters name the same Message.
+      expect(pushed.key).toBe(pulled.event.key);
+      const verdicts = [pulled.event, pushed].map((message) => {
+        const verdict = judge(message, (input) => new Ingress().ingest(input));
+        return {
+          outcome: `${verdict.stage}/${verdict.verdict}`,
+          lane: verdict.stage === "coordinate" ? verdict.dispatch.laneKey : null,
+        };
+      });
+      expect(verdicts[1]).toEqual(verdicts[0]);
+      expect(verdicts[0]).toEqual({ outcome: "coordinate/judge", lane: "coordinator:mr:olap/miergo!187" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a redelivery with a different body keeps the first body and its digest", () => {
+    const dir = scratch("collie-conformance-drift-");
+    try {
+      const envelope = {
+        native_id: "delivery-1", event: "merge_request.updated", source: "gitlab",
+        object: { kind: "mr", id: "olap/miergo!187", url: "https://git.example/olap/miergo/-/merge_requests/187" },
+        revision: { kind: "updated_at", value: "2026-12-07T11:38:58.555+08:00" },
+        space: "spf57", payload: { note: "first" },
+      };
+      const first = intakeEvent(envelope, dir);
+      const second = intakeEvent({ ...envelope, native_id: "delivery-2", payload: { note: "second" } }, dir);
+      // Same identity, different body: the recorded body is not overwritten, and each data_ref
+      // still hashes to its own data_digest.
+      expect(second.id).toBe(first.id);
+      expect(second.data_ref).not.toBe(first.data_ref);
+      for (const message of [first, second]) {
+        const digest = `sha256:${createHash("sha256").update(readFileSync(message.data_ref)).digest("hex")}`;
+        expect(message.data_digest).toBe(digest);
+      }
+      expect(readFileSync(first.data_ref, "utf8")).toContain("first");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

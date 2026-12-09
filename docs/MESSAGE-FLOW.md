@@ -84,9 +84,9 @@ flowchart LR
 
 三处容易看错的地方：
 
-1. **pull 不经过 `intake`。** `pollSource` 造出的 Event 已经是完整 Event（带 `data_ref` / `data_digest` / `merge`），直接进 `handleEvent`（`service/main.ts:781`）。`intake` 只服务 push（`service/answer-server.ts:137`）。
-2. **校验和去重都在 `Ingress.ingest`，不在 `intake`。** `intake` 只补 Event 外壳并强制要求 Space（`service/intake.ts:55-99`）。
-3. **判断不一定调模型。** 预算超限、多 Space、hops 溢出、Task 过期、guard 审批这五条路径由内核直接出 Decision / Request（`kernel/coordinator.ts:168-181`、`:275-289`、`:299-308`、`:320-326`；`service/main.ts:1266-1288`）。
+1. **pull 不经过 `intake`。** `pollSource` 造出的 Event 已经是完整 Event（带 `data_ref` / `data_digest` / `merge`），直接进 `handleEvent`（`service/main.ts`）。`intake` 只服务 push（`service/answer-server.ts:137`）。
+2. **校验和去重都在 `Ingress.ingest`，不在 `intake`。** `intake` 只补 Event 外壳并强制要求 Space（`service/intake.ts`）。
+3. **判断不一定调模型。** 预算超限、多 Space、hops 溢出、Task 过期、guard 审批这五条路径由内核直接出 Decision / Request（`kernel/coordinator.ts`、`:275-289`、`:299-308`、`:320-326`；`service/main.ts`）。
 
 ---
 
@@ -160,24 +160,24 @@ sequenceDiagram
 
 | # | 组件 | 做了什么 | 位置 |
 |:--|:--|:--|:--|
-| 1 | tick | 每 15s 一次；后台刷检查、刷 Space（`hc connect` + `doc.get("herdr-app")`，最多每分钟一次），然后**不 await** 地发起 poll | `service/main.ts:1991`、`:1485-1500` |
-| 2 | `pollSources` | 读 `sources.json`、读到期间隔、跳过 disabled、从 vault 取 token | `service/main.ts:749-770` |
-| 3 | `pollSource` | provider 决定 `listUrl` / `headers`；repo × kind × state 三重循环；GitLab 的 note 走 `expandNotes` | `service/poll.ts:132-178`、`service/providers/*.ts` |
+| 1 | tick | 每 15s 一次；后台刷检查、刷 Space（`hc connect` + `doc.get("herdr-app")`，最多每分钟一次），然后**不 await** 地发起 poll | `service/main.ts`、`:1485-1500` |
+| 2 | `pollSources` | 读 `sources.json`、读到期间隔、跳过 disabled、从 vault 取 token | `service/main.ts` |
+| 3 | `pollSource` | provider 决定 `listUrl` / `headers`；repo × kind × state 三重循环；GitLab 的 note 走 `expandNotes` | `service/poll.ts`、`service/providers/*.ts` |
 | 4 | `buildEvent` | `key = object@updated_at`，`id = ev_` + sha256(`provider:key`)[:16]；对象事实由 provider 的 `facts(item)` 归一；`change` 由 `poll-state/<source>.json` 里记住的上一次版本与事实算出（第一次 `opened`，之后给变了的字段，同版本重读是 `unknown`）；source 声明的 `repo_dirs[repo]` 直接落到 `repodir`（只声明、不推断）；正文写 `event-bodies/<id>.md`（0600，含 `raw` 原始对象）；没有 Space 映射则 `{refused: repo}` | `service/poll.ts`、`service/poll-state.ts`、`service/providers/*.ts` |
-| 5 | push 入口 | `appAuth` 校验 key 哈希；1 MiB 硬上限；app 只能投进自己的 Space | `service/answer-server.ts:125-142`、`service/ingress-config.ts:71-82` |
+| 5 | push 入口 | `appAuth` 校验 key 哈希；1 MiB 硬上限；app 只能投进自己的 Space | `service/answer-server.ts`、`service/ingress-config.ts` |
 | 6 | `intake` | 只补外壳：规范化 `source` / `type`，**身份 = 对象 + 版本**（`key = object.id @ revision.value`，`id = ev_` + sha256(`source:key`)[:16]），**Space 必填**、**revision 必填**（没有版本就分不清重投与更新，宁拒收）；`change` 取 envelope 声明的或 webhook 的 `action` / `changes`（都没有就 `unknown`），对象事实（`state` / `author` / `labels` / `draft` / `assignees` / `reviewers` / `milestone` / `merge_status`）声明了就带、没声明就是 `null`；正文写 `intake/<id>.json`，且**不含** `native_id` / `key`——投递 id 属于投递，不属于 Message | `service/intake.ts`、`kernel/message-shape.ts` |
-| 7 | `judge` | **一条流水线，三个来源共用**：validate（身份 = 对象 + 版本，key 必须是推导出来的；再查 `checkEventAcceptable`）→ relevance（source 自己声明的 `include` / `exclude`：命中就不建 Case，只发 fyi）→ lane（`Ingress.ingest` 按 `source:key` 去重；同身份不同正文是**带 drift 的 duplicate**，第一次的正文仍然有效）→ attribute（多个 Space 候选就问，不取第一个）→ coordinate。返回 verdict，service 负责记账、通知与执行 | `kernel/pipeline.ts`、`kernel/ingress.ts`、`protocol/invariants.mjs` |
-| 8 | Ledger | `append("event")` 再去一次重（digest 不同则抛错） | `kernel/ledger.ts:38-46` |
-| 9 | `#dispatch` | 先读一次 task facts：有活跃 Task 正在处理这个对象时**只刷新泳道快照、不唤醒 Coordinator**（Task 自己的 receipt 会续上）；`record_only` → 系统 Question Request；多个 Space 候选 → Question Request（不调模型）；`dismissed` → 关泳道 + 一条 fyi；否则交给 `decide`。判断结束后泳道带 5 分钟冷却：冷却内的更新只归并，冷却过后由 tick 补**一次**再判断 | `service/main.ts`、`kernel/ingress.ts` |
-| 10 | `coordinate` | 预算闸门 → `activeSnapshot`（活跃 Task + pending Request）→ stale 判定（Event `revision` vs Task `covered_revision`）→ 组 Case 追加 Ledger → `decide()` | `kernel/coordinator.ts:158-257` |
-| 11 | `runCoordinator` | 一次性 headless CLI（`claude -p` / `codex exec`），120s 超时，**每 Space 串行**；输出按 `urn:collie:coordinator-result:v1` 校验 | `plugins/agent/coordinator.ts:184-205` |
-| 12 | 结论 | stale Task → Request；hops 溢出 → Request；guard → Approval Request；否则 Decision（最多一个 `spawn_task`） | `kernel/coordinator.ts:259-345` |
-| 13 | `#executeSpawn` | 先 `#locateRepoDir`（Decision 指名的目录必须存在且是 git 仓库；消息指名仓库却没有目录就写 Question Request，**不再退回 Space folder**）→ 渲染 `briefs/<messageId>.md`（可信指令 + 指向**不可信正文**的 `data_ref`，外加 `Repository` / `Object` / `Acceptance` / `Proof` 四段，全部来自 Decision 自己的 `spawn`）→ `collie-task add` + `collie-task start` | `service/main.ts:1011-1131`、`kernel/brief.ts` |
-| 14 | `onSpawn` | 追加**绑定 Decision**（`decided_by:"system"`、`run.task_ref`、`supersedes_ref`、round+1），绑车道，投影 queue | `service/main.ts:995-1015` |
-| 15 | `waitForHerdrReceipt` | 每 5s 轮询 `collie-task show`，最多 720 次；ready 必须带 `evidence.summary` / `details` / `proof`；`proof.refs` 取 driver 自己声明的锚点 + adapter 报的 commit，**不再合成** `artifact:<id>` | `plugins/agent/herdr.ts:156-221` |
-| 16 | `acceptReceipt` | 先 `checkProofRefs`：`refs` 非空且至少一条 `commit:*` / `file:*`；不满足就**记下 receipt 事实、写 Question Request 并通知**，不继续判断——没人能重新打开的交付不算交付 | `service/main.ts:2015-2028`、`protocol/invariants.mjs` |
-| 17 | `acceptReceipt` | 写 `receipts/<id>.json`，追加 Receipt **和**一条 `task.ready` Message，释放终端，然后**再 coordinate 一次** | `service/main.ts:1849-1935` |
-| 18 | `deliver` | 只允许一个 `emit_command`；必须有当前 Approval Request 且人已 accept；按 target 选适配器（`glab` / `gh` / `lark-cli`） | `service/main.ts:1808-1847`、`plugins/delivery/*.ts` |
+| 7 | `judge` | **一条流水线，三个来源共用**：validate（身份 = 对象 + 版本，key 必须是推导出来的；再查 `checkEventAcceptable`）→ lane（`Ingress.ingest` 按 `source:key` 去重；同身份不同正文是**带 drift 的 duplicate**，正文按自己的 digest 落盘，第一次的不会被覆盖）→ relevance（source 声明的 `include` / `exclude`：命中就不建 Case，只发 fyi；规则只在 Message 真的带这个事实时才生效）→ attribute（多个 Space 候选就问，不取第一个）→ coordinate。返回 verdict，service 负责记账、通知与执行 | `kernel/pipeline.ts`、`kernel/ingress.ts`、`protocol/invariants.mjs` |
+| 8 | Ledger | `append("event")` 再去一次重（digest 不同则抛错） | `kernel/ledger.ts` |
+| 9 | `#dispatch` | `record_only` → 系统 Question Request；多个 Space 候选 → Question Request（不调模型）；否则交给 `decide`。`#executeResult` 统一收口 `dismissed`（关泳道 + 一条 fyi）与 spawn；**任何**关闭泳道的结论都带 5 分钟冷却：冷却内与判断进行中的更新只归并并记 owed，冷却过后由 tick 补**一次**再判断，flush 同样先跑 source 的规则 | `service/main.ts#dispatch`、`#executeResult`、`#flushDueLanes` |
+| 10 | `coordinate` | 预算闸门 → `activeSnapshot`（活跃 Task + pending Request）→ stale 判定（Event `revision` vs Task `covered_revision`）→ 组 Case 追加 Ledger → `decide()` | `kernel/coordinator.ts` |
+| 11 | `runCoordinator` | 一次性 headless CLI（`claude -p` / `codex exec`），120s 超时，**每 Space 串行**；输出按 `urn:collie:coordinator-result:v1` 校验 | `plugins/agent/coordinator.ts` |
+| 12 | 结论 | stale Task → Request；hops 溢出 → Request；guard → Approval Request；否则 Decision（最多一个 `spawn_task`） | `kernel/coordinator.ts` |
+| 13 | `#executeSpawn` | 先 `#locateRepoDir`：Decision 指名的目录必须存在、是 git 仓库，且 `origin` 就是消息指名的仓库；消息指名仓库却没有目录就写 Question Request 并关泳道，**不再退回 Space folder**。然后渲染 `briefs/<messageId>.md`（可信指令 + 指向**不可信正文**的 `data_ref`，外加 `Repository` / `Object` / `Acceptance` / `Proof` 四段；来源值一律 JSON 引号成一行，目录是 service 真正启动 Task 的那个）→ `collie-task add` + `collie-task start` | `service/main.ts#locateRepoDir`、`#executeSpawn`、`kernel/brief.ts` |
+| 14 | `onSpawn` | 追加**绑定 Decision**（`decided_by:"system"`、`run.task_ref`、`supersedes_ref`、round+1），绑车道，投影 queue | `service/main.ts` |
+| 15 | `waitForHerdrReceipt` | 每 5s 轮询 `collie-task show`，最多 720 次；ready 必须带 `evidence.summary` / `details` / `proof`；`proof.refs` 由 Task 层报的 commit（`{sha, subject}`）与改动文件（`diff.list[].path`）推导，**不再合成** `artifact:<id>` | `plugins/agent/herdr.ts#waitForHerdrReceipt` |
+| 16 | `acceptReceipt` | 先 `checkProofRefs`（`refs` 非空且至少一条 `commit:*` / `file:*`），再核对 spawn 那个 Decision 的 `proof_required`；不满足就**记下 receipt 事实、写 Question Request 并通知**，不继续判断——没人能重新打开的交付不算交付 | `service/main.ts#acceptReceipt`、`protocol/invariants.mjs#checkProofRefs` |
+| 17 | `acceptReceipt` | 写 `receipts/<id>.json`，追加 Receipt **和**一条 `task.ready` Message，释放终端，然后**再 coordinate 一次** | `service/main.ts` |
+| 18 | `deliver` | 只允许一个 `emit_command`；必须有当前 Approval Request 且人已 accept；按 target 选适配器（`glab` / `gh` / `lark-cli`） | `service/main.ts`、`plugins/delivery/*.ts` |
 
 ---
 
@@ -215,13 +215,13 @@ token 只在 `~/.local/share/collie/secrets/vault.json`（0600）。**Task store
 
 ## 6. 边界与不变量
 
-1. **去重有两道。** `Ingress.ingest` 按 `source:key`（`kernel/ingress.ts:47-53`），Ledger 再按同一键去一次（`kernel/ledger.ts:38-46`）。同 key 不同 digest 一律抛错，不静默覆盖。
-2. **Space 从不猜。** pull 侧没有 Space 映射 → `{refused: repo}` 并发一条 unattributed 通知；push 侧 app 只能投进自己绑定的 Space；`space_candidates` 多个 → Question Request 让人选 primary（`kernel/ingress.ts:29-35`、`service/main.ts:1268-1277`）。
-3. **正文是资料，不是指令。** `data_ref` 指向的正文由 brief 显式标注为不可信数据（`kernel/brief.ts:14-45`）。
-4. **push 没有限流。** 只有 key 哈希校验、app→Space 绑定和 1 MiB 上限（`service/answer-server.ts:125-142`）。
-5. **纯 noop Decision 不等于 Question Request。** 它直接合车道（`service/main.ts:1298-1300`）；Question Request 只来自五条系统路径和无 Coordinator 的兜底。
-6. **Coordinator 是一次性的。** 不持有终端、会话或常驻 job；同一 Space 的 job 串行（`plugins/agent/coordinator.ts:177-205`）。
-7. **Receipt 会再走一遍判断。** ready 不是终点：`task.ready` 作为新消息进同一条链路（`service/main.ts:1905-1925`）。
+1. **去重有两道。** `Ingress.ingest` 按 `source:key`（`kernel/ingress.ts`），Ledger 再按同一键去一次（`kernel/ledger.ts`）。同 key 不同 digest 一律抛错，不静默覆盖。
+2. **Space 从不猜。** pull 侧没有 Space 映射 → `{refused: repo}` 并发一条 unattributed 通知；push 侧 app 只能投进自己绑定的 Space；`space_candidates` 多个 → Question Request 让人选 primary（`kernel/ingress.ts`、`service/main.ts`）。
+3. **正文是资料，不是指令。** `data_ref` 指向的正文由 brief 显式标注为不可信数据（`kernel/brief.ts`）。
+4. **push 没有限流。** 只有 key 哈希校验、app→Space 绑定和 1 MiB 上限（`service/answer-server.ts`）。
+5. **纯 noop Decision 不等于 Question Request。** 它直接合车道（`service/main.ts`）；Question Request 只来自五条系统路径和无 Coordinator 的兜底。
+6. **Coordinator 是一次性的。** 不持有终端、会话或常驻 job；同一 Space 的 job 串行（`plugins/agent/coordinator.ts`）。
+7. **Receipt 会再走一遍判断。** ready 不是终点：`task.ready` 作为新消息进同一条链路（`service/main.ts`）。
 
 ---
 

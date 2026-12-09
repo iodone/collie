@@ -37,19 +37,35 @@ function serviceFor(dir: string, decide: (job: Json) => Json, list: Json[] = [])
 describe("what does not belong on the work surface", () => {
   test("a dismissed result closes the lane, spawns nothing, and is told once and counted", async () => {
     const dir = scratch();
+    let clock = new Date("2026-11-13T10:00:00Z");
     try {
-      const service = serviceFor(dir, () => ({ decision: null, request: null, message: null, dismissed: { reason: "不是我们的仓库" } }));
+      const service = new CollieService({
+        stateDir: dir, ruleset,
+        agent: { run: async () => [] },
+        workspaces: { collie: { folder: dir } },
+        runtime: { run: async () => "{}" },
+        now: () => clock,
+        // The production shape: a Coordinator that answers with a dismissal and nothing else.
+        coordinator: {
+          settings: { everywhere: { coordinator: { cli: "codex" } } },
+          run: async () => JSON.stringify({ decision: null, request: null, message: null, dismissed: { reason: "不是我们的仓库" } }),
+        },
+      });
       const [result] = await service.process(event);
       expect(result.dismissed).toEqual({ reason: "不是我们的仓库" });
       expect(result.decision).toBeNull();
       expect(service.ledger.decisions).toEqual([]);
       expect(fyi(dir)).toMatchObject([{ count: 1 }]);
 
-      // The same object one version later is dismissed again, and the same line counts up.
+      // The same object one version later, past the cooldown, is dismissed again and the same line
+      // counts up instead of piling up.
+      clock = new Date("2026-11-13T10:30:00Z");
       const [again] = await service.process(later("2026-11-13T10:30:00Z"));
       expect(again.dismissed).toBeTruthy();
       expect(fyi(dir)).toMatchObject([{ count: 2 }]);
       expect(fyi(dir)).toHaveLength(1);
+      // The count is in the body a person actually reads.
+      expect(fyi(dir)[0].body).toContain("2 次");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -66,27 +82,6 @@ describe("what does not belong on the work surface", () => {
       expect(asked).toBe(0);
       expect(service.ledger.cases).toEqual([]);
       expect(fyi(dir)).toMatchObject([{ count: 1 }]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test("an update of an object an active Task covers refreshes the snapshot without waking the Coordinator", async () => {
-    const dir = scratch();
-    try {
-      let asked = 0;
-      const service = serviceFor(dir, () => { asked += 1; return { decision: { why: "x", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null }; },
-        [{ folder: dir, tasks: [{ ref: "COLL-1", space: "collie", state: "running", folder: dir, started_at: Date.now() }] }]);
-      service.ledger.append("decision", {
-        id: "dc_cover000000001", key: "gitlab:mr!93@head_sha", space: "collie", origin: "event",
-        why: "already working on it", decided_by: "coordinator", decided_at: "2026-11-13T09:00:00Z",
-        occurrence: { object_key: "mr:mr!93", kind: "mr", round: 1, hops: 0 },
-        actions: [], risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: "COLL-1" },
-      });
-      const outcome = await service.handleEvent(later("2026-11-13T10:30:00Z"));
-      expect(asked).toBe(0);
-      expect(outcome.results).toEqual([]);
-      expect(service.ledger.decisions).toHaveLength(1);
-      // The lane still holds the latest version, so the Task's receipt sees what moved.
-      expect(service.ingress.eventForLane("coordinator:mr:mr!93").revision.value).toBe("second_sha");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
-import { judge, needsSpaceChoice, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
+import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
@@ -13,9 +13,10 @@ import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startApiServer } from "./answer-server.ts";
-import { intakeEvent } from "./intake.ts";
+import { assertBodyInside, intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
@@ -78,6 +79,21 @@ const FYI_WINDOW_MS = 60 * 60 * 1000;
 
 /** How long updates of one object coalesce after a judgment, before one re-judgment is owed. */
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
+
+/** How much of a Space folder's own guide reaches the Case, per file, in bytes. */
+const WORKSPACE_GUIDE_BYTES = 800;
+
+/**
+ * Whether a directory's origin is the repository a message names. Both sides are reduced to their
+ * last two path segments, so `git@host:group/project.git`, `https://host/group/project` and
+ * `group/project` all compare equal; a host difference alone is not a different repository.
+ */
+function sameRepository(origin: string, expected: string): boolean {
+  const tail = (value: string): string => value.trim().replace(/\.git$/i, "").replace(/\/+$/, "")
+    .split(/[/:]/).filter(Boolean).slice(-2).join("/").toLowerCase();
+  const left = tail(origin);
+  return left.length > 0 && left === tail(expected);
+}
 
 export type WorkspaceConfig = { folder: string; name?: string };
 
@@ -470,24 +486,33 @@ export class CollieService {
   /**
    * An fyi notification is not a Request: it is aggregated per source + object inside a window, so
    * a stream of irrelevant objects counts up in one line instead of piling up. `needs you` stays
-   * one notification per Request.
+   * one notification per Request. The window lives outside `notifications/`, which the Inbox
+   * consumes and deletes, so the count survives being read.
    */
   #notifyFyi(source: string, objectKey: string, title: string, body: string, space: string | null, at: string): void {
     const notify = resolveNotify(this.#taskSettings(), { space });
     if (notify.alerts.value === false) return;
-    const directory = join(this.stateDir, "notifications");
-    mkdirSync(directory, { recursive: true });
     const id = `fyi-${createHash("sha256").update(`${source}:${objectKey}`).digest("hex").slice(0, 16)}`;
-    const path = join(directory, `${id}.json`);
+    const windows = join(this.stateDir, "fyi");
+    mkdirSync(windows, { recursive: true });
+    const windowPath = join(windows, `${id}.json`);
     let previous: Json | null = null;
-    try { previous = JSON.parse(readFileSync(path, "utf8")); } catch {}
+    try { previous = JSON.parse(readFileSync(windowPath, "utf8")); } catch {}
     const withinWindow = previous !== null && Date.parse(at) - Date.parse(String(previous.last_seen)) <= FYI_WINDOW_MS;
     const record = withinWindow
-      ? { ...previous, body, count: Number(previous!.count ?? 1) + 1, last_seen: at }
-      : { id, title, body, count: 1, first_seen: at, last_seen: at };
-    const temporary = `${path}.${process.pid}.tmp`;
+      ? { ...previous, count: Number(previous!.count ?? 1) + 1, last_seen: at }
+      : { id, title, count: 1, first_seen: at, last_seen: at };
+    const temporary = `${windowPath}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
-    renameSync(temporary, path);
+    renameSync(temporary, windowPath);
+
+    const directory = join(this.stateDir, "notifications");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${id}.json`);
+    const shown = `${body}（${record.count} 次，${record.first_seen} 起）`;
+    const notification = `${path}.${process.pid}.tmp`;
+    writeFileSync(notification, JSON.stringify({ id, title, body: shown, count: record.count, first_seen: record.first_seen, last_seen: record.last_seen }), { mode: 0o600 });
+    renameSync(notification, path);
   }
 
   #notifyNewTask(decision: Json): void {
@@ -554,7 +579,7 @@ export class CollieService {
 
   /** The one event boundary: the pipeline judges the Message, the service records and executes. */
   async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const verdict = judge(event, (message) => this.ingress.ingest(message), rules);
+    const verdict = judge(event, (message) => this.ingress.ingest(message), { rules, stateDir: this.stateDir });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
     this.ledger.append("event", verdict.message);
     this.#projectIngress();
@@ -690,7 +715,13 @@ export class CollieService {
     const guide: { path: string; text: string }[] = [];
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
       const path = join(folder, name);
-      try { guide.push({ path, text: readFileSync(path, "utf8").slice(0, 1200) }); } catch {}
+      try {
+        // Budgeted in bytes, not characters: a CJK guide at 1200 characters is ~3.6 KB and would
+        // push the queue, the active Tasks and the policy out of the 4 KB Case. A character cut in
+        // half decodes to U+FFFD at the very end, which is a fair price for a bound.
+        const cut = readFileSync(path).subarray(0, WORKSPACE_GUIDE_BYTES);
+        guide.push({ path, text: new TextDecoder().decode(cut) });
+      } catch {}
     }
     return guide;
   }
@@ -889,6 +920,8 @@ export class CollieService {
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
+      const seen = new Map(result.remembered.map((sighting) => [sighting.objectId, sighting]));
+      const accepted: Sighting[] = [];
       for (const event of result.events) {
         try {
           const outcome = await this.handleEvent(event, {
@@ -897,10 +930,17 @@ export class CollieService {
           });
           countActivity(record, outcome.status);
           record.last_event_at = event.received_at;
+          // Remembered only once the pipeline has taken the Message: a judgment that threw must
+          // not make the next poll report this object as unchanged.
+          const sighting = seen.get(event.object.id);
+          if (sighting) accepted.push(sighting);
         } catch (error) {
           result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const rememberedState = readPollState(this.stateDir, name);
+      rememberSightings(rememberedState, accepted);
+      writePollState(this.stateDir, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
       state[name] = record;
@@ -1020,21 +1060,12 @@ export class CollieService {
     return prompt;
   }
 
-  async #taskFacts(space: string): Promise<{ running: Json[]; active: Json[] }> {
-    const tasks = await herdrTaskSnapshot(space, {
+  async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
+    const tasks = await herdrTaskSnapshot(dispatch.space ?? "", {
       ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
     this.#rememberTasks([{ tasks: tasks.active }]);
-    return tasks;
-  }
-
-  async #coordinate(
-    dispatch: Dispatch,
-    options: CoordinateOptions,
-    facts?: { running: Json[]; active: Json[] },
-  ): Promise<CoordinatorResult> {
-    const tasks = facts ?? await this.#taskFacts(dispatch.space ?? "");
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
@@ -1090,7 +1121,7 @@ export class CollieService {
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
@@ -1147,40 +1178,87 @@ export class CollieService {
   }
 
   /**
-   * Where a message-driven Task runs. The directory a Decision names is checked, and a message
-   * that names a repository without saying where it lives is asked about — never run in the Space
-   * folder by default, which is how a Task for one repository ends up committing into another.
+   * Where a message-driven Task runs. One resolver owns the answer: the directory the Decision
+   * names has to exist, be a git repository, and — when the message names a repository — be that
+   * repository, checked against its own `origin`. Anything else is asked about, never guessed and
+   * never silently replaced by the Space folder.
    */
-  #locateRepoDir(decision: Json, dispatch: Dispatch): { ok: true; folder: string } | { ok: false; prompt: string } {
+  async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
     const workspace = this.spaces.get(decision.space);
     if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
     const message = dispatch.message ?? dispatch.event ?? {};
+    const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
+      : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
     if (typeof decision.repodir !== "string") {
-      const repo = message.repo?.path ?? message.repo?.name;
-      if (!repo) return { ok: true, folder: workspace.folder };
+      if (!named) return { ok: true, folder: workspace.folder };
       return {
         ok: false,
-        prompt: `这条消息指向仓库 ${repo}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
+        prompt: `这条消息指向仓库 ${named}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
       };
     }
     const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
     if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
     if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
+    // The directory has to be the repository the message is about, not merely some repository.
+    if (named) {
+      const origin = await this.#gitOrigin(target);
+      if (origin === null) return { ok: false, prompt: `${target} 没有 origin remote，无法确认它就是 ${named}` };
+      const expected = typeof message.repo?.url === "string" && message.repo.url ? message.repo.url : named;
+      if (!sameRepository(origin, expected)) {
+        return { ok: false, prompt: `${target} 的 origin 是 ${origin}，不是这条消息指向的 ${expected}` };
+      }
+    }
     return { ok: true, folder: target };
+  }
+
+  /** What the Decision that spawned this Task said its proof has to contain. */
+  #proofRequiredFor(taskRef: string): string[] {
+    const spawn = this.ledger.decisions
+      .filter((decision) => decision.run?.task_ref === taskRef)
+      .flatMap((decision) => decision.actions ?? [])
+      .find((action: Json) => action.kind === "spawn_task")?.spawn;
+    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
+  }
+
+  /** The origin remote of a directory, or null when it has none. */
+  async #gitOrigin(folder: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 10_000 });
+      const value = String(stdout).trim();
+      return value || null;
+    } catch {
+      return null;
+    }
   }
 
   async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
     this.#notifyResult(result);
+    if (result.dismissed) {
+      // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
+      // person is told once — counted up, never asked to decide. Every caller of `coordinate`
+      // settles a dismissal here, so no path can drop it.
+      try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
+      const message = dispatch.message ?? dispatch.event ?? {};
+      this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
+        "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
+      this.#projectIngress();
+      this.#projectQueue();
+      return result;
+    }
     if (!result.decision) return result;
     let decision = result.decision;
     this.#bindLane(decision, dispatch.laneKey);
     if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
-      const located = this.#locateRepoDir(decision, dispatch);
+      const located = await this.#locateRepoDir(decision, dispatch);
       if (!located.ok) {
         const request = this.ledger.append("request", systemQuestion(dispatch, this.#at(), located.prompt, decision.case_ref ?? null));
         const asked = { decision: null, request, message: null };
+        // The question is pending, not the lane: close it so a later update of this object can be
+        // judged instead of merging into a lane nobody is working on.
+        this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
         this.#notifyResult(asked);
+        this.#projectIngress();
         this.#projectQueue();
         return asked;
       }
@@ -1422,35 +1500,17 @@ export class CollieService {
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(folder ? { cwd: folder } : {}),
     }));
-    return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
-  }
-
-  /** Is a Task this machine knows about still working on the object this dispatch is about? */
-  #coveredByActiveTask(dispatch: Dispatch): boolean {
-    const message = dispatch.message ?? dispatch.event ?? {};
-    const objectKey = message.merge?.object_key;
-    if (typeof objectKey !== "string") return false;
-    return this.ledger.decisions.some((decision) => {
-      if (decision.space !== dispatch.space || decision.occurrence?.object_key !== objectKey) return false;
-      const ref = decision.run?.task_ref;
-      if (typeof ref !== "string" || !ref) return false;
-      const task = this.#tasks.get(ref);
-      // A Task this machine has not seen is not treated as covering anything: the Coordinator
-      // sees it in its own snapshot and decides, which is louder than silently dropping updates.
-      return task !== undefined && task.state !== "done";
-    });
+    return {
+      decision: result.decision ?? null,
+      request: result.request ?? null,
+      message: result.message ?? null,
+      dismissed: result.dismissed ?? null,
+    };
   }
 
   async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
-      // An update of an object an active Task is already working on refreshes the lane's snapshot
-      // and nothing else: the Task's own receipt continues the judgment when it is ready. The
-      // task facts are read once and shared with the judgment that may follow.
-      const facts = verdict ? await this.#taskFacts(dispatch.space ?? "") : undefined;
-      if (verdict && this.#coveredByActiveTask(dispatch)) {
-        return { decision: null, request: null, message: null };
-      }
       const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
       // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
       // same question from the Message itself.
@@ -1481,19 +1541,8 @@ export class CollieService {
         policy: this.#policy(dispatch.space ?? ""),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-      }, facts);
+      });
       if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
-      if (result.dismissed) {
-        // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
-        // person is told once — counted up, never asked to decide.
-        this.ingress.completeLane(dispatch.laneKey);
-        const message = dispatch.message ?? dispatch.event ?? {};
-        this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
-          "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
-        this.#projectIngress();
-        this.#projectQueue();
-        return result;
-      }
       const executed = await this.#executeResult(result, dispatch);
       if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
         this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
@@ -1685,12 +1734,29 @@ export class CollieService {
   /** One re-judgment per object whose updates coalesced while its lane was cooling down. */
   async #flushDueLanes(): Promise<number> {
     const due = this.ingress.dueLanes(this.#at());
+    const config = loadIngressConfig(this.configDir);
     for (const lane of due) {
+      // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
+      // Message: an object a rule refuses never becomes a Case, however it got here.
+      const source = config.sources[String(lane.event.source ?? "")];
+      const refusal = relevanceRefusal(lane.event, {
+        ...(source?.include ? { include: source.include } : {}),
+        ...(source?.exclude ? { exclude: source.exclude } : {}),
+      });
+      if (refusal) {
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS);
+        this.#notifyFyi(String(lane.event.source ?? "event"), String(lane.event.merge?.object_key ?? lane.laneKey),
+          "不处理这条消息", `${lane.event.source ?? "event"} · ${refusal}`, lane.space, this.#at());
+        continue;
+      }
       const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event, event: lane.event };
       try {
         await this.#dispatch(dispatch);
       } catch (error) {
+        // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
+        // of leaving the object silent forever.
         console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
       }
     }
     if (due.length) { this.#projectIngress(); this.#projectQueue(); }
@@ -2123,9 +2189,12 @@ export class CollieService {
     // A delivery nobody can re-open is not a delivery: the receipt is recorded as a fact, and the
     // person is asked instead of the pipeline continuing on an unverifiable claim.
     const proof = checkProofRefs(receipt.proof?.refs);
-    if (!proof.ok) {
+    const required = this.#proofRequiredFor(receipt.task.id);
+    const missing = required.filter((anchor) => !(receipt.proof?.refs ?? []).some((ref: unknown) => typeof ref === "string" && ref.startsWith(anchor)));
+    if (!proof.ok || missing.length) {
+      const reason = proof.ok ? `缺少 Decision 要求的凭据：${missing.join("、")}` : proof.reason;
       const request = this.ledger.append("request", systemQuestion(
-        dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${proof.reason}`, decision.case_ref ?? null,
+        dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${reason}`, decision.case_ref ?? null,
       ));
       const asked = { decision: null, request, message: null };
       this.#notifyResult(asked);
@@ -2170,7 +2239,10 @@ export class CollieService {
     const decisions = [];
     for (const name of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, name);
-      decisions.push(...await this.process(JSON.parse(readFileSync(path, "utf8"))));
+      const event = JSON.parse(readFileSync(path, "utf8"));
+      // A file dropped here is an outside party: its body must be a file Collie itself wrote.
+      assertBodyInside(this.stateDir, event);
+      decisions.push(...await this.process(event));
       renameSync(path, `${path}.done`);
     }
     return decisions;

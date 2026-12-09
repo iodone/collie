@@ -26,6 +26,31 @@ describe("providers", () => {
     expect(providers.github.headers("ghp-x").authorization).toBe("Bearer ghp-x");
   });
 
+  test("each system maps an item to the same canonical facts", () => {
+    // GitLab names people by username and reports labels as strings.
+    expect(providers.gitlab.facts({
+      state: "opened", author: { username: "someone" }, labels: ["b", "a"], draft: false,
+      assignees: [{ username: "mi" }], reviewers: [{ username: "you" }],
+      milestone: { title: "M1" }, detailed_merge_status: "can_be_merged",
+    })).toEqual({
+      state: "opened", author: "someone", labels: ["a", "b"], draft: false,
+      assignees: ["mi"], reviewers: ["you"], milestone: "M1", merge_status: "can_be_merged",
+    });
+    // GitHub names people by login, labels are objects, reviewers are requested reviewers, and an
+    // issue has no draft at all — which is `null`, not `false`.
+    expect(providers.github.facts({
+      state: "open", user: { login: "mi" }, labels: [{ name: "bug" }], draft: true,
+      assignees: [{ login: "you" }], requested_reviewers: [{ login: "them" }],
+      milestone: { title: "M2" }, mergeable_state: "clean",
+    })).toEqual({
+      state: "open", author: "mi", labels: ["bug"], draft: true,
+      assignees: ["you"], reviewers: ["them"], milestone: "M2", merge_status: "clean",
+    });
+    expect(providers.github.facts({ state: "open", user: { login: "mi" } })).toMatchObject({
+      labels: [], draft: null, assignees: [], reviewers: [], milestone: null, merge_status: null,
+    });
+  });
+
   test("a new system is one file and one line in the registry", () => {
     expect(providerFor("gitlab").name).toBe("gitlab");
     expect(providerFor("github").name).toBe("github");

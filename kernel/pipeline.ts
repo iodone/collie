@@ -13,6 +13,10 @@ export type RelevanceRules = {
   exclude?: { labels?: string[]; authors?: string[]; assignees?: string[]; draft?: boolean; bot?: boolean };
 };
 
+export type JudgeOptions = {
+  rules?: RelevanceRules;
+};
+
 export type Verdict =
   | { stage: "validate"; verdict: "refused"; reasons: string[] }
   | { stage: "relevance"; verdict: "dismissed"; message: Json; reason: string; laneKey: string; opened: boolean }
@@ -30,49 +34,59 @@ export function needsSpaceChoice(message: Json): boolean {
 const names = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 const isBot = (author: unknown): boolean => typeof author === "string" && /\[bot\]|^bot-|[-_]bot$|^dependabot|^renovate/i.test(author);
 
-/** Why a rule set refuses this Message, or null when nothing in it applies. */
+/**
+ * Why a rule set refuses this Message, or null when nothing in it applies. A rule only fires on a
+ * fact the Message actually carries: `null` means the source cannot know it, and a fact nobody
+ * reported is never read as a mismatch.
+ */
 export function relevanceRefusal(message: Json, rules: RelevanceRules | undefined): string | null {
   if (!rules) return null;
   const labels = names(message.labels);
   const author = typeof message.author === "string" ? message.author : null;
   const assignees = names(message.assignees);
   const hits = (rule: NonNullable<RelevanceRules["include"]>): string | null => {
-    if (rule.labels?.length && rule.labels.some((label) => labels.includes(label))) return `label ${rule.labels.find((label) => labels.includes(label))}`;
-    if (rule.authors?.length && author && rule.authors.includes(author)) return `author ${author}`;
-    if (rule.assignees?.length && rule.assignees.some((person) => assignees.includes(person))) return `assignee ${rule.assignees.find((person) => assignees.includes(person))}`;
-    if (rule.draft !== undefined && message.draft === rule.draft) return `draft=${String(rule.draft)}`;
+    if (rule.labels?.length && rule.labels.some((label) => labels.includes(label))) {
+      return `label ${rule.labels.find((label) => labels.includes(label))}`;
+    }
+    if (rule.authors?.length && author !== null && rule.authors.includes(author)) return `author ${author}`;
+    if (rule.assignees?.length && rule.assignees.some((person) => assignees.includes(person))) {
+      return `assignee ${rule.assignees.find((person) => assignees.includes(person))}`;
+    }
+    if (rule.draft !== undefined && message.draft !== null && message.draft !== undefined && message.draft === rule.draft) {
+      return `draft=${String(rule.draft)}`;
+    }
     if (rule.bot !== undefined && author !== null && isBot(author) === rule.bot) return `bot=${String(rule.bot)}`;
     return null;
   };
   const excluded = rules.exclude ? hits(rules.exclude) : null;
   if (excluded) return `source excludes ${excluded}`;
   if (rules.include) {
-    // An include rule that names nothing the Message carries is a refusal: the source said what
-    // it wants, and this is not it.
-    const declared = ["labels", "authors", "assignees", "draft", "bot"].some((key) => (rules.include as Json)[key] !== undefined);
+    const declared = (["labels", "authors", "assignees", "draft", "bot"] as const).some((key) => rules.include![key] !== undefined);
     if (declared && !hits(rules.include)) return "source includes none of what this Message carries";
   }
   return null;
 }
 
 /**
- * The one judgment order every source goes through: validate, relevance, lane, attribute,
+ * The one judgment order every source goes through: validate, lane, relevance, attribute,
  * coordinate. It reads the internal Message and never the adapter that produced it, and it
  * returns a verdict — the service turns a verdict into ledger facts, notifications and execution.
+ *
+ * The lane comes before relevance on purpose: identity and occurrences stay consistent for every
+ * Message a source reports, including one its own rules refuse. A refused Message is still an
+ * Event in the ledger; what it never gets is a Case.
  */
-export function judge(message: Json, ingest: Ingest, rules?: RelevanceRules): Verdict {
+export function judge(message: Json, ingest: Ingest, options: JudgeOptions = {}): Verdict {
   const identity = identityProblem(message);
   if (identity) return { stage: "validate", verdict: "refused", reasons: [identity] };
   const acceptable = checkEventAcceptable(message);
   if (!acceptable.ok) return { stage: "validate", verdict: "refused", reasons: acceptable.reasons };
 
   const ingested = ingest(message);
-  // The lane state is kept even for a Message the source's own rules refuse: identity and
-  // occurrences stay consistent, and a later update of the same object can still be judged.
   if (ingested.status === "duplicate") {
     return { stage: "lane", verdict: "duplicate", message: ingested.event, ...(ingested.drift ? { drift: ingested.drift } : {}) };
   }
-  const refusal = relevanceRefusal(message, rules);
+  const refusal = relevanceRefusal(message, options.rules);
   if (refusal) {
     return {
       stage: "relevance",

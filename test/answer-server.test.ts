@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { startApiServer } from "../service/answer-server.ts";
 
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const eventFixture = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+/** The fixture's body has to be a file inside the state directory: that is the contract. */
+const eventIn = (dir: string): Record<string, any> => ({ ...structuredClone(eventFixture), data_ref: join(dir, "event-body.json") });
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const emptyTaskStore = async () => ({ tasks: [] });
 const paths: string[] = [];
@@ -119,8 +121,8 @@ describe("Ingress API surface", () => {
     expect((await get(base, "/health")).status).toBe(200);
     expect((await fetch(`${base}/nope`, { method: "POST", body: "{}" })).status).toBe(404);
     // No key, no event: nothing is trusted for being local.
-    expect((await post(base, event, "/v1/ingress")).status).toBe(401);
-    expect((await post(base, event, "/v1/ingress", { authorization: "Bearer nope" })).status).toBe(401);
+    expect((await post(base, eventFixture, "/v1/ingress")).status).toBe(401);
+    expect((await post(base, eventFixture, "/v1/ingress", { authorization: "Bearer nope" })).status).toBe(401);
   });
 });
 
@@ -156,20 +158,20 @@ describe("Native event ingress", () => {
     for (const path of ["/message", "/request", "/v1/in/gitlab"]) {
       expect((await post(base, { space: "collie", goal: "status?" }, path)).status).toBe(404);
     }
-    expect((await post(base, event, "/v1/ingress")).status).toBe(401);
+    expect((await post(base, eventFixture, "/v1/ingress")).status).toBe(401);
   });
 
   test("POST /v1/ingress accepts and dispatches a Collie Event for an app", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: eventFixture.space_candidates[0] });
     const base = await serveApi(service);
 
-    const response = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const response = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
-    expect(response.body.event.source).toBe(event.source);
+    expect(response.body.event.source).toBe(eventFixture.source);
     expect(Array.isArray(response.body.results)).toBe(true);
   });
 });
@@ -199,14 +201,14 @@ describe("HTTP delivery and authenticated client space", () => {
     const app = await service.createApp({ name: "automation", space: "configured" });
     const base = await serveApi(service);
 
-    const withoutSpace = structuredClone(event);
+    const withoutSpace = eventIn(dir);
     delete withoutSpace.space_candidates;
     const response = await post(base, withoutSpace, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
     const explicit = {
-      ...structuredClone(event), id: "ev_explicits01", key: "mr!93@explicit-space",
+      ...eventIn(dir), id: "ev_explicits01", key: "mr!93@explicit-space",
       revision: { kind: "git", value: "explicit-space" }, space_candidates: ["explicit"],
     };
     const refused = await post(base, explicit, "/v1/ingress", { authorization: `Bearer ${app.key}` });
@@ -240,7 +242,8 @@ describe("Pull source ingress", () => {
     const response = await post(base, { name: "miergo-mrs" }, "/source/poll");
     expect(response.status).toBe(200);
     expect(response.body.polled["miergo-mrs"]).toMatchObject({ events: 1, refused: 0, errors: [] });
-    expect(service.ledger.events[0]).toMatchObject({ source: "gitlab", object: { kind: "mr", id: "olap/miergo!169" } });
+    // A source is the unit that declares things, so it is also the dedupe namespace.
+    expect(service.ledger.events[0]).toMatchObject({ source: "miergo-mrs", object: { kind: "mr", id: "olap/miergo!169" } });
     expect(service.ledger.events[0].space_candidates).toEqual(["spf57"]);
     if (previousVault === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previousVault;
   });
@@ -249,9 +252,9 @@ describe("Pull source ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-app-activity-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: eventFixture.space_candidates[0] });
     const base = await serveApi(service);
-    const response = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const response = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     const activity = JSON.parse(readFileSync(join(dir, "ingress-activity.json"), "utf8"));
     expect(activity.clients.automation.counts.accepted).toBe(1);
@@ -265,9 +268,9 @@ describe("Pull source ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const app = await service.createApp({ name: "automation", space: event.space_candidates[0] });
+    const app = await service.createApp({ name: "automation", space: eventFixture.space_candidates[0] });
     const base = await serveApi(service);
-    const accepted = await post(base, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const accepted = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     const response = await get(base, `/v1/events/${accepted.body.event.id}`);
     expect(response.status).toBe(200);
     expect(response.body.event.id).toBe(accepted.body.event.id);
