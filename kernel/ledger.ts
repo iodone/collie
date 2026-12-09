@@ -1,40 +1,34 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
-type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery"; payload: Json };
+export type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery"; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
 
-/** One atomic document holds the append-only history; all indexes are derived, never separately written. */
+/** One append-only history; all indexes are derived, never separately written. Pure: what keeps it
+ *  is passed in, and it is handed the whole history after every append that stuck. */
 export class Ledger {
   #entries: Entry[] = [];
   #sequences = new Map<string, number>();
+  #persist: (entries: Entry[]) => void;
+  /** Where this history is kept, as a label: a coordinator job is told it, and the kernel never
+   *  opens it. */
+  readonly ref: string;
 
-  private constructor(readonly path: string) {}
-
-  static open(path: string): Ledger {
-    const ledger = new Ledger(resolve(path));
-    if (existsSync(ledger.path)) {
-      const saved = JSON.parse(readFileSync(ledger.path, "utf8"));
-      if (saved.version !== 1 || !Array.isArray(saved.entries)) throw new Error("invalid collie ledger");
-      ledger.#entries = saved.entries;
-      for (const entry of ledger.#entries) {
-        const identity = entry.payload.request_id ?? entry.payload.id;
-        if (identity) ledger.#sequences.set(identity, entry.seq);
-      }
+  constructor(entries: Entry[] = [], persist: (entries: Entry[]) => void = () => {}, ref = "") {
+    this.#entries = entries;
+    this.#persist = persist;
+    this.ref = ref;
+    for (const entry of entries) {
+      const identity = entry.payload.request_id ?? entry.payload.id;
+      if (identity) this.#sequences.set(identity, entry.seq);
     }
-    return ledger;
   }
 
   #write(): void {
-    mkdirSync(dirname(this.path), { recursive: true });
-    const temporary = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, entries: this.#entries }), { mode: 0o600 });
-    renameSync(temporary, this.path);
+    this.#persist(this.#entries);
   }
 
   append(kind: Entry["kind"], payload: Json): Json {

@@ -55,7 +55,7 @@ describe("playbook verify", () => {
     expect(service.ledger.events).toHaveLength(0);
     expect(service.ledger.messages).toHaveLength(2);
     expect(service.ledger.messages[0].source).toBe("human");
-    expect(service.ledger.messages[1].source).toBe("herdr-task");
+    expect(service.ledger.messages[1].source).toBe("collie");
     expect(agent.calls[0]).toContain("--agent");
     expect(agent.calls[0]).toContain("codex");
     expect(agent.calls[0]).toContain("--model");

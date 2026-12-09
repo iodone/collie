@@ -3,9 +3,10 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
+import { openLedger } from "../plugins/state/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { renderBrief } from "../kernel/brief.ts";
+import { renderBrief } from "../plugins/state/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
   spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
@@ -108,7 +109,7 @@ export class CollieService {
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
-    this.ledger = Ledger.open(join(this.stateDir, "ledger.json"));
+    this.ledger = openLedger(join(this.stateDir, "ledger.json"));
     // queue.json is a projection, not an independent state file. Restore it on boot so a
     // deleted/stale projection never leaves the Inbox empty while the Ledger still has work.
     this.#projectQueue();
@@ -1660,7 +1661,8 @@ export class CollieService {
       const receiptPath = join(receiptDir, `${receipt.id}.json`);
       writeFileSync(receiptPath, body, { mode: 0o600 });
       message = {
-        id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
+        // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
+        id: ledgerId("msg"), source: "collie", key: receipt.id, type: "task.ready",
         object: { kind: "task", id: receipt.task.id },
         title: receipt.summary, data_ref: receiptPath,
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,

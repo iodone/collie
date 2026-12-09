@@ -3,17 +3,23 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coordinate } from "../kernel/coordinator.ts";
-import { Ledger } from "../kernel/ledger.ts";
+import { openLedger } from "../plugins/state/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
 
 const fixture = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
+const files = new Map<object, string>();
 const scratch = () => {
   const path = mkdtempSync(join(tmpdir(), "collie-result-"));
   paths.push(path);
-  return Ledger.open(join(path, "ledger.json"));
+  const file = join(path, "ledger.json");
+  const ledger = openLedger(file);
+  files.set(ledger, file);
+  return ledger;
 };
+/** The same file again: what a restart would see. */
+const reopen = (ledger: object) => openLedger(files.get(ledger)!);
 const at = () => new Date("2026-12-03T10:00:00Z");
 const noop = () => ({
   why: "记录判断，无需行动",
@@ -64,7 +70,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(ledger.decisions).toEqual([result.decision]);
     expect(() => ledger.append("decision", result.decision)).toThrow("duplicate decision id");
     expect(ledger.history("decision")).toHaveLength(1);
-    expect(Ledger.open(ledger.path).decisions).toEqual([result.decision]);
+    expect(reopen(ledger).decisions).toEqual([result.decision]);
   });
 
   test("rejects an all-null result without appending an output fact", async () => {
@@ -276,7 +282,7 @@ describe("public kernel CoordinatorResult", () => {
     ])).toThrow("duplicate request id");
     expect(ledger.decisions).toHaveLength(0);
     expect(ledger.history("decision")).toHaveLength(0);
-    expect(Ledger.open(ledger.path).decisions).toHaveLength(0);
+    expect(reopen(ledger).decisions).toHaveLength(0);
   });
 
   test("budget exhaustion returns a system noop without waking the Coordinator", async () => {
