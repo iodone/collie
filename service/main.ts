@@ -1661,7 +1661,8 @@ export class CollieService {
       const receiptPath = join(receiptDir, `${receipt.id}.json`);
       writeFileSync(receiptPath, body, { mode: 0o600 });
       message = {
-        id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
+        // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
+        id: ledgerId("msg"), source: "collie", key: receipt.id, type: "task.ready",
         object: { kind: "task", id: receipt.task.id },
         title: receipt.summary, data_ref: receiptPath,
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
