@@ -24,6 +24,14 @@ const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
 const COLLIE_CLI = () => `${appHome()}/bin/collie`;
 const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
+/** One herdr-app command, with its JSON answer. */
+async function appDo(name, args) {
+  const r = await exec("herdr-app", ["do", name, ...Object.entries(args).flatMap(([k, v]) => [`--${k}`, typeof v === "string" ? v : JSON.stringify(v)])]);
+  let out = {};
+  try { out = JSON.parse(r.stdout || "{}"); } catch { /* an empty answer */ }
+  if (r.code !== 0 || out.error) throw new Error(out.error || String(r.stderr ?? "").trim() || `${name} failed`);
+  return out;
+}
 const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
 const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
@@ -306,6 +314,27 @@ async function replyToCoordinator(work, target, receipt, cx = null) {
   const turnId = freshTurnId("reply");
   const message = replySuggestion(work, live);
   const text = replyContext(work, target, receipt, message, turnId);
+
+  if (!chat?.pane && chat?.terminal && cx) {
+    // The Coordinator is in Terminal mode: its chat pane is closed and herdr.chat is cleared. Put
+    // the chat back the way the pane header's Chat switch does, so Reply lands in the same chat.
+    const own = panes().find((p) => p.terminal === chat.terminal);
+    if (own) {
+      try {
+        run("pane.focus", { pane: own.pane });
+        const opened = await appDo("pane.split", { direction: "right", pane: own.pane, mod: "collie-chat", props: { terminal: chat.terminal } });
+        for (let attempt = 0; attempt < 40 && !panes().some((p) => p.pane === opened.pane); attempt += 1) {
+          await new Promise((resolve) => cx.timer.after(50, () => resolve()));
+        }
+        await exec("hc", ["label", chat.terminal, `herdr.chat=${opened.pane}`]);
+        await appDo("terminal.park", { terminal: chat.terminal });
+        chat = coordinatorChat(work.space);
+      } catch (error) {
+        toast({ title: "Chat 没有打开", body: String(error?.message ?? error), level: "error" });
+        return false;
+      }
+    }
+  }
 
   if (chat.pane) {
     // A Coordinator with a chat pane takes the draft itself; nothing is sent.

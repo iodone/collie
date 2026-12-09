@@ -43,15 +43,13 @@ export function coordinatorChatTarget(space, terms, ps, slots = {}) {
     const role = k.labels?.["herdr.role"] === "coordinator";
     const owned = k.labels?.["herdr.coordinator.space"] ?? (role ? k.labels?.["herdr.space"] : null) ?? null;
     if (owned === null || ![space.id, local].includes(owned)) continue;
-    const direct = chatPane(k);
     const tab = k.labels?.["herdr.coordinator.tab"] ?? (role ? k.labels?.["herdr.tab"] : null) ?? null;
-    // The chat pane this terminal claims, else a chat pane in its tab that no other live terminal
-    // claims: a tab can hold more than one chat, and the Coordinator's is the unclaimed one.
-    const claimed = new Set(terms.filter((x) => x.state === "live").map((x) => chatPane(x)).filter(Boolean));
-    const inTab = ps.filter((p) => p.mod === "collie-chat" && p.tab === tab);
-    const chat = (direct && ps.find((p) => p.pane === direct && p.mod === "collie-chat"))
-      ?? inTab.find((p) => !claimed.has(p.pane))
-      ?? inTab[0];
+    // A Coordinator has exactly one chat, and its terminal names it: herdr.chat, while that pane
+    // exists. In Terminal mode the label is cleared and the chat pane is closed, so there is
+    // nothing to find and the caller switches the Coordinator back to Chat.
+    const named = chatPane(k);
+    const chat = (named && ps.find((p) => p.pane === named && p.mod === "collie-chat"))
+      ?? (tab ? ps.find((p) => p.mod === "collie-chat" && p.tab === tab) : null);
     if (chat) return { pane: chat.pane, tab: chat.tab, terminal: k.address ?? null };
     if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
   }

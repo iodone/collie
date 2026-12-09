@@ -575,6 +575,22 @@ test("Reply targets the Ticket Space's Coordinator chat, not the focused agent c
   expect(coordinatorChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
   expect(coordinatorChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
     .toEqual({ pane: null, tab: "coord", terminal: "t1" });
+  // A Coordinator's chat is fixed: the pane its terminal names with herdr.chat, even when the tab
+  // holds another chat pane.
+  const named = [{ address: "t1", state: "live", labels: {
+    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "my-chat",
+  } }];
+  const twoChats = [{ pane: "other-chat", tab: "coord", mod: "collie-chat" }, { pane: "my-chat", tab: "coord", mod: "collie-chat" }];
+  expect(coordinatorChatTarget(space, named, twoChats)).toEqual({ pane: "my-chat", tab: "coord", terminal: "t1" });
+  // Terminal mode: the label is cleared and the chat pane is closed, so there is nothing to find
+  // and the caller switches the Coordinator back to Chat.
+  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "gone-chat",
+  } }], twoChats)).toEqual({ pane: "other-chat", tab: "coord", terminal: "t1" });
+  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord",
+  } }], [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
+
   // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Coordinator,
   // and taking its tab is how Reply jumped to a task's tab instead of the Coordinator's.
   const taskTerminal = [{ address: "t9", state: "live", labels: {
