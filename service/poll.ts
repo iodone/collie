@@ -3,14 +3,24 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
+import { buildMessage, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
+import { changedFields, readPollState, type Sighting } from "./poll-state.ts";
 
 type Json = Record<string, any>;
 
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+/** A provider decides how large a body is; this is where that stops being unbounded. */
+const MAX_BODY_BYTES = 512 * 1024;
 const compact = (value: unknown, max: number): string => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 /** A title the Event invariants accept: no braces, and no leading blank or dash. */
 const eventTitle = (value: unknown): string => compact(String(value ?? "").replace(/[{}]/g, ""), 200).replace(/^[\s-]+/, "");
+
+/** The object a polled item is about, in Collie's own naming. One owner: build and state agree. */
+export function objectIdFor(repo: string, kind: string, item: Json): string {
+  const iid = kind === "note" ? item.id : item.iid;
+  return kind === "merge_request" ? `${repo}!${iid}` : kind === "note" ? `${repo}#note:${iid}` : `${repo}#${iid}`;
+}
 
 
 /** "60s", "2m", "500ms"; anything else is the default. */
@@ -46,8 +56,10 @@ export function cloneUrl(connection: ConnectionConfig, repo: string): string {
 
 
 /**
- * The body an Event points at. It is rendered from a fixed field order so the same revision
- * always produces the same bytes: Ingress refuses a repeat whose digest differs.
+ * The body a Message points at: the curated fields in a fixed order, plus the provider's raw
+ * object under `raw`, so nothing the API returned is lost. The same revision normally renders the
+ * same bytes; a provider that reports a volatile field (a merge status, say) for an unchanged
+ * revision produces a different body, which the pipeline treats as a duplicate with drift.
  */
 function canonicalBody(kind: string, repo: string, item: Json): string {
   const fields: Json = kind === "merge_request"
@@ -66,17 +78,24 @@ function canonicalBody(kind: string, repo: string, item: Json): string {
         labels: [...(Array.isArray(item.labels) ? item.labels : [])].map(String).sort(),
         description: item.description ?? "",
       };
-  return `${JSON.stringify(fields, null, 2)}\n`;
+  return `${JSON.stringify({ ...fields, raw: item }, null, 2)}\n`;
 }
 
 export type Built = { event: Json } | { refused: string } | { error: string };
 
-/** One polled object as a Collie Event. The key and the id come from the object's own state. */
+/** One polled object as a Collie Message. The key and the id come from the object's own state. */
 export function buildEvent(input: {
   connection: ConnectionConfig; source: SourceConfig; repo: string; kind: string;
   item: Json; stateDir: string; now: string; provider: string;
+  /** The source's name in sources.json; its Messages and its remembered objects live under it. */
+  name?: string;
+  /** What this source last reported about the object, when it has reported before. */
+  previous?: { revision: string; facts: ObjectFacts };
 }): Built {
   const { connection, source, repo, kind, item, stateDir, now, provider } = input;
+  // A source is the unit that declares things (its Space, its repo_dirs, its rules), so it is also
+  // the dedupe namespace: two sources reading one repository are two Messages, not one.
+  const sourceName = input.name ?? provider;
   const updatedAt = typeof item.updated_at === "string" ? item.updated_at : "";
   const url = typeof item.web_url === "string" ? item.web_url : typeof item.html_url === "string" ? item.html_url : "";
   const iid = kind === "note" ? item.id : item.iid;
@@ -84,33 +103,46 @@ export function buildEvent(input: {
   const space = spaceFor(source, repo);
   if (!space) return { refused: repo };
   const objectKind = kind === "merge_request" ? "mr" : kind === "note" ? "note" : "issue";
-  const objectId = kind === "merge_request" ? `${repo}!${iid}` : kind === "note" ? `${repo}#note:${iid}` : `${repo}#${iid}`;
-  const key = `${objectId}@${updatedAt}`;
-  const id = `ev_${hash(`${provider}:${key}`).slice(0, 16)}`;
+  const objectId = objectIdFor(repo, kind, item);
+  const object: MessageObject = { kind: objectKind, id: objectId, url };
+  const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
+  const id = messageId(sourceName, messageKey(object, revision));
   const body = canonicalBody(kind, repo, item);
+  if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
+  const digest = hash(body);
   const directory = join(stateDir, "event-bodies");
   mkdirSync(directory, { recursive: true });
-  const dataRef = join(directory, `${id}.md`);
+  // Named by its own digest: a provider that reports a volatile field for an unchanged revision
+  // cannot overwrite the body the ledger recorded.
+  const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.md`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const opened = typeof item.created_at === "string" && item.created_at === updatedAt;
+  const facts = providerFor(provider).facts(item);
+  const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
+  // A repository's local directory is declared, never inferred: the source says where it lives,
+  // or the pipeline asks.
+  const repodir = typeof source.repo_dirs?.[repo] === "string" && source.repo_dirs[repo] ? source.repo_dirs[repo] : undefined;
   return {
-    event: {
-      id,
-      source: provider,
-      key,
+    event: buildMessage({
+      source: sourceName,
       type: `${kind}.${opened ? "opened" : "updated"}`,
-      object: { kind: objectKind, id: objectId, url },
+      object,
+      revision,
+      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
       repo: { path: repo, name: repo.split("/").pop() ?? repo, url: cloneUrl(connection, repo) },
       attachments: [{ kind: objectKind, url, title: eventTitle(item.title) }],
-      revision: { kind: "updated_at", value: updatedAt },
-      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
-      data_ref: dataRef,
-      data_digest: `sha256:${hash(body)}`,
-      hops: 0,
-      received_at: now,
-      merge: { lane_key: "", object_key: `${objectKind}:${objectId}`, first_seen_at: now, occurrences: 1 },
+      ...(repodir ? { repodir } : {}),
       space_candidates: [space],
-    },
+      facts,
+      // A source that has never reported this object says "opened"; one that has says which
+      // fields moved. A re-read of the same revision says nothing new.
+      change: seenBefore
+        ? { action: "updated", fields: changedFields(seenBefore.facts, facts) }
+        : opened || !input.previous ? { action: "opened", fields: [] } : "unknown",
+      data_ref: dataRef,
+      data_digest: `sha256:${digest}`,
+      received_at: now,
+    }),
   };
 }
 
@@ -123,37 +155,43 @@ const httpFetch: Fetcher = async (url, headers) => {
   return Array.isArray(payload) ? payload : [];
 };
 
-export type PollResult = { events: Json[]; refused: string[]; errors: string[] };
+export type PollResult = { events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[] };
 
 /**
- * Read one source once: every repository, every kind, every state. Nothing is remembered between
- * polls except the counts the page shows; a repeated object is dropped by Ingress on `source + key`.
+ * Read one source once: every repository, every kind, every state. What is remembered between
+ * polls is the version and the facts of each object this source reported, so the next poll can say
+ * what changed; a repeated object is dropped by Ingress on `source + key`.
  */
 export async function pollSource(input: {
   connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; now: Date;
   every?: string; provider?: string; fetchItems?: Fetcher;
+  /** The source's name in sources.json; its remembered objects live under that name. */
+  name?: string;
 }): Promise<PollResult> {
   const { connection, source, token, stateDir, now } = input;
   const provider = input.provider ?? connection.provider ?? "gitlab";
   const fetchItems = input.fetchItems ?? httpFetch;
+  const stateName = input.name ?? provider;
   const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
-  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"] };
+  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], remembered: [] };
   const system = providerFor(provider);
   const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
-  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"] };
+  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], remembered: [] };
   const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
-  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"] };
+  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [] };
   const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
   const headers = system.headers(token);
+  const state = readPollState(stateDir, stateName);
+  const remembered: Sighting[] = [];
   const events: Json[] = [];
   const refused: string[] = [];
   const errors: string[] = [];
   for (const repo of repos) {
     for (const kind of kinds) {
-      for (const state of states) {
+      for (const stateName2 of states) {
         let items: Json[];
         try {
-          items = await fetchItems(system.listUrl(connection, repo, kind, state, since), headers);
+          items = await fetchItems(system.listUrl(connection, repo, kind, stateName2, since), headers);
         } catch (error) {
           errors.push(`${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
           continue;
@@ -167,13 +205,22 @@ export async function pollSource(input: {
             }))).flat()
           : items;
         for (const item of objects) {
-          const built = buildEvent({ connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider });
-          if ("event" in built) events.push(built.event);
-          else if ("refused" in built) { if (!refused.includes(built.refused)) refused.push(built.refused); }
+          const objectId = objectIdFor(repo, kind, item);
+          const built = buildEvent({
+            connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,
+            name: stateName,
+            ...(state.objects[objectId] ? { previous: state.objects[objectId] } : {}),
+          });
+          if ("event" in built) {
+            events.push(built.event);
+            // Every sighting refreshes seen_at, so eviction drops what a source stopped reporting
+            // rather than what it has been reporting unchanged for the longest.
+            remembered.push({ objectId, revision: built.event.revision.value, facts: system.facts(item), seen_at: now.toISOString() });
+          } else if ("refused" in built) { if (!refused.includes(built.refused)) refused.push(built.refused); }
           else errors.push(built.error);
         }
       }
     }
   }
-  return { events, refused, errors };
+  return { events, refused, errors, remembered };
 }

@@ -1,14 +1,22 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
+import { client } from "./lib/collie-client.js";
+
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
+let api = null;
+try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
-import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock } from "./pages/workspace.js";
+import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
-import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
+import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
@@ -105,6 +113,13 @@ export default class InboxSettings extends View {
     for (const [key, , , kind] of TASK_ROWS) {
       if (kind !== "number") this.taskInputs[key] = this.makeTaskInput(key, kind === "multiline");
     }
+    // The Incoming page's one field, built here for the same reason: a state created while
+    // rendering is refused.
+    this.policyField = this.makePolicyInput();
+    this.policyShown = "";
+    this.policyScope = null;
+    this.policyState = null;
+    this.policyToken = 0;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -116,8 +131,7 @@ export default class InboxSettings extends View {
   async load() {
     await this.readSnapshotState();
     try {
-      const response = await fetch("http://127.0.0.1:8787/v1/collaboration");
-      const catalog = response.ok ? await response.json() : {};
+      const catalog = await apiClient().get("/v1/collaboration").catch(() => ({}));
       this.roles = Array.isArray(catalog.roles) ? catalog.roles : [];
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
@@ -174,12 +188,7 @@ export default class InboxSettings extends View {
    * takes each file away once it has applied it. Returns the path to wait on. */
   /** The service's API is the only writer of settings, sources and the vault. */
   async post(route, payload) {
-    const response = await fetch(`http://127.0.0.1:8787${route}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
-    return body;
+    return await apiClient().post(route, payload);
   }
 
 
@@ -209,7 +218,9 @@ export default class InboxSettings extends View {
   /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
    * on every tick. The window cannot run the CLI, so this file is what the page reads. */
   loadWorkspace(cx) {
-    return this.readSnapshotState(cx);
+    // A scope change puts the new scope's value in the field at once; a plain refresh leaves an
+    // edit in flight alone.
+    return this.readSnapshotState(cx).then(() => { this.syncPolicyField(this.policyScope !== this.scope); });
   }
 
   applyWorkspace(snapshot) {
@@ -230,8 +241,7 @@ export default class InboxSettings extends View {
   /** The service's snapshot of every scope, read with the file API. */
   async readSnapshot() {
     try {
-      const response = await fetch("http://127.0.0.1:8787/settings/snapshot");
-      return response.ok ? await response.json() : null;
+      return await apiClient().get("/settings/snapshot");
     } catch {
       return null;
     }
@@ -261,6 +271,7 @@ export default class InboxSettings extends View {
       this.taskShown[key] = text;
       this.taskInputs[key]?.set_value(text);
     }
+    this.syncPolicyField();
   }
 
   /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
@@ -279,6 +290,102 @@ export default class InboxSettings extends View {
 
   taskInput(key) {
     return this.taskInputs[key];
+  }
+
+  /** The standing instructions field. Everywhere's editor holds the default in force; a Space's
+   * holds only that Space's own words. Editing marks it Unsaved and writes two seconds after the
+   * last keystroke; leaving the field writes at once. */
+  makePolicyInput() {
+    const state = TextareaState.new({ placeholder: "", rows: 6 });
+    state.set_value("");
+    state.on("change", (_e, cx) => {
+      const text = state.content().text;
+      // Back to what is in force: nothing to write, and no timer still pending.
+      if (text === this.policyShown) { this.policyState = null; this.policyToken += 1; cx.notify(); return; }
+      if (text.length > POLICY_MAX) {
+        this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`;
+        this.policyToken += 1;
+        cx.notify();
+        return;
+      }
+      this.policyState = "Unsaved";
+      this.schedulePolicySave(cx);
+      cx.notify();
+    });
+    state.on("blur", (_e, cx) => this.flushPolicySave(cx));
+    return state;
+  }
+
+  /** Everywhere's editor holds the default in force; a Space's holds only that Space's own words,
+   *  so a Space nobody has written for starts empty instead of carrying a copy of the default. An
+   *  edit in flight owns the field; a scope change puts the new scope's value there at once. */
+  syncPolicyField(force = false) {
+    if (!force && this.policyState === "Unsaved") return;
+    const policy = this.workspace?.policy ?? {};
+    const text = String(this.scope ? policy.own_text ?? "" : policy.value ?? "");
+    this.policyShown = text;
+    this.policyScope = this.scope;
+    this.policyField?.set_value(text);
+  }
+
+  policyInput() {
+    return this.policyField;
+  }
+
+  policyText() {
+    return this.policyField?.content().text ?? "";
+  }
+
+  /** What the editor's corner says: nothing, Unsaved, Saved, or why it was refused. */
+  policyStatus() {
+    return this.policyState;
+  }
+
+  /** Two seconds after the last keystroke: whatever is pending is written then. A newer keystroke
+   * makes this timer stale, so only the last one writes. */
+  schedulePolicySave(cx) {
+    const token = (this.policyToken += 1);
+    cx.timer.after(2000, (cx) => { if (token === this.policyToken) this.flushPolicySave(cx); });
+  }
+
+  /** Stopped editing, or left the field, the page or the scope: write what is pending now, at the
+   * scope it was typed in. */
+  flushPolicySave(cx) {
+    this.policyToken += 1;
+    const text = this.policyText();
+    if (text === this.policyShown) { this.policyState = null; cx.notify(); return; }
+    if (text.length > POLICY_MAX) { this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`; cx.notify(); return; }
+    this.savePolicy(text, cx);
+  }
+
+  /** Everywhere's Reset: put Collie's own policy back, whatever was typed there. */
+  resetPolicy(cx) {
+    this.savePolicy(String(this.workspace?.policy?.preset ?? ""), cx);
+  }
+
+  /** Write the standing instructions at the picked layer, and say whether the write stuck. */
+  savePolicy(text, cx) {
+    const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;
+    const payload = {
+      layer: space ? "space" : "everywhere",
+      ...(space ? { space: space.id } : {}),
+      ...(space?.machine ? { machine: space.machine } : {}),
+      kind: "policy", key: "policy", value: text.trim() === "" ? null : text,
+    };
+    const token = this.policyToken;
+    this.policyState = "Unsaved";
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/settings/workspace/write", payload);
+        // A newer keystroke is pending: it keeps the field, and its own timer writes it.
+        if (token === this.policyToken) this.policyState = "Saved";
+        // Read either way: the field must never keep another scope's text.
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.policyState = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
   }
 
   /**
@@ -636,7 +743,7 @@ export default class InboxSettings extends View {
     cx.notify();
   }
 
-  close() { closeOverlay(props().overlay); }
+  close() { this.flushPolicySave(this._cx); closeOverlay(props().overlay); }
 
 
 
@@ -683,9 +790,18 @@ export default class InboxSettings extends View {
 
   driver(...args) { return driver(this, ...args); }
 
+  incomingSection(...args) { return incomingSection(this, ...args); }
+
+  incomingBody(...args) { return incomingBody(this, ...args); }
+
   taskSection(...args) { return taskSection(this, ...args); }
 
   notifySection(...args) { return notifySection(this, ...args); }
+
+  /** The Spaces rail, in order; the tab opens on its first item. */
+  workspaceRail() {
+    return [["incoming", "Incoming"], ["task", "Task"], ["notify", "Notify"], ["machines", "Machines"]];
+  }
 
   /** The picked Space, and whether this window may write here at all. */
   scopeState() {
@@ -749,7 +865,8 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push" : id === "workspace" ? "task" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push"
+          : id === "workspace" ? this.workspaceRail()[0][0] : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
@@ -773,7 +890,7 @@ export default class InboxSettings extends View {
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
+      .children(this.workspaceRail().map(([id, label]) => item(id, label)));
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
@@ -936,12 +1053,13 @@ export default class InboxSettings extends View {
       .when(on, (el) => el.bg(t.raised))
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
+        this.flushPolicySave(cx);
         this.section = id;
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
         // The three Workspace groups read two different service routes.
         if (id === "machines") this.loadMachines(cx);
-        else if ((id === "task" || id === "notify") && !this.workspace) this.loadWorkspace(cx);
+        else if ((id === "task" || id === "notify" || id === "incoming") && !this.workspace) this.loadWorkspace(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
@@ -956,6 +1074,7 @@ export default class InboxSettings extends View {
     if (this.section === "driver") return this.driver(t);
     if (this.section === "push") return this.pushPage(t);
     if (this.section === "pull") return this.pullPage(t);
+    if (this.section === "incoming") return this.incomingSection(t);
     if (this.section === "task") return this.taskSection(t);
     if (this.section === "notify") return this.notifySection(t);
     if (this.section === "machines") return this.machinesSection(t);

@@ -9,7 +9,7 @@
 | layout、mods、lib、CLI | `.config/herdr-app/` |
 | 用户配置 | `.config/collie/` |
 | 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
-| 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
+| Task adapter（`collie-task`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH。mod 只通过 `lib/collie-client.js` 出门；client 在 Herdr 的 bridge 上运行已安装的 `collie`（mod 自己没有网络） |
 | 系统提示词 | `.local/share/collie/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |

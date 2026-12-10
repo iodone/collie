@@ -4,7 +4,58 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
 import { home } from "herdr";
 import { TEXT, RADIUS, H, button, copyable, menuRow, link, pageHeading, segmented, settingRow, toggleSwitch } from "../lib/ui.js";
-import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./data.js";
+import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./data.js";
+
+  /** The Incoming page: the picked scope, the standing instructions, and what they produced. */
+export function incomingSection(owner, t) {
+    const { picked, remote } = owner.scopeState();
+    return v_flex()
+      .child(pageHeading("Incoming", "What Collie takes on in the scope you pick."))
+      .child(owner.scopeHeader(t))
+      .child(owner.incomingBody(t, picked, remote));
+}
+
+  /** The standing instructions: Everywhere's editor is the default itself, and a Space's holds only
+   *  that Space's own words — empty until someone writes them, because a new Space is not
+   *  initialised with a copy of the default. A Space has no Reset: emptying it inherits again. */
+export function incomingBody(owner, t, picked, remote) {
+    const view = owner.workspaceBody(t);
+    if (!view) return view;
+    const resolved = view.policy ?? { value: "", source: "default", own: false };
+    const count = owner.policyText().length;
+    const over = count > POLICY_MAX;
+    const status = owner.policyStatus();
+    const inherited = `Inherited from ${SOURCE_WORD[resolved.source] ?? "Everywhere"}`;
+    return v_flex().w_full().gap(8)
+      .child(div().pt(12).text_size(TEXT.body).font_medium().text_color(t.foreground)
+        .child(copyable("Policy", { size: TEXT.body, color: t.foreground })))
+      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
+        .child(copyable(picked
+          ? "This Space's own policy, read in place of Everywhere's. Empty: it runs on Everywhere's policy."
+          : "The policy every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
+      .child(remote
+        // A Space on another machine is read-only: its text is shown line by line, never as one
+        // blob (a multi-line selectable text renders as nothing here).
+        ? v_flex().w_full().gap(3).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.raised)
+          .children(String(picked ? resolved.own_text ?? "" : resolved.value ?? "").split("\n").map((line) => div().text_size(TEXT.body).text_color(t.muted)
+            .child(copyable(line, { size: TEXT.body, color: t.muted }))))
+        : div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.raised).p(8)
+          .child(Textarea.new(owner.policyInput()).w_full().h(220).text_size(TEXT.body)))
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().flex_1().min_w(0).child(picked
+          ? div().text_size(TEXT.label).text_color(t.dim)
+            .child(copyable(resolved.own ? "Set for this space" : inherited, { size: TEXT.label, color: t.dim }))
+          : remote
+            ? div().text_size(TEXT.label).text_color(t.dim).child(copyable("Not set", { size: TEXT.label, color: t.dim }))
+            : h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
+              .child(copyable(resolved.own ? "Set for Everywhere ·" : "Not set ·", { size: TEXT.label, color: t.dim }))
+              .child(link("ws-policy-reset", "Reset", (_e, cx) => owner.resetPolicy(cx)))))
+        .child(div().flex_none().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
+          .child(copyable(`${count} / ${POLICY_MAX}`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
+        .when(Boolean(status), (el) => el.child(div().flex_none().text_size(TEXT.label)
+          .text_color(status === "Saved" ? t.accent : status === "Unsaved" ? t.muted : t.ansi1)
+          .child(copyable(status, { size: TEXT.label, color: status === "Saved" ? t.accent : status === "Unsaved" ? t.muted : t.ansi1 })))));
+}
 
   /** The Task page: the picked scope, then the four Task fields. */
 export function taskSection(owner, t) {
@@ -35,7 +86,7 @@ export function scopeHeader(owner, t) {
         .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
           .text_size(TEXT.id).text_color(t.dim).child(copyable(`${machine} · read-only`, { size: TEXT.id, color: t.dim })))))
       .when(owner.scopeMenuOpen, (el) => el.child(owner.spaceList(t, "workspace-scope", list, picked, true,
-        (scope, cx) => { owner.scope = scope; owner.scopeMenuOpen = false; owner.loadWorkspace(cx); cx.notify(); })))
+        (scope, cx) => { owner.flushPolicySave(cx); owner.scope = scope; owner.scopeMenuOpen = false; owner.loadWorkspace(cx); cx.notify(); })))
       .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."

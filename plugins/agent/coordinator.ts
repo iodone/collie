@@ -118,7 +118,7 @@ function parseOutput(stdout: string): { result: unknown; session: string | null 
   try {
     const direct = JSON.parse(trimmed);
     const session = direct?.session_id ?? direct?.session ?? direct?.thread_id ?? null;
-    if (direct && typeof direct === "object" && ("decision" in direct || "request" in direct)) {
+    if (direct && typeof direct === "object" && ("decision" in direct || "request" in direct || "dismissed" in direct)) {
       const result = { ...direct };
       delete result.session_id;
       delete result.session;
@@ -144,7 +144,7 @@ export function validateCoordinatorResult(
 ): CoordinatorResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("CoordinatorResult must be a JSON object");
   const result = value as Json;
-  if (result.decision === null && result.request === null && result.message === null) {
+  if (result.decision === null && result.request === null && result.message === null && !result.dismissed) {
     throw new Error("CoordinatorResult requires at least one non-null output");
   }
   const candidate = {
@@ -169,7 +169,12 @@ export function validateCoordinatorResult(
   if (!validation.valid) {
     throw new Error(`CoordinatorResult is invalid: ${validation.errors.map((error: Json) => `${error.path || "/"} ${error.message}`).join("; ")}`);
   }
-  return { decision: result.decision, request: result.request, message: result.message };
+  return {
+    decision: result.decision,
+    request: result.request,
+    message: result.message,
+    ...(result.dismissed === undefined ? {} : { dismissed: result.dismissed ?? null }),
+  };
 }
 
 /** One-shot Coordinator runs still serialize decisions within each space. */

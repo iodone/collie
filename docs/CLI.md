@@ -324,11 +324,21 @@ collie intake event --file - --space <space> < payload.json
 ```
 
 CLI 会把 payload POST 到 service 的 `/v1/ingress`。
-如果 payload 已经是完整 Collie Event，原样使用；否则由 `intakeEvent` 生成 Event shell，正文写入：
+如果 payload 已经是完整 Collie Message，原样使用；否则由 `intakeEvent` 生成 Message 外壳，正文写入：
 
 ```text
 ~/.local/state/collie/intake/ev_*.json
 ```
+
+**身份是对象加版本，不是投递。** `key` 恒等于 `object.id @ revision.value`，`id` 由 `source + key` 推导，所以：
+
+- payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
+- payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
+- `native_id` / `key` 不再是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
+- 同一身份带不同正文也是 `duplicate`：正文按自己的 digest 落盘，第一次的正文不会被覆盖，drift 记成一条 fyi 通知。
+- `change` 说明这一次变了什么：声明 `change: {action, fields}`，或给 webhook 的 `action` / `changes`；都没有就写 `unknown`（来源知道但没说）。
+- 对象事实 `state` / `author` / `draft` / `milestone` / `merge_status` 声明了就带，没声明就是 `null`（这个来源不知道）；`labels` / `assignees` / `reviewers` 没声明就是空数组。
+- envelope **不能**指定 Task 运行的目录：`repodir` 来自 source 的 `repo_dirs` 或 Coordinator，sender 写的会被忽略。
 
 可选 bearer token：
 

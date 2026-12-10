@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { checkProofRefs } from "../protocol/invariants.mjs";
 import { readFile } from "node:fs/promises";
 import { runHerdrTask, spawnHerdrTask, waitForHerdrReceipt, runningHerdrTasks } from "../plugins/agent/herdr.ts";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -41,6 +42,42 @@ function fakeRunner(views: Record<string, any>[]) {
 }
 
 describe("plugins/agent/herdr", () => {
+  test("anchors come from the Task layer's own shapes: commits as objects, changed files as a diff", async () => {
+    const fake = fakeRunner([
+      { id: 42, key: "HAT-42", state: "running", started_at: 1_763_664_030_000 },
+      {
+        ...readyView(),
+        evidence: {
+          summary: "补完协议适配器并通过测试",
+          details: "- 回执带凭据",
+          // What collie-task actually reports: objects, not arrays.
+          commits: { count: 1, list: [{ sha: "9f2c1ab", subject: "implement M1" }] },
+          diff: { files: 2, added: 9, removed: 1, list: [{ path: "kernel/pipeline.ts", added: 8, removed: 1 }, { path: "test/pipeline.test.ts", added: 1, removed: 0 }] },
+          proof: { id: "art-proof-1", title: "node --test: 54 passed" },
+        },
+      },
+    ]);
+    const receipt = await runHerdrTask(decision, rule, { run: fake.run, now: () => fixedNow, sleep: async () => {} });
+    expect(receipt.proof.refs).toEqual(["commit:9f2c1ab", "file:kernel/pipeline.ts", "file:test/pipeline.test.ts"]);
+  });
+
+  test("a delivery with no commit and no changed file has no anchor, and is not accepted", async () => {
+    const fake = fakeRunner([
+      { id: 42, key: "HAT-42", state: "running", started_at: 1_763_664_030_000 },
+      {
+        ...readyView(),
+        evidence: {
+          summary: "只发了评论", details: "- 没有改动仓库",
+          commits: { count: 0, list: [] }, diff: { files: 0, added: 0, removed: 0, list: [] },
+          proof: { id: "art-proof-2", title: "comment posted" },
+        },
+      },
+    ]);
+    const receipt = await runHerdrTask(decision, rule, { run: fake.run, now: () => fixedNow, sleep: async () => {} });
+    expect(receipt.proof.refs).toEqual([]);
+    expect(checkProofRefs(receipt.proof.refs).ok).toBe(false);
+  });
+
   test("一条 MR Decision 变成一个 ready 回执，对话零注入", async () => {
     const fake = fakeRunner([
       { id: 42, key: "HAT-42", state: "running", started_at: 1_763_664_030_000 },
@@ -61,7 +98,7 @@ describe("plugins/agent/herdr", () => {
     expect(fake.calls[0]).not.toContain("review=on");
     expect(receipt.task.previous_state).toBe("running");
     expect(receipt.proof).toMatchObject({ id: "art-proof-1", title: "node --test: 54 passed" });
-    expect(receipt.proof.refs).toEqual(["commit:9f2c1ab", "artifact:art-proof-1"]);
+    expect(receipt.proof.refs).toEqual(["commit:9f2c1ab"]);
     expect(receipt.summary).not.toContain("last message");
     expect(receipt).not.toHaveProperty("review");
     expect(receipt).not.toHaveProperty("verification");

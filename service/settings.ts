@@ -165,6 +165,46 @@ export function resolveCoordinator(coordinator: Json, space?: string | null): Re
   return out;
 }
 
+/**
+ * Collie's own policy, offered as what Everywhere's Reset puts back. It is not in force by itself:
+ * a scope that sets nothing runs on what it inherits, and that may be nothing at all.
+ */
+export const DEFAULT_POLICY = [
+  "只有当对象指派给本 Space 的人、点名要本 Space 处理，或本 Space 的人明确要求时，才建 Task。",
+  "仅仅因为对象的仓库被这个 Space 的来源订阅，不足以建 Task。",
+  "同一对象已有活跃 Task 或 pending Request 时不重复派发。",
+  "拿不准就输出 Question Request 问人；明确不是本 Space 的工作就输出 dismissed，并写清原因。",
+].join("\n");
+
+/** Standing instructions are free text, capped so they always fit the Case they are read into. */
+export const POLICY_MAX = 2000;
+
+/** The policy in force for a target: Everywhere's, then the Space's. Nothing set means no policy. */
+export function resolvePolicy(settings: Json, target: Target = {}): Resolved<string> {
+  const chain = layerChain(settings, target).filter(({ name }) => name === "everywhere" || name === "space");
+  let out: Resolved<string> = { value: "", source: "default" };
+  for (const { name, layer } of chain) {
+    const value = layer.policy;
+    if (typeof value === "string" && value !== "") out = { value, source: name };
+  }
+  return out;
+}
+
+export function setPolicy(settings: Json, where: Where, text: unknown): Json {
+  if (where.layer !== "everywhere" && where.layer !== "space") {
+    throw new Error("the standing instructions are set Everywhere or per Space");
+  }
+  if (where.layer === "space" && (typeof where.space !== "string" || !where.space)) {
+    throw new Error("a space layer needs a space id");
+  }
+  const value = text === null || text === undefined ? "" : String(text);
+  if (value.length > POLICY_MAX) throw new Error(`the standing instructions are at most ${POLICY_MAX} characters`);
+  const layer = { ...layerObject(settings, where) };
+  if (value === "") delete layer.policy;
+  else layer.policy = value;
+  return pruneEmpty(setLayer(settings, where, layer));
+}
+
 export type Where = {
   layer: Exclude<LayerName, "default">;
   machine?: string | null;
@@ -198,6 +238,9 @@ function pruneEmpty(settings: Json): Json {
     const group = object(out[key]);
     const kept: Json = {};
     for (const [id, value] of Object.entries(group)) {
+      // A layer's own scalar field (the standing instructions) is not a section: there is nothing
+      // inside it to prune, and reading it as an empty object would drop it.
+      if (value !== null && typeof value !== "object") { kept[id] = value; continue; }
       const layer = object(value);
       const next: Json = {};
       for (const [section, part] of Object.entries(layer)) {

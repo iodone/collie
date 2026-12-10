@@ -39,3 +39,5 @@ export const SOURCE_WORD = {
   machine: "This machine",
   space: "This Space",
 };
+/** A Space's own standing instructions: capped so they always fit the Case they are read into. */
+export const POLICY_MAX = 2000;

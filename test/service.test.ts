@@ -23,6 +23,7 @@ const spawn = () => ({
     why: "MR update needs a worker",
     actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
       title: event.title, brief_ref: "/tmp/original-brief.md", base: "current", access: "edit",
+      repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
     } }],
     run: { kind: "build", task_ref: null },
   },
@@ -513,7 +514,10 @@ describe("CoordinatorResult service cutover", () => {
     expect(await service.deliver(decision.id)).toEqual(answered.delivery);
     await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
-    const next = await service.process({ ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next" });
+    const next = await service.process({
+      ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next",
+      revision: { kind: "git", value: "delivery-next" },
+    });
     expect(next).toHaveLength(1);
     expect(next[0].decision?.event_ref).toBe("ev_deliverylane1");
     expect(service.ledger.history("decision")).toHaveLength(2);
@@ -554,8 +558,12 @@ describe("CoordinatorResult service cutover", () => {
     const incoming = join(dir, "incoming");
     mkdirSync(incoming, { recursive: true });
     const source = (n: number) => ({
-      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`, key: `drain-${n}`,
+      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`,
+      key: `mr!${n}@drain-${n}`, revision: { kind: "git", value: `drain-${n}` },
       object: { ...event.object, id: `mr!${n}` },
+      // A file dropped into the intake directory is an outside party: its body has to be a file
+      // Collie itself wrote.
+      data_ref: join(dir, `drain-${n}.json`),
       merge: { ...event.merge, lane_key: `mr-review:mr:mr!${n}`, object_key: `mr:mr!${n}` },
     });
     writeFileSync(join(incoming, "02-second.json"), JSON.stringify(source(2)));
@@ -623,7 +631,7 @@ describe("service review regressions", () => {
         shows += 1;
         if (shows === 1) throw new Error("proof temporarily unavailable");
         return { ref: "RETRY-2", state: "ready", started_at: 1, ready_at: 2,
-          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof" } } };
+          evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-retry", title: "proof" } } };
       }
       return { ok: true };
     };
@@ -631,6 +639,7 @@ describe("service review regressions", () => {
       space: "collie", turn_id: "turn-retry-spawn",
       result: { decision: { why: "Spawn once", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Retry spawn", brief_ref: "/tmp/retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -713,7 +722,10 @@ describe("service review regressions", () => {
     await service.process(event);
     const receipt = service.ledger.receipts[0];
     await service.reply({ task_ref: "HAT-42", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-close-task-lane" });
-    const next = await service.process({ ...event, id: "ev_nextlane00001", key: "mr!93@next-lane" });
+    const next = await service.process({
+      ...event, id: "ev_nextlane00001", key: "mr!93@next-lane",
+      revision: { kind: "git", value: "next-lane" },
+    });
     expect(next).toHaveLength(1);
     expect(service.ledger.decisions.some((decision) => decision.event_ref === "ev_nextlane00001"
       && decision.actions.some((action) => action.kind === "spawn_task"))).toBe(true);
@@ -731,7 +743,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { state = "running"; return { ref: "EXISTING-1", state }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "EXISTING-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof" } } };
+        evidence: { summary: "continued", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-existing", title: "proof" } } };
     };
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
@@ -764,12 +776,13 @@ describe("service review regressions", () => {
       if (args[0] === "release") return { ok: true };
       if (args[0] === "show" && !args.includes("--evidence")) return { ref: "START-RETRY-1", folder: "/repo", state };
       return { ref: "START-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-start-retry", title: "proof" } } };
     };
     const input = {
       space: "collie", turn_id: "turn-start-retry",
       result: { decision: { why: "Bind before start", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Start retry", brief_ref: "/tmp/start-retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -794,7 +807,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { starts += 1; return { ref: "RECEIPT-RETRY-1", state: "running" }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "RECEIPT-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
     };
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
@@ -865,7 +878,10 @@ describe("service review regressions", () => {
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
       if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);
-      const next = await service.process({ ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next` });
+      const next = await service.process({
+        ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next`,
+        revision: { kind: "git", value: `${mode}-next` },
+      });
       expect(next).toHaveLength(1);
       expect(next[0].request?.prompt).toBe("Resolve this Event");
     }
@@ -875,6 +891,8 @@ describe("service review regressions", () => {
     const dir = scratch();
     const web = join(dir, "web");
     mkdirSync(web, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(web, ".git"), { recursive: true });
     const agent = worker();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({
@@ -891,7 +909,7 @@ describe("service review regressions", () => {
       result: {
         decision: {
           why: "Build the web project", repodir: web,
-          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: web, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
           run: { kind: "build", task_ref: null },
         },
         request: null, message: null,
@@ -928,7 +946,7 @@ describe("service review regressions", () => {
         result: {
           decision: {
             why: `Build ${space}`,
-            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
             run: { kind: "build", task_ref: null },
           },
           request: null, message: null,
@@ -950,7 +968,7 @@ describe("service review regressions", () => {
       result: {
         decision: {
           why: "Build the space",
-          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit" } }],
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
           run: { kind: "build", task_ref: null },
         },
         request: null, message: null,

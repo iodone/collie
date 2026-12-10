@@ -1,6 +1,6 @@
-// The Workspace page against the real service, the way the window runs it: the page reads the
-// service's snapshot file and leaves its writes in the service's queue file. It never runs the
-// CLI — in a Herdr window `exec` never answers — so this test does not give it one either.
+// The Workspace page against the real service, the way the window runs it: the page goes out
+// through the client, which runs the installed `collie` on Herdr's bridge (a mod has no network of
+// its own), and the test's service answers what the CLI would ask it.
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +27,8 @@ mkdirSync(configDir, { recursive: true });
 const SPACES = [
   { id: "alpha", name: "Alpha", folder: join(scratch, "alpha"), machine: null },
   { id: "beta", name: "Beta", folder: join(scratch, "beta"), machine: null },
+  // A Space on another machine: read-only here, and the service refuses a write for it.
+  { id: "gamma", name: "Gamma", folder: join(scratch, "gamma"), machine: "vm" },
 ];
 const HEALTH = {
   at: 1796000000000, cores: 12, load: 10.6, cpu: 89,
@@ -121,32 +123,41 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
-// The window's fetch: the page posts to the service's API, and the test's service answers.
-globalThis.fetch = async (url, init) => {
-  const route = String(url).replace("http://127.0.0.1:8787", "");
+/** What the installed `collie` would print for one call: the client runs it through the bridge,
+ *  and this test's service answers what the CLI would ask it. */
+async function answer(argv) {
+  if (argv[0] !== "api") return { code: 0, stdout: "{}", stderr: "" };
+  const route = argv[2] ?? "";
+  const url = `http://127.0.0.1:8787${route}`;
+  const bodyIndex = argv.indexOf("--body");
   if (route === "/v1/collaboration") {
-    return { ok: true, status: 200, json: async () => ({ roles: [], playbooks: [] }) };
+    return { code: 0, stdout: JSON.stringify({ roles: [], playbooks: [] }), stderr: "" };
   }
   if (route === "/v1/collaboration/definition") {
     const file = new URL(url).searchParams.get("file") ?? "";
     let text = null;
     try { text = readFileSync(file, "utf8"); } catch { /* not there */ }
-    return { ok: true, status: 200, json: async () => ({ text }) };
+    return { code: 0, stdout: JSON.stringify({ text }), stderr: "" };
   }
   if (route === "/settings/snapshot") {
-    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(stateDir, "settings-snapshot.json"), "utf8")) };
+    return { code: 0, stdout: readFileSync(join(stateDir, "settings-snapshot.json"), "utf8"), stderr: "" };
   }
-  const body = JSON.parse(init?.body ?? "{}");
-  const payloads = Array.isArray(body) ? body : [body];
-  for (const item of payloads) {
-    posted.push(item);
-    if (route === "/v1/secret") await service.writeSecret(item);
-    else if (route === "/source/poll") await service.pollSources(item.name);
-    else await service.writeWorkspaceSetting(item);
+  try {
+    const body = JSON.parse(bodyIndex === -1 ? "{}" : argv[bodyIndex + 1]);
+    const payloads = Array.isArray(body) ? body : [body];
+    for (const item of payloads) {
+      posted.push(item);
+      if (route === "/v1/secret") await service.writeSecret(item);
+      else if (route === "/source/poll") await service.pollSources(item.name);
+      else await service.writeWorkspaceSetting(item);
+    }
+    await service.refreshSettingsSnapshot();
+    return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+  } catch (error) {
+    // The CLI prints the service's own words; the client reads that as a refusal.
+    return { code: 1, stdout: "", stderr: `error: ${error?.message ?? error}` };
   }
-  await service.refreshSettingsSnapshot();
-  return { ok: true, status: 200, statusText: "OK", json: async () => ({ ok: true }) };
-};
+}
 
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
@@ -154,10 +165,10 @@ mock.module("herdr", () => ({
   closeOverlay: noop,
   openOverlay: noop,
   props: () => ({}),
-  // The window's exec never answers for this page; the page must not depend on it.
+  // The window's bridge: the client runs the installed `collie`, and this test's service answers.
   exec: async (command, args = []) => {
     execCalls.push([command, ...args]);
-    return { code: 0, stdout: "{}", stderr: "" };
+    return answer(args);
   },
   readTextFile: async (path) => {
     try { return readFileSync(path, "utf8"); } catch { return null; }
@@ -210,13 +221,14 @@ const { default: InboxSettings } = await import("../main.js");
 // --- a page harness: the view, the context it schedules on, and tree helpers ---
 const pending = [];
 const copied = [];
+const timers = [];
 const cx = {
   write_to_clipboard: (text) => copied.push(text),
   focus_handle: () => ({ focus: noop }),
   spawn: (fn) => track(Promise.resolve().then(() => fn(cx))),
   notify: noop,
   stop_propagation: noop,
-  timer: { after: noop },
+  timer: { after: (ms, fn) => { timers.push({ ms, fn }); } },
 };
 const view = new InboxSettings();
 view.init({}, cx);
@@ -225,9 +237,16 @@ await settle();
 async function settle() {
   for (let round = 0; round < 200; round += 1) {
     const batch = [...pending.splice(0), ...inflight];
-    if (!batch.length) return;
-    await Promise.allSettled(batch);
+    if (batch.length) {
+      await Promise.allSettled(batch);
+      await Bun.sleep(5);
+      continue;
+    }
+    // Nothing tracked is not the same as nothing running: a read the page started without
+    // registering it needs one macrotask to finish or to register. Waiting only for the tracked
+    // set made this test depend on how many microtasks a read happens to take.
     await Bun.sleep(5);
+    if (!pending.length && !inflight.size) return;
   }
   throw new Error("the page never settled");
 }
@@ -253,6 +272,12 @@ function texts(node = tree()) {
   walk(node, (item) => { if (item.text !== null && item.text !== undefined) out.push(item.text); });
   return out;
 }
+/** Two seconds after the last keystroke: the timers the page asked for, run when the test says so. */
+async function fireTimers() {
+  for (const timer of timers.splice(0)) await timer.fn(cx);
+  await settle();
+}
+
 async function click(id) {
   const node = byId(id);
   if (!node) throw new Error(`no element #${id}`);
@@ -277,13 +302,17 @@ afterAll(() => {
 });
 
 describe("Settings › Workspace", () => {
-  test("the sidebar offers Task, Notify and Machines, and Task shows its four rows", async () => {
+  test("the Spaces tab opens on the first item of its rail, and Task shows its four rows", async () => {
     await click("collie-settings-tab-workspace");
+    // The tab opens on Incoming, the first item of the rail.
+    expect(texts()).toContain("Incoming");
     const page = tree();
+    expect(byId("collie-settings-incoming", page)).not.toBeNull();
     expect(byId("collie-settings-task", page)).not.toBeNull();
     expect(byId("collie-settings-notify", page)).not.toBeNull();
     expect(byId("collie-settings-machines", page)).not.toBeNull();
 
+    await click("collie-settings-task");
     const shown = texts();
     expect(shown).toContain("Applies to");
     for (const label of ["Tasks at once", "Base branch", "Before you start", "Before you say ready"]) {
@@ -293,13 +322,16 @@ describe("Settings › Workspace", () => {
     expect(shown).toContain("Set for Everywhere ·");
     expect(shown).toContain("Reset");
     expect(shown.filter((text) => text === "Inherited from Default")).toHaveLength(3);
-    expect(byId("ws-max_running-inc", page)).not.toBeNull();
+    // The tree taken before the click was the Incoming page: the Task page's own tree is read here.
+    expect(byId("ws-max_running-inc", tree())).not.toBeNull();
     expect(texts()).toContain("2");
-    // The page read the snapshot; it never asked the window to run the CLI.
+    // The page read the snapshot through the client, and never through a `collie settings` command.
+    expect(execCalls.some((call) => call[1] === "api" && call[2] === "GET" && call[3] === "/settings/snapshot")).toBe(true);
     expect(execCalls.filter((call) => call[1] === "settings")).toEqual([]);
   });
 
   test("picking a Space reads that scope, and the stepper queues a write the service applies", async () => {
+    await click("collie-settings-task");
     await click("workspace-scope-pick");
     expect(byId("workspace-scope-alpha")).not.toBeNull();
     await click("workspace-scope-alpha");
@@ -403,6 +435,177 @@ describe("Settings › Workspace", () => {
     // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
+  });
+});
+
+describe("Settings › Incoming", () => {
+  test("one editor holds what the scope runs on: the standard, then a Space's own words over it", async () => {
+    await click("collie-settings-tab-workspace");
+    // An earlier page picked a Space; start from Everywhere.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    // The first start filled Everywhere with Collie's own policy: that is what the editor holds.
+    expect(view.policyField.content().text).toContain("不足以建 Task");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Set for Everywhere"))).toBe(true);
+    expect(texts()).toContain("Reset");
+
+    // Typing marks it Unsaved and writes nothing yet; the timer two seconds later writes it.
+    const before = queued().length;
+    view.policyField.set_value("只接指派给我的。");
+    view.policyField.emit("change", cx);
+    expect(texts()).toContain("Unsaved");
+    expect(queued().length).toBe(before);
+    await fireTimers();
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "只接指派给我的。" });
+    expect(texts()).toContain("Saved");
+    expect(texts()).toContain("Reset");
+
+    // A Space that sets nothing is not initialised with a copy of the standard: its editor is empty,
+    // and the line under it says what it runs on instead.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    expect(view.policyField.content().text).toBe("");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
+    expect(texts()).not.toContain("Reset");
+
+    // Its own words replace the standard.
+    view.policyField.set_value("这里只做数据修复。");
+    view.policyField.emit("change", cx);
+    await fireTimers();
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "这里只做数据修复。" });
+    expect(texts().some((text) => typeof text === "string" && text.includes("Set for this space"))).toBe(true);
+    expect(texts()).not.toContain("Reset");
+
+    // Emptying it is how the Space inherits again, and the editor goes back to empty.
+    view.policyField.set_value("");
+    view.policyField.emit("change", cx);
+    await fireTimers();
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: null });
+    expect(view.policyField.content().text).toBe("");
+  });
+
+  test("a scope change never leaves another scope's words in the editor", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    await click("collie-settings-incoming");
+    view.policyField.set_value("写给 alpha 的字。");
+    view.policyField.emit("change", cx);
+    // Switch before the two seconds are up: the edit belongs to the Space it was typed in, and the
+    // editor now holds what the new scope runs on — never the words typed for the old one.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "写给 alpha 的字。" });
+    expect(view.policyField.content().text).not.toContain("写给 alpha 的字。");
+  });
+
+  test("Everywhere's Reset puts Collie's own policy back", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    view.policyField.set_value("我的覆盖");
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1).value).toBe("我的覆盖");
+    await click("ws-policy-reset");
+    // What the page offers as Collie's own is what is written, and what the editor then holds.
+    expect(queued().at(-1)).toMatchObject({ layer: "everywhere", kind: "policy", key: "policy" });
+    expect(queued().at(-1).value).toContain("不足以建 Task");
+    expect(view.policyField.content().text).toContain("不足以建 Task");
+  });
+
+  test("leaving the field writes at once, without waiting for the two seconds", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("失焦就写。");
+    view.policyField.emit("change", cx);
+    expect(queued().length).toBe(before);
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "失焦就写。" });
+    expect(texts()).toContain("Saved");
+  });
+
+  test("an older timer writes nothing once a newer edit exists", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("第一版");
+    view.policyField.emit("change", cx);
+    view.policyField.set_value("第二版");
+    view.policyField.emit("change", cx);
+    // Both timers run: the first one is stale and must not write what was typed before the second.
+    await fireTimers();
+    expect(queued().length).toBe(before + 1);
+    expect(queued().at(-1).value).toBe("第二版");
+  });
+
+  test("a refresh while an edit is pending leaves the field alone", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    await click("collie-settings-incoming");
+    view.policyField.set_value("还没写完。");
+    view.policyField.emit("change", cx);
+    await view.loadWorkspace(cx);
+    await settle();
+    expect(view.policyField.content().text).toBe("还没写完。");
+    expect(texts()).toContain("Unsaved");
+  });
+
+  test("a Space on another machine shows its words read-only, and a write there is refused", async () => {
+    // Its words are already set where its own window is: this one only shows them.
+    const stored = JSON.parse(readFileSync(settingsPath, "utf8"));
+    stored.spaces = { ...(stored.spaces ?? {}), gamma: { policy: "第一行\n第二行" } };
+    writeFileSync(settingsPath, JSON.stringify(stored, null, 2));
+    await tick();
+
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-gamma");
+    await click("collie-settings-incoming");
+    expect(texts().some((text) => typeof text === "string" && text.includes("read-only"))).toBe(true);
+    // Line by line: a multi-line selectable text renders as nothing, so each line is its own.
+    expect(texts()).toContain("第一行");
+    expect(texts()).toContain("第二行");
+    // Nothing to type into, and the service refuses a write for another machine anyway.
+    view.savePolicy("不该写进去", cx);
+    await settle();
+    expect(texts()).not.toContain("Saved");
+    expect(texts().some((text) => typeof text === "string" && text.includes("another machine"))).toBe(true);
+  });
+
+  test("leaving the page writes what is pending", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-beta");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("切页之前写完。");
+    view.policyField.emit("change", cx);
+    expect(queued().length).toBe(before);
+    await click("collie-settings-task");
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "beta", kind: "policy", key: "policy", value: "切页之前写完。" });
+  });
+
+  test("over the cap it writes nothing and says why", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("x".repeat(2001));
+    view.policyField.emit("change", cx);
+    expect(texts()).toContain("Too long: 2001 / 2000");
+    await fireTimers();
+    expect(queued().length).toBe(before);
   });
 });
 

@@ -297,6 +297,18 @@ export function judgeProgress(receipt, now, { idle_ok_minutes = 90 } = {}) {
 
 const FORBIDDEN_EVENT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text", "content"];
 
+/**
+ * 回执的 proof 是否可核对：refs 非空，且至少一条是 commit:* 或 file:*。
+ * 只给 artifact id、链接或一句说明的交付不算交付——人无法重新打开它核对。
+ */
+export function checkProofRefs(refs) {
+  const values = Array.isArray(refs) ? refs.filter((ref) => typeof ref === "string" && ref.trim()) : [];
+  if (!values.length) return { ok: false, reason: "proof.refs 为空" };
+  const checkable = values.some((ref) => /^commit:.+/.test(ref) || /^file:.+/.test(ref));
+  if (!checkable) return { ok: false, reason: `proof.refs 没有可核对的锚点（需要 commit:* 或 file:*）：${values.join("、")}` };
+  return { ok: true, reason: "ok" };
+}
+
 export function checkEventAcceptable(event) {
   const reasons = [];
   if (!event || typeof event !== "object") return { ok: false, reasons: ["事件不是对象"] };

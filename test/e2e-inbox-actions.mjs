@@ -24,7 +24,7 @@ mkdirSync(project, { recursive: true });
 const env = { ...process.env, COLLIE_STATE_DIR: state };
 const python = process.env.PYTHON ?? "python3";
 const collie = join(root, "bin", "collie");
-const inbox = join(root, "bin", "collie-inbox");
+const inbox = join(root, "bin", "collie"); // `collie inbox`: the Inbox projection is a subcommand now
 const space = "collie";
 const now = Date.now();
 const turn = (name) => `e2e-inbox-actions-${now}-${name}`;
@@ -123,7 +123,7 @@ async function run(args, input) {
   return JSON.parse(await execute(python, [collie, ...args], input));
 }
 async function snapshot() {
-  return JSON.parse(await execute(python, [inbox]));
+  return JSON.parse(await execute(python, [inbox, "inbox"]));
 }
 function request(prompt, taskRef = null, receiptRef = null, name = "question") {
   return run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn(name)], JSON.stringify({

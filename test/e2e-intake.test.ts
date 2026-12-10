@@ -58,18 +58,32 @@ describe("Collie native client e2e", () => {
     const running = await serve(service, dir);
     const result = await nativeIntake(running, {
       native_id: "native-e2e-1", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
-      source: "gitlab", subject: "group/collie!1", payload: { object_attributes: { iid: 1 } },
+      source: "gitlab", subject: "group/collie!1",
+      revision: { kind: "updated_at", value: "2026-11-19T12:00:00+00:00" },
+      payload: { object_attributes: { iid: 1 } },
     });
     expect(result.code).toBe(0);
     const response = JSON.parse(result.stdout);
     expect(response.status).toBe("accepted");
     expect(response.event).toMatchObject({
-      source: "gitlab", key: "native-e2e-1", type: "merge_request.approved",
+      source: "gitlab", key: "group/collie!1@2026-11-19T12:00:00+00:00", type: "merge_request.approved",
       object: { kind: "none", id: "group/collie!1" }, space_candidates: ["system-weaver"],
     });
     expect(response.results).toHaveLength(1);
     expect(response.results[0].decision).toMatchObject({ why: "e2e intake needs no execution" });
     expect(response.results[0].decision).not.toHaveProperty("state");
+    expect(service.ledger.events).toHaveLength(1);
+    expect(service.ledger.decisions).toHaveLength(1);
+
+    // The same object at the same version, redelivered under a new delivery id, is a duplicate.
+    const again = await nativeIntake(running, {
+      native_id: "native-e2e-2", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
+      source: "gitlab", subject: "group/collie!1",
+      revision: { kind: "updated_at", value: "2026-11-19T12:00:00+00:00" },
+      payload: { object_attributes: { iid: 1 } },
+    });
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout).status).toBe("duplicate");
     expect(service.ledger.events).toHaveLength(1);
     expect(service.ledger.decisions).toHaveLength(1);
   });
@@ -78,6 +92,8 @@ describe("Collie native client e2e", () => {
     const dir = scratch();
     const project = join(dir, "projects", "collie");
     mkdirSync(project, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(project, ".git"), { recursive: true });
     const calls: string[][] = [];
     const run = async (args: string[]) => {
       if (args[0] !== "list") calls.push([...args]);
@@ -97,14 +113,16 @@ describe("Collie native client e2e", () => {
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({
         decision: { why: "review collie", repodir: project, actions: [{ kind: "spawn_task", risk_tags: [],
-          spawn: { title: "review collie", brief_ref: "/tmp/brief.md", base: "current", access: "read" } }],
+          spawn: { title: "review collie", brief_ref: "/tmp/brief.md", base: "current", access: "read", repodir: project, acceptance: ["评论已发出"], proof_required: ["commit:*"] } }],
           run: { kind: "review", task_ref: null } }, request: null, message: null,
       }),
     });
     const running = await serve(service, dir);
     const result = await nativeIntake(running, {
       native_id: "native-e2e-project", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
-      source: "gitlab", subject: "group/collie!2", payload: {},
+      source: "gitlab", subject: "group/collie!2",
+      revision: { kind: "updated_at", value: "2026-11-19T12:00:00+00:00" },
+      payload: {},
     });
     expect(result.code).toBe(0);
     const response = JSON.parse(result.stdout);

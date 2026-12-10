@@ -2,9 +2,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
+import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../kernel/brief.ts";
 import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
@@ -12,9 +13,10 @@ import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startApiServer } from "./answer-server.ts";
-import { intakeEvent } from "./intake.ts";
+import { assertBodyInside, intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
@@ -23,12 +25,14 @@ import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type Coordina
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
+import { approvalError, checkProofRefs, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
+  DEFAULT_POLICY,
   MACHINE_KEYS,
   NOTIFY_KEYS,
+  POLICY_MAX,
   TASK_STORE_KEYS,
   isPushedCopy,
   layerObject,
@@ -36,12 +40,14 @@ import {
   resolveMachine,
   resolveNotify,
   resolveCoordinator,
+  resolvePolicy,
   resolveRoleRunner,
   resolveTaskStore,
   normalizeCoordinatorRunner,
   setCoordinatorRunner,
   setMachineKey,
   setNotifyKey,
+  setPolicy,
   setRoleRunner,
   setTaskStoreKey,
   taskStoreForProcess,
@@ -71,6 +77,27 @@ const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
 };
 
 type Json = Record<string, any>;
+
+/** How long one fyi line keeps counting up before a new window starts. */
+const FYI_WINDOW_MS = 60 * 60 * 1000;
+
+/** How long updates of one object coalesce after a judgment, before one re-judgment is owed. */
+const LANE_COOLDOWN_MS = 5 * 60 * 1000;
+
+/** How much of a Space folder's own guide reaches the Case, per file, in bytes. */
+const WORKSPACE_GUIDE_BYTES = 800;
+
+/**
+ * Whether a directory's origin is the repository a message names. Both sides are reduced to their
+ * last two path segments, so `git@host:group/project.git`, `https://host/group/project` and
+ * `group/project` all compare equal; a host difference alone is not a different repository.
+ */
+function sameRepository(origin: string, expected: string): boolean {
+  const tail = (value: string): string => value.trim().replace(/\.git$/i, "").replace(/\/+$/, "")
+    .split(/[/:]/).filter(Boolean).slice(-2).join("/").toLowerCase();
+  const left = tail(origin);
+  return left.length > 0 && left === tail(expected);
+}
 
 export type WorkspaceConfig = { folder: string; name?: string };
 
@@ -146,6 +173,7 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    this.#seedPolicy();
     // The Settings page reads this when the window cannot run the CLI; it is refreshed on every
     // tick and after every write. At boot it is seeded without the health probe, so starting the
     // service runs nothing but its own bookkeeping.
@@ -262,7 +290,10 @@ export class CollieService {
   async refreshSettingsSnapshot(withHealth = true): Promise<void> {
     try {
       const workspace: Json = { everywhere: this.workspaceSettings() };
-      for (const id of this.#taskStoreTargets()) workspace[id] = this.workspaceSettings({ space: id });
+      // Every Space the page can pick, not only those that already have a layer of their own: a
+      // Space that sets nothing still has values in force, and an empty editor for its own words.
+      const scopes = [...new Set([...this.#taskStoreTargets(), ...this.spaces.keys()])].sort();
+      for (const id of scopes) workspace[id] = this.workspaceSettings({ space: id });
       const machines = await this.machineSettings({ health: withHealth });
       const path = join(this.settingsFilesDir, "settings-snapshot.json");
       const temporary = `${path}.${process.pid}.tmp`;
@@ -460,6 +491,38 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
+  /**
+   * An fyi notification is not a Request: it is aggregated per source + object inside a window, so
+   * a stream of irrelevant objects counts up in one line instead of piling up. `needs you` stays
+   * one notification per Request. The window lives outside `notifications/`, which the Inbox
+   * consumes and deletes, so the count survives being read.
+   */
+  #notifyFyi(source: string, objectKey: string, title: string, body: string, space: string | null, at: string): void {
+    const notify = resolveNotify(this.#taskSettings(), { space });
+    if (notify.alerts.value === false) return;
+    const id = `fyi-${createHash("sha256").update(`${source}:${objectKey}`).digest("hex").slice(0, 16)}`;
+    const windows = join(this.stateDir, "fyi");
+    mkdirSync(windows, { recursive: true });
+    const windowPath = join(windows, `${id}.json`);
+    let previous: Json | null = null;
+    try { previous = JSON.parse(readFileSync(windowPath, "utf8")); } catch {}
+    const withinWindow = previous !== null && Date.parse(at) - Date.parse(String(previous.last_seen)) <= FYI_WINDOW_MS;
+    const record = withinWindow
+      ? { ...previous, count: Number(previous!.count ?? 1) + 1, last_seen: at }
+      : { id, title, count: 1, first_seen: at, last_seen: at };
+    const temporary = `${windowPath}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
+    renameSync(temporary, windowPath);
+
+    const directory = join(this.stateDir, "notifications");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${id}.json`);
+    const shown = `${body}（${record.count} 次，${record.first_seen} 起）`;
+    const notification = `${path}.${process.pid}.tmp`;
+    writeFileSync(notification, JSON.stringify({ id, title, body: shown, count: record.count, first_seen: record.first_seen, last_seen: record.last_seen }), { mode: 0o600 });
+    renameSync(notification, path);
+  }
+
   #notifyNewTask(decision: Json): void {
     const origin = this.#originInfo(decision);
     const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
@@ -522,17 +585,35 @@ export class CollieService {
     this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
   }
 
-  /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
-  async handleEvent(event: Json): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const result = this.ingress.ingest(event);
-    const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
-    for (const item of normalized) this.ledger.append("event", item);
+  /** The one event boundary: the pipeline judges the Message, the service records and executes. */
+  async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
+    const verdict = judge(event, (message) => this.ingress.ingest(message), { rules, stateDir: this.stateDir });
+    if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
+    this.ledger.append("event", verdict.message);
     this.#projectIngress();
     this.#projectQueue();
     const results: CoordinatorResult[] = [];
-    for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
+    const at = this.#at();
+    if (verdict.stage === "relevance") {
+      // The source's own rules refuse it: no Case, and the lane closes so a later update can be
+      // judged. The person is told once, counted up, never asked.
+      if (verdict.opened) this.ingress.completeLane(verdict.laneKey);
+      this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "不处理这条消息",
+        `${verdict.message.source} · ${verdict.reason}`, verdict.message.space_candidates?.[0] ?? null, at);
+      this.#projectIngress();
+    } else if (verdict.stage === "lane" && verdict.verdict === "duplicate") {
+      if (verdict.drift) {
+        this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "同一版本的内容变了",
+          `${verdict.message.source} · ${verdict.message.merge.object_key} 的正文与第一次投递不同；第一次的正文仍然有效`,
+          verdict.message.space_candidates?.[0] ?? null, at);
+      }
+    } else if (verdict.stage !== "lane" || verdict.verdict === "recorded") {
+      const result = await this.#dispatch(verdict.dispatch, verdict);
+      // A covered object produces no judgment at all: only judgments are reported.
+      if (result.decision || result.request || result.message || result.dismissed) results.push(result);
+    }
     this.#projectQueue();
-    return { status: result.status, event: result.event, results };
+    return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.message, results };
   }
 
   async process(event: Json): Promise<CoordinatorResult[]> {
@@ -624,11 +705,47 @@ export class CollieService {
     return { event, decisions };
   }
 
-  #policy(space: string): string {
-    for (const path of [join(this.stateDir, "policy", `${space}.md`), join(this.stateDir, "policy.md")]) {
-      try { return readFileSync(path, "utf8").slice(0, 2000); } catch {}
+  /**
+   * The first start fills Everywhere with Collie's own policy, so a fresh install has standing
+   * instructions in force. It happens once: after that an emptied Everywhere stays empty, and
+   * Reset is how Collie's own comes back.
+   */
+  #seedPolicy(): void {
+    const marker = join(this.stateDir, "policy-initialized");
+    if (existsSync(marker)) return;
+    const settings = this.#taskSettings();
+    const own = (settings.everywhere as Json | undefined)?.policy;
+    if (typeof own !== "string" || own === "") {
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, { layer: "everywhere", space: null, machine: null }, DEFAULT_POLICY));
     }
-    return "";
+    writeFileSync(marker, new Date().toISOString());
+  }
+
+  #policy(space: string): string {
+    // What this Space runs on: its own policy, else Everywhere's — which may be nothing at all.
+    return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
+  }
+
+  /**
+   * The Space folder's own instructions, read from its root and nowhere else: this is how a Space
+   * that holds several repositories says where each one lives. A repository a message names, and
+   * anything an attachment points at, stays data and is never read as instruction.
+   */
+  #workspaceGuide(space: string): { path: string; text: string }[] {
+    const folder = this.spaces.get(space)?.folder;
+    if (!folder) return [];
+    const guide: { path: string; text: string }[] = [];
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(folder, name);
+      try {
+        // Budgeted in bytes, not characters: a CJK guide at 1200 characters is ~3.6 KB and would
+        // push the queue, the active Tasks and the policy out of the 4 KB Case. A character cut in
+        // half decodes to U+FFFD at the very end, which is a fair price for a bound.
+        const cut = readFileSync(path).subarray(0, WORKSPACE_GUIDE_BYTES);
+        guide.push({ path, text: new TextDecoder().decode(cut) });
+      } catch {}
+    }
+    return guide;
   }
 
   #coordinatorSettings(): Json {
@@ -686,6 +803,15 @@ export class CollieService {
       pushed_from: settings.pushed_from ?? null,
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
+      policy: {
+        // `value` is what the Coordinator reads for this scope; `own_text` is what this layer
+        // itself sets, which is what a Space's editor holds (empty means it inherits); `preset` is
+        // Collie's own policy, which Everywhere's Reset puts back.
+        ...resolvePolicy(settings, target),
+        own: typeof layer.policy === "string" && layer.policy !== "",
+        own_text: typeof layer.policy === "string" ? layer.policy : "",
+        preset: DEFAULT_POLICY,
+      },
     };
   }
 
@@ -820,20 +946,32 @@ export class CollieService {
       }
       const result = await pollSource({
         connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
-        fetchItems: this.#options.poll?.fetchItems,
+        fetchItems: this.#options.poll?.fetchItems, name,
       });
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
+      const seen = new Map(result.remembered.map((sighting) => [sighting.objectId, sighting]));
+      const accepted: Sighting[] = [];
       for (const event of result.events) {
         try {
-          const outcome = await this.handleEvent(event);
+          const outcome = await this.handleEvent(event, {
+            ...(source.include ? { include: source.include } : {}),
+            ...(source.exclude ? { exclude: source.exclude } : {}),
+          });
           countActivity(record, outcome.status);
           record.last_event_at = event.received_at;
+          // Remembered only once the pipeline has taken the Message: a judgment that threw must
+          // not make the next poll report this object as unchanged.
+          const sighting = seen.get(event.object.id);
+          if (sighting) accepted.push(sighting);
         } catch (error) {
           result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const rememberedState = readPollState(this.stateDir, name);
+      rememberSightings(rememberedState, accepted);
+      writePollState(this.stateDir, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
       state[name] = record;
@@ -940,6 +1078,9 @@ export class CollieService {
     } else if (input.kind === "role") {
       if (!input.role) throw new Error("a role setting needs a role");
       this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+    } else if (input.kind === "policy") {
+      // The Coordinator's standing instructions for this scope; an empty text deletes them.
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
     } else {
       throw new Error(`unknown setting kind: ${input.kind}`);
     }
@@ -954,7 +1095,7 @@ export class CollieService {
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
-    const tasks = await herdrTaskSnapshot(dispatch.space, {
+    const tasks = await herdrTaskSnapshot(dispatch.space ?? "", {
       ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
@@ -962,6 +1103,7 @@ export class CollieService {
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
+      workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
 
@@ -987,7 +1129,7 @@ export class CollieService {
     return completed.decision ?? decision;
   }
 
-  async #executeSpawn(decision: Json, dispatch: Dispatch): Promise<Json> {
+  async #executeSpawn(decision: Json, dispatch: Dispatch, folder: string): Promise<Json> {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
@@ -998,7 +1140,6 @@ export class CollieService {
     }
     const workspace = this.spaces.get(decision.space);
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
-    const folder = this.#repoDir(decision.space, decision.repodir);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
@@ -1014,7 +1155,7 @@ export class CollieService {
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(dispatch, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
@@ -1070,14 +1211,92 @@ export class CollieService {
     return completed.decision ?? bound;
   }
 
+  /**
+   * Where a message-driven Task runs. One resolver owns the answer: the directory the Decision
+   * names has to exist, be a git repository, and — when the message names a repository — be that
+   * repository, checked against its own `origin`. Anything else is asked about, never guessed and
+   * never silently replaced by the Space folder.
+   */
+  async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
+    const workspace = this.spaces.get(decision.space);
+    if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
+    const message = dispatch.message ?? dispatch.event ?? {};
+    const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
+      : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
+    if (typeof decision.repodir !== "string") {
+      if (!named) return { ok: true, folder: workspace.folder };
+      return {
+        ok: false,
+        prompt: `这条消息指向仓库 ${named}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
+      };
+    }
+    const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
+    if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
+    // The directory has to be the repository the message is about, not merely some repository.
+    if (named) {
+      const origin = await this.#gitOrigin(target);
+      if (origin === null) return { ok: false, prompt: `${target} 没有 origin remote，无法确认它就是 ${named}` };
+      const expected = typeof message.repo?.url === "string" && message.repo.url ? message.repo.url : named;
+      if (!sameRepository(origin, expected)) {
+        return { ok: false, prompt: `${target} 的 origin 是 ${origin}，不是这条消息指向的 ${expected}` };
+      }
+    }
+    return { ok: true, folder: target };
+  }
+
+  /** What the Decision that spawned this Task said its proof has to contain. */
+  #proofRequiredFor(taskRef: string): string[] {
+    const spawn = this.ledger.decisions
+      .filter((decision) => decision.run?.task_ref === taskRef)
+      .flatMap((decision) => decision.actions ?? [])
+      .find((action: Json) => action.kind === "spawn_task")?.spawn;
+    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
+  }
+
+  /** The origin remote of a directory, or null when it has none. */
+  async #gitOrigin(folder: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 10_000 });
+      const value = String(stdout).trim();
+      return value || null;
+    } catch {
+      return null;
+    }
+  }
+
   async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
     this.#notifyResult(result);
+    if (result.dismissed) {
+      // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
+      // person is told once — counted up, never asked to decide. Every caller of `coordinate`
+      // settles a dismissal here, so no path can drop it.
+      try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
+      const message = dispatch.message ?? dispatch.event ?? {};
+      this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
+        "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
+      this.#projectIngress();
+      this.#projectQueue();
+      return result;
+    }
     if (!result.decision) return result;
     let decision = result.decision;
     this.#bindLane(decision, dispatch.laneKey);
     if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
-      decision = await this.#executeSpawn(decision, dispatch);
+      const located = await this.#locateRepoDir(decision, dispatch);
+      if (!located.ok) {
+        const request = this.ledger.append("request", systemQuestion(dispatch, this.#at(), located.prompt, decision.case_ref ?? null));
+        const asked = { decision: null, request, message: null };
+        // The question is pending, not the lane: close it so a later update of this object can be
+        // judged instead of merging into a lane nobody is working on.
+        this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
+        this.#notifyResult(asked);
+        this.#projectIngress();
+        this.#projectQueue();
+        return asked;
+      }
+      decision = await this.#executeSpawn(decision, dispatch, located.folder);
     } else if (decision.run?.task_ref && decision.actions.length === 0) {
       const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
       if (persistedReceipt || recovery) {
@@ -1153,6 +1372,11 @@ export class CollieService {
             spawn: {
               title, brief_ref: briefRef, base: "current",
               access: kind === "build" ? "edit" : "read",
+              // A human ticket names its own repository when it names one; otherwise the Space
+              // folder is the repository, and the brief says so instead of leaving it open.
+              repodir: input.repodir ? folder : null,
+              acceptance: ["brief 里写的目标全部达成"],
+              proof_required: ["commit:* 或 file:*"],
             },
           }],
           run: { kind },
@@ -1300,22 +1524,32 @@ export class CollieService {
     return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
   }
 
-  /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
+  /** Each ingress job gets a fresh headless Coordinator, serialized per space, run in the Space's own folder. */
   async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
+    const folder = this.spaces.get(space)?.folder;
     const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
       ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
       timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(folder ? { cwd: folder } : {}),
     }));
-    return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
+    return {
+      decision: result.decision ?? null,
+      request: result.request ?? null,
+      message: result.message ?? null,
+      dismissed: result.dismissed ?? null,
+    };
   }
 
-  async #dispatch(dispatch: Dispatch): Promise<CoordinatorResult> {
+  async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
       const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
-      const decide = candidates.length > 1
+      // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
+      // same question from the Message itself.
+      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? dispatch.event ?? {});
+      const decide = choose
         ? () => ({
           decision: null,
           request: {
@@ -1345,7 +1579,7 @@ export class CollieService {
       if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
       const executed = await this.#executeResult(result, dispatch);
       if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
-        this.ingress.completeLane(dispatch.laneKey);
+        this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
       }
       this.#projectIngress();
       this.#projectQueue();
@@ -1531,6 +1765,38 @@ export class CollieService {
     return reaped;
   }
 
+  /** One re-judgment per object whose updates coalesced while its lane was cooling down. */
+  async #flushDueLanes(): Promise<number> {
+    const due = this.ingress.dueLanes(this.#at());
+    const config = loadIngressConfig(this.configDir);
+    for (const lane of due) {
+      // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
+      // Message: an object a rule refuses never becomes a Case, however it got here.
+      const source = config.sources[String(lane.event.source ?? "")];
+      const refusal = relevanceRefusal(lane.event, {
+        ...(source?.include ? { include: source.include } : {}),
+        ...(source?.exclude ? { exclude: source.exclude } : {}),
+      });
+      if (refusal) {
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS);
+        this.#notifyFyi(String(lane.event.source ?? "event"), String(lane.event.merge?.object_key ?? lane.laneKey),
+          "不处理这条消息", `${lane.event.source ?? "event"} · ${refusal}`, lane.space, this.#at());
+        continue;
+      }
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event, event: lane.event };
+      try {
+        await this.#dispatch(dispatch);
+      } catch (error) {
+        // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
+        // of leaving the object silent forever.
+        console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
+      }
+    }
+    if (due.length) { this.#projectIngress(); this.#projectQueue(); }
+    return due.length;
+  }
+
   async tickTasks(): Promise<Json> {
     // The checks and the poll are network work: they must not hold up an API request, so they
     // run in the background and the tick returns at once.
@@ -1575,8 +1841,9 @@ export class CollieService {
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
+    const rejudged = await this.#flushDueLanes();
     await this.refreshSettingsSnapshot();
-    return { ...result, reaped };
+    return { ...result, reaped, rejudged };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
@@ -1686,6 +1953,8 @@ export class CollieService {
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
     option?: string; message: string; turn_id: string; snooze_until?: string;
+    /** Record the fact only: the Coordinator that already has the words judges and commits. */
+    record_only?: boolean;
   }): Promise<Json> {
     if (typeof input.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");
     if (typeof input.message !== "string") throw new Error("reply message must be a string");
@@ -1804,7 +2073,8 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (input.option !== "later" && (!request || wasPending) && (this.#options.decide || this.#options.coordinator)) {
+    } else if (!input.record_only && input.option !== "later" && (!request || wasPending)
+      && (this.#options.decide || this.#options.coordinator)) {
       const requestCase = request ? this.ledger.cases.find((item) => item.id === request.case_ref) : null;
       const sourceLane = request ? requestCase?.message?.lane_key : saved.merge.lane_key;
       if (request && (!requestCase || typeof sourceLane !== "string")) throw new Error("request source Case is unavailable");
@@ -1953,6 +2223,21 @@ export class CollieService {
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
+    // A delivery nobody can re-open is not a delivery: the receipt is recorded as a fact, and the
+    // person is asked instead of the pipeline continuing on an unverifiable claim.
+    const proof = checkProofRefs(receipt.proof?.refs);
+    const required = this.#proofRequiredFor(receipt.task.id);
+    const missing = required.filter((anchor) => !(receipt.proof?.refs ?? []).some((ref: unknown) => typeof ref === "string" && ref.startsWith(anchor)));
+    if (!proof.ok || missing.length) {
+      const reason = proof.ok ? `缺少 Decision 要求的凭据：${missing.join("、")}` : proof.reason;
+      const request = this.ledger.append("request", systemQuestion(
+        dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${reason}`, decision.case_ref ?? null,
+      ));
+      const asked = { decision: null, request, message: null };
+      this.#notifyResult(asked);
+      this.#projectQueue();
+      return asked;
+    }
     const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
     const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
     const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
@@ -1991,7 +2276,10 @@ export class CollieService {
     const decisions = [];
     for (const name of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, name);
-      decisions.push(...await this.process(JSON.parse(readFileSync(path, "utf8"))));
+      const event = JSON.parse(readFileSync(path, "utf8"));
+      // A file dropped here is an outside party: its body must be a file Collie itself wrote.
+      assertBodyInside(this.stateDir, event);
+      decisions.push(...await this.process(event));
       renameSync(path, `${path}.done`);
     }
     return decisions;

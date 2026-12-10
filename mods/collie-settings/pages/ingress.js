@@ -163,7 +163,7 @@ export function exampleSection(owner, t, tabs, box) {
 export function examples(owner, t, app, listener, spaceId) {
     const key = app ? `${app.key_prefix ?? "collie_sk_"}…` : "<key>";
     const url = listener ? `http://${listener.host}:${listener.port}/v1/ingress` : "http://127.0.0.1:8787/v1/ingress";
-    const envelope = `{"source":"im","event":"im.message","native_id":"om_1","subject":"…","space":"${spaceId}"}`;
+    const envelope = `{"source":"im","event":"im.message","subject":"…","revision":{"kind":"updated_at","value":"2026-12-09T10:00:00Z"},"space":"${spaceId}"}`;
     const text = owner.exampleTab === "http"
       ? [`export COLLIE_INGRESS_KEY=${key}`, `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`, ``, `# event.json`, envelope].join("\n")
       : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, ``, `# event.json`, envelope].join("\n");

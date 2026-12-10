@@ -28,4 +28,20 @@ export const github: Provider = {
   read(item) {
     return { iid: item.number ?? item.iid ?? item.id, url: item.html_url ?? item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
   },
+  facts(item) {
+    const names = (list: unknown): string[] =>
+      (Array.isArray(list) ? list : []).map((person: any) => String(person?.login ?? person?.name ?? "")).filter(Boolean);
+    return {
+      state: typeof item.state === "string" ? item.state : null,
+      author: typeof item.user?.login === "string" ? item.user.login : null,
+      labels: (Array.isArray(item.labels) ? item.labels : [])
+        .map((label: any) => String(typeof label === "string" ? label : label?.name ?? "")).filter(Boolean).sort(),
+      draft: typeof item.draft === "boolean" ? item.draft : null,
+      assignees: names(item.assignees),
+      reviewers: names(item.requested_reviewers),
+      milestone: typeof item.milestone?.title === "string" ? item.milestone.title : null,
+      merge_status: typeof item.mergeable_state === "string" ? item.mergeable_state
+        : typeof item.merge_state_status === "string" ? item.merge_state_status : null,
+    };
+  },
 };
