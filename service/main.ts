@@ -173,6 +173,7 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    this.#seedPolicy();
     // The Settings page reads this when the window cannot run the CLI; it is refreshed on every
     // tick and after every write. At boot it is seeded without the health probe, so starting the
     // service runs nothing but its own bookkeeping.
@@ -702,6 +703,22 @@ export class CollieService {
     const key = `${event.source}:${event.key}`;
     const decisions = this.ledger.decisions.filter((item) => item.event_ref === event.id || item.key === key);
     return { event, decisions };
+  }
+
+  /**
+   * The first start fills Everywhere with Collie's own policy, so a fresh install has standing
+   * instructions in force. It happens once: after that an emptied Everywhere stays empty, and
+   * Reset is how Collie's own comes back.
+   */
+  #seedPolicy(): void {
+    const marker = join(this.stateDir, "policy-initialized");
+    if (existsSync(marker)) return;
+    const settings = this.#taskSettings();
+    const own = (settings.everywhere as Json | undefined)?.policy;
+    if (typeof own !== "string" || own === "") {
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, { layer: "everywhere", space: null, machine: null }, DEFAULT_POLICY));
+    }
+    writeFileSync(marker, new Date().toISOString());
   }
 
   #policy(space: string): string {

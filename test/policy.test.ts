@@ -14,15 +14,14 @@ const paths: string[] = [];
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
 /** A service whose Coordinator keeps the job it was handed and refuses the Message. */
-function serviceWithJobs() {
-  const dir = mkdtempSync(join(tmpdir(), "collie-policy-"));
+function serviceWithJobs(dir = mkdtempSync(join(tmpdir(), "collie-policy-"))) {
   paths.push(dir);
   const jobs: Record<string, any>[] = [];
   const service = new CollieService({
     stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
     decide: (job) => { jobs.push(job); return { decision: null, request: null, message: null, dismissed: { reason: "not this Space's work" } }; },
   });
-  return { service, jobs };
+  return { service, jobs, dir };
 }
 
 /** One judgment about an object of its own, so every case gets a lane of its own. */
@@ -35,7 +34,7 @@ const about = (iid: number) => ({
 const EVERY = "Everywhere 的字";
 const SPACE = "这个 Space 的字";
 const CASES = [
-  { name: "nothing is set anywhere: no policy is in force", everywhere: null, space: null, expected: "", source: "default" },
+  { name: "the first start filled Everywhere with Collie's own", everywhere: null, space: null, expected: DEFAULT_POLICY, source: "everywhere" },
   { name: "only Everywhere is set", everywhere: EVERY, space: null, expected: EVERY, source: "everywhere" },
   { name: "only the Space is set", everywhere: null, space: SPACE, expected: SPACE, source: "space" },
   { name: "both are set, and the Space's own replaces Everywhere's", everywhere: EVERY, space: SPACE, expected: SPACE, source: "space" },
@@ -64,7 +63,8 @@ describe("the standing instructions the Coordinator is told", () => {
     const { service, jobs } = serviceWithJobs();
     await service.writeWorkspaceSetting({ layer: "space", space: "other", kind: "policy", value: "另一个 Space 的字" });
     await service.process(about(92));
-    expect(jobs[0].snapshot.policy).toBe("");
+    // What this Space inherits is Everywhere's own policy, not the other Space's words.
+    expect(jobs[0].snapshot.policy).toBe(DEFAULT_POLICY);
   });
 
   test("Everywhere's Reset puts Collie's own policy back", async () => {
@@ -74,6 +74,15 @@ describe("the standing instructions the Coordinator is told", () => {
     await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: DEFAULT_POLICY });
     await service.process(about(94));
     expect(jobs[0].snapshot.policy).toBe(DEFAULT_POLICY);
+  });
+
+  test("an emptied Everywhere stays empty: the first start happens once", async () => {
+    const { service, jobs, dir } = serviceWithJobs();
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: null });
+    await service.process(about(95));
+    expect(jobs[0].snapshot.policy).toBe("");
+    // A later start over the same state does not refill it: Reset is how Collie's own comes back.
+    expect(serviceWithJobs(dir).service.workspaceSettings().policy.value).toBe("");
   });
 
   test("a Space's own words are its own: emptying them goes back to what it inherits", async () => {

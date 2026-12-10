@@ -87,8 +87,8 @@ describe("Settings writes", () => {
 describe("Standing instructions", () => {
   test("Everywhere is the standard; a Space's own replaces it, and Reset goes back a layer", async () => {
     const { service } = serviceWith({});
-    // Nothing set anywhere: no policy is in force. Collie's own is what Reset puts back.
-    expect(service.workspaceSettings().policy).toMatchObject({ value: "", source: "default", own: false, preset: DEFAULT_POLICY });
+    // The first start filled Everywhere with Collie's own policy, and offers it as what Reset puts back.
+    expect(service.workspaceSettings().policy).toMatchObject({ value: DEFAULT_POLICY, source: "everywhere", own: true, preset: DEFAULT_POLICY });
     await expect(service.writeWorkspaceSetting({ layer: "machine", kind: "policy", value: "x" }))
       .rejects.toThrow("Everywhere or per Space");
 
@@ -118,7 +118,7 @@ describe("Standing instructions", () => {
     });
     await service.refreshSettingsSnapshot();
     // The registry knows it, settings.json does not: the page must still be able to show it.
-    expect(service.settingsSnapshot().workspace.sp1.policy).toMatchObject({ own: false, own_text: "", value: "", source: "default" });
+    expect(service.settingsSnapshot().workspace.sp1.policy).toMatchObject({ own: false, own_text: "", value: DEFAULT_POLICY, source: "everywhere" });
   });
 
   test("the cap is the Case's: over it is refused, at it is kept", async () => {

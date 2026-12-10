@@ -445,10 +445,9 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-pick");
     await click("workspace-scope-everywhere");
     await click("collie-settings-incoming");
-    // Nothing is set anywhere: no policy is in force, so the editor is empty and says so — and
-    // Reset is there to load Collie's own.
-    expect(view.policyField.content().text).toBe("");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Not set"))).toBe(true);
+    // The first start filled Everywhere with Collie's own policy: that is what the editor holds.
+    expect(view.policyField.content().text).toContain("不足以建 Task");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Set for Everywhere"))).toBe(true);
     expect(texts()).toContain("Reset");
 
     // Typing marks it Unsaved and writes nothing yet; the timer two seconds later writes it.
