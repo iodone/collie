@@ -21,6 +21,21 @@ function serve(handler: (request: Request, count: number) => Response | Promise<
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-client-"));
 
+/** Builds a value with the browser globals a mod runtime does not have taken away, then gives them back. */
+function withoutBrowserGlobals<T>(make: () => T): T {
+  const saved = { abort: globalThis.AbortController, timer: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  try {
+    delete (globalThis as any).AbortController;
+    delete (globalThis as any).setTimeout;
+    delete (globalThis as any).clearTimeout;
+    return make();
+  } finally {
+    globalThis.AbortController = saved.abort;
+    globalThis.setTimeout = saved.timer;
+    globalThis.clearTimeout = saved.clear;
+  }
+}
+
 describe("the client a mod talks to the service through", () => {
   test("finds the endpoint in the service's own api.json", async () => {
     const dir = scratch();
@@ -99,6 +114,38 @@ describe("the client a mod talks to the service through", () => {
       // Not idempotent: one attempt, and the caller is told it timed out.
       const error = await api.get("/inbox", { timeout: 100 }).catch((e: unknown) => e);
       expect((error as CollieError).kind).toBe("timeout");
+    } finally { server.stop(true); }
+  });
+
+  test("a runtime without AbortController or timers still gets its answers", async () => {
+    // A mod runtime is not a browser: it has neither, and a client that assumes them throws on the
+    // first request and leaves the panel empty.
+    let release = () => {};
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    const { server, url } = serve(async (request) => {
+      if (new URL(request.url).pathname === "/inbox") {
+        // The service answers only when the test says so, so nothing here depends on how fast a
+        // response comes — and a client with no timer has no deadline of its own to fire.
+        await answered;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ error: "no such task" }, { status: 404 });
+    });
+    const inits: any[] = [];
+    const api = withoutBrowserGlobals(() => client({
+      fetch: (input: any, init: any) => { inits.push(init); return fetch(String(input).replace("http://127.0.0.1:8787", url), init); },
+      readTextFile: async () => null,
+    }));
+    try {
+      const pending = api.inbox();
+      release();
+      expect(await pending).toEqual({ ok: true });
+      // Nothing to cancel with, so nothing is handed a signal.
+      expect(inits[0].signal).toBeUndefined();
+      // And a refusal is still told apart from an unreachable service.
+      const error = await api.receipts("NOPE").catch((e: unknown) => e);
+      expect((error as CollieError).kind).toBe("refused");
+      expect((error as CollieError).message).toBe("no such task");
     } finally { server.stop(true); }
   });
 

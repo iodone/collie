@@ -21,12 +21,24 @@ export class CollieError extends Error {
 }
 
 /**
- * env: { home, readTextFile, fetch, timeoutMs, stateDir }. A mod passes `home` (injected into it)
- * and may leave the rest to the runtime's own globals.
+ * env: { home, readTextFile, fetch, timeoutMs, stateDir, setTimeout, clearTimeout }. A mod passes
+ * `home` and `readTextFile` (injected into it) and may leave the rest to the runtime — which is not
+ * a browser: a mod runtime has no AbortController, and may have no timers at all. So a deadline is
+ * a capability this client detects; without one a call simply waits for the service to answer.
  */
 export function client(env = {}) {
-  const readTextFile = env.readTextFile ?? globalThis.readTextFile;
-  const fetchImpl = env.fetch ?? globalThis.fetch;
+  // `typeof` on a name that is not declared is safe, so a capability that is missing never throws.
+  const capability = (injected, name) => {
+    if (typeof injected === "function") return injected;
+    if (typeof globalThis === "object" && typeof globalThis[name] === "function") return globalThis[name];
+    return undefined;
+  };
+  const readTextFile = capability(env.readTextFile, "readTextFile");
+  // A runtime may hand `fetch` to a module instead of exposing it as a global.
+  const fetchImpl = capability(env.fetch, "fetch") ?? (typeof fetch === "function" ? fetch : undefined);
+  const setTimer = capability(env.setTimeout, "setTimeout") ?? (typeof setTimeout === "function" ? setTimeout : undefined);
+  const clearTimer = capability(env.clearTimeout, "clearTimeout") ?? (typeof clearTimeout === "function" ? clearTimeout : undefined);
+  const Abort = typeof AbortController === "function" ? AbortController : undefined;
   const timeoutMs = env.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const stateDir = env.stateDir ?? `${env.home ?? ""}/.local/state/collie`;
   let known = null;
@@ -51,33 +63,50 @@ export function client(env = {}) {
   const warm = () => { void endpoint(); };
 
   async function request(method, route, { body = null, idempotent = false, timeout = timeoutMs } = {}) {
+    if (typeof fetchImpl !== "function") throw new CollieError("unreachable", `${route}: this runtime gives the mod no fetch`);
     const url = `${known ?? await endpoint()}${route}`;
     const attempts = idempotent ? 3 : 1;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeout);
+      // Cancelling a request needs an AbortController and a deadline needs a timer. A mod runtime
+      // has neither, so each is used only when it is there.
+      const controller = Abort ? new Abort() : null;
+      let timer = null;
       try {
-        const response = await fetchImpl(url, {
+        const call = fetchImpl(url, {
           method,
           ...(body === null ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-          signal: controller.signal,
+          ...(controller ? { signal: controller.signal } : {}),
         });
+        let response;
+        if (setTimer) {
+          // The loser of the race must not surface later as an unhandled rejection.
+          call.catch(() => {});
+          response = await Promise.race([
+            call,
+            new Promise((_, reject) => {
+              timer = setTimer(() => {
+                controller?.abort();
+                reject(new CollieError("timeout", `${route} timed out after ${timeout} ms`));
+              }, timeout);
+            }),
+          ]);
+        } else {
+          response = await call;
+        }
         const payload = await response.json().catch(() => null);
         if (!response.ok) throw new CollieError("refused", payload?.error ?? `${response.status} ${response.statusText}`, payload);
         if (payload === null) throw new CollieError("malformed", `${route} answered without JSON`);
         return payload;
       } catch (error) {
-        if (error instanceof CollieError) throw error;
-        const timedOut = error?.name === "AbortError" || /abort|timeout/i.test(String(error?.message ?? ""));
-        if (timedOut) {
-          // An idempotent call may well have finished: its payload says which request it is, so a
-          // second attempt returns the first one's result instead of repeating the work.
-          if (idempotent && attempt < attempts - 1) continue;
-          throw new CollieError("timeout", `${route} timed out after ${timeout} ms`);
-        }
-        throw new CollieError("unreachable", `${route}: ${error?.message ?? error}`);
+        if (error instanceof CollieError && error.kind !== "timeout") throw error;
+        const timedOut = error?.kind === "timeout" || error?.name === "AbortError" || /abort|timeout/i.test(String(error?.message ?? ""));
+        if (!timedOut) throw new CollieError("unreachable", `${route}: ${error?.message ?? error}`);
+        // An idempotent call may well have finished: its payload says which request it is, so a
+        // second attempt returns the first one's result instead of repeating the work.
+        if (idempotent && attempt < attempts - 1) continue;
+        throw error?.kind === "timeout" ? error : new CollieError("timeout", `${route} timed out after ${timeout} ms`);
       } finally {
-        clearTimeout(timer);
+        if (timer !== null && clearTimer) clearTimer(timer);
       }
     }
     throw new CollieError("timeout", `${route} timed out`);
