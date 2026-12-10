@@ -440,6 +440,8 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
     expect(texts()).toContain("This Space's instructions");
+    // Clearing is emptying the editor: a Reset here would read as removing Collie's own too.
+    expect(texts()).not.toContain("Reset");
     view.policyField.set_value("Only what is assigned to me.");
     view.policyField.emit("blur", cx);
     await settle();
