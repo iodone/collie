@@ -217,7 +217,8 @@ export default class InboxSettings extends View {
   /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
    * on every tick. The window cannot run the CLI, so this file is what the page reads. */
   loadWorkspace(cx) {
-    return this.readSnapshotState(cx);
+    // A scope change: whatever the field held belonged to the scope that was picked before.
+    return this.readSnapshotState(cx).then(() => { this.syncPolicyField(true); });
   }
 
   applyWorkspace(snapshot) {
@@ -268,14 +269,7 @@ export default class InboxSettings extends View {
       this.taskShown[key] = text;
       this.taskInputs[key]?.set_value(text);
     }
-    // Everywhere's editor is the standard in force; a Space's holds only its own words. An edit in
-    // flight is never overwritten by a refresh.
-    if (this.policyState !== "Unsaved") {
-      const policy = this.workspace?.policy ?? {};
-      const text = String(this.scope ? policy.own_text ?? "" : policy.value ?? "");
-      this.policyShown = text;
-      this.policyField?.set_value(text);
-    }
+    this.syncPolicyField();
   }
 
   /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
@@ -318,6 +312,15 @@ export default class InboxSettings extends View {
     });
     state.on("blur", (_e, cx) => this.flushPolicySave(cx));
     return state;
+  }
+
+  /** The field holds what its scope runs on: the standard in force, or a Space's own words over it.
+   *  An edit in flight owns the field; a scope change puts the new scope's value there at once. */
+  syncPolicyField(force = false) {
+    if (!force && this.policyState === "Unsaved") return;
+    const text = String(this.workspace?.policy?.value ?? "");
+    this.policyShown = text;
+    this.policyField?.set_value(text);
   }
 
   policyInput() {
@@ -364,10 +367,9 @@ export default class InboxSettings extends View {
     cx.spawn(async (cx) => {
       try {
         await this.post("/settings/workspace/write", payload);
-        // A newer keystroke is pending: it owns the field now, and its own timer writes it.
-        if (token !== this.policyToken) { cx.notify(); return; }
-        // Saved before the re-read, so the read is allowed to put the stored value back in the field.
-        this.policyState = "Saved";
+        // A newer keystroke is pending: it keeps the field, and its own timer writes it.
+        if (token === this.policyToken) this.policyState = "Saved";
+        // Read either way: the field must never keep another scope's text.
         await this.readSnapshotState(cx);
       } catch (error) {
         this.policyState = String(error?.message ?? error);

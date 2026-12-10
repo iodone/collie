@@ -431,7 +431,7 @@ describe("Settings › Workspace", () => {
 });
 
 describe("Settings › Incoming", () => {
-  test("Everywhere's editor is the standard; a Space's holds only its own words", async () => {
+  test("one editor holds what the scope runs on: the standard, then a Space's own words over it", async () => {
     await click("collie-settings-tab-workspace");
     // An earlier page picked a Space; start from Everywhere.
     await click("workspace-scope-pick");
@@ -453,36 +453,42 @@ describe("Settings › Incoming", () => {
     expect(texts()).toContain("Saved");
     expect(texts()).toContain("Reset");
 
-    // A Space's editor is its own words only: empty until it sets something, and no Reset.
+    // A Space that sets nothing runs on the standard: the editor holds it, and says where it is from.
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
-    expect(view.policyField.content().text).toBe("");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the standard."))).toBe(true);
+    expect(view.policyField.content().text).toBe("只接指派给我的。");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
     expect(texts()).not.toContain("Reset");
 
+    // Its own words replace the standard.
     view.policyField.set_value("这里只做数据修复。");
     view.policyField.emit("change", cx);
-    expect(texts()).toContain("Unsaved");
     await fireTimers();
     expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "这里只做数据修复。" });
     expect(texts().some((text) => typeof text === "string" && text.includes("Set for this space"))).toBe(true);
-    // A Space has no Reset: emptying the editor is how it inherits again.
     expect(texts()).not.toContain("Reset");
+
+    // Emptying it is how the Space inherits again.
+    view.policyField.set_value("");
+    view.policyField.emit("change", cx);
+    await fireTimers();
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: null });
+    expect(view.policyField.content().text).toBe("只接指派给我的。");
   });
 
-  test("leaving the scope writes what is pending, at the scope it was typed in", async () => {
+  test("a scope change never leaves another scope's words in the editor", async () => {
     await click("collie-settings-tab-workspace");
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
     await click("collie-settings-incoming");
-    const before = queued().length;
-    view.policyField.set_value("切走之前写完。");
+    view.policyField.set_value("写给 alpha 的字。");
     view.policyField.emit("change", cx);
-    expect(queued().length).toBe(before);
-    // The scope changes before the two seconds are up: the edit belongs to the Space it was typed in.
+    // Switch before the two seconds are up: the edit belongs to the Space it was typed in, and the
+    // editor now holds what the new scope runs on — never the words typed for the old one.
     await click("workspace-scope-pick");
     await click("workspace-scope-everywhere");
-    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "切走之前写完。" });
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "写给 alpha 的字。" });
+    expect(view.policyField.content().text).not.toContain("写给 alpha 的字。");
   });
 
   test("over the cap it writes nothing and says why", async () => {
