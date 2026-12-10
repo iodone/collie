@@ -13,10 +13,10 @@ import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definiti
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
-import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock } from "./pages/workspace.js";
+import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody, judgmentList } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
-import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
+import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
@@ -113,6 +113,12 @@ export default class InboxSettings extends View {
     for (const [key, , , kind] of TASK_ROWS) {
       if (kind !== "number") this.taskInputs[key] = this.makeTaskInput(key, kind === "multiline");
     }
+    // The Incoming page's one field, built here for the same reason: a state created while
+    // rendering is refused.
+    this.policyField = this.makePolicyInput();
+    this.policyShown = "";
+    this.judgments = null;
+    this.judgmentsError = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -262,6 +268,9 @@ export default class InboxSettings extends View {
       this.taskShown[key] = text;
       this.taskInputs[key]?.set_value(text);
     }
+    const policy = String(this.workspace?.policy?.value ?? "");
+    this.policyShown = policy;
+    this.policyField?.set_value(policy);
   }
 
   /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
@@ -280,6 +289,52 @@ export default class InboxSettings extends View {
 
   taskInput(key) {
     return this.taskInputs[key];
+  }
+
+  /** The standing instructions field: leaving it writes what was typed, and an emptied field
+   * inherits again. Over the cap it writes nothing and says so. */
+  makePolicyInput() {
+    const state = TextareaState.new({ placeholder: "", rows: 6 });
+    state.set_value("");
+    state.on("blur", (_e, cx) => {
+      const text = state.content().text;
+      if (text === this.policyShown) return;
+      if (text.length > POLICY_MAX) {
+        this.error = `The standing instructions are at most ${POLICY_MAX} characters.`;
+        cx.notify();
+        return;
+      }
+      this.error = null;
+      this.writeSetting({ kind: "policy", key: "policy", value: text.trim() === "" ? null : text }, cx);
+    });
+    return state;
+  }
+
+  policyInput() {
+    return this.policyField;
+  }
+
+  policyText() {
+    return this.policyField?.content().text ?? "";
+  }
+
+  /** What was judged lately in the picked scope: why a policy is worth writing, shown beside it. */
+  async loadJudgments(cx) {
+    this.judgments = null;
+    this.judgmentsError = null;
+    try {
+      const scope = this.scope ? `&space=${encodeURIComponent(this.scope)}` : "";
+      const result = await apiClient().get(`/settings/judgments?limit=20${scope}`);
+      this.judgments = result?.judgments ?? [];
+    } catch (error) {
+      this.judgmentsError = String(error?.message ?? error);
+    }
+    cx?.notify?.();
+  }
+
+  /** A scope was picked: the page that shows judgments reads them for the new scope. */
+  scopePicked(cx) {
+    if (this.section === "incoming") this.loadJudgments(cx);
   }
 
   /**
@@ -684,6 +739,12 @@ export default class InboxSettings extends View {
 
   driver(...args) { return driver(this, ...args); }
 
+  incomingSection(...args) { return incomingSection(this, ...args); }
+
+  incomingBody(...args) { return incomingBody(this, ...args); }
+
+  judgmentList(...args) { return judgmentList(this, ...args); }
+
   taskSection(...args) { return taskSection(this, ...args); }
 
   notifySection(...args) { return notifySection(this, ...args); }
@@ -774,7 +835,7 @@ export default class InboxSettings extends View {
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
+      .children([item("incoming", "Incoming"), item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
@@ -940,9 +1001,11 @@ export default class InboxSettings extends View {
         this.section = id;
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
-        // The three Workspace groups read two different service routes.
+        // The Workspace groups read two different service routes: the snapshot for the values in
+        // force, and the ledger for what was judged.
         if (id === "machines") this.loadMachines(cx);
-        else if ((id === "task" || id === "notify") && !this.workspace) this.loadWorkspace(cx);
+        else if ((id === "task" || id === "notify" || id === "incoming") && !this.workspace) this.loadWorkspace(cx);
+        if (id === "incoming") this.loadJudgments(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
@@ -957,6 +1020,7 @@ export default class InboxSettings extends View {
     if (this.section === "driver") return this.driver(t);
     if (this.section === "push") return this.pushPage(t);
     if (this.section === "pull") return this.pullPage(t);
+    if (this.section === "incoming") return this.incomingSection(t);
     if (this.section === "task") return this.taskSection(t);
     if (this.section === "notify") return this.notifySection(t);
     if (this.section === "machines") return this.machinesSection(t);

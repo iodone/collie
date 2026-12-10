@@ -165,6 +165,38 @@ export function resolveCoordinator(coordinator: Json, space?: string | null): Re
   return out;
 }
 
+/**
+ * The Coordinator's standing instructions for a Space: free text, capped so it always fits the
+ * Case it is read into. Everywhere is the fallback; a Space that sets its own replaces it whole,
+ * because two sets of instructions read as one would be two policies.
+ */
+export const POLICY_MAX = 2000;
+
+export function resolvePolicy(settings: Json, target: Target = {}): Resolved<string> {
+  const chain = layerChain(settings, target).filter(({ name }) => name === "everywhere" || name === "space");
+  let out: Resolved<string> = { value: "", source: "default" };
+  for (const { name, layer } of chain) {
+    const value = layer.policy;
+    if (typeof value === "string" && value !== "") out = { value, source: name };
+  }
+  return out;
+}
+
+export function setPolicy(settings: Json, where: Where, text: unknown): Json {
+  if (where.layer !== "everywhere" && where.layer !== "space") {
+    throw new Error("the policy is set Everywhere or per Space");
+  }
+  if (where.layer === "space" && (typeof where.space !== "string" || !where.space)) {
+    throw new Error("a space layer needs a space id");
+  }
+  const value = text === null || text === undefined ? "" : String(text);
+  if (value.length > POLICY_MAX) throw new Error(`the policy is at most ${POLICY_MAX} characters`);
+  const layer = { ...layerObject(settings, where) };
+  if (value === "") delete layer.policy;
+  else layer.policy = value;
+  return pruneEmpty(setLayer(settings, where, layer));
+}
+
 export type Where = {
   layer: Exclude<LayerName, "default">;
   machine?: string | null;
@@ -198,6 +230,9 @@ function pruneEmpty(settings: Json): Json {
     const group = object(out[key]);
     const kept: Json = {};
     for (const [id, value] of Object.entries(group)) {
+      // A layer's own scalar field (the standing instructions) is not a section: there is nothing
+      // inside it to prune, and reading it as an empty object would drop it.
+      if (value !== null && typeof value !== "object") { kept[id] = value; continue; }
       const layer = object(value);
       const next: Json = {};
       for (const [section, part] of Object.entries(layer)) {

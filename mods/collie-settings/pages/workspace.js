@@ -3,8 +3,64 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
 import { home } from "herdr";
-import { TEXT, RADIUS, H, button, copyable, menuRow, link, pageHeading, segmented, settingRow, toggleSwitch } from "../lib/ui.js";
-import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./data.js";
+import { TEXT, RADIUS, H, button, copyable, menuRow, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "../lib/ui.js";
+import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX, VERDICT_WORD, ORIGIN_WORD } from "./data.js";
+
+const stamp = (at) => (typeof at === "string" && at.length >= 16 ? `${at.slice(0, 10)} ${at.slice(11, 16)}` : "—");
+const subjectOf = (row) => [row.object, row.title].filter(Boolean).join(" · ") || "—";
+
+  /** The Incoming page: the picked scope, the standing instructions, and what they produced. */
+export function incomingSection(owner, t) {
+    const { picked, remote } = owner.scopeState();
+    return v_flex()
+      .child(pageHeading("Incoming", "What Collie takes on in the scope you pick."))
+      .child(owner.scopeHeader(t))
+      .child(owner.incomingBody(t, picked, remote));
+}
+
+  /** The instructions the Coordinator reads before every judgment, then the judgments themselves. */
+export function incomingBody(owner, t, picked, remote) {
+    const view = owner.workspaceBody(t);
+    if (!view) return view;
+    const resolved = view.policy ?? { value: "", source: "default", own: false };
+    const setWord = picked ? "Set for this space" : "Set for Everywhere";
+    const count = owner.policyText().length;
+    const over = count > POLICY_MAX;
+    return v_flex().gap(14)
+      .child(settingRow("Standing instructions",
+        "The Coordinator reads this before every judgment — an event from a connector, or something you say to it. Say whose work a Task is, and what it should leave alone.",
+        remote ? div().w(320).text_size(TEXT.body).text_color(t.muted).whitespace_normal()
+          .child(copyable(String(resolved.value ?? "") || "—", { size: TEXT.body, color: t.muted }))
+          : div().w(360).child(Textarea.new(owner.policyInput()).w_full().text_size(TEXT.body)),
+        owner.provenance(t, {
+          id: "ws-policy", resolved, setWord, remote,
+          onReset: (cx) => owner.writeSetting({ kind: "policy", key: "policy", value: null }, cx),
+        })))
+      .child(div().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
+        .child(copyable(`${count} / ${POLICY_MAX} characters · written when the field loses focus`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
+      .child(owner.judgmentList(t));
+}
+
+  /** What those instructions produced lately: one row per judgment, newest first. */
+export function judgmentList(owner, t) {
+    if (owner.judgmentsError) {
+      return div().py(12).text_size(TEXT.label).text_color(t.ansi1).child(copyable(owner.judgmentsError, { size: TEXT.label, color: t.ansi1 }));
+    }
+    if (!owner.judgments) return div().py(12).text_size(TEXT.label).text_color(t.dim).child(copyable("Loading judgments…", { size: TEXT.label, color: t.dim }));
+    if (!owner.judgments.length) return div().py(12).text_size(TEXT.label).text_color(t.dim).child(copyable("Nothing has been judged here yet.", { size: TEXT.label, color: t.dim }));
+    return v_flex().gap(10).child(sectionLabel("Judged lately"))
+      .children(owner.judgments.map((row) => v_flex().gap(3).pb(10).border_b(1).border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(TEXT.id).text_color(t.dim).child(copyable(stamp(row.at), { size: TEXT.id, color: t.dim })))
+          .child(div().text_size(TEXT.id).text_color(t.muted).child(copyable(ORIGIN_WORD[row.origin] ?? String(row.origin ?? "—"), { size: TEXT.id, color: t.muted })))
+          .child(div().px(6).py(1).rounded(4).bg(t.raised).text_size(TEXT.id)
+            .text_color(row.verdict === "task" ? t.accent : row.verdict === "dismissed" ? t.dim : t.muted)
+            .child(copyable(VERDICT_WORD[row.verdict] ?? String(row.verdict), { size: TEXT.id, color: t.muted })))
+          .when(Boolean(row.task_ref), (el) => el.child(div().text_size(TEXT.id).text_color(t.accent).child(copyable(String(row.task_ref), { size: TEXT.id, color: t.accent })))))
+        .child(div().text_size(TEXT.body).text_color(t.foreground).child(copyable(subjectOf(row), { size: TEXT.body, color: t.foreground })))
+        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.muted).whitespace_normal()
+          .child(copyable(String(row.why || "—"), { size: TEXT.label, color: t.muted })))));
+}
 
   /** The Task page: the picked scope, then the four Task fields. */
 export function taskSection(owner, t) {
@@ -35,7 +91,7 @@ export function scopeHeader(owner, t) {
         .when(remote, (el) => el.child(div().flex_none().px(6).py(2).rounded(5).bg(t.raised)
           .text_size(TEXT.id).text_color(t.dim).child(copyable(`${machine} · read-only`, { size: TEXT.id, color: t.dim })))))
       .when(owner.scopeMenuOpen, (el) => el.child(owner.spaceList(t, "workspace-scope", list, picked, true,
-        (scope, cx) => { owner.scope = scope; owner.scopeMenuOpen = false; owner.loadWorkspace(cx); cx.notify(); })))
+        (scope, cx) => { owner.scope = scope; owner.scopeMenuOpen = false; owner.loadWorkspace(cx); owner.scopePicked?.(cx); cx.notify(); })))
       .child(v_flex().pb(10).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(picked
           ? "Only this space, on This computer. What it doesn't set is inherited from Everywhere."

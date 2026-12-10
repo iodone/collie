@@ -31,6 +31,7 @@ import publicTaskCommands from "../protocol/task-commands.json" with { type: "js
 import {
   MACHINE_KEYS,
   NOTIFY_KEYS,
+  POLICY_MAX,
   TASK_STORE_KEYS,
   isPushedCopy,
   layerObject,
@@ -38,12 +39,14 @@ import {
   resolveMachine,
   resolveNotify,
   resolveCoordinator,
+  resolvePolicy,
   resolveRoleRunner,
   resolveTaskStore,
   normalizeCoordinatorRunner,
   setCoordinatorRunner,
   setMachineKey,
   setNotifyKey,
+  setPolicy,
   setRoleRunner,
   setTaskStoreKey,
   taskStoreForProcess,
@@ -590,6 +593,12 @@ export class CollieService {
       // The source's own rules refuse it: no Case, and the lane closes so a later update can be
       // judged. The person is told once, counted up, never asked.
       if (verdict.opened) this.ingress.completeLane(verdict.laneKey);
+      this.ledger.append("dismissal", {
+        id: ledgerId("ds"), at, space: verdict.message.space_candidates?.[0] ?? null,
+        origin: "event", object: verdict.message.merge?.object_key ?? null,
+        title: verdict.message.title ?? null, source: verdict.message.source ?? null,
+        reason: verdict.reason, decided_by: "source rules", lane_key: verdict.laneKey,
+      });
       this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "不处理这条消息",
         `${verdict.message.source} · ${verdict.reason}`, verdict.message.space_candidates?.[0] ?? null, at);
       this.#projectIngress();
@@ -698,8 +707,12 @@ export class CollieService {
   }
 
   #policy(space: string): string {
+    // The person's own words come first: the Space's setting, then Everywhere's. A policy file in
+    // the state directory is what an earlier version wrote, and still counts when nothing is set.
+    const own = resolvePolicy(this.#taskSettings(), { space: space || null }).value;
+    if (own) return own.slice(0, POLICY_MAX);
     for (const path of [join(this.stateDir, "policy", `${space}.md`), join(this.stateDir, "policy.md")]) {
-      try { return readFileSync(path, "utf8").slice(0, 2000); } catch {}
+      try { return readFileSync(path, "utf8").slice(0, POLICY_MAX); } catch {}
     }
     return "";
   }
@@ -781,7 +794,57 @@ export class CollieService {
       pushed_from: settings.pushed_from ?? null,
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
+      policy: { ...resolvePolicy(settings, target), own: typeof layer.policy === "string" && layer.policy !== "" },
     };
+  }
+
+  /**
+   * What was decided lately in one Space, newest first: the page where a person writes the policy
+   * shows the judgments that policy produced, so the need for one is visible. A judgment is a
+   * Decision, a Question Request or a dismissal — whoever made it, the source's own rules included.
+   */
+  judgments(input: { space?: string; limit?: number } = {}): Json {
+    const space = input.space ?? null;
+    const limit = Math.min(Math.max(Number(input.limit ?? 20) || 20, 1), 100);
+    const events = new Map(this.ledger.events.map((event) => [event.id, event]));
+    const cases = new Map(this.ledger.cases.map((item) => [item.id, item]));
+    const subject = (eventRef: unknown, caseRef: unknown) => {
+      const event = typeof eventRef === "string" ? events.get(eventRef) : null;
+      const item = typeof caseRef === "string" ? cases.get(caseRef) : null;
+      const message = item?.message ?? null;
+      return { object: event?.object ?? message?.object ?? null, title: event?.title ?? message?.title ?? null };
+    };
+    const rows: Json[] = [];
+    for (const decision of this.ledger.decisions) {
+      if (space && decision.space !== space) continue;
+      rows.push({
+        at: decision.decided_at ?? null, origin: decision.origin ?? "event",
+        ...subject(decision.event_ref, decision.case_ref),
+        verdict: decision.run?.task_ref ? "task" : "none", task_ref: decision.run?.task_ref ?? null,
+        why: String(decision.why ?? ""), decided_by: decision.decided_by ?? null, ref: decision.id ?? null,
+      });
+    }
+    for (const request of this.ledger.requests) {
+      if (space && request.space !== space) continue;
+      const item = typeof request.case_ref === "string" ? cases.get(request.case_ref) : null;
+      rows.push({
+        at: request.created_at ?? null, origin: item?.origin ?? "event",
+        ...subject(item?.event_ref, request.case_ref),
+        verdict: "asked", task_ref: request.task_ref ?? null,
+        why: String(request.prompt ?? ""), decided_by: "coordinator", ref: request.request_id ?? null,
+      });
+    }
+    for (const dismissal of this.ledger.dismissals) {
+      if (space && dismissal.space !== space) continue;
+      rows.push({
+        at: dismissal.at ?? null, origin: dismissal.origin ?? "event",
+        object: dismissal.object ?? null, title: dismissal.title ?? null,
+        verdict: "dismissed", task_ref: null,
+        why: String(dismissal.reason ?? ""), decided_by: dismissal.decided_by ?? null, ref: dismissal.id ?? null,
+      });
+    }
+    rows.sort((left, right) => String(right.at ?? "").localeCompare(String(left.at ?? "")));
+    return { space, judgments: rows.slice(0, limit) };
   }
 
   /**
@@ -1047,6 +1110,9 @@ export class CollieService {
     } else if (input.kind === "role") {
       if (!input.role) throw new Error("a role setting needs a role");
       this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+    } else if (input.kind === "policy") {
+      // The Coordinator's standing instructions for this scope; an empty text deletes them.
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
     } else {
       throw new Error(`unknown setting kind: ${input.kind}`);
     }
@@ -1239,6 +1305,14 @@ export class CollieService {
       // settles a dismissal here, so no path can drop it.
       try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
       const message = dispatch.message ?? dispatch.event ?? {};
+      this.ledger.append("dismissal", {
+        id: ledgerId("ds"), at: this.#at(), space: dispatch.space ?? null,
+        origin: typeof message.type === "string" && message.type.startsWith("human") ? "human" : "event",
+        object: message.merge?.object_key ?? dispatch.laneKey ?? null,
+        title: message.title ?? null, source: message.source ?? null,
+        reason: String(result.dismissed.reason ?? ""), decided_by: "coordinator",
+        lane_key: dispatch.laneKey ?? null,
+      });
       this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
         "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
       this.#projectIngress();

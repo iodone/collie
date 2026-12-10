@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
-type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery"; payload: Json };
+type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery" | "dismissal"; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
@@ -87,6 +87,8 @@ export class Ledger {
   get messages(): Json[] { return this.latest("message"); }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
+  /** Every "this does not belong on the work surface", whoever refused it: the source's rules or the Coordinator. */
+  get dismissals(): Json[] { return this.latest("dismissal"); }
   get requests(): Json[] { return this.latest("request"); }
   get receipts(): Json[] { return this.latest("receipt"); }
   get deliveries(): Json[] { return this.latest("delivery"); }

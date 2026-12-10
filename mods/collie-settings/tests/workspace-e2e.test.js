@@ -140,6 +140,15 @@ async function answer(argv) {
   if (route === "/settings/snapshot") {
     return { code: 0, stdout: readFileSync(join(stateDir, "settings-snapshot.json"), "utf8"), stderr: "" };
   }
+  if (route.startsWith("/settings/judgments")) {
+    // What the ledger would answer: one dismissal by the source's rules, one Task from a chat turn.
+    return { code: 0, stdout: JSON.stringify({ space: null, judgments: [
+      { at: "2026-12-10T06:00:00.000Z", origin: "event", object: "issue:olap/miergo#223", title: "别人的 issue",
+        verdict: "dismissed", task_ref: null, why: "source excludes assignee someone", decided_by: "source rules" },
+      { at: "2026-12-10T05:00:00.000Z", origin: "human", object: null, title: null,
+        verdict: "task", task_ref: "SW-2", why: "明确的修复 issue", decided_by: "coordinator" },
+    ] }), stderr: "" };
+  }
   try {
     const body = JSON.parse(bodyIndex === -1 ? "{}" : argv[bodyIndex + 1]);
     const payloads = Array.isArray(body) ? body : [body];
@@ -420,6 +429,32 @@ describe("Settings › Workspace", () => {
     // Another machine's own rows are left exactly as they were.
     expect(settings().machines).toEqual({ vm: { machine: { start_memory: 50 } } });
     expect(texts()).toContain("Set for Everywhere ·");
+  });
+});
+
+describe("Settings › Incoming", () => {
+  test("the standing instructions are written at the picked scope, and the judgments show beside them", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("collie-settings-incoming");
+    const shown = texts();
+    expect(shown).toContain("Incoming");
+    expect(shown).toContain("Standing instructions");
+    expect(shown).toContain("Judged lately");
+    // Both kinds of judgment are on the page: the source's own rules, and a chat turn the
+    // Coordinator turned into a Task.
+    expect(shown).toContain("Ignored");
+    expect(shown).toContain("source excludes assignee someone");
+    expect(shown).toContain("Chat");
+    expect(shown).toContain("明确的修复 issue");
+    expect(shown).toContain("SW-2");
+
+    // An earlier page picked a Space; this one writes Everywhere, and says so in the payload.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    view.policyField.set_value("Only what is assigned to me.");
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "Only what is assigned to me." });
   });
 });
 

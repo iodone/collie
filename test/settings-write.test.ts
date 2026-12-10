@@ -80,3 +80,49 @@ describe("Settings writes", () => {
     expect(service.settingsSnapshot().ingress.checks.connections.gitlab).toMatchObject({ vault: false });
   });
 });
+
+describe("Standing instructions", () => {
+  test("Everywhere is the fallback and a Space's own replaces it whole", async () => {
+    const { service } = serviceWith({});
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "Only what is assigned to me." });
+    expect(service.workspaceSettings()).toMatchObject({ policy: { value: "Only what is assigned to me.", source: "everywhere", own: true } });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Only what is assigned to me.", source: "everywhere", own: false });
+
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "Nothing here is mine." });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Nothing here is mine.", source: "space", own: true });
+    // Two sets of instructions read as one would be two policies: the Space's own replaces it.
+    expect(service.workspaceSettings().policy.value).toBe("Only what is assigned to me.");
+
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: null });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Only what is assigned to me.", source: "everywhere", own: false });
+  });
+
+  test("a machine is not a layer for instructions, and the cap is the Case's", async () => {
+    const { service } = serviceWith({});
+    await expect(service.writeWorkspaceSetting({ layer: "machine", kind: "policy", value: "x" }))
+      .rejects.toThrow("Everywhere or per Space");
+    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2001) }))
+      .rejects.toThrow("at most 2000 characters");
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2000) });
+    expect(service.workspaceSettings().policy.value).toHaveLength(2000);
+  });
+
+  test("what was judged lately reads Decisions, Requests and dismissals, newest first", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-judgments-"));
+    paths.push(dir);
+    writeFileSync(join(dir, "ledger.json"), JSON.stringify({ version: 1, entries: [
+      { seq: 1, kind: "event", payload: { id: "ev_1", object: { kind: "issue", id: "olap/miergo#222" }, title: "修复日期表达式" } },
+      { seq: 2, kind: "decision", payload: { id: "dc_1", space: "sp1", origin: "event", decided_by: "coordinator", decided_at: "2026-12-10T05:00:00.000Z", event_ref: "ev_1", why: "明确的修复 issue", actions: [], run: { kind: "build", task_ref: "SW-2" } } },
+      { seq: 3, kind: "dismissal", payload: { id: "ds_1", space: "sp1", origin: "event", at: "2026-12-10T06:00:00.000Z", object: "issue:olap/miergo#223", title: "别人的 issue", reason: "source excludes assignee someone", decided_by: "source rules" } },
+      { seq: 4, kind: "decision", payload: { id: "dc_2", space: "sp2", origin: "human", decided_by: "coordinator", decided_at: "2026-12-10T07:00:00.000Z", why: "另一空间的判断", actions: [], run: { kind: "build", task_ref: null } } },
+    ] }));
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] } });
+    const { judgments } = service.judgments({ space: "sp1" });
+    expect(judgments.map((row: Record<string, unknown>) => [row.verdict, row.origin, row.object, row.title, row.why])).toEqual([
+      ["dismissed", "event", "issue:olap/miergo#223", "别人的 issue", "source excludes assignee someone"],
+      ["task", "event", { kind: "issue", id: "olap/miergo#222" }, "修复日期表达式", "明确的修复 issue"],
+    ]);
+    // A Space's own judgments only: the other Space's Decision is not in this list.
+    expect(service.judgments({ space: "sp2" }).judgments[0]).toMatchObject({ verdict: "none", origin: "human" });
+  });
+});
