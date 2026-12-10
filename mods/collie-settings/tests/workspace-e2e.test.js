@@ -219,13 +219,14 @@ const { default: InboxSettings } = await import("../main.js");
 // --- a page harness: the view, the context it schedules on, and tree helpers ---
 const pending = [];
 const copied = [];
+const timers = [];
 const cx = {
   write_to_clipboard: (text) => copied.push(text),
   focus_handle: () => ({ focus: noop }),
   spawn: (fn) => track(Promise.resolve().then(() => fn(cx))),
   notify: noop,
   stop_propagation: noop,
-  timer: { after: noop },
+  timer: { after: (ms, fn) => { timers.push({ ms, fn }); } },
 };
 const view = new InboxSettings();
 view.init({}, cx);
@@ -269,6 +270,12 @@ function texts(node = tree()) {
   walk(node, (item) => { if (item.text !== null && item.text !== undefined) out.push(item.text); });
   return out;
 }
+/** Two seconds after the last keystroke: the timers the page asked for, run when the test says so. */
+async function fireTimers() {
+  for (const timer of timers.splice(0)) await timer.fn(cx);
+  await settle();
+}
+
 async function click(id) {
   const node = byId(id);
   if (!node) throw new Error(`no element #${id}`);
@@ -424,40 +431,71 @@ describe("Settings › Workspace", () => {
 });
 
 describe("Settings › Incoming", () => {
-  test("one editor holds what is in force: Collie's own, then Everywhere's, then a Space's", async () => {
+  test("Everywhere's editor is the standard; a Space's holds only its own words", async () => {
     await click("collie-settings-tab-workspace");
     // An earlier page picked a Space; start from Everywhere.
     await click("workspace-scope-pick");
     await click("workspace-scope-everywhere");
     await click("collie-settings-incoming");
-    const shown = texts();
-    expect(shown).toContain("Standing instructions");
-    // Nothing is set anywhere: the editor holds Collie's own instruction, and says where it is from.
+    // Nothing is set anywhere: the editor holds Collie's own standard, and says where it is from.
     expect(view.policyField.content().text).toContain("不足以建 Task");
-    expect(shown.some((text) => typeof text === "string" && text.includes("Inherited from Default"))).toBe(true);
-    // Nothing of our own is set yet, so there is nothing to Reset.
-    expect(shown).not.toContain("Reset");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Default"))).toBe(true);
+    expect(texts()).not.toContain("Reset");
 
+    // Typing marks it Unsaved and writes nothing yet; the timer two seconds later writes it.
+    const before = queued().length;
     view.policyField.set_value("只接指派给我的。");
-    view.policyField.emit("blur", cx);
-    await settle();
+    view.policyField.emit("change", cx);
+    expect(texts()).toContain("Unsaved");
+    expect(queued().length).toBe(before);
+    await fireTimers();
     expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "只接指派给我的。" });
-    // The write stuck: the page says so, and Reset now takes this layer off.
     expect(texts()).toContain("Saved");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Set for Everywhere"))).toBe(true);
     expect(texts()).toContain("Reset");
 
-    // A Space with nothing of its own inherits Everywhere's words, in the same editor.
+    // A Space's editor is its own words only: empty until it sets something, and no Reset.
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
-    expect(view.policyField.content().text).toBe("只接指派给我的。");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
+    expect(view.policyField.content().text).toBe("");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the standard."))).toBe(true);
+    expect(texts()).not.toContain("Reset");
 
     view.policyField.set_value("这里只做数据修复。");
-    view.policyField.emit("blur", cx);
-    await settle();
+    view.policyField.emit("change", cx);
+    expect(texts()).toContain("Unsaved");
+    await fireTimers();
     expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "这里只做数据修复。" });
     expect(texts().some((text) => typeof text === "string" && text.includes("Set for this space"))).toBe(true);
+    // A Space has no Reset: emptying the editor is how it inherits again.
+    expect(texts()).not.toContain("Reset");
+  });
+
+  test("leaving the scope writes what is pending, at the scope it was typed in", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("切走之前写完。");
+    view.policyField.emit("change", cx);
+    expect(queued().length).toBe(before);
+    // The scope changes before the two seconds are up: the edit belongs to the Space it was typed in.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "切走之前写完。" });
+  });
+
+  test("over the cap it writes nothing and says why", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("x".repeat(2001));
+    view.policyField.emit("change", cx);
+    expect(texts()).toContain("Too long: 2001 / 2000");
+    await fireTimers();
+    expect(queued().length).toBe(before);
   });
 });
 

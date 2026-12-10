@@ -782,7 +782,13 @@ export class CollieService {
       pushed_from: settings.pushed_from ?? null,
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
-      policy: { ...resolvePolicy(settings, target), own: typeof layer.policy === "string" && layer.policy !== "" },
+      policy: {
+        // `value` is what the Coordinator reads for this scope; `own_text` is what this layer
+        // itself sets, which is what a Space's editor holds (empty means it inherits).
+        ...resolvePolicy(settings, target),
+        own: typeof layer.policy === "string" && layer.policy !== "",
+        own_text: typeof layer.policy === "string" ? layer.policy : "",
+      },
     };
   }
 

@@ -117,7 +117,8 @@ export default class InboxSettings extends View {
     // rendering is refused.
     this.policyField = this.makePolicyInput();
     this.policyShown = "";
-    this.policySaved = null;
+    this.policyState = null;
+    this.policyToken = 0;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -267,9 +268,14 @@ export default class InboxSettings extends View {
       this.taskShown[key] = text;
       this.taskInputs[key]?.set_value(text);
     }
-    const policy = String(this.workspace?.policy?.value ?? "");
-    this.policyShown = policy;
-    this.policyField?.set_value(policy);
+    // Everywhere's editor is the standard in force; a Space's holds only its own words. An edit in
+    // flight is never overwritten by a refresh.
+    if (this.policyState !== "Unsaved") {
+      const policy = this.workspace?.policy ?? {};
+      const text = String(this.scope ? policy.own_text ?? "" : policy.value ?? "");
+      this.policyShown = text;
+      this.policyField?.set_value(text);
+    }
   }
 
   /** One text field per key; leaving it writes what was typed, and an emptied field inherits again.
@@ -290,24 +296,58 @@ export default class InboxSettings extends View {
     return this.taskInputs[key];
   }
 
-  /** The standing instructions field: it holds what is in force, and leaving it writes what was
-   * typed at the picked layer. An emptied field takes that layer's own words off. Over the cap it
-   * writes nothing and says so. */
+  /** The standing instructions field. Everywhere's editor holds the standard in force; a Space's
+   * holds only that Space's own words. Editing marks it Unsaved and writes two seconds after the
+   * last keystroke; leaving the field writes at once. */
   makePolicyInput() {
     const state = TextareaState.new({ placeholder: "", rows: 6 });
     state.set_value("");
-    state.on("blur", (_e, cx) => {
+    state.on("change", (_e, cx) => {
       const text = state.content().text;
-      if (text === this.policyShown) return;
+      // Back to what is in force: nothing to write, and no timer still pending.
+      if (text === this.policyShown) { this.policyState = null; this.policyToken += 1; cx.notify(); return; }
       if (text.length > POLICY_MAX) {
-        this.error = `The standing instructions are at most ${POLICY_MAX} characters.`;
+        this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`;
+        this.policyToken += 1;
         cx.notify();
         return;
       }
-      this.error = null;
-      this.savePolicy(text, cx);
+      this.policyState = "Unsaved";
+      this.schedulePolicySave(cx);
+      cx.notify();
     });
+    state.on("blur", (_e, cx) => this.flushPolicySave(cx));
     return state;
+  }
+
+  policyInput() {
+    return this.policyField;
+  }
+
+  policyText() {
+    return this.policyField?.content().text ?? "";
+  }
+
+  /** What the editor's corner says: nothing, Unsaved, Saved, or why it was refused. */
+  policyStatus() {
+    return this.policyState;
+  }
+
+  /** Two seconds after the last keystroke: whatever is pending is written then. A newer keystroke
+   * makes this timer stale, so only the last one writes. */
+  schedulePolicySave(cx) {
+    const token = (this.policyToken += 1);
+    cx.timer.after(2000, (cx) => { if (token === this.policyToken) this.flushPolicySave(cx); });
+  }
+
+  /** Stopped editing, or left the field, the page or the scope: write what is pending now, at the
+   * scope it was typed in. */
+  flushPolicySave(cx) {
+    this.policyToken += 1;
+    const text = this.policyText();
+    if (text === this.policyShown) { this.policyState = null; cx.notify(); return; }
+    if (text.length > POLICY_MAX) { this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`; cx.notify(); return; }
+    this.savePolicy(text, cx);
   }
 
   /** Write the standing instructions at the picked layer, and say whether the write stuck. */
@@ -319,25 +359,21 @@ export default class InboxSettings extends View {
       ...(space?.machine ? { machine: space.machine } : {}),
       kind: "policy", key: "policy", value: text.trim() === "" ? null : text,
     };
-    this.policySaved = null;
+    const token = this.policyToken;
+    this.policyState = "Unsaved";
     cx.spawn(async (cx) => {
       try {
         await this.post("/settings/workspace/write", payload);
+        // A newer keystroke is pending: it owns the field now, and its own timer writes it.
+        if (token !== this.policyToken) { cx.notify(); return; }
+        // Saved before the re-read, so the read is allowed to put the stored value back in the field.
+        this.policyState = "Saved";
         await this.readSnapshotState(cx);
-        this.policySaved = "Saved";
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        this.policyState = String(error?.message ?? error);
       }
       cx.notify();
     });
-  }
-
-  policyInput() {
-    return this.policyField;
-  }
-
-  policyText() {
-    return this.policyField?.content().text ?? "";
   }
 
   /**
@@ -695,7 +731,7 @@ export default class InboxSettings extends View {
     cx.notify();
   }
 
-  close() { closeOverlay(props().overlay); }
+  close() { this.flushPolicySave(this._cx); closeOverlay(props().overlay); }
 
 
 
@@ -836,7 +872,7 @@ export default class InboxSettings extends View {
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("incoming", "Incoming"), item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
+      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines"), item("incoming", "Incoming")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
@@ -999,6 +1035,7 @@ export default class InboxSettings extends View {
       .when(on, (el) => el.bg(t.raised))
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
+        this.flushPolicySave(cx);
         this.section = id;
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);

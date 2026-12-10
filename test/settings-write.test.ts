@@ -93,12 +93,12 @@ describe("Standing instructions", () => {
       .rejects.toThrow("Everywhere or per Space");
 
     await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "只接指派给我的。" });
-    expect(service.workspaceSettings().policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: true });
-    // A Space that sets nothing runs on Everywhere's words.
-    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: false });
+    expect(service.workspaceSettings().policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: true, own_text: "只接指派给我的。" });
+    // A Space that sets nothing runs on Everywhere's words, and its own editor is empty.
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: false, own_text: "" });
 
     await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "这里只做数据修复。" });
-    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "这里只做数据修复。", source: "space", own: true });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "这里只做数据修复。", source: "space", own: true, own_text: "这里只做数据修复。" });
     // A Space's own replaces what it inherits: it is not read under Everywhere's words.
     expect(service.workspaceSettings().policy.value).toBe("只接指派给我的。");
 
