@@ -27,6 +27,8 @@ mkdirSync(configDir, { recursive: true });
 const SPACES = [
   { id: "alpha", name: "Alpha", folder: join(scratch, "alpha"), machine: null },
   { id: "beta", name: "Beta", folder: join(scratch, "beta"), machine: null },
+  // A Space on another machine: read-only here, and the service refuses a write for it.
+  { id: "gamma", name: "Gamma", folder: join(scratch, "gamma"), machine: "vm" },
 ];
 const HEALTH = {
   at: 1796000000000, cores: 12, load: 10.6, cpu: 89,
@@ -464,7 +466,7 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
     expect(view.policyField.content().text).toBe("");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the default."))).toBe(true);
+    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
     expect(texts()).not.toContain("Reset");
 
     // Its own words replace the standard.
@@ -496,6 +498,85 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-everywhere");
     expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "写给 alpha 的字。" });
     expect(view.policyField.content().text).not.toContain("写给 alpha 的字。");
+  });
+
+  test("leaving the field writes at once, without waiting for the two seconds", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("失焦就写。");
+    view.policyField.emit("change", cx);
+    expect(queued().length).toBe(before);
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "失焦就写。" });
+    expect(texts()).toContain("Saved");
+  });
+
+  test("an older timer writes nothing once a newer edit exists", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("第一版");
+    view.policyField.emit("change", cx);
+    view.policyField.set_value("第二版");
+    view.policyField.emit("change", cx);
+    // Both timers run: the first one is stale and must not write what was typed before the second.
+    await fireTimers();
+    expect(queued().length).toBe(before + 1);
+    expect(queued().at(-1).value).toBe("第二版");
+  });
+
+  test("a refresh while an edit is pending leaves the field alone", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    await click("collie-settings-incoming");
+    view.policyField.set_value("还没写完。");
+    view.policyField.emit("change", cx);
+    await view.loadWorkspace(cx);
+    await settle();
+    expect(view.policyField.content().text).toBe("还没写完。");
+    expect(texts()).toContain("Unsaved");
+  });
+
+  test("a Space on another machine shows its words read-only, and a write there is refused", async () => {
+    // Its words are already set where its own window is: this one only shows them.
+    const stored = JSON.parse(readFileSync(settingsPath, "utf8"));
+    stored.spaces = { ...(stored.spaces ?? {}), gamma: { policy: "第一行\n第二行" } };
+    writeFileSync(settingsPath, JSON.stringify(stored, null, 2));
+    await tick();
+
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-gamma");
+    await click("collie-settings-incoming");
+    expect(texts().some((text) => typeof text === "string" && text.includes("read-only"))).toBe(true);
+    // Line by line: a multi-line selectable text renders as nothing, so each line is its own.
+    expect(texts()).toContain("第一行");
+    expect(texts()).toContain("第二行");
+    // Nothing to type into, and the service refuses a write for another machine anyway.
+    view.savePolicy("不该写进去", cx);
+    await settle();
+    expect(texts()).not.toContain("Saved");
+    expect(texts().some((text) => typeof text === "string" && text.includes("another machine"))).toBe(true);
+  });
+
+  test("leaving the page writes what is pending", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-beta");
+    await click("collie-settings-incoming");
+    const before = queued().length;
+    view.policyField.set_value("切页之前写完。");
+    view.policyField.emit("change", cx);
+    expect(queued().length).toBe(before);
+    await click("collie-settings-task");
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "beta", kind: "policy", key: "policy", value: "切页之前写完。" });
   });
 
   test("over the cap it writes nothing and says why", async () => {

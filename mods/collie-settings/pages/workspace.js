@@ -25,13 +25,14 @@ export function incomingBody(owner, t, picked, remote) {
     const count = owner.policyText().length;
     const over = count > POLICY_MAX;
     const status = owner.policyStatus();
+    const inherited = `Inherited from ${SOURCE_WORD[resolved.source] ?? "Everywhere"}`;
     return v_flex().w_full().gap(8)
       .child(div().pt(12).text_size(TEXT.body).font_medium().text_color(t.foreground)
-        .child(copyable("Standing instructions", { size: TEXT.body, color: t.foreground })))
+        .child(copyable("Policy", { size: TEXT.body, color: t.foreground })))
       .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
         .child(copyable(picked
-          ? "This Space's own words, read in place of the default. Empty: it runs on the default every Space inherits."
-          : "The default every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
+          ? "This Space's own policy, read in place of Everywhere's. Empty: it runs on Everywhere's policy."
+          : "The policy every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
       .child(remote
         // A Space on another machine is read-only: its text is shown line by line, never as one
         // blob (a multi-line selectable text renders as nothing here).
@@ -43,7 +44,7 @@ export function incomingBody(owner, t, picked, remote) {
       .child(h_flex().w_full().items_center().gap(8)
         .child(div().flex_1().min_w(0).child(picked
           ? div().text_size(TEXT.label).text_color(t.dim)
-            .child(copyable(resolved.own ? "Set for this space" : "Empty: this Space runs on the default.", { size: TEXT.label, color: t.dim }))
+            .child(copyable(resolved.own ? "Set for this space" : inherited, { size: TEXT.label, color: t.dim }))
           : owner.provenance(t, {
             id: "ws-policy", resolved, setWord: "Set for Everywhere", remote,
             onReset: (cx) => owner.savePolicy("", cx),

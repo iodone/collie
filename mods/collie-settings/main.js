@@ -117,6 +117,7 @@ export default class InboxSettings extends View {
     // rendering is refused.
     this.policyField = this.makePolicyInput();
     this.policyShown = "";
+    this.policyScope = null;
     this.policyState = null;
     this.policyToken = 0;
     this.handle = cx.focus_handle();
@@ -217,8 +218,9 @@ export default class InboxSettings extends View {
   /** The Workspace scopes come from the service's snapshot: written at boot, after each write and
    * on every tick. The window cannot run the CLI, so this file is what the page reads. */
   loadWorkspace(cx) {
-    // A scope change: whatever the field held belonged to the scope that was picked before.
-    return this.readSnapshotState(cx).then(() => { this.syncPolicyField(true); });
+    // A scope change puts the new scope's value in the field at once; a plain refresh leaves an
+    // edit in flight alone.
+    return this.readSnapshotState(cx).then(() => { this.syncPolicyField(this.policyScope !== this.scope); });
   }
 
   applyWorkspace(snapshot) {
@@ -322,6 +324,7 @@ export default class InboxSettings extends View {
     const policy = this.workspace?.policy ?? {};
     const text = String(this.scope ? policy.own_text ?? "" : policy.value ?? "");
     this.policyShown = text;
+    this.policyScope = this.scope;
     this.policyField?.set_value(text);
   }
 
