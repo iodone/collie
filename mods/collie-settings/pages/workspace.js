@@ -15,9 +15,9 @@ export function incomingSection(owner, t) {
       .child(owner.incomingBody(t, picked, remote));
 }
 
-  /** The standing instructions: Everywhere's editor is the standard itself, and a Space's holds only
+  /** The standing instructions: Everywhere's editor is the default itself, and a Space's holds only
    *  that Space's own words — empty until someone writes them, because a new Space is not
-   *  initialised with a copy of the standard. A Space has no Reset: emptying it inherits again. */
+   *  initialised with a copy of the default. A Space has no Reset: emptying it inherits again. */
 export function incomingBody(owner, t, picked, remote) {
     const view = owner.workspaceBody(t);
     if (!view) return view;
@@ -30,8 +30,8 @@ export function incomingBody(owner, t, picked, remote) {
         .child(copyable("Standing instructions", { size: TEXT.body, color: t.foreground })))
       .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
         .child(copyable(picked
-          ? "This Space's own words, read in place of the standard. Empty: it runs on the standard every Space inherits."
-          : "The standard every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
+          ? "This Space's own words, read in place of the default. Empty: it runs on the default every Space inherits."
+          : "The default every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
       .child(remote
         // A Space on another machine is read-only: its text is shown line by line, never as one
         // blob (a multi-line selectable text renders as nothing here).
@@ -43,7 +43,7 @@ export function incomingBody(owner, t, picked, remote) {
       .child(h_flex().w_full().items_center().gap(8)
         .child(div().flex_1().min_w(0).child(picked
           ? div().text_size(TEXT.label).text_color(t.dim)
-            .child(copyable(resolved.own ? "Set for this space" : "Empty: this Space runs on the standard.", { size: TEXT.label, color: t.dim }))
+            .child(copyable(resolved.own ? "Set for this space" : "Empty: this Space runs on the default.", { size: TEXT.label, color: t.dim }))
           : owner.provenance(t, {
             id: "ws-policy", resolved, setWord: "Set for Everywhere", remote,
             onReset: (cx) => owner.savePolicy("", cx),

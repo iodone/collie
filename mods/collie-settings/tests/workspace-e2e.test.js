@@ -458,7 +458,7 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
     expect(view.policyField.content().text).toBe("");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the standard."))).toBe(true);
+    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the default."))).toBe(true);
     expect(texts()).not.toContain("Reset");
 
     // Its own words replace the standard.

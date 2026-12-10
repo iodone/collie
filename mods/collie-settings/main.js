@@ -290,7 +290,7 @@ export default class InboxSettings extends View {
     return this.taskInputs[key];
   }
 
-  /** The standing instructions field. Everywhere's editor holds the standard in force; a Space's
+  /** The standing instructions field. Everywhere's editor holds the default in force; a Space's
    * holds only that Space's own words. Editing marks it Unsaved and writes two seconds after the
    * last keystroke; leaving the field writes at once. */
   makePolicyInput() {
@@ -314,8 +314,8 @@ export default class InboxSettings extends View {
     return state;
   }
 
-  /** Everywhere's editor holds the standard in force; a Space's holds only that Space's own words,
-   *  so a Space nobody has written for starts empty instead of carrying a copy of the standard. An
+  /** Everywhere's editor holds the default in force; a Space's holds only that Space's own words,
+   *  so a Space nobody has written for starts empty instead of carrying a copy of the default. An
    *  edit in flight owns the field; a scope change puts the new scope's value there at once. */
   syncPolicyField(force = false) {
     if (!force && this.policyState === "Unsaved") return;
@@ -876,7 +876,7 @@ export default class InboxSettings extends View {
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("task", "Task"), item("notify", "Notify"), item("machines", "Machines"), item("incoming", "Incoming")]);
+      .children([item("incoming", "Incoming"), item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
