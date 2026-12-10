@@ -1,6 +1,14 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
+import { client } from "./lib/collie-client.js";
+
+// One door to the service: the client, not the CLI. A mod used to exec `collie …` for every read
+// and write; the client is a fetch, so a slow answer is a timeout and never a failed send. Created
+// now so the endpoint is already known by the first request.
+let api = null;
+try { api = client({ home: home(), readTextFile }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ home: home(), readTextFile }));
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
@@ -116,8 +124,7 @@ export default class InboxSettings extends View {
   async load() {
     await this.readSnapshotState();
     try {
-      const response = await fetch("http://127.0.0.1:8787/v1/collaboration");
-      const catalog = response.ok ? await response.json() : {};
+      const catalog = await apiClient().get("/v1/collaboration").catch(() => ({}));
       this.roles = Array.isArray(catalog.roles) ? catalog.roles : [];
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
@@ -174,12 +181,7 @@ export default class InboxSettings extends View {
    * takes each file away once it has applied it. Returns the path to wait on. */
   /** The service's API is the only writer of settings, sources and the vault. */
   async post(route, payload) {
-    const response = await fetch(`http://127.0.0.1:8787${route}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
-    return body;
+    return await apiClient().post(route, payload);
   }
 
 
@@ -230,8 +232,7 @@ export default class InboxSettings extends View {
   /** The service's snapshot of every scope, read with the file API. */
   async readSnapshot() {
     try {
-      const response = await fetch("http://127.0.0.1:8787/settings/snapshot");
-      return response.ok ? await response.json() : null;
+      return await apiClient().get("/settings/snapshot");
     } catch {
       return null;
     }

@@ -125,11 +125,12 @@ class InstallTest(unittest.TestCase):
         self.assertTrue((self.root / ".config/herdr-app/bin/collie-secret").is_file())
         self.assertTrue((self.root / ".local/share/collie/service/main.ts").is_file())
         self.assertTrue((self.root / ".local/share/collie/protocol/invariants.mjs").is_file())
-        self.assertFalse((self.root / ".local/bin/collie-receipts").exists())
-        self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-receipts", os.X_OK))
-        self.assertFalse((self.root / ".local/bin/collie-inbox").exists())
-        self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-inbox", os.X_OK))
-        self.assertTrue((self.root / ".config/herdr-app/bin/collie_service.py").is_file())
+        # The Inbox and Receipt reads are `collie inbox` / `collie receipts` now, and the mods read
+        # them through the client: neither has a binary of its own any more.
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie-receipts").exists())
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie-inbox").exists())
+        # No transport module of its own any more: the mods read the service through the client.
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie_service.py").exists())
         self.assertFalse((self.root / ".local/bin/collie-task").exists())
         task = self.root / ".config/herdr-app/bin/collie-task"
         self.assertTrue(task.is_file())
@@ -145,13 +146,15 @@ class InstallTest(unittest.TestCase):
         result = self.run_cli("doctor", "--root", self.root)
         self.assertIn("doctor: all checks passed", result.stdout)
 
-    def test_installed_query_helpers_resolve_the_shared_transport(self):
+    def test_installed_query_commands_reach_the_service(self):
         self.install()
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
-        for name, args in (("collie-inbox", []), ("collie-receipts", ["list", "--json"])):
+        # The Inbox and Receipt reads are subcommands of the one CLI, and they fail by saying the
+        # service is not there — not by failing to import anything.
+        for args in (["inbox"], ["receipts"]):
             result = subprocess.run(
-                [sys.executable, str(self.root / ".config/herdr-app/bin" / name), *args],
+                [sys.executable, str(self.root / ".config/herdr-app/bin/collie"), *args],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertNotIn("ModuleNotFoundError", result.stderr)

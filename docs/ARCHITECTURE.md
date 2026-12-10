@@ -67,7 +67,7 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Request、Reply、Task、Receipt、Delivery、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
-UI 的聚合读取使用内部 `collie-inbox` transport 调用 `GET /inbox`，返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。Receipt 单项 / 单 Task 查询继续使用 `collie-receipts`；Chat 的 Task mention 与 Space news 使用公开 `collie task` 和同一 Inbox 快照。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件。
+UI 的聚合读取通过 `lib/collie-client.js` 调用 `GET /inbox`，返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。Receipt 单项 / 单 Task 查询走同一个 client 的 `GET /receipts`；Chat 的 Task mention 与 Space news 使用 `POST /task` 和同一 Inbox 快照。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件，也不再 exec CLI。
 
 ### 1.3 双循环
 
@@ -844,7 +844,7 @@ skill 只描述 `collie` 命令面，不描述 service 的内部路由或传输�
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | 结构化 Reply 授权后 delivery 失败时使用 |
 | 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Task + Request / Reply + Receipt / Delivery 一致视图 |
 | 执行 Task 命令 | `collie task ...` | `POST /task` | 九个子命令统一接管；service 私有调用内部 Task CLI，公开调用方不得直连 |
-| 读 Receipt | `collie-receipts list/show` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
+| 读 Receipt | `collie receipts [ID] [--task T]` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
 | 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
 | 聚合状态 | `collie status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
 | 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 调私有 artifact adapter；远端走远端 service |

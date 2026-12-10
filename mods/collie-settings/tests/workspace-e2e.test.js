@@ -123,7 +123,9 @@ const noop = () => {};
 const execCalls = [];
 // The window's fetch: the page posts to the service's API, and the test's service answers.
 globalThis.fetch = async (url, init) => {
-  const route = String(url).replace("http://127.0.0.1:8787", "");
+  // The page finds the endpoint in the service's own api.json, so the port is whatever this
+  // test's service got: strip the origin, not a fixed port.
+  const route = String(url).replace(/^https?:\/\/127\.0\.0\.1:\d+/, "");
   if (route === "/v1/collaboration") {
     return { ok: true, status: 200, json: async () => ({ roles: [], playbooks: [] }) };
   }
@@ -225,9 +227,16 @@ await settle();
 async function settle() {
   for (let round = 0; round < 200; round += 1) {
     const batch = [...pending.splice(0), ...inflight];
-    if (!batch.length) return;
-    await Promise.allSettled(batch);
+    if (batch.length) {
+      await Promise.allSettled(batch);
+      await Bun.sleep(5);
+      continue;
+    }
+    // Nothing tracked is not the same as nothing running: a read the page started without
+    // registering it needs one macrotask to finish or to register. Waiting only for the tracked
+    // set made this test depend on how many microtasks a read happens to take.
     await Bun.sleep(5);
+    if (!pending.length && !inflight.size) return;
   }
   throw new Error("the page never settled");
 }

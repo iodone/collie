@@ -192,7 +192,7 @@ sequenceDiagram
 | `queue.json` | Inbox 投影（Task、live Decision、pending Request + `origin_info`） |
 | `ingress-activity.json` | 每个 source / app 的拉取计数、上次拉取、上次错误 |
 | `settings-snapshot.json` | Settings 窗口读的解析后配置 |
-| `api.json` | HTTP API 的 `{host, port}`，CLI 和 `collie-inbox` 读它 |
+| `api.json` | HTTP API 的 `{host, port}`，CLI 和 client 读它 |
 | `event-bodies/<ev>.md` / `intake/<ev>.json` | 正文，`data_ref` 指这里 |
 | `briefs/<messageId>.md` | 给 Task 的可信指令 + 正文指针 |
 | `receipts/<rc>.json` | Task 交回的 ready Receipt |

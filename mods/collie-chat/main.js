@@ -26,6 +26,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
+import { client } from "./lib/collie-client.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
@@ -59,7 +60,12 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 
-const COLLIE = () => `${appHome()}/bin/collie`;
+// One door to the service: the client, not the CLI. A mod used to exec `collie …` for every read
+// and write; the client is a fetch, so a slow answer is a timeout and never a failed send. Created
+// now so the endpoint is already known by the first request.
+let api = null;
+try { api = client({ home: home(), readTextFile }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ home: home(), readTextFile }));
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 80;
@@ -1319,16 +1325,17 @@ export default class Chat extends View {
     // is the record — nothing is written for it here.
     if (!reply.request_id) return sent;
     cx.spawn(async (cx) => {
-      const args = ["reply", "--record-only", "--message", msg.text, "--turn-id", reply.turn_id];
-      for (const [flag, value] of [["--space", reply.space], ["--request-id", reply.request_id],
-        ["--task", reply.task_ref], ["--receipt", reply.receipt_ref]]) {
-        if (value) args.push(flag, value);
-      }
-      const result = await exec(COLLIE(), args).catch((error) => ({ code: 1, stderr: String(error?.message ?? error) }));
-      if (result.code !== 0) {
+      const payload = { turn_id: reply.turn_id, message: msg.text, record_only: true };
+      if (reply.space) payload.space = reply.space;
+      if (reply.request_id) payload.request_id = reply.request_id;
+      if (reply.task_ref) payload.task_ref = reply.task_ref;
+      if (reply.receipt_ref) payload.receipt_ref = reply.receipt_ref;
+      try {
+        await apiClient().reply(payload);
+      } catch (error) {
         // The words are already with the agent; only the record failed, so say that instead of
         // marking the message unsent.
-        this.note = { id: `note-${msg.id}`, text: `Reply sent, but recording it failed: ${(result.stderr || result.stdout || "unknown").trim().slice(0, 120)}` };
+        this.note = { id: `note-${msg.id}`, text: `Reply sent, but recording it failed: ${String(error?.message ?? error).slice(0, 120)}` };
       }
       cx.notify();
     });
@@ -1873,9 +1880,8 @@ export default class Chat extends View {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const r = await exec(COLLIE(), ["task", ...args]).catch(() => null);
     try {
-      const d = JSON.parse(r?.stdout ?? "{}");
+      const d = await apiClient().task(args).catch(() => ({}));
       this.tasks = (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder }));
     } catch {
       // a list that isn't JSON leaves the last known tasks in place
@@ -1917,8 +1923,8 @@ export default class Chat extends View {
   // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
   // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
-    const r = await exec(COLLIE(), ["task", ...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
-    try { const d = JSON.parse(r?.stdout ?? "null"); if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder }))); } catch {}
+    const d = await apiClient().task([...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
+    if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder })));
   }
 
   taskSig() {
@@ -2340,10 +2346,10 @@ export default class Chat extends View {
     this.resuming = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(COLLIE(), ["task", ...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
-        let out = null;
-        try { out = JSON.parse(r.stdout || "null"); } catch {}
-        if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");
+        const out = await apiClient()
+          .task([...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder])
+          .catch((error) => ({ error: String(error?.message ?? error) }));
+        if (!out?.terminal) throw new Error(out?.error || "Its agent didn't start.");
         const addr = k.machine && !String(out.terminal).includes("/") ? `${k.machine}/${out.terminal}` : out.terminal;
         setShared("tasks.thread", { ...(shared("tasks.thread") ?? {}), terminal: addr, log: null, note: null, at: Date.now() });
       } catch (e) {

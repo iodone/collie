@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 NAME = "collie"
 APP = Path(".config/herdr-app")
@@ -152,7 +152,7 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
     ruleset = source / "protocol/fixtures/ruleset.json"
     if ruleset.is_file():
         files[(STATE / "ruleset.json").as_posix()] = ruleset
-    for name in ("collie", "collie-sync", "collie-task", "collie-receipts", "collie-inbox", "collie-secret", "collie_service.py"):
+    for name in ("collie", "collie-sync", "collie-task", "collie-secret"):
         path = source / "bin" / name
         if path.is_file():
             files[(APP / "bin" / name).as_posix()] = path
@@ -1114,6 +1114,23 @@ def reply(args) -> int:
     return 0
 
 
+def inbox_command(args) -> int:
+    """The service-owned Inbox projection; the UI never assembles store files itself."""
+    print(json.dumps(_service_get(args.root, "/inbox", args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def receipts_command(args) -> int:
+    """Task Receipts, read through the service: one by id, or every one of a Task."""
+    if args.receipt_id:
+        route = f"/receipts/{quote(args.receipt_id, safe='')}"
+    else:
+        query = urlencode({"task": args.task}) if args.task else ""
+        route = f"/receipts?{query}" if query else "/receipts"
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
 def decision_deliver(args) -> int:
     result = _service_post(args.root, "/deliver", {"decisionId": args.decision}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
@@ -1406,6 +1423,18 @@ def parser() -> argparse.ArgumentParser:
     intake_event_command.add_argument("--token", help="native ingress bearer token")
     intake_event_command.add_argument("--token-env", help="environment variable holding the ingress token")
     intake_event_command.set_defaults(function=intake_event)
+
+    inbox_parser = sub.add_parser("inbox", help="the service-owned Inbox projection")
+    inbox_parser.add_argument("--root", type=Path, default=Path.home())
+    inbox_parser.add_argument("--state-dir", type=Path)
+    inbox_parser.set_defaults(function=inbox_command)
+
+    receipts_parser = sub.add_parser("receipts", help="Task Receipts, read through the service")
+    receipts_parser.add_argument("--root", type=Path, default=Path.home())
+    receipts_parser.add_argument("--state-dir", type=Path)
+    receipts_parser.add_argument("--task", help="only this Task's Receipts")
+    receipts_parser.add_argument("receipt_id", nargs="?", help="one Receipt by id")
+    receipts_parser.set_defaults(function=receipts_command)
 
     reply_command = sub.add_parser("reply")
     reply_command.add_argument("--root", type=Path, default=Path.home())
