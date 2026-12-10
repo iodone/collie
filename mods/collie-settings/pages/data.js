@@ -39,7 +39,5 @@ export const SOURCE_WORD = {
   machine: "This machine",
   space: "This Space",
 };
-/** The Coordinator's standing instructions: capped so they always fit the Case they are read into. */
+/** A Space's own standing instructions: capped so they always fit the Case they are read into. */
 export const POLICY_MAX = 2000;
-export const VERDICT_WORD = { task: "Task", none: "No action", asked: "Asked you", dismissed: "Ignored" };
-export const ORIGIN_WORD = { event: "Event", human: "Chat" };

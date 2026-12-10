@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { loadIngressConfig } from "../service/ingress-config.ts";
+import { DEFAULT_POLICY } from "../service/settings.ts";
+
+const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -82,47 +85,47 @@ describe("Settings writes", () => {
 });
 
 describe("Standing instructions", () => {
-  test("Everywhere is the fallback and a Space's own replaces it whole", async () => {
+  test("Collie's own instruction is fixed, and a Space adds its words under it", async () => {
     const { service } = serviceWith({});
-    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "Only what is assigned to me." });
-    expect(service.workspaceSettings()).toMatchObject({ policy: { value: "Only what is assigned to me.", source: "everywhere", own: true } });
-    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Only what is assigned to me.", source: "everywhere", own: false });
+    // Everywhere is not a layer for them: the default is Collie's, not something a person edits.
+    expect(service.workspaceSettings().policy).toMatchObject({ value: "", source: "default", own: false });
+    expect(service.workspaceSettings().policy.default).toBe(DEFAULT_POLICY);
+    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x" }))
+      .rejects.toThrow("set per Space");
+    await expect(service.writeWorkspaceSetting({ layer: "machine", kind: "policy", value: "x" }))
+      .rejects.toThrow("set per Space");
 
-    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "Nothing here is mine." });
-    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Nothing here is mine.", source: "space", own: true });
-    // Two sets of instructions read as one would be two policies: the Space's own replaces it.
-    expect(service.workspaceSettings().policy.value).toBe("Only what is assigned to me.");
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "只接指派给我的。" });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "只接指派给我的。", source: "space", own: true });
+    // Another Space has none of its own: it runs on Collie's instruction alone.
+    expect(service.workspaceSettings({ space: "sp2" }).policy).toMatchObject({ value: "", own: false });
 
     await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: null });
-    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "Only what is assigned to me.", source: "everywhere", own: false });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "", own: false });
   });
 
-  test("a machine is not a layer for instructions, and the cap is the Case's", async () => {
+  test("the cap is the Case's: over it is refused, at it is kept", async () => {
     const { service } = serviceWith({});
-    await expect(service.writeWorkspaceSetting({ layer: "machine", kind: "policy", value: "x" }))
-      .rejects.toThrow("Everywhere or per Space");
-    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2001) }))
+    await expect(service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "x".repeat(2001) }))
       .rejects.toThrow("at most 2000 characters");
-    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2000) });
-    expect(service.workspaceSettings().policy.value).toHaveLength(2000);
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "x".repeat(2000) });
+    expect(service.workspaceSettings({ space: "sp1" }).policy.value).toHaveLength(2000);
   });
 
-  test("what was judged lately reads Decisions, Requests and dismissals, newest first", () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-judgments-"));
+  test("the Coordinator is told Collie's instruction first, then the Space's own", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-policy-job-"));
     paths.push(dir);
-    writeFileSync(join(dir, "ledger.json"), JSON.stringify({ version: 1, entries: [
-      { seq: 1, kind: "event", payload: { id: "ev_1", object: { kind: "issue", id: "olap/miergo#222" }, title: "修复日期表达式" } },
-      { seq: 2, kind: "decision", payload: { id: "dc_1", space: "sp1", origin: "event", decided_by: "coordinator", decided_at: "2026-12-10T05:00:00.000Z", event_ref: "ev_1", why: "明确的修复 issue", actions: [], run: { kind: "build", task_ref: "SW-2" } } },
-      { seq: 3, kind: "dismissal", payload: { id: "ds_1", space: "sp1", origin: "event", at: "2026-12-10T06:00:00.000Z", object: "issue:olap/miergo#223", title: "别人的 issue", reason: "source excludes assignee someone", decided_by: "source rules" } },
-      { seq: 4, kind: "decision", payload: { id: "dc_2", space: "sp2", origin: "human", decided_by: "coordinator", decided_at: "2026-12-10T07:00:00.000Z", why: "另一空间的判断", actions: [], run: { kind: "build", task_ref: null } } },
-    ] }));
-    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] } });
-    const { judgments } = service.judgments({ space: "sp1" });
-    expect(judgments.map((row: Record<string, unknown>) => [row.verdict, row.origin, row.object, row.title, row.why])).toEqual([
-      ["dismissed", "event", "issue:olap/miergo#223", "别人的 issue", "source excludes assignee someone"],
-      ["task", "event", { kind: "issue", id: "olap/miergo#222" }, "修复日期表达式", "明确的修复 issue"],
-    ]);
-    // A Space's own judgments only: the other Space's Decision is not in this list.
-    expect(service.judgments({ space: "sp2" }).judgments[0]).toMatchObject({ verdict: "none", origin: "human" });
+    const jobs: Record<string, any>[] = [];
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
+      // An Event may not answer in prose: a dismissal is the one thing this stub may return.
+      decide: (job) => { jobs.push(job); return { decision: null, request: null, message: null, dismissed: { reason: "not this Space's work" } }; },
+    });
+    await service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "policy", value: "只接指派给我的。" });
+    await service.process(event);
+    expect(jobs).toHaveLength(1);
+    const policy = String(jobs[0].snapshot.policy);
+    expect(policy.startsWith(DEFAULT_POLICY)).toBe(true);
+    expect(policy.endsWith("只接指派给我的。")).toBe(true);
   });
 });

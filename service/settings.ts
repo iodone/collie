@@ -166,31 +166,32 @@ export function resolveCoordinator(coordinator: Json, space?: string | null): Re
 }
 
 /**
- * The Coordinator's standing instructions for a Space: free text, capped so it always fits the
- * Case it is read into. Everywhere is the fallback; a Space that sets its own replaces it whole,
- * because two sets of instructions read as one would be two policies.
+ * What the Coordinator is told before every judgment, whatever the Space. Fixed: it is Collie's own
+ * standing instruction, not something a person edits. A Space adds its own below it.
  */
+export const DEFAULT_POLICY = [
+  "只有当对象指派给本 Space 的人、点名要本 Space 处理，或本 Space 的人明确要求时，才建 Task。",
+  "仅仅因为对象的仓库被这个 Space 的来源订阅，不足以建 Task。",
+  "同一对象已有活跃 Task 或 pending Request 时不重复派发。",
+  "拿不准就输出 Question Request 问人；明确不是本 Space 的工作就输出 dismissed，并写清原因。",
+].join("\n");
+
+/** A Space's own standing instructions: free text, capped so they always fit the Case. */
 export const POLICY_MAX = 2000;
 
 export function resolvePolicy(settings: Json, target: Target = {}): Resolved<string> {
-  const chain = layerChain(settings, target).filter(({ name }) => name === "everywhere" || name === "space");
-  let out: Resolved<string> = { value: "", source: "default" };
-  for (const { name, layer } of chain) {
-    const value = layer.policy;
-    if (typeof value === "string" && value !== "") out = { value, source: name };
-  }
-  return out;
+  const layer = spaceLayer(settings, target.space);
+  const value = layer.policy;
+  return typeof value === "string" && value !== ""
+    ? { value, source: "space" }
+    : { value: "", source: "default" };
 }
 
 export function setPolicy(settings: Json, where: Where, text: unknown): Json {
-  if (where.layer !== "everywhere" && where.layer !== "space") {
-    throw new Error("the policy is set Everywhere or per Space");
-  }
-  if (where.layer === "space" && (typeof where.space !== "string" || !where.space)) {
-    throw new Error("a space layer needs a space id");
-  }
+  if (where.layer !== "space") throw new Error("the standing instructions are set per Space");
+  if (typeof where.space !== "string" || !where.space) throw new Error("a space layer needs a space id");
   const value = text === null || text === undefined ? "" : String(text);
-  if (value.length > POLICY_MAX) throw new Error(`the policy is at most ${POLICY_MAX} characters`);
+  if (value.length > POLICY_MAX) throw new Error(`the standing instructions are at most ${POLICY_MAX} characters`);
   const layer = { ...layerObject(settings, where) };
   if (value === "") delete layer.policy;
   else layer.policy = value;

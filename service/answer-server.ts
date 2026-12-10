@@ -70,12 +70,6 @@ export function apiHandler(service: CollieService) {
       if (request.method === "GET" && url === "/settings/machines") {
         return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
       }
-      if (request.method === "GET" && url === "/settings/judgments") {
-        return send(response, 200, service.judgments({
-          space: query.get("space") ?? undefined,
-          limit: query.get("limit") ? Number(query.get("limit")) : undefined,
-        }));
-      }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
         const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
         return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });

@@ -13,7 +13,7 @@ import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definiti
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
 import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
-import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody, judgmentList } from "./pages/workspace.js";
+import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
 import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./pages/data.js";
@@ -117,8 +117,6 @@ export default class InboxSettings extends View {
     // rendering is refused.
     this.policyField = this.makePolicyInput();
     this.policyShown = "";
-    this.judgments = null;
-    this.judgmentsError = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -316,25 +314,6 @@ export default class InboxSettings extends View {
 
   policyText() {
     return this.policyField?.content().text ?? "";
-  }
-
-  /** What was judged lately in the picked scope: why a policy is worth writing, shown beside it. */
-  async loadJudgments(cx) {
-    this.judgments = null;
-    this.judgmentsError = null;
-    try {
-      const scope = this.scope ? `&space=${encodeURIComponent(this.scope)}` : "";
-      const result = await apiClient().get(`/settings/judgments?limit=20${scope}`);
-      this.judgments = result?.judgments ?? [];
-    } catch (error) {
-      this.judgmentsError = String(error?.message ?? error);
-    }
-    cx?.notify?.();
-  }
-
-  /** A scope was picked: the page that shows judgments reads them for the new scope. */
-  scopePicked(cx) {
-    if (this.section === "incoming") this.loadJudgments(cx);
   }
 
   /**
@@ -743,8 +722,6 @@ export default class InboxSettings extends View {
 
   incomingBody(...args) { return incomingBody(this, ...args); }
 
-  judgmentList(...args) { return judgmentList(this, ...args); }
-
   taskSection(...args) { return taskSection(this, ...args); }
 
   notifySection(...args) { return notifySection(this, ...args); }
@@ -1001,11 +978,9 @@ export default class InboxSettings extends View {
         this.section = id;
         if (id === "driver") this.syncRunner("driver");
         if (id === "roles" && this.doc?.kind === "roles" && this.doc.roleId) this.syncRunner(this.doc.roleId);
-        // The Workspace groups read two different service routes: the snapshot for the values in
-        // force, and the ledger for what was judged.
+        // The three Workspace groups read two different service routes.
         if (id === "machines") this.loadMachines(cx);
         else if ((id === "task" || id === "notify" || id === "incoming") && !this.workspace) this.loadWorkspace(cx);
-        if (id === "incoming") this.loadJudgments(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(icon).size(14).text_color(on ? t.accent : t.dim)))
