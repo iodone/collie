@@ -29,6 +29,7 @@ import { approvalError, checkProofRefs, pendingRequest } from "../protocol/invar
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
+  DEFAULT_POLICY,
   MACHINE_KEYS,
   NOTIFY_KEYS,
   POLICY_MAX,
@@ -704,7 +705,7 @@ export class CollieService {
   }
 
   #policy(space: string): string {
-    // The instructions in force for this Space: a Space's own, else Everywhere's, else Collie's.
+    // What this Space runs on: its own policy, else Everywhere's — which may be nothing at all.
     return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
   }
 
@@ -787,10 +788,12 @@ export class CollieService {
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
       policy: {
         // `value` is what the Coordinator reads for this scope; `own_text` is what this layer
-        // itself sets, which is what a Space's editor holds (empty means it inherits).
+        // itself sets, which is what a Space's editor holds (empty means it inherits); `preset` is
+        // Collie's own policy, which Everywhere's Reset puts back.
         ...resolvePolicy(settings, target),
         own: typeof layer.policy === "string" && layer.policy !== "",
         own_text: typeof layer.policy === "string" ? layer.policy : "",
+        preset: DEFAULT_POLICY,
       },
     };
   }

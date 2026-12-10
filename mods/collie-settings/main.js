@@ -358,6 +358,11 @@ export default class InboxSettings extends View {
     this.savePolicy(text, cx);
   }
 
+  /** Everywhere's Reset: put Collie's own policy back, whatever was typed there. */
+  resetPolicy(cx) {
+    this.savePolicy(String(this.workspace?.policy?.preset ?? ""), cx);
+  }
+
   /** Write the standing instructions at the picked layer, and say whether the write stuck. */
   savePolicy(text, cx) {
     const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;

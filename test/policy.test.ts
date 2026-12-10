@@ -35,7 +35,7 @@ const about = (iid: number) => ({
 const EVERY = "Everywhere 的字";
 const SPACE = "这个 Space 的字";
 const CASES = [
-  { name: "nothing is set anywhere", everywhere: null, space: null, expected: DEFAULT_POLICY, source: "default" },
+  { name: "nothing is set anywhere: no policy is in force", everywhere: null, space: null, expected: "", source: "default" },
   { name: "only Everywhere is set", everywhere: EVERY, space: null, expected: EVERY, source: "everywhere" },
   { name: "only the Space is set", everywhere: null, space: SPACE, expected: SPACE, source: "space" },
   { name: "both are set, and the Space's own replaces Everywhere's", everywhere: EVERY, space: SPACE, expected: SPACE, source: "space" },
@@ -64,6 +64,15 @@ describe("the standing instructions the Coordinator is told", () => {
     const { service, jobs } = serviceWithJobs();
     await service.writeWorkspaceSetting({ layer: "space", space: "other", kind: "policy", value: "另一个 Space 的字" });
     await service.process(about(92));
+    expect(jobs[0].snapshot.policy).toBe("");
+  });
+
+  test("Everywhere's Reset puts Collie's own policy back", async () => {
+    const { service, jobs } = serviceWithJobs();
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "我的覆盖" });
+    // Reset writes the preset: what the page offers as Collie's own is what then runs.
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: DEFAULT_POLICY });
+    await service.process(about(94));
     expect(jobs[0].snapshot.policy).toBe(DEFAULT_POLICY);
   });
 

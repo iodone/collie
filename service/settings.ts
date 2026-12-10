@@ -166,8 +166,8 @@ export function resolveCoordinator(coordinator: Json, space?: string | null): Re
 }
 
 /**
- * What the Coordinator is told before every judgment when nothing is set anywhere: Collie's own
- * standing instruction, fixed. Everywhere's own words replace it; a Space's own replace those.
+ * Collie's own policy, offered as what Everywhere's Reset puts back. It is not in force by itself:
+ * a scope that sets nothing runs on what it inherits, and that may be nothing at all.
  */
 export const DEFAULT_POLICY = [
   "只有当对象指派给本 Space 的人、点名要本 Space 处理，或本 Space 的人明确要求时，才建 Task。",
@@ -179,10 +179,10 @@ export const DEFAULT_POLICY = [
 /** Standing instructions are free text, capped so they always fit the Case they are read into. */
 export const POLICY_MAX = 2000;
 
-/** The instructions in force for a target: Collie's own, then Everywhere's, then the Space's. */
+/** The policy in force for a target: Everywhere's, then the Space's. Nothing set means no policy. */
 export function resolvePolicy(settings: Json, target: Target = {}): Resolved<string> {
   const chain = layerChain(settings, target).filter(({ name }) => name === "everywhere" || name === "space");
-  let out: Resolved<string> = { value: DEFAULT_POLICY, source: "default" };
+  let out: Resolved<string> = { value: "", source: "default" };
   for (const { name, layer } of chain) {
     const value = layer.policy;
     if (typeof value === "string" && value !== "") out = { value, source: name };

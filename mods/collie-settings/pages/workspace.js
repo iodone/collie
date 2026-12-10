@@ -45,10 +45,11 @@ export function incomingBody(owner, t, picked, remote) {
         .child(div().flex_1().min_w(0).child(picked
           ? div().text_size(TEXT.label).text_color(t.dim)
             .child(copyable(resolved.own ? "Set for this space" : inherited, { size: TEXT.label, color: t.dim }))
-          : owner.provenance(t, {
-            id: "ws-policy", resolved, setWord: "Set for Everywhere", remote,
-            onReset: (cx) => owner.savePolicy("", cx),
-          })))
+          : remote
+            ? div().text_size(TEXT.label).text_color(t.dim).child(copyable("Not set", { size: TEXT.label, color: t.dim }))
+            : h_flex().gap(4).items_center().text_size(TEXT.label).text_color(t.dim)
+              .child(copyable(resolved.own ? "Set for Everywhere ·" : "Not set ·", { size: TEXT.label, color: t.dim }))
+              .child(link("ws-policy-reset", "Reset", (_e, cx) => owner.resetPolicy(cx)))))
         .child(div().flex_none().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
           .child(copyable(`${count} / ${POLICY_MAX}`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
         .when(Boolean(status), (el) => el.child(div().flex_none().text_size(TEXT.label)

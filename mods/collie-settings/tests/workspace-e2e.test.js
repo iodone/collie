@@ -445,10 +445,11 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-pick");
     await click("workspace-scope-everywhere");
     await click("collie-settings-incoming");
-    // Nothing is set anywhere: the editor holds Collie's own standard, and says where it is from.
-    expect(view.policyField.content().text).toContain("不足以建 Task");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Default"))).toBe(true);
-    expect(texts()).not.toContain("Reset");
+    // Nothing is set anywhere: no policy is in force, so the editor is empty and says so — and
+    // Reset is there to load Collie's own.
+    expect(view.policyField.content().text).toBe("");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Not set"))).toBe(true);
+    expect(texts()).toContain("Reset");
 
     // Typing marks it Unsaved and writes nothing yet; the timer two seconds later writes it.
     const before = queued().length;
@@ -498,6 +499,22 @@ describe("Settings › Incoming", () => {
     await click("workspace-scope-everywhere");
     expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "写给 alpha 的字。" });
     expect(view.policyField.content().text).not.toContain("写给 alpha 的字。");
+  });
+
+  test("Everywhere's Reset puts Collie's own policy back", async () => {
+    await click("collie-settings-tab-workspace");
+    await click("workspace-scope-pick");
+    await click("workspace-scope-everywhere");
+    await click("collie-settings-incoming");
+    view.policyField.set_value("我的覆盖");
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1).value).toBe("我的覆盖");
+    await click("ws-policy-reset");
+    // What the page offers as Collie's own is what is written, and what the editor then holds.
+    expect(queued().at(-1)).toMatchObject({ layer: "everywhere", kind: "policy", key: "policy" });
+    expect(queued().at(-1).value).toContain("不足以建 Task");
+    expect(view.policyField.content().text).toContain("不足以建 Task");
   });
 
   test("leaving the field writes at once, without waiting for the two seconds", async () => {
