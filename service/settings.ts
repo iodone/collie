@@ -166,8 +166,8 @@ export function resolveCoordinator(coordinator: Json, space?: string | null): Re
 }
 
 /**
- * What the Coordinator is told before every judgment, whatever the Space. Fixed: it is Collie's own
- * standing instruction, not something a person edits. A Space adds its own below it.
+ * What the Coordinator is told before every judgment when nothing is set anywhere: Collie's own
+ * standing instruction, fixed. Everywhere's own words replace it; a Space's own replace those.
  */
 export const DEFAULT_POLICY = [
   "只有当对象指派给本 Space 的人、点名要本 Space 处理，或本 Space 的人明确要求时，才建 Task。",
@@ -176,20 +176,27 @@ export const DEFAULT_POLICY = [
   "拿不准就输出 Question Request 问人；明确不是本 Space 的工作就输出 dismissed，并写清原因。",
 ].join("\n");
 
-/** A Space's own standing instructions: free text, capped so they always fit the Case. */
+/** Standing instructions are free text, capped so they always fit the Case they are read into. */
 export const POLICY_MAX = 2000;
 
+/** The instructions in force for a target: Collie's own, then Everywhere's, then the Space's. */
 export function resolvePolicy(settings: Json, target: Target = {}): Resolved<string> {
-  const layer = spaceLayer(settings, target.space);
-  const value = layer.policy;
-  return typeof value === "string" && value !== ""
-    ? { value, source: "space" }
-    : { value: "", source: "default" };
+  const chain = layerChain(settings, target).filter(({ name }) => name === "everywhere" || name === "space");
+  let out: Resolved<string> = { value: DEFAULT_POLICY, source: "default" };
+  for (const { name, layer } of chain) {
+    const value = layer.policy;
+    if (typeof value === "string" && value !== "") out = { value, source: name };
+  }
+  return out;
 }
 
 export function setPolicy(settings: Json, where: Where, text: unknown): Json {
-  if (where.layer !== "space") throw new Error("the standing instructions are set per Space");
-  if (typeof where.space !== "string" || !where.space) throw new Error("a space layer needs a space id");
+  if (where.layer !== "everywhere" && where.layer !== "space") {
+    throw new Error("the standing instructions are set Everywhere or per Space");
+  }
+  if (where.layer === "space" && (typeof where.space !== "string" || !where.space)) {
+    throw new Error("a space layer needs a space id");
+  }
   const value = text === null || text === undefined ? "" : String(text);
   if (value.length > POLICY_MAX) throw new Error(`the standing instructions are at most ${POLICY_MAX} characters`);
   const layer = { ...layerObject(settings, where) };

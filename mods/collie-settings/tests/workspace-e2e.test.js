@@ -424,28 +424,40 @@ describe("Settings › Workspace", () => {
 });
 
 describe("Settings › Incoming", () => {
-  test("Collie's instruction is shown fixed, and a picked Space writes its own under it", async () => {
+  test("one editor holds what is in force: Collie's own, then Everywhere's, then a Space's", async () => {
     await click("collie-settings-tab-workspace");
-    // An earlier page picked a Space; start from Everywhere, where there is no box of one's own.
+    // An earlier page picked a Space; start from Everywhere.
     await click("workspace-scope-pick");
     await click("workspace-scope-everywhere");
     await click("collie-settings-incoming");
-    // Everywhere has no box: the default is Collie's own, and only a Space adds to it.
     const shown = texts();
-    expect(shown).toContain("Incoming");
-    expect(shown).toContain("Collie's standing instruction");
-    expect(shown.some((text) => typeof text === "string" && text.includes("不足以建 Task"))).toBe(true);
-    expect(shown.some((text) => typeof text === "string" && text.includes("Pick a Space"))).toBe(true);
+    expect(shown).toContain("Standing instructions");
+    // Nothing is set anywhere: the editor holds Collie's own instruction, and says where it is from.
+    expect(view.policyField.content().text).toContain("不足以建 Task");
+    expect(shown.some((text) => typeof text === "string" && text.includes("Inherited from Default"))).toBe(true);
+    // Nothing of our own is set yet, so there is nothing to Reset.
+    expect(shown).not.toContain("Reset");
 
-    await click("workspace-scope-pick");
-    await click("workspace-scope-alpha");
-    expect(texts()).toContain("This Space's instructions");
-    // Clearing is emptying the editor: a Reset here would read as removing Collie's own too.
-    expect(texts()).not.toContain("Reset");
-    view.policyField.set_value("Only what is assigned to me.");
+    view.policyField.set_value("只接指派给我的。");
     view.policyField.emit("blur", cx);
     await settle();
-    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "Only what is assigned to me." });
+    expect(queued().at(-1)).toEqual({ layer: "everywhere", kind: "policy", key: "policy", value: "只接指派给我的。" });
+    // The write stuck: the page says so, and Reset now takes this layer off.
+    expect(texts()).toContain("Saved");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Set for Everywhere"))).toBe(true);
+    expect(texts()).toContain("Reset");
+
+    // A Space with nothing of its own inherits Everywhere's words, in the same editor.
+    await click("workspace-scope-pick");
+    await click("workspace-scope-alpha");
+    expect(view.policyField.content().text).toBe("只接指派给我的。");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
+
+    view.policyField.set_value("这里只做数据修复。");
+    view.policyField.emit("blur", cx);
+    await settle();
+    expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: "这里只做数据修复。" });
+    expect(texts().some((text) => typeof text === "string" && text.includes("Set for this space"))).toBe(true);
   });
 });
 

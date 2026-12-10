@@ -15,39 +15,36 @@ export function incomingSection(owner, t) {
       .child(owner.incomingBody(t, picked, remote));
 }
 
-  /** What the Coordinator is told before every judgment: Collie's own standing instruction, fixed
-   *  and shown as it is, then — for a picked Space — that Space's own words in an editor under it. */
+  /** The instructions in force for the picked scope, in one editor: a Space's own, else
+   *  Everywhere's, else Collie's. Reset takes one layer off; it never removes Collie's own. */
 export function incomingBody(owner, t, picked, remote) {
     const view = owner.workspaceBody(t);
     if (!view) return view;
     const resolved = view.policy ?? { value: "", source: "default", own: false };
     const count = owner.policyText().length;
     const over = count > POLICY_MAX;
-    return v_flex().w_full().gap(18)
-      .child(v_flex().w_full().pt(12).gap(6)
-        .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground)
-          .child(copyable("Collie's standing instruction", { size: TEXT.body, color: t.foreground })))
-        .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
-          .child(copyable("Fixed, and read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
-        .child(div().w_full().p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.raised)
-          .text_size(TEXT.label).line_height("19px").text_color(t.muted).whitespace_normal()
-          .child(copyable(String(resolved.default ?? ""), { size: TEXT.label, color: t.muted }))))
-      .child(picked
-        ? v_flex().w_full().gap(6)
-          .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground)
-            .child(copyable("This Space's instructions", { size: TEXT.body, color: t.foreground })))
-          .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
-            .child(copyable("Read under Collie's own. Say whose work a Task is here, and what it should leave alone. Empty it to leave this Space on Collie's instruction alone.", { color: t.dim })))
-          .child(remote
-            ? div().w_full().p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.raised)
-              .text_size(TEXT.body).text_color(t.muted).whitespace_normal()
-              .child(copyable(String(resolved.value ?? "") || "—", { size: TEXT.body, color: t.muted }))
-            : div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.raised).p(8)
-              .child(Textarea.new(owner.policyInput()).w_full().h(220).text_size(TEXT.body)))
-          .child(div().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
-            .child(copyable(`${count} / ${POLICY_MAX} characters · written when the field loses focus`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
-        : div().text_size(TEXT.label).text_color(t.dim)
-          .child(copyable("Pick a Space to add its own instructions under Collie's.", { size: TEXT.label, color: t.dim })));
+    return v_flex().w_full().gap(8)
+      .child(div().pt(12).text_size(TEXT.body).font_medium().text_color(t.foreground)
+        .child(copyable("Standing instructions", { size: TEXT.body, color: t.foreground })))
+      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
+        .child(copyable("Read before every judgment — an event from a connector, or something you say to it. A Space that sets its own replaces what it inherits.", { color: t.dim })))
+      .child(remote
+        // A Space on another machine is read-only: its text is shown line by line, never as one
+        // blob (a multi-line selectable text renders as nothing here).
+        ? v_flex().w_full().gap(3).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.raised)
+          .children(String(resolved.value ?? "").split("\n").map((line) => div().text_size(TEXT.body).text_color(t.muted)
+            .child(copyable(line, { size: TEXT.body, color: t.muted }))))
+        : div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.raised).p(8)
+          .child(Textarea.new(owner.policyInput()).w_full().h(220).text_size(TEXT.body)))
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().flex_1().min_w(0).child(owner.provenance(t, {
+          id: "ws-policy", resolved, setWord: picked ? "Set for this space" : "Set for Everywhere", remote,
+          onReset: (cx) => owner.savePolicy("", cx),
+        })))
+        .child(div().flex_none().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
+          .child(copyable(`${count} / ${POLICY_MAX}`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
+        .when(Boolean(owner.policySaved), (el) => el.child(div().flex_none().text_size(TEXT.label).text_color(t.accent)
+          .child(copyable(owner.policySaved, { size: TEXT.label, color: t.accent })))));
 }
 
   /** The Task page: the picked scope, then the four Task fields. */

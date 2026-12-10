@@ -117,6 +117,7 @@ export default class InboxSettings extends View {
     // rendering is refused.
     this.policyField = this.makePolicyInput();
     this.policyShown = "";
+    this.policySaved = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -289,8 +290,9 @@ export default class InboxSettings extends View {
     return this.taskInputs[key];
   }
 
-  /** The standing instructions field: leaving it writes what was typed, and an emptied field
-   * inherits again. Over the cap it writes nothing and says so. */
+  /** The standing instructions field: it holds what is in force, and leaving it writes what was
+   * typed at the picked layer. An emptied field takes that layer's own words off. Over the cap it
+   * writes nothing and says so. */
   makePolicyInput() {
     const state = TextareaState.new({ placeholder: "", rows: 6 });
     state.set_value("");
@@ -303,9 +305,31 @@ export default class InboxSettings extends View {
         return;
       }
       this.error = null;
-      this.writeSetting({ kind: "policy", key: "policy", value: text.trim() === "" ? null : text }, cx);
+      this.savePolicy(text, cx);
     });
     return state;
+  }
+
+  /** Write the standing instructions at the picked layer, and say whether the write stuck. */
+  savePolicy(text, cx) {
+    const space = this.liveSpaces().find((item) => item.id === this.scope) ?? null;
+    const payload = {
+      layer: space ? "space" : "everywhere",
+      ...(space ? { space: space.id } : {}),
+      ...(space?.machine ? { machine: space.machine } : {}),
+      kind: "policy", key: "policy", value: text.trim() === "" ? null : text,
+    };
+    this.policySaved = null;
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/settings/workspace/write", payload);
+        await this.readSnapshotState(cx);
+        this.policySaved = "Saved";
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
   }
 
   policyInput() {

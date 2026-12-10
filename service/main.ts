@@ -29,7 +29,6 @@ import { approvalError, checkProofRefs, pendingRequest } from "../protocol/invar
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
-  DEFAULT_POLICY,
   MACHINE_KEYS,
   NOTIFY_KEYS,
   POLICY_MAX,
@@ -702,9 +701,8 @@ export class CollieService {
   }
 
   #policy(space: string): string {
-    // Collie's own standing instruction is always in force; a Space adds its own below it.
-    const own = resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
-    return own ? `${DEFAULT_POLICY}\n\n${own}` : DEFAULT_POLICY;
+    // The instructions in force for this Space: a Space's own, else Everywhere's, else Collie's.
+    return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
   }
 
   /**
@@ -784,11 +782,7 @@ export class CollieService {
       pushed_from: settings.pushed_from ?? null,
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
-      policy: {
-        default: DEFAULT_POLICY,
-        ...resolvePolicy(settings, target),
-        own: space !== null && typeof layer.policy === "string" && layer.policy !== "",
-      },
+      policy: { ...resolvePolicy(settings, target), own: typeof layer.policy === "string" && layer.policy !== "" },
     };
   }
 
