@@ -288,7 +288,10 @@ export class CollieService {
   async refreshSettingsSnapshot(withHealth = true): Promise<void> {
     try {
       const workspace: Json = { everywhere: this.workspaceSettings() };
-      for (const id of this.#taskStoreTargets()) workspace[id] = this.workspaceSettings({ space: id });
+      // Every Space the page can pick, not only those that already have a layer of their own: a
+      // Space that sets nothing still has values in force, and an empty editor for its own words.
+      const scopes = [...new Set([...this.#taskStoreTargets(), ...this.spaces.keys()])].sort();
+      for (const id of scopes) workspace[id] = this.workspaceSettings({ space: id });
       const machines = await this.machineSettings({ health: withHealth });
       const path = join(this.settingsFilesDir, "settings-snapshot.json");
       const temporary = `${path}.${process.pid}.tmp`;

@@ -109,6 +109,18 @@ describe("Standing instructions", () => {
     expect(service.workspaceSettings().policy).toMatchObject({ value: DEFAULT_POLICY, source: "default", own: false });
   });
 
+  test("a Space that sets nothing is still in the snapshot, with an empty editor of its own", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-policy-space-"));
+    paths.push(dir);
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
+      workspaces: { sp1: { name: "One", folder: dir } },
+    });
+    await service.refreshSettingsSnapshot();
+    // The registry knows it, settings.json does not: the page must still be able to show it.
+    expect(service.settingsSnapshot().workspace.sp1.policy).toMatchObject({ own: false, own_text: "", value: DEFAULT_POLICY, source: "default" });
+  });
+
   test("the cap is the Case's: over it is refused, at it is kept", async () => {
     const { service } = serviceWith({});
     await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2001) }))
