@@ -314,11 +314,13 @@ export default class InboxSettings extends View {
     return state;
   }
 
-  /** The field holds what its scope runs on: the standard in force, or a Space's own words over it.
-   *  An edit in flight owns the field; a scope change puts the new scope's value there at once. */
+  /** Everywhere's editor holds the standard in force; a Space's holds only that Space's own words,
+   *  so a Space nobody has written for starts empty instead of carrying a copy of the standard. An
+   *  edit in flight owns the field; a scope change puts the new scope's value there at once. */
   syncPolicyField(force = false) {
     if (!force && this.policyState === "Unsaved") return;
-    const text = String(this.workspace?.policy?.value ?? "");
+    const policy = this.workspace?.policy ?? {};
+    const text = String(this.scope ? policy.own_text ?? "" : policy.value ?? "");
     this.policyShown = text;
     this.policyField?.set_value(text);
   }

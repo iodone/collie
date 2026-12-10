@@ -453,11 +453,12 @@ describe("Settings › Incoming", () => {
     expect(texts()).toContain("Saved");
     expect(texts()).toContain("Reset");
 
-    // A Space that sets nothing runs on the standard: the editor holds it, and says where it is from.
+    // A Space that sets nothing is not initialised with a copy of the standard: its editor is empty,
+    // and the line under it says what it runs on instead.
     await click("workspace-scope-pick");
     await click("workspace-scope-alpha");
-    expect(view.policyField.content().text).toBe("只接指派给我的。");
-    expect(texts().some((text) => typeof text === "string" && text.includes("Inherited from Everywhere"))).toBe(true);
+    expect(view.policyField.content().text).toBe("");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Empty: this Space runs on the standard."))).toBe(true);
     expect(texts()).not.toContain("Reset");
 
     // Its own words replace the standard.
@@ -468,12 +469,12 @@ describe("Settings › Incoming", () => {
     expect(texts().some((text) => typeof text === "string" && text.includes("Set for this space"))).toBe(true);
     expect(texts()).not.toContain("Reset");
 
-    // Emptying it is how the Space inherits again.
+    // Emptying it is how the Space inherits again, and the editor goes back to empty.
     view.policyField.set_value("");
     view.policyField.emit("change", cx);
     await fireTimers();
     expect(queued().at(-1)).toEqual({ layer: "space", space: "alpha", kind: "policy", key: "policy", value: null });
-    expect(view.policyField.content().text).toBe("只接指派给我的。");
+    expect(view.policyField.content().text).toBe("");
   });
 
   test("a scope change never leaves another scope's words in the editor", async () => {

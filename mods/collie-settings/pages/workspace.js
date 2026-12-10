@@ -15,9 +15,9 @@ export function incomingSection(owner, t) {
       .child(owner.incomingBody(t, picked, remote));
 }
 
-  /** The standing instructions, in one editor holding what the scope runs on: Everywhere's is the
-   *  standard itself, and a Space's is its own words over the standard it inherits. A Space has no
-   *  Reset: emptying the editor is how it inherits again. */
+  /** The standing instructions: Everywhere's editor is the standard itself, and a Space's holds only
+   *  that Space's own words — empty until someone writes them, because a new Space is not
+   *  initialised with a copy of the standard. A Space has no Reset: emptying it inherits again. */
 export function incomingBody(owner, t, picked, remote) {
     const view = owner.workspaceBody(t);
     if (!view) return view;
@@ -25,26 +25,25 @@ export function incomingBody(owner, t, picked, remote) {
     const count = owner.policyText().length;
     const over = count > POLICY_MAX;
     const status = owner.policyStatus();
-    const inherited = `Inherited from ${SOURCE_WORD[resolved.source] ?? "Everywhere"}`;
     return v_flex().w_full().gap(8)
       .child(div().pt(12).text_size(TEXT.body).font_medium().text_color(t.foreground)
         .child(copyable("Standing instructions", { size: TEXT.body, color: t.foreground })))
       .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim)
         .child(copyable(picked
-          ? "What this Space runs on. It inherits the standard until it sets its own words here, and its own replace it."
+          ? "This Space's own words, read in place of the standard. Empty: it runs on the standard every Space inherits."
           : "The standard every Space runs on unless it sets its own. Read before every judgment — an event from a connector, or something you say to it.", { color: t.dim })))
       .child(remote
         // A Space on another machine is read-only: its text is shown line by line, never as one
         // blob (a multi-line selectable text renders as nothing here).
         ? v_flex().w_full().gap(3).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.raised)
-          .children(String(resolved.value ?? "").split("\n").map((line) => div().text_size(TEXT.body).text_color(t.muted)
+          .children(String(picked ? resolved.own_text ?? "" : resolved.value ?? "").split("\n").map((line) => div().text_size(TEXT.body).text_color(t.muted)
             .child(copyable(line, { size: TEXT.body, color: t.muted }))))
         : div().w_full().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.raised).p(8)
           .child(Textarea.new(owner.policyInput()).w_full().h(220).text_size(TEXT.body)))
       .child(h_flex().w_full().items_center().gap(8)
         .child(div().flex_1().min_w(0).child(picked
           ? div().text_size(TEXT.label).text_color(t.dim)
-            .child(copyable(resolved.own ? "Set for this space" : inherited, { size: TEXT.label, color: t.dim }))
+            .child(copyable(resolved.own ? "Set for this space" : "Empty: this Space runs on the standard.", { size: TEXT.label, color: t.dim }))
           : owner.provenance(t, {
             id: "ws-policy", resolved, setWord: "Set for Everywhere", remote,
             onReset: (cx) => owner.savePolicy("", cx),
