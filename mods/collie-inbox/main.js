@@ -23,12 +23,12 @@ import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
-// One door to the service: the client, not the CLI. A mod used to exec `collie …` for every read
-// and write; the client is a fetch, so a slow answer is a timeout and never a failed send. Created
-// now so the endpoint is already known by the first request.
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ home: home(), readTextFile }); } catch { /* made on first use instead */ }
-const apiClient = () => (api ??= client({ home: home(), readTextFile }));
+try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};

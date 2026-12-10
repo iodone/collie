@@ -3,12 +3,12 @@ import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea, 
 import { appHome, closeOverlay, exec, home, props, readTextFile, spaces, theme, writeTextFile } from "herdr";
 import { client } from "./lib/collie-client.js";
 
-// One door to the service: the client, not the CLI. A mod used to exec `collie …` for every read
-// and write; the client is a fetch, so a slow answer is a timeout and never a failed send. Created
-// now so the endpoint is already known by the first request.
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ home: home(), readTextFile }); } catch { /* made on first use instead */ }
-const apiClient = () => (api ??= client({ home: home(), readTextFile }));
+try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";

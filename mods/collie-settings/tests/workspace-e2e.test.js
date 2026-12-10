@@ -1,6 +1,6 @@
-// The Workspace page against the real service, the way the window runs it: the page reads the
-// service's snapshot file and leaves its writes in the service's queue file. It never runs the
-// CLI — in a Herdr window `exec` never answers — so this test does not give it one either.
+// The Workspace page against the real service, the way the window runs it: the page goes out
+// through the client, which runs the installed `collie` on Herdr's bridge (a mod has no network of
+// its own), and the test's service answers what the CLI would ask it.
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,34 +121,41 @@ const track = (promise) => {
 };
 const noop = () => {};
 const execCalls = [];
-// The window's fetch: the page posts to the service's API, and the test's service answers.
-globalThis.fetch = async (url, init) => {
-  // The page finds the endpoint in the service's own api.json, so the port is whatever this
-  // test's service got: strip the origin, not a fixed port.
-  const route = String(url).replace(/^https?:\/\/127\.0\.0\.1:\d+/, "");
+/** What the installed `collie` would print for one call: the client runs it through the bridge,
+ *  and this test's service answers what the CLI would ask it. */
+async function answer(argv) {
+  if (argv[0] !== "api") return { code: 0, stdout: "{}", stderr: "" };
+  const route = argv[2] ?? "";
+  const url = `http://127.0.0.1:8787${route}`;
+  const bodyIndex = argv.indexOf("--body");
   if (route === "/v1/collaboration") {
-    return { ok: true, status: 200, json: async () => ({ roles: [], playbooks: [] }) };
+    return { code: 0, stdout: JSON.stringify({ roles: [], playbooks: [] }), stderr: "" };
   }
   if (route === "/v1/collaboration/definition") {
     const file = new URL(url).searchParams.get("file") ?? "";
     let text = null;
     try { text = readFileSync(file, "utf8"); } catch { /* not there */ }
-    return { ok: true, status: 200, json: async () => ({ text }) };
+    return { code: 0, stdout: JSON.stringify({ text }), stderr: "" };
   }
   if (route === "/settings/snapshot") {
-    return { ok: true, status: 200, json: async () => JSON.parse(readFileSync(join(stateDir, "settings-snapshot.json"), "utf8")) };
+    return { code: 0, stdout: readFileSync(join(stateDir, "settings-snapshot.json"), "utf8"), stderr: "" };
   }
-  const body = JSON.parse(init?.body ?? "{}");
-  const payloads = Array.isArray(body) ? body : [body];
-  for (const item of payloads) {
-    posted.push(item);
-    if (route === "/v1/secret") await service.writeSecret(item);
-    else if (route === "/source/poll") await service.pollSources(item.name);
-    else await service.writeWorkspaceSetting(item);
+  try {
+    const body = JSON.parse(bodyIndex === -1 ? "{}" : argv[bodyIndex + 1]);
+    const payloads = Array.isArray(body) ? body : [body];
+    for (const item of payloads) {
+      posted.push(item);
+      if (route === "/v1/secret") await service.writeSecret(item);
+      else if (route === "/source/poll") await service.pollSources(item.name);
+      else await service.writeWorkspaceSetting(item);
+    }
+    await service.refreshSettingsSnapshot();
+    return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+  } catch (error) {
+    // The CLI prints the service's own words; the client reads that as a refusal.
+    return { code: 1, stdout: "", stderr: `error: ${error?.message ?? error}` };
   }
-  await service.refreshSettingsSnapshot();
-  return { ok: true, status: 200, statusText: "OK", json: async () => ({ ok: true }) };
-};
+}
 
 mock.module("herdr", () => ({
   appHome: () => appHomePath,
@@ -156,10 +163,10 @@ mock.module("herdr", () => ({
   closeOverlay: noop,
   openOverlay: noop,
   props: () => ({}),
-  // The window's exec never answers for this page; the page must not depend on it.
+  // The window's bridge: the client runs the installed `collie`, and this test's service answers.
   exec: async (command, args = []) => {
     execCalls.push([command, ...args]);
-    return { code: 0, stdout: "{}", stderr: "" };
+    return answer(args);
   },
   readTextFile: async (path) => {
     try { return readFileSync(path, "utf8"); } catch { return null; }
@@ -304,7 +311,8 @@ describe("Settings › Workspace", () => {
     expect(shown.filter((text) => text === "Inherited from Default")).toHaveLength(3);
     expect(byId("ws-max_running-inc", page)).not.toBeNull();
     expect(texts()).toContain("2");
-    // The page read the snapshot; it never asked the window to run the CLI.
+    // The page read the snapshot through the client, and never through a `collie settings` command.
+    expect(execCalls.some((call) => call[1] === "api" && call[2] === "GET" && call[3] === "/settings/snapshot")).toBe(true);
     expect(execCalls.filter((call) => call[1] === "settings")).toEqual([]);
   });
 

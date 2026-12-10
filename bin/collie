@@ -1131,6 +1131,14 @@ def receipts_command(args) -> int:
     return 0
 
 
+def api_command(args) -> int:
+    """One service route, for the mods: they run in a sandbox with no network of their own."""
+    body = None if args.body is None else args.body.encode("utf-8")
+    headers = None if body is None else {"content-type": "application/json"}
+    print(json.dumps(_api_request(args.method.upper(), _api_url(args.root, args.state_dir), args.route, body, headers), ensure_ascii=False))
+    return 0
+
+
 def decision_deliver(args) -> int:
     result = _service_post(args.root, "/deliver", {"decisionId": args.decision}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
@@ -1435,6 +1443,14 @@ def parser() -> argparse.ArgumentParser:
     receipts_parser.add_argument("--task", help="only this Task's Receipts")
     receipts_parser.add_argument("receipt_id", nargs="?", help="one Receipt by id")
     receipts_parser.set_defaults(function=receipts_command)
+
+    api_parser = sub.add_parser("api", help="call one service route and print its JSON")
+    api_parser.add_argument("method", help="GET or POST")
+    api_parser.add_argument("route", help="the route, e.g. /settings/snapshot")
+    api_parser.add_argument("--body", help="JSON body, for a POST")
+    api_parser.add_argument("--root", type=Path, default=Path.home())
+    api_parser.add_argument("--state-dir", type=Path)
+    api_parser.set_defaults(function=api_command)
 
     reply_command = sub.add_parser("reply")
     reply_command.add_argument("--root", type=Path, default=Path.home())

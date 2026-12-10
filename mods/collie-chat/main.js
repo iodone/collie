@@ -60,12 +60,12 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 
-// One door to the service: the client, not the CLI. A mod used to exec `collie …` for every read
-// and write; the client is a fetch, so a slow answer is a timeout and never a failed send. Created
-// now so the endpoint is already known by the first request.
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ home: home(), readTextFile }); } catch { /* made on first use instead */ }
-const apiClient = () => (api ??= client({ home: home(), readTextFile }));
+try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 80;
