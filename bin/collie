@@ -1099,6 +1099,10 @@ def coordinator_commit(args) -> int:
 
 def reply(args) -> int:
     payload = {"message": args.message if args.message is not None else "", "turn_id": args.turn_id}
+    if args.record_only:
+        # Record the human Reply fact and nothing else: the Coordinator already judging it (a chat
+        # pane) commits its own result, so this call must not start a second judgment.
+        payload["record_only"] = True
     for key, value in (
         ("space", args.space), ("request_id", args.request_id), ("task_ref", args.task),
         ("receipt_ref", args.receipt), ("option", args.option), ("snooze_until", args.snooze),
@@ -1414,6 +1418,7 @@ def parser() -> argparse.ArgumentParser:
     reply_command.add_argument("--message")
     reply_command.add_argument("--turn-id", required=True)
     reply_command.add_argument("--snooze")
+    reply_command.add_argument("--record-only", action="store_true")
     reply_command.set_defaults(function=reply)
 
     decision = sub.add_parser("decision")

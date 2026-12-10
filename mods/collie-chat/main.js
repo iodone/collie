@@ -1308,22 +1308,31 @@ export default class Chat extends View {
   }
 
   deliverWorkReply(msg, cx) {
-    const p = { id: `pending-${msg.id}`, text: msg.text, replyTo: null, files: [], paths: [], at: Date.now(),
-      sent: msg.text, match: norm(msg.text).slice(0, 60) || null, msg };
-    this.pending.push(p);
+    // A Reply is the Task's context plus the person's words, and it goes to the agent in this pane
+    // like any other message — that is the whole point of it. The ledger fact is recorded beside
+    // it, without a judgment of its own: the Coordinator in this pane judges and commits its own
+    // result, so nothing here waits on a second Coordinator run (or trips a 30 s budget).
+    const reply = msg.reply;
+    const sent = this.deliver({ ...msg, reply: null }, cx);
+    // Only an answer to a pending Request is a ledger fact: it is what ends the Request and closes
+    // its lane. Steering a Task is a conversation with the Coordinator, whose own committed result
+    // is the record — nothing is written for it here.
+    if (!reply.request_id) return sent;
     cx.spawn(async (cx) => {
-      const reply = msg.reply;
-      const args = ["reply", "--message", msg.text, "--turn-id", reply.turn_id];
+      const args = ["reply", "--record-only", "--message", msg.text, "--turn-id", reply.turn_id];
       for (const [flag, value] of [["--space", reply.space], ["--request-id", reply.request_id],
         ["--task", reply.task_ref], ["--receipt", reply.receipt_ref]]) {
         if (value) args.push(flag, value);
       }
       const result = await exec(COLLIE(), args).catch((error) => ({ code: 1, stderr: String(error?.message ?? error) }));
-      if (result.code !== 0) p.failed = (result.stderr || result.stdout || "Reply failed").trim();
-      else p.delivered = true;
+      if (result.code !== 0) {
+        // The words are already with the agent; only the record failed, so say that instead of
+        // marking the message unsent.
+        this.note = { id: `note-${msg.id}`, text: `Reply sent, but recording it failed: ${(result.stderr || result.stdout || "unknown").trim().slice(0, 120)}` };
+      }
       cx.notify();
     });
-    return true;
+    return sent;
   }
 
   deliver(msg, cx) {

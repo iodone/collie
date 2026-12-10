@@ -1919,6 +1919,8 @@ export class CollieService {
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
     option?: string; message: string; turn_id: string; snooze_until?: string;
+    /** Record the fact only: the Coordinator that already has the words judges and commits. */
+    record_only?: boolean;
   }): Promise<Json> {
     if (typeof input.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");
     if (typeof input.message !== "string") throw new Error("reply message must be a string");
@@ -2037,7 +2039,8 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (input.option !== "later" && (!request || wasPending) && (this.#options.decide || this.#options.coordinator)) {
+    } else if (!input.record_only && input.option !== "later" && (!request || wasPending)
+      && (this.#options.decide || this.#options.coordinator)) {
       const requestCase = request ? this.ledger.cases.find((item) => item.id === request.case_ref) : null;
       const sourceLane = request ? requestCase?.message?.lane_key : saved.merge.lane_key;
       if (request && (!requestCase || typeof sourceLane !== "string")) throw new Error("request source Case is unavailable");
