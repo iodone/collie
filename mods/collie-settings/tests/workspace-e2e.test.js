@@ -300,13 +300,17 @@ afterAll(() => {
 });
 
 describe("Settings › Workspace", () => {
-  test("the sidebar offers Task, Notify and Machines, and Task shows its four rows", async () => {
+  test("the Spaces tab opens on the first item of its rail, and Task shows its four rows", async () => {
     await click("collie-settings-tab-workspace");
+    // The tab opens on Incoming, the first item of the rail.
+    expect(texts()).toContain("Incoming");
     const page = tree();
+    expect(byId("collie-settings-incoming", page)).not.toBeNull();
     expect(byId("collie-settings-task", page)).not.toBeNull();
     expect(byId("collie-settings-notify", page)).not.toBeNull();
     expect(byId("collie-settings-machines", page)).not.toBeNull();
 
+    await click("collie-settings-task");
     const shown = texts();
     expect(shown).toContain("Applies to");
     for (const label of ["Tasks at once", "Base branch", "Before you start", "Before you say ready"]) {
@@ -316,7 +320,8 @@ describe("Settings › Workspace", () => {
     expect(shown).toContain("Set for Everywhere ·");
     expect(shown).toContain("Reset");
     expect(shown.filter((text) => text === "Inherited from Default")).toHaveLength(3);
-    expect(byId("ws-max_running-inc", page)).not.toBeNull();
+    // The tree taken before the click was the Incoming page: the Task page's own tree is read here.
+    expect(byId("ws-max_running-inc", tree())).not.toBeNull();
     expect(texts()).toContain("2");
     // The page read the snapshot through the client, and never through a `collie settings` command.
     expect(execCalls.some((call) => call[1] === "api" && call[2] === "GET" && call[3] === "/settings/snapshot")).toBe(true);
@@ -324,6 +329,7 @@ describe("Settings › Workspace", () => {
   });
 
   test("picking a Space reads that scope, and the stepper queues a write the service applies", async () => {
+    await click("collie-settings-task");
     await click("workspace-scope-pick");
     expect(byId("workspace-scope-alpha")).not.toBeNull();
     await click("workspace-scope-alpha");

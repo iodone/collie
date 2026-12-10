@@ -790,6 +790,11 @@ export default class InboxSettings extends View {
 
   notifySection(...args) { return notifySection(this, ...args); }
 
+  /** The Spaces rail, in order; the tab opens on its first item. */
+  workspaceRail() {
+    return [["incoming", "Incoming"], ["task", "Task"], ["notify", "Notify"], ["machines", "Machines"]];
+  }
+
   /** The picked Space, and whether this window may write here at all. */
   scopeState() {
     const list = this.liveSpaces();
@@ -852,7 +857,8 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push" : id === "workspace" ? "task" : "diagnostics";
+        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push"
+          : id === "workspace" ? this.workspaceRail()[0][0] : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
       })
@@ -876,7 +882,7 @@ export default class InboxSettings extends View {
       .child(this.providerItem(t, "gitlab", "GitLab"))
       .child(this.providerItem(t, "github", "GitHub"));
     if (this.tab === "workspace") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
-      .children([item("incoming", "Incoming"), item("task", "Task"), item("notify", "Notify"), item("machines", "Machines")]);
+      .children(this.workspaceRail().map(([id, label]) => item(id, label)));
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
