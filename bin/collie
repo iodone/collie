@@ -574,7 +574,9 @@ def doctor(args) -> int:
             booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
         except (InstallError, OSError):
             booted = 0.0
-        fresh = booted >= installed.stat().st_mtime - 1
+        # api.json carries mtimeMs; stat() is seconds. Compared as written, a stale service always
+        # looked fresh, so an installed fix could sit there unrun with doctor saying all was well.
+        fresh = booted >= installed.stat().st_mtime * 1000 - 1000
         if fresh:
             check(True, "running service loaded the installed code")
         elif getattr(args, "installing", False):

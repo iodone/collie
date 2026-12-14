@@ -146,6 +146,30 @@ class InstallTest(unittest.TestCase):
         result = self.run_cli("doctor", "--root", self.root)
         self.assertIn("doctor: all checks passed", result.stdout)
 
+    def test_doctor_says_a_service_that_predates_the_install_is_stale(self):
+        self.install()
+        entry = self.root / ".local/share/collie/service/main.ts"
+        api = self.root / ".local/state/collie/api.json"
+        # `service_running` asks pgrep for this entry path, so the stand-in carries it.
+        stand_in = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; time.sleep(60)", str(entry)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.addCleanup(stand_in.wait)
+            self.addCleanup(stand_in.kill)
+            installed_ms = entry.stat().st_mtime * 1000
+            # Loaded what is installed: fresh.
+            api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": installed_ms}))
+            fresh = self.run_cli("doctor", "--root", self.root)
+            self.assertIn("running service loaded the installed code", fresh.stdout)
+            # Loaded the code from before the install: stale, and doctor has to fail.
+            api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": installed_ms - 60_000}))
+            stale = self.run_cli("doctor", "--root", self.root, expected=1)
+            self.assertIn("running service predates the installed code", stale.stdout)
+        finally:
+            stand_in.kill()
+
     def test_installed_query_commands_reach_the_service(self):
         self.install()
         environment = os.environ.copy()
