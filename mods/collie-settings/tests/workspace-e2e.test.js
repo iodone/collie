@@ -619,6 +619,31 @@ describe("Settings › Connections", () => {
     clients: {},
   };
 
+  test("adding a repository queues it, and a duplicate says so instead of looking dead", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+
+    // A repository already in the list: nothing is queued, and the page says why.
+    const before = queued().length;
+    view.newSource.set_value("olap/miergo");
+    await click("ingress-add-source");
+    expect(queued().length).toBe(before);
+    expect(texts().some((text) => typeof text === "string" && text.includes("已经在列表里"))).toBe(true);
+
+    // A new one is queued, the input is cleared, and the row is there.
+    view.newSource.set_value("olap/other");
+    await click("ingress-add-source");
+    expect(queued().at(-1)).toMatchObject({ source: "olap/other" });
+    expect(view.newSource.content().text).toBe("");
+    expect(texts()).toContain("olap/other");
+    expect(texts().some((text) => typeof text === "string" && text.includes("error:"))).toBe(false);
+  });
+
   test("the sidebar lists Client and the two providers, and a provider groups sources by the Space they read into", async () => {
     writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
     process.env.COLLIE_TEST_TOKEN = "tok";

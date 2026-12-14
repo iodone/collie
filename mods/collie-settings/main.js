@@ -552,7 +552,10 @@ export default class InboxSettings extends View {
   addRepo(cx) {
     const repo = this.newSource.content().text.trim();
     if (!repo) return;
-    if (this.ingressState.sources?.[repo]) { this.sourceError = `${repo} 已经在列表里`; cx.notify(); return; }
+    // A repository is already read when any source lists it, whatever that source is called.
+    const existing = Object.entries(this.ingressState.sources ?? {})
+      .find(([name, source]) => name === repo || (source.repos ?? []).includes(repo));
+    if (existing) { this.sourceError = `${repo} 已经在列表里（${existing[0]}）`; cx.notify(); return; }
     // The card may hold a connection the person has typed but not saved: it is saved first, so the
     // repository belongs to it exactly as it would on a page whose connection is already there.
     cx.spawn(async (cx) => {

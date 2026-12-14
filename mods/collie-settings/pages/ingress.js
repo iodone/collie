@@ -238,6 +238,10 @@ export function pullPage(owner, t) {
         .child(div().w(240).flex_none().child(Input.new(owner.newSource).w_full().text_size(TEXT.label)))
         .child(div().flex_1())
         .child(iconButton("ingress-add-source", "mods/collie-chrome/plus.svg", (cx) => owner.addRepo(cx))))
+      // Why a repository was not added: already listed, no connection yet, or a refused write.
+      // Without this the button looks dead.
+      .when(Boolean(owner.sourceError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(`error: ${owner.sourceError}`, { color: t.ansi1 }))))
 }
 
 export function pushPage(owner, t) {
