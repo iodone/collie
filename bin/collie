@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -473,6 +474,8 @@ def install(args, source_override: Path | None = None) -> int:
     write_json(manifest_path(root), manifest)
     print(f"manifest: {manifest_path(root)}")
     args.installing = True
+    if not getattr(args, "no_restart", False) and not args.dry_run and service_needs_restart(root):
+        restart_service(root)
     return doctor(args)
 
 
@@ -519,13 +522,86 @@ def without_dynamic_terminals(value):
     return out
 
 
-def service_running(root: Path) -> bool:
-    """Is a service running for this root? A process for another root is not this one's business."""
+def service_pids(root: Path) -> list[int]:
+    """The processes running this root's service entry; another root's is not this one's business."""
     try:
         entry = str(target_path(root, RUNTIME / "service/main.ts"))
-        return subprocess.run(["pgrep", "-f", entry], capture_output=True).returncode == 0
+        found = subprocess.run(["pgrep", "-f", entry], capture_output=True, text=True).stdout
     except OSError:
+        return []
+    return [int(line) for line in found.split() if line.isdigit()]
+
+
+def service_running(root: Path) -> bool:
+    return bool(service_pids(root))
+
+
+def service_needs_restart(root: Path) -> bool:
+    """The running service loaded code older than what is installed."""
+    if not service_running(root):
         return False
+    installed = target_path(root, RUNTIME / "service/main.ts")
+    try:
+        booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+    except (InstallError, OSError):
+        booted = 0.0
+    # api.json carries mtimeMs and stat() is seconds.
+    return booted < installed.stat().st_mtime * 1000 - 1000
+
+
+def _service_unit_loaded(root: Path) -> bool:
+    if root != Path.home():
+        return False
+    if sys.platform == "darwin":
+        return subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/dev.collie.service"],
+                              capture_output=True).returncode == 0
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "collie.service"]).returncode == 0
+
+
+def restart_service(root: Path) -> None:
+    """An install only takes effect once the service has loaded it. A unit Collie manages is
+    restarted in place; a bare process is stopped and started again. Never raises: the install has
+    already succeeded, and doctor reports whatever is still wrong."""
+    if _service_unit_loaded(root):
+        command = (["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/dev.collie.service"] if sys.platform == "darwin"
+                   else ["systemctl", "--user", "restart", "collie.service"])
+        subprocess.run(command, capture_output=True)
+        print("service: restarted the managed unit")
+        return
+    for pid in service_pids(root):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while service_pids(root) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    for pid in service_pids(root):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    entry = target_path(root, RUNTIME / "service/main.ts")
+    bun = shutil.which("bun")
+    if not bun:
+        print("service: bun is not on PATH; the stale service was stopped and not started again", file=sys.stderr)
+        return
+    log = target_path(root, STATE / "service.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as stream:
+        subprocess.Popen([bun, str(entry)], stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                         start_new_session=True, cwd=str(root))
+    # The new process names the code it loaded; wait for that, so doctor judges the fresh one.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+        except (InstallError, OSError):
+            booted = 0.0
+        if booted >= entry.stat().st_mtime * 1000 - 1000:
+            break
+        time.sleep(0.2)
+    print(f"service: restarted (log {log})")
 
 
 def doctor(args) -> int:
@@ -1315,6 +1391,8 @@ def parser() -> argparse.ArgumentParser:
         common(command)
         command.add_argument("--adopt", action="store_true")
         command.add_argument("--keys", choices=("ask", "keep", "ours"), default="ask")
+        command.add_argument("--no-restart", action="store_true",
+                             help="leave a running service alone even when it predates the install")
         command.set_defaults(function=function)
     command = sub.add_parser("doctor")
     command.add_argument("--root", type=Path, default=Path.home())

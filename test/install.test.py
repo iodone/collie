@@ -146,6 +146,52 @@ class InstallTest(unittest.TestCase):
         result = self.run_cli("doctor", "--root", self.root)
         self.assertIn("doctor: all checks passed", result.stdout)
 
+    def stale_service(self):
+        """A process that looks like this root's service, and an api.json naming older code."""
+        entry = self.root / ".local/share/collie/service/main.ts"
+        api = self.root / ".local/state/collie/api.json"
+        api.parent.mkdir(parents=True, exist_ok=True)
+        api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": entry.stat().st_mtime * 1000 - 600_000}))
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", str(entry)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, entry, api
+
+    def test_install_restarts_a_service_that_predates_it(self):
+        self.install()
+        # A stand-in `bun`: it names the code it loaded, then stays up like a service.
+        (self.fake_bin / "bun").write_text(
+            "#!/bin/sh\n"
+            'python3 - "$1" <<\'PY\'\n'
+            "import json, pathlib, sys, time\n"
+            "entry = pathlib.Path(sys.argv[1])\n"
+            "state = entry.parents[4] / '.local/state/collie'\n"
+            "state.mkdir(parents=True, exist_ok=True)\n"
+            "(state / 'api.json').write_text(json.dumps({'host': '127.0.0.1', 'port': 8787,"
+            " 'code_mtime': entry.stat().st_mtime * 1000}))\n"
+            "time.sleep(60)\n"
+            "PY\n"
+        )
+        (self.fake_bin / "bun").chmod(0o755)
+        stale, entry, api = self.stale_service()
+        result = self.install()
+        # The old process is gone, a new one runs the installed entry, and doctor is green.
+        running = subprocess.run(["pgrep", "-f", str(entry)], capture_output=True, text=True).stdout.split()
+        self.assertNotIn(str(stale.pid), running)
+        self.assertTrue(running, "no service is running after the restart")
+        self.assertIn("doctor: all checks passed", result.stdout)
+        self.assertGreaterEqual(json.loads(api.read_text())["code_mtime"], entry.stat().st_mtime * 1000 - 1000)
+
+    def test_install_leaves_a_stale_service_alone_when_told_not_to(self):
+        self.install()
+        stale, entry, _ = self.stale_service()
+        result = self.install("--no-restart")
+        self.assertIn(str(stale.pid), subprocess.run(["pgrep", "-f", str(entry)], capture_output=True, text=True).stdout)
+        self.assertIn("predates the installed code", result.stdout)
+
     def test_doctor_says_a_service_that_predates_the_install_is_stale(self):
         self.install()
         entry = self.root / ".local/share/collie/service/main.ts"
