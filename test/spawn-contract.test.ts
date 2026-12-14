@@ -105,6 +105,9 @@ describe("a delivery has to be checkable", () => {
       expect(result.decision).toBeNull();
       expect(result.request?.kind).toBe("question");
       expect(result.request?.prompt).toContain("无法核对");
+      // The question belongs to the Task it is about, so it composes into that Work item.
+      expect(result.request?.task_ref).toBe("MIER-1");
+      expect(result.request?.receipt_ref).toBe("rc_proof0000000001");
       // The receipt is still a fact; what is refused is accepting it.
       expect(service.ledger.receipts).toHaveLength(1);
       expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
@@ -118,6 +121,8 @@ describe("a delivery has to be checkable", () => {
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, []), dir);
       expect(result.decision).toBeNull();
       expect(result.request?.prompt).toContain("proof.refs 为空");
+      expect(result.request?.task_ref).toBe("MIER-1");
+      expect(result.request?.receipt_ref).toBe("rc_proof0000000001");
       expect(service.ledger.receipts).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

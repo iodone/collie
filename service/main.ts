@@ -2232,6 +2232,9 @@ export class CollieService {
       const reason = proof.ok ? `缺少 Decision 要求的凭据：${missing.join("、")}` : proof.reason;
       const request = this.ledger.append("request", systemQuestion(
         dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${reason}`, decision.case_ref ?? null,
+        // Named, so the question composes into the Task's own Work item instead of standing
+        // beside it as a second thing to answer.
+        { task_ref: receipt.task.id, receipt_ref: receipt.id },
       ));
       const asked = { decision: null, request, message: null };
       this.#notifyResult(asked);

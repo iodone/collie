@@ -159,8 +159,14 @@ export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
 }
 
 /** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
-export function systemQuestion(dispatch: Dispatch, at: string, prompt: string, caseRef: string | null = null): Json {
-  const request = buildRequest(dispatch, at, caseRef, "system", { kind: "question", prompt: prompt.slice(0, 200) });
+export function systemQuestion(
+  dispatch: Dispatch,
+  at: string,
+  prompt: string,
+  caseRef: string | null = null,
+  refs: { task_ref?: string | null; receipt_ref?: string | null } = {},
+): Json {
+  const request = buildRequest(dispatch, at, caseRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
   assertValid(request, "urn:collie:request:v1");
   return request;
 }
