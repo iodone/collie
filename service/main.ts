@@ -25,7 +25,7 @@ import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type Coordina
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { approvalError, checkProofRefs, pendingRequest } from "../protocol/invariants.mjs";
+import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import {
@@ -2223,15 +2223,20 @@ export class CollieService {
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
-    // A delivery nobody can re-open is not a delivery: the receipt is recorded as a fact, and the
-    // person is asked instead of the pipeline continuing on an unverifiable claim.
-    const proof = checkProofRefs(receipt.proof?.refs);
+    // A delivery has to be checkable by someone: by the anchors its Decision demanded, or by the
+    // person, who opens the proof and reads the conclusion. A review changes nothing, so it has no
+    // commit and no changed file — refusing it says "cannot be checked" about something the person
+    // can check. Only a missing anchor the Decision asked for, or nothing to open, is asked about.
     const required = this.#proofRequiredFor(receipt.task.id);
-    const missing = required.filter((anchor) => !(receipt.proof?.refs ?? []).some((ref: unknown) => typeof ref === "string" && ref.startsWith(anchor)));
-    if (!proof.ok || missing.length) {
-      const reason = proof.ok ? `缺少 Decision 要求的凭据：${missing.join("、")}` : proof.reason;
+    const refs = (receipt.proof?.refs ?? []).filter((ref: unknown): ref is string => typeof ref === "string");
+    const missing = required.filter((anchor) => !refs.some((ref) => ref.startsWith(anchor)));
+    const openable = typeof receipt.proof?.id === "string" && receipt.proof.id.trim() !== "";
+    if (missing.length || !openable) {
+      const reason = missing.length
+        ? `交付缺少 Decision 约定的凭据：${missing.join("、")}`
+        : "交付里没有可以打开的凭据";
       const request = this.ledger.append("request", systemQuestion(
-        dispatch, this.#at(), `${receipt.task.id} 的交付无法核对：${reason}`, decision.case_ref ?? null,
+        dispatch, this.#at(), `${receipt.task.id} ${reason}`, decision.case_ref ?? null,
         // Named, so the question composes into the Task's own Work item instead of standing
         // beside it as a second thing to answer.
         { task_ref: receipt.task.id, receipt_ref: receipt.id },

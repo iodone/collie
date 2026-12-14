@@ -96,34 +96,27 @@ describe("the spawn contract", () => {
   });
 });
 
-describe("a delivery has to be checkable", () => {
-  test("a receipt whose proof has no commit or file anchor is recorded and asked about", async () => {
+describe("a delivery has to be checkable by someone", () => {
+  test("a receipt with no commit and no changed file is accepted: the person opens its proof", async () => {
+    const dir = scratch();
+    try {
+      const { service, decisionId } = await adopted(dir);
+      // A review changes nothing, so it has no anchor to derive. Its conclusion is in the proof
+      // the person opens, which is exactly what "checkable" means here.
+      const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, []), dir);
+      expect(result.request).toBeNull();
+      expect(service.ledger.receipts).toHaveLength(1);
+      expect(service.ledger.requests).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a receipt whose refs are not machine anchors is accepted too", async () => {
     const dir = scratch();
     try {
       const { service, decisionId } = await adopted(dir);
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["artifact:art-proof-1", "cmd:node --test"]), dir);
-      expect(result.decision).toBeNull();
-      expect(result.request?.kind).toBe("question");
-      expect(result.request?.prompt).toContain("无法核对");
-      // The question belongs to the Task it is about, so it composes into that Work item.
-      expect(result.request?.task_ref).toBe("MIER-1");
-      expect(result.request?.receipt_ref).toBe("rc_proof0000000001");
-      // The receipt is still a fact; what is refused is accepting it.
-      expect(service.ledger.receipts).toHaveLength(1);
-      expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test("a receipt with no refs at all is recorded and asked about", async () => {
-    const dir = scratch();
-    try {
-      const { service, decisionId } = await adopted(dir);
-      const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, []), dir);
-      expect(result.decision).toBeNull();
-      expect(result.request?.prompt).toContain("proof.refs 为空");
-      expect(result.request?.task_ref).toBe("MIER-1");
-      expect(result.request?.receipt_ref).toBe("rc_proof0000000001");
-      expect(service.ledger.receipts).toHaveLength(1);
+      expect(result.request).toBeNull();
+      expect(service.ledger.requests).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
