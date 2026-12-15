@@ -40,7 +40,7 @@ function spaceFor(event: Json): string {
 }
 
 /**
- * Sources connect in; Ingress verifies, dedupes and merges. It never decides:
+ * Sources connect in; Ingress dedupes and merges. It never decides:
  * every event goes to the space's coordinator. There is no rule table.
  */
 export class Ingress {
@@ -48,8 +48,10 @@ export class Ingress {
   readonly #lanes = new Map<string, Lane>();
 
   ingest(input: Json): Ingested {
-    const acceptable = checkEventAcceptable(input);
-    if (!acceptable.ok) throw new Error(acceptable.reasons.join("; "));
+    // judge() owns the verdict on what a Message may say and refuses before it calls here; what
+    // Ingress needs from the same check is which kind of lane this Message gets, so it reads that
+    // answer and never throws a verdict of its own.
+    const { record_only: recordOnly } = checkEventAcceptable(input);
     const dedupeKey = `${input.source}:${input.key}`;
     const previous = this.#events.get(dedupeKey);
     if (previous) {
@@ -76,7 +78,7 @@ export class Ingress {
     };
     this.#events.set(dedupeKey, event);
 
-    if (acceptable.record_only) {
+    if (recordOnly) {
       const dispatch: Dispatch = {
         kind: "record_only", laneKey, space: spaceFor(input), message: event, event,
       };

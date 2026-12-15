@@ -86,6 +86,9 @@ export function judge(message: Json, ingest: Ingest, options: JudgeOptions = {})
   if (ingested.status === "duplicate") {
     return { stage: "lane", verdict: "duplicate", message: ingested.event, ...(ingested.drift ? { drift: ingested.drift } : {}) };
   }
+  // A lane that is open, or cooling down, coalesces this update: the source's rules are applied to
+  // the one re-judgment the lane owes, not to every update that arrived meanwhile.
+  if (ingested.status === "merged") return { stage: "lane", verdict: "merged", message: ingested.event };
   const refusal = relevanceRefusal(message, options.rules);
   if (refusal) {
     return {
@@ -99,7 +102,6 @@ export function judge(message: Json, ingest: Ingest, options: JudgeOptions = {})
       opened: ingested.status === "accepted",
     };
   }
-  if (ingested.status === "merged") return { stage: "lane", verdict: "merged", message: ingested.event };
   const dispatch = ingested.dispatches[0];
   if (!dispatch) throw new Error("ingest accepted a message without a dispatch");
   if (dispatch.kind === "record_only") return { stage: "lane", verdict: "recorded", message: dispatch.event, dispatch };

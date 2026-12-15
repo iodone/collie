@@ -5,7 +5,8 @@ import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { assertRepodir, boundTasks, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { projectMessage, sameObject } from "../kernel/message-shape.ts";
 import { renderBrief } from "../kernel/brief.ts";
 import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
@@ -16,7 +17,7 @@ import { startApiServer } from "./answer-server.ts";
 import { assertBodyInside, intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
-import { loadObjects, parseObjectFlag, recordObject, sameObject, type TaskObject } from "./objects.ts";
+import { loadObjects, parseObjectFlag, recordObject, type TaskObject } from "./objects.ts";
 import { replyInput } from "./reply-input.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
@@ -555,7 +556,7 @@ export class CollieService {
     const entry = this.spaces.get(space);
     if (!entry?.folder) throw new Error(`no driver workspace configured for space ${space}`);
     if (repodir === undefined) return entry.folder;
-    if (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir)) throw new Error("invalid repodir");
+    assertRepodir(repodir);
     const target = resolve(repodir.replace(/^~\//, `${homedir()}/`));
     if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`no repository directory at ${target}`);
     return target;
@@ -597,9 +598,30 @@ export class CollieService {
     this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
   }
 
-  /** The one event boundary: the pipeline judges the Message, the service records and executes. */
+  /** The rules a source declares in sources.json, by the name its Messages carry. One owner: a
+   * fresh Message and an owed re-judgment are refused by the same rules. */
+  #rulesFor(source: string): RelevanceRules | undefined {
+    const declared = loadIngressConfig(this.configDir).sources[source];
+    if (!declared) return undefined;
+    return {
+      ...(declared.include ? { include: declared.include } : {}),
+      ...(declared.exclude ? { exclude: declared.exclude } : {}),
+    };
+  }
+
+  /** A source's own rules refused this Message: no Case, the lane closes with a cooldown so the
+   * object's later updates coalesce into one re-judgment, and the person is told once, counted
+   * up, never asked. `opened` is false when the lane was already open for a judgment in flight. */
+  #dismiss(message: Json, reason: string, laneKey: string, space: string | null, at: string, opened: boolean): void {
+    const source = String(message.source ?? "event");
+    if (opened) this.ingress.completeLane(laneKey, at, LANE_COOLDOWN_MS);
+    this.#notifyFyi(source, String(message.merge?.object_key ?? laneKey), "不处理这条消息", `${source} · ${reason}`, space, at);
+  }
+
+  /** The one event boundary: the pipeline judges the Message, the service records and executes.
+   * `rules` is what a caller already resolved; by default the source's own declaration applies. */
   async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const verdict = judge(event, (message) => this.ingress.ingest(message), { rules, stateDir: this.stateDir });
+    const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
     this.ledger.append("event", verdict.message);
     this.#projectIngress();
@@ -607,11 +629,7 @@ export class CollieService {
     const results: CoordinatorResult[] = [];
     const at = this.#at();
     if (verdict.stage === "relevance") {
-      // The source's own rules refuse it: no Case, and the lane closes so a later update can be
-      // judged. The person is told once, counted up, never asked.
-      if (verdict.opened) this.ingress.completeLane(verdict.laneKey);
-      this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "不处理这条消息",
-        `${verdict.message.source} · ${verdict.reason}`, verdict.message.space_candidates?.[0] ?? null, at);
+      this.#dismiss(verdict.message, verdict.reason, verdict.laneKey, verdict.message.space_candidates?.[0] ?? null, at, verdict.opened);
       this.#projectIngress();
     } else if (verdict.stage === "lane" && verdict.verdict === "duplicate") {
       if (verdict.drift) {
@@ -967,10 +985,7 @@ export class CollieService {
       const accepted: Sighting[] = [];
       for (const event of result.events) {
         try {
-          const outcome = await this.handleEvent(event, {
-            ...(source.include ? { include: source.include } : {}),
-            ...(source.exclude ? { exclude: source.exclude } : {}),
-          });
+          const outcome = await this.handleEvent(event);
           countActivity(record, outcome.status);
           record.last_event_at = event.received_at;
           // Remembered only once the pipeline has taken the Message: a judgment that threw must
@@ -1433,7 +1448,7 @@ export class CollieService {
       ? this.ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;
     const repodir = input.repodir ?? proposal?.repodir ?? continued?.repodir;
-    if (repodir !== undefined && (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir))) throw new Error("invalid repodir");
+    if (repodir !== undefined) assertRepodir(repodir);
     const playbookName = proposal?.playbook?.name ?? continued?.playbook?.name;
     const playbook = proposal ? (playbookName
       ? this.collaboration.playbook(playbookName)
@@ -1632,20 +1647,15 @@ export class CollieService {
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
 
-  /** Active Tasks (running / ready) that are about this object, by ref. */
+  /** Active Tasks (running / ready) that are about this object, by ref: the adapter's own list,
+   * judged by the same rule the spawn gate uses. */
   async #boundTasks(object: TaskObject): Promise<string[]> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     const groups = await run(["list", "--all", "--slim", "--json"]);
-    const objects = loadObjects(this.stateDir);
-    const hits: string[] = [];
-    for (const group of Array.isArray(groups) ? groups : [groups]) {
-      for (const task of group?.tasks ?? []) {
-        const ref = typeof task?.ref === "string" ? task.ref : null;
-        if (!ref || !["running", "ready"].includes(String(task.state))) continue;
-        if (sameObject(objects[ref], object)) hits.push(ref);
-      }
-    }
-    return hits;
+    const tasks = (Array.isArray(groups) ? groups : [groups])
+      .flatMap((group: Json) => group?.tasks ?? [])
+      .map((task: Json) => ({ ref: typeof task?.ref === "string" ? task.ref : "", state: String(task?.state ?? "") }));
+    return boundTasks(tasks, object, loadObjects(this.stateDir));
   }
 
   async #showTask(ref: string, folder?: string): Promise<Json> {
@@ -1834,19 +1844,12 @@ export class CollieService {
   /** One re-judgment per object whose updates coalesced while its lane was cooling down. */
   async #flushDueLanes(): Promise<number> {
     const due = this.ingress.dueLanes(this.#at());
-    const config = loadIngressConfig(this.configDir);
     for (const lane of due) {
       // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
       // Message: an object a rule refuses never becomes a Case, however it got here.
-      const source = config.sources[String(lane.event.source ?? "")];
-      const refusal = relevanceRefusal(lane.event, {
-        ...(source?.include ? { include: source.include } : {}),
-        ...(source?.exclude ? { exclude: source.exclude } : {}),
-      });
+      const refusal = relevanceRefusal(lane.event, this.#rulesFor(String(lane.event.source ?? "")));
       if (refusal) {
-        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS);
-        this.#notifyFyi(String(lane.event.source ?? "event"), String(lane.event.merge?.object_key ?? lane.laneKey),
-          "不处理这条消息", `${lane.event.source ?? "event"} · ${refusal}`, lane.space, this.#at());
+        this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
         continue;
       }
       const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event, event: lane.event };
@@ -2085,13 +2088,7 @@ export class CollieService {
         message.merge.lane_key = `task:${laneId}`;
         message.merge.object_key = `task:${laneId}`;
       }
-      const completeMessage = {
-        ref: message.id, key: message.key, source: message.source, type: message.type,
-        object: message.object, title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
-        hops: message.hops, received_at: message.received_at, lane_key: message.merge.lane_key,
-        object_key: message.merge.object_key, occurrences: message.merge.occurrences,
-        space_candidates: message.space_candidates, reply,
-      };
+      const completeMessage = projectMessage(message);
       const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
       writeFileSync(dataRef, body, { mode: 0o600 });

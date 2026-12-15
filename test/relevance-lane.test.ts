@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -82,6 +82,39 @@ describe("what does not belong on the work surface", () => {
       expect(asked).toBe(0);
       expect(service.ledger.cases).toEqual([]);
       expect(fyi(dir)).toMatchObject([{ count: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a source's declared rules refuse a fresh Message and its owed re-judgment alike, once per cooldown", async () => {
+    const dir = scratch();
+    try {
+      let clock = new Date("2026-11-13T10:00:00Z");
+      // The rules are declared where production reads them: sources.json, under the name the
+      // source's Messages carry. Nothing is handed to the boundary.
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({ sources: { gitlab: { exclude: { labels: ["skip"] } } } }));
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset,
+        agent: { run: async () => [] },
+        workspaces: { collie: { folder: dir } },
+        runtime: { run: async () => "{}" },
+        now: () => clock,
+        decide: () => { throw new Error("a refused Message is never judged"); },
+      });
+      const first = await service.handleEvent({ ...structuredClone(event), labels: ["skip"], author: "someone" });
+      expect(first.status).toBe("dismissed");
+      expect(fyi(dir)).toMatchObject([{ count: 1 }]);
+
+      // Inside the cooldown the object's updates only coalesce: no second Case, no second line.
+      clock = new Date("2026-11-13T10:02:00Z");
+      const second = await service.handleEvent({ ...later("2026-11-13T10:02:00Z"), labels: ["skip"], author: "someone" });
+      expect(second.status).toBe("merged");
+      expect(fyi(dir)).toMatchObject([{ count: 1 }]);
+
+      // Past it, the owed re-judgment is refused by the same rules and the same line counts up.
+      clock = new Date("2026-11-13T10:10:00Z");
+      expect((await service.tickTasks()).rejudged).toBe(1);
+      expect(fyi(dir)).toMatchObject([{ count: 2 }]);
+      expect(service.ledger.cases).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
