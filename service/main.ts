@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
@@ -18,7 +18,7 @@ import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -30,6 +30,10 @@ import { roleProfile } from "../kernel/settings.ts";
 import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
+import { countActivity, emptyClientActivity, readActivity, writeActivity } from "./activity.ts";
+import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
+import { loadSpaceRegistry, spaceList as spaceListOf, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
@@ -90,6 +94,8 @@ export interface CollieServiceOptions {
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
   runtime?: { run?: RuntimeRunner };
+  /** The page's connection checks; a test hands in its own fetch. */
+  check?: { fetch?: FetchLike };
   /** The task store the ported task layer reads; without it a task command says it has none. */
   taskStore?: { dir?: string };
 }
@@ -100,6 +106,15 @@ export class CollieService {
   readonly stateDir: string;
   readonly configDir: string;
   readonly collaboration: CollaborationRegistry;
+  /** The Spaces Collie may act in; an explicit option stands in for workspaces.json. */
+  spaces: SpaceRegistry;
+  spacesAt = 0;
+  /** Where the optional TCP ingress listens, once it has been started; null when it is not. */
+  listener: { host: string; port: number } | null = null;
+  /** What the last check said about each connection and each repository, kept for the page. */
+  #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
+  #checksAt = 0;
+  #secretsError: { connection?: string; error: string } | null = null;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
 
@@ -110,6 +125,9 @@ export class CollieService {
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
+    // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
+    // mirror of Herdr's Spaces, and an explicit option stands in for it.
+    this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
     this.ledger = openLedger(join(this.stateDir, "ledger.json"));
@@ -312,10 +330,170 @@ export class CollieService {
     const value = String(input.value ?? "");
     if (!SECRET_NAME.test(name)) throw new Error("a secret needs a name like an environment variable: letters, digits and _");
     if (!value) throw new Error("a secret needs a value");
-    // A connection's token_ref is set with the connection itself, and no connection is configured here yet.
-    if (input.connection) throw new Error(`no connection ${String(input.connection)}`);
+    const connectionName = String(input.connection ?? "");
+    if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) throw new Error(`no connection ${connectionName}`);
     keepSecret(name, value, typeof input.why === "string" ? input.why : undefined);
+    this.#secretsError = null;
+    if (connectionName) await this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
     return { ok: true, name };
+  }
+
+  #writeJson(path: string, value: Json): void {
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  /** The Spaces Collie may act in, sorted: what the page's Space picker lists. */
+  spaceList(): Json[] {
+    return spaceListOf(this.spaces);
+  }
+
+  /** Whether the vault holds each connection's token and whether the API takes it, and whether
+   *  each source's first repository can be read. Nothing here ever returns a token. */
+  async refreshChecks(force = false): Promise<void> {
+    const now = (this.#options.now ?? (() => new Date()))();
+    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    this.#checksAt = now.getTime();
+    let config;
+    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    const connections: Record<string, ConnectionCheck> = {};
+    for (const [name, connection] of Object.entries(config.connections)) {
+      connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
+    }
+    const repos: Record<string, Check> = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      const connection = config.connections[source.connection ?? ""];
+      const repo = (source.repos ?? [])[0];
+      if (!connection || !repo) continue;
+      repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
+    }
+    this.#checks = { connections, repos };
+  }
+
+  /** Everything the page shows about ingress: the three maps of the file, the pace, the last
+   *  checks, what polling has seen, and where the TCP listener is. */
+  ingressView(): Json {
+    try {
+      const config = loadIngressConfig(this.configDir);
+      return {
+        connections: config.connections, sources: config.sources, apps: config.apps,
+        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
+        activity: readActivity(this.stateDir), listener: this.listener,
+      };
+    } catch {
+      return {
+        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
+        activity: { sources: {}, clients: {} }, listener: null,
+      };
+    }
+  }
+
+  /** Every app: the key's prefix, never the key, the Space it may file into, and what it has sent. */
+  appList(): Json {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.stateDir).clients;
+    return {
+      apps: Object.entries(config.apps).map(([name, app]) => ({
+        name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
+        activity: activity[name] ?? null,
+      })),
+      legacy_clients: config.legacyClients,
+    };
+  }
+
+  /** What one app did, for the Push page: counts, the last event and the last refusal. */
+  recordAppActivity(name: string, status: string, error: string | null = null): void {
+    const activity = readActivity(this.stateDir);
+    const record = activity.clients[name] ?? emptyClientActivity();
+    countActivity(record, status);
+    record.last_event_at = this.#at();
+    record.last_error = error;
+    activity.clients[name] = record;
+    writeActivity(this.stateDir, activity);
+  }
+
+  /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
+  async createApp(input: { name?: string; space?: string; key?: string }): Promise<Json> {
+    const name = String(input.name ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
+    const space = String(input.space ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
+    if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
+    const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app: name, value: { key, space } });
+    return { app: name, space, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async rotateApp(name: unknown): Promise<Json> {
+    const app = String(name ?? "").trim();
+    const config = loadIngressConfig(this.configDir);
+    if (!config.apps[app]) throw new Error(`unknown app ${app}`);
+    const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app, value: { key } });
+    return { app, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async removeApp(name: unknown): Promise<Json> {
+    const app = String(name ?? "").trim();
+    if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
+    await this.writeIngressConfig({ app, value: null });
+    return { app, removed: true };
+  }
+
+  /**
+   * Ingress connections, sources and clients are not layered: they are one file's three maps.
+   * An app's key is hashed on the way in — the file keeps a hash and a prefix, never the key.
+   */
+  async writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Promise<Json> {
+    const path = join(this.configDir, "sources.json");
+    let current: Json = {};
+    try {
+      current = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      // No file yet, or one that is not JSON: it starts empty.
+    }
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+    const next: Json = {
+      ...current,
+      connections: { ...asMap(current.connections) },
+      sources: { ...asMap(current.sources) },
+      apps: { ...asMap(current.apps) },
+    };
+    this.#checksAt = 0;
+    if (typeof input.every === "string") {
+      // The pace every source is read at: one value, above the sources.
+      next.poll = { ...asMap(current.poll), every: input.every };
+    }
+    if (input.app !== undefined) {
+      const name = input.app;
+      if (input.value === null || input.value === undefined) delete next.apps[name];
+      else {
+        const { key, ...rest } = input.value as Json;
+        const value: Json = { ...(next.apps[name] ?? {}), ...rest };
+        if (typeof key === "string" && key) {
+          if (!APP_KEY_PATTERN.test(key)) throw new Error("invalid app key");
+          value.key_sha256 = keyHash(key);
+          value.key_prefix = key.slice(0, 16);
+        }
+        next.apps[name] = value;
+      }
+    } else {
+      const group = input.connection !== undefined ? next.connections : input.source !== undefined ? next.sources : null;
+      const name = input.connection ?? input.source;
+      if (group && name) {
+        if (input.value === null || input.value === undefined) delete group[name];
+        // A partial update keeps what it does not name: writing a connection must not drop its
+        // token_ref, and writing a source must not drop its repositories.
+        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
+      }
+    }
+    this.#writeJson(path, next);
+    // The person who just saved is waiting: check before this answers, so the page's next read is
+    // current. Nothing waits for a tick.
+    await this.refreshChecks(true);
+    return next;
   }
 
   async inboxSnapshot(): Promise<Json> {

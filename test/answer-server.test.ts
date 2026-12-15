@@ -15,6 +15,7 @@ const servers: any[] = [];
 afterEach(() => {
   while (servers.length) servers.pop().close();
   while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true });
+  delete process.env.COLLIE_TEST_GITLAB_TOKEN;
 });
 
 function post(socketPath: string, body: unknown, path = "/reply", headers: Record<string, string> = {}): Promise<any> {
@@ -179,13 +180,14 @@ describe("Native event ingress", () => {
   test("POST /v1/ingress accepts and dispatches a Collie Event", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
     paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
+    const app = await service.createApp({ name: "test", space: "collie" });
 
-    const response = await post(socket, event, "/v1/ingress");
+    const response = await post(socket, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
     expect(response.body.event.source).toBe(event.source);
@@ -214,27 +216,33 @@ describe("HTTP delivery and authenticated client space", () => {
     expect(delivered).toEqual({ status: 200, body: { delivered: "dc_authorized" } });
   });
 
-  test("authenticated client space defaults only Events without an explicit space", async () => {
+  test("an app files into its own Space, and only into it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-client-space-"));
     paths.push(dir);
-    writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      clients: { automation: { token: "secret", space: "configured" } },
-    }));
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
+    const app = await service.createApp({ name: "automation", space: "configured" });
+    const auth = { authorization: `Bearer ${app.key}` };
+
+    // Nothing asked for: the app's own Space is the candidate.
     const withoutSpace = structuredClone(event);
     delete withoutSpace.space_candidates;
-    const response = await post(socket, withoutSpace, "/v1/ingress", { authorization: "Bearer secret" });
+    const response = await post(socket, withoutSpace, "/v1/ingress", auth);
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
-    const explicit = { ...structuredClone(event), id: "ev_explicits01", key: "explicit-space", space_candidates: ["explicit"] };
-    const preserved = await post(socket, explicit, "/v1/ingress", { authorization: "Bearer secret" });
-    expect(preserved.status).toBe(200);
-    expect(preserved.body.event.space_candidates).toEqual(["explicit"]);
+    // Named outright: its own Space is the same thing, another Space is refused.
+    const own = { ...structuredClone(event), id: "ev_ownsspace01", key: "own-space", space_candidates: ["configured"] };
+    expect((await post(socket, own, "/v1/ingress", auth)).status).toBe(200);
+    const foreign = { ...structuredClone(event), id: "ev_explicits01", key: "explicit-space", space_candidates: ["explicit"] };
+    const refused = await post(socket, foreign, "/v1/ingress", auth);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain("may only file into configured");
+    // No key at all is no way in, not even on the local socket.
+    expect((await post(socket, withoutSpace, "/v1/ingress")).status).toBe(401);
   });
 });
 
@@ -243,8 +251,10 @@ describe("Source adapter ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-source-http-"));
     paths.push(dir);
     writeFileSync(join(dir, "sources.json"), JSON.stringify({
-      sources: { gitlab: { adapter: "gitlab", secret: "secret", space_map: { "olap/miergo": "spf57" } } },
+      connections: { gitlab: { adapter: "gitlab", token_env: "COLLIE_TEST_GITLAB_TOKEN" } },
+      sources: { gitlab: { connection: "gitlab", space_map: { "olap/miergo": "spf57" } } },
     }));
+    process.env.COLLIE_TEST_GITLAB_TOKEN = "secret";
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
@@ -255,6 +265,8 @@ describe("Source adapter ingress", () => {
       project: { path_with_namespace: "olap/miergo", web_url: "https://git.n.xiaomi.com/olap/miergo" },
       object_attributes: { iid: 169, title: "ALTER operator/clientId", url: "https://git.n.xiaomi.com/olap/miergo/-/merge_requests/169", action: "update" },
     };
+    const wrong = await post(socket, payload, "/v1/in/gitlab", { "x-gitlab-token": "guess", "x-gitlab-event-uuid": "uuid-1" });
+    expect(wrong.status).toBe(401);
     const response = await post(socket, payload, "/v1/in/gitlab", { "x-gitlab-token": "secret", "x-gitlab-event-uuid": "uuid-1" });
     expect(response.status).toBe(200);
     expect(response.body.event).toMatchObject({ source: "gitlab", object: { kind: "mr", id: "mr!169" } });
@@ -264,12 +276,13 @@ describe("Source adapter ingress", () => {
   test("GET /v1/events/:id returns event and Decision history", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
     const socket = join(dir, "service.sock");
     const server = startAnswerServer(service, socket);
     servers.push(server);
     if (!server.listening) await once(server, "listening");
-    const accepted = await post(socket, event, "/v1/ingress");
+    const app = await service.createApp({ name: "test", space: "collie" });
+    const accepted = await post(socket, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
     const response = await get(socket, `/v1/events/${accepted.body.event.id}`);
     expect(response.status).toBe(200);
     expect(response.body.event.id).toBe(accepted.body.event.id);

@@ -1,12 +1,12 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CollieService } from "./main.ts";
-import { clientAuth, loadIngressConfig, secretOf } from "./ingress-config.ts";
+import { appAuth, credentialOf, loadIngressConfig } from "./ingress-config.ts";
 import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -28,7 +28,7 @@ function readBody(request: IncomingMessage): Promise<string> {
 }
 
 /** One HTTP surface for the Unix socket and the optional ingress listener. */
-export function serviceHandler(service: CollieService, { requireClientAuth = false, requireSecrets = false, ingressOnly = false }: { requireClientAuth?: boolean; requireSecrets?: boolean; ingressOnly?: boolean } = {}) {
+export function serviceHandler(service: CollieService, { requireSecrets = false, ingressOnly = false }: { requireSecrets?: boolean; ingressOnly?: boolean } = {}) {
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
@@ -60,6 +60,9 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (request.method === "GET" && url === "/settings/machines") {
         return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
       }
+      if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
+      if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
+      if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());
       if (request.method === "GET" && url === "/inbox") {
         return send(response, 200, await service.inboxSnapshot());
       }
@@ -87,27 +90,19 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
       if (url.startsWith("/v1/in/")) {
         const name = decodeURIComponent(url.slice("/v1/in/".length));
         const config = loadIngressConfig(service.configDir);
-        const source = config.sources?.[name];
+        const source = config.sources[name];
         if (!source || source.enabled === false) return send(response, 404, { error: "source not configured" });
-        const adapter = source.adapter ?? name;
-        if ((requireSecrets && !secretOf(source)) || !verifySource(adapter, request.headers, body, secretOf(source))) return send(response, 401, { error: "bad source signature" });
+        // Which adapter, and the secret that signs the payload, are the connection's.
+        const connection = config.connections[source.connection ?? ""];
+        const adapter = connection?.adapter ?? name;
+        const secret = credentialOf(connection ?? {});
+        if ((requireSecrets && !secret) || !verifySource(adapter, request.headers, body, secret)) return send(response, 401, { error: "bad source signature" });
         const event = sourceEvent(adapter, source, request.headers, body, service.stateDir);
         return send(response, 200, await service.handleEvent(event));
       }
 
       if (!routes.includes(url)) return send(response, 404, { error: "not found" });
-      if (url === "/v1/ingress") {
-        const config = loadIngressConfig(service.configDir);
-        // A local socket with no configured clients is trusted; any remote listener must configure a client token.
-        const auth = clientAuth(config, request.headers.authorization);
-        if ((requireClientAuth || Object.keys(config.clients ?? {}).length) && !auth.ok) {
-          return send(response, 401, { error: "bad ingress token" });
-        }
-        const clientSpace = auth.ok && auth.client ? config.clients?.[auth.client]?.space : undefined;
-        const hasSpace = Boolean(input.space) || (Array.isArray(input.space_candidates) && input.space_candidates.length > 0);
-        const eventInput = clientSpace && !hasSpace ? { ...input, space_candidates: [clientSpace] } : input;
-        return send(response, 200, await service.handleEvent(intakeEvent(eventInput, service.stateDir)));
-      }
+      if (url === "/v1/ingress") return await ingress(service, request, response, input);
 
       const result = url === "/v1/collaboration/reload"
         ? service.reloadCollaboration()
@@ -143,6 +138,12 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
           ? await service.reachProbe(input)
         : url === "/v1/secret"
           ? await service.writeSecret(input)
+        : url === "/app"
+          ? await service.createApp({ name: input.name, space: input.space })
+        : url === "/app/rotate"
+          ? await service.rotateApp(input.name)
+        : url === "/app/remove"
+          ? await service.removeApp(input.name)
         : url === "/artifact"
           ? await service.artifactCommand(input.argv, input.cwd, input.env)
         : url === "/coordinator/restart"
@@ -165,11 +166,37 @@ export function serviceHandler(service: CollieService, { requireClientAuth = fal
   };
 }
 
+/**
+ * Events arrive with an app key, and an app may only file into its own Space. There is no other
+ * way in: no socket, no trusted local caller.
+ */
+async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse, input: Record<string, any>): Promise<void> {
+  const config = loadIngressConfig(service.configDir);
+  const auth = appAuth(config, request.headers.authorization);
+  if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
+  const app = config.apps[auth.app];
+  const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
+  const foreign = named.filter((space: string) => space !== app.space);
+  try {
+    if (!app.space) throw new Error(`app ${auth.app} has no Space to file into`);
+    if (foreign.length) throw new Error(`app ${auth.app} may only file into ${app.space}, not ${foreign.join(", ")}`);
+    const eventInput = named.length ? input : { ...input, space_candidates: [app.space] };
+    const result = await service.handleEvent(intakeEvent(eventInput, service.stateDir));
+    service.recordAppActivity(auth.app, result.status);
+    return send(response, 200, result);
+  } catch (error) {
+    service.recordAppActivity(auth.app, "refused", String(error instanceof Error ? error.message : error));
+    return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 export function startAnswerServer(service: CollieService, socketPath: string) {
   return createServer(serviceHandler(service)).listen(socketPath);
 }
 
 /** Optional TCP ingress; intended for clients that cannot reach the local Unix socket. */
 export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  return createServer(serviceHandler(service, { requireClientAuth: true, requireSecrets: true, ingressOnly: true })).listen(port, host);
+  const server = createServer(serviceHandler(service, { requireSecrets: true, ingressOnly: true })).listen(port, host);
+  server.once("listening", () => { service.listener = { host, port: (server.address() as { port: number }).port }; });
+  return server;
 }
