@@ -2668,7 +2668,7 @@ export default class Chat extends View {
   key(x) {
     const q = this.findQuery();
     const found = q && String(x.text ?? x.code ?? "").toLowerCase().includes(q.toLowerCase()) ? `|f:${q}` : "";
-    const open = (x.kind === "tools" || x.kind === "brief") && this.opened.has(x.id);
+    const open = (x.kind === "tools" || x.kind === "brief" || x.kind === "think") && this.opened.has(x.id);
     const shown = open && x.steps ? x.steps.filter((s) => this.results.get(s.id) != null).length : 0;
     const streaming = x.streaming === true;
     return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}${streaming ? "|streaming" : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
@@ -2780,6 +2780,7 @@ export default class Chat extends View {
       case "day": return 18;
       case "user": case "pending": return 30 + lines(x.text, w * 0.8 - 24) * 20 + (x.from ? 17 : 0) + ((x.images || x.files?.length) ? 20 : 0);
       case "agent": return 30 + (x.clip ?? lines(x.text, w * 0.8 - 24) * 21);
+      case "think": return this.opened.has(x.id) ? 26 + lines(x.text, w) * 19 : 20;
       case "tools": return this.opened.has(x.id) ? 26 + x.steps.length * 19 : 20;
       case "artifact": return x.pending || x.line ? 20 : 62;
       case "tasknews": return 20;
@@ -2921,6 +2922,17 @@ export default class Chat extends View {
       case "imgs":
         return col(h_flex().w_full().gap(THUMB_GAP).items_start().justify_end().when(Boolean(x.faded), (el) => el.opacity(0.55))
           .children(this.fitThumbs(x.paths).boxes.map((b) => this.shot(t, b).cursor_pointer())), 18, 4);
+      case "think": {
+        // A narration block: its own fold, closed by default; open, its text (selectable) sits under the line.
+        const open = this.opened.has(x.id);
+        return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+          .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
+            .child(svg(`mods/collie-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none())
+            .child(div().flex_none().text_color(t.muted).child("Thinking"))
+            .when(!open, (el) => el.child(div().flex_1().min_w(0).truncate().child(String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))))
+          .when(open, (el) => el.child(div().pl(18).pt(6).text_size(12.5).text_color(t.muted)
+            .child(TextView.markdown(`${pre}chat-think-${x.id}`, x.text || " ").selectable(true)))), 12, 0);
+      }
       case "agent":
         return pad(theirs(x.text));
       case "codehead": {
@@ -3036,7 +3048,7 @@ export default class Chat extends View {
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
     }
-    else if (row.kind === "brief") { if (this.opened.has(key)) this.opened.delete(key); else this.opened.add(key); }
+    else if (row.kind === "brief" || row.kind === "think") { if (this.opened.has(key)) this.opened.delete(key); else this.opened.add(key); }
     else if (row.kind === "fold") {
       // Only on its words (as rowBare() draws them: the column's edge, the bubble's padding in).
       const off = (this.press?.x ?? -1) - this.edges().left - 12;

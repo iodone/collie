@@ -798,6 +798,12 @@ def service_control(root: Path, action: str) -> int:
     else:
         command = ["systemctl", "--user", action, "collie.service"]
     result = subprocess.run(command)
+    if result.returncode and action == "start" and sys.platform == "darwin":
+        # bootout unloads the job but keeps its plist, and kickstart cannot find an unloaded job:
+        # load it again from the plist the install wrote.
+        unit = Path.home() / "Library" / "LaunchAgents" / "dev.collie.service.plist"
+        if unit.is_file():
+            return subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(unit)]).returncode
     return result.returncode
 
 

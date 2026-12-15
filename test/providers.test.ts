@@ -47,7 +47,7 @@ describe("providers", () => {
       assignees: ["you"], reviewers: ["them"], milestone: "M2", merge_status: "clean",
     });
     expect(providers.github.facts({ state: "open", user: { login: "mi" } })).toMatchObject({
-      labels: [], draft: null, assignees: [], reviewers: [], milestone: null, merge_status: null,
+      labels: [], draft: null, assignees: null, reviewers: null, milestone: null, merge_status: null,
     });
   });
 

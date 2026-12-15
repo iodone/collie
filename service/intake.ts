@@ -38,8 +38,8 @@ function changeOf(input: Json): Json | "unknown" {
 
 /** What the envelope says about the object itself; a field it does not carry is `null`. */
 function factsOf(input: Json): Json {
-  const names = (value: unknown): string[] =>
-    (Array.isArray(value) ? value : []).map((item) => String(item)).filter(Boolean).slice(0, 20);
+  const names = (value: unknown): string[] | null =>
+    Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean).slice(0, 20) : null;
   const text = (value: unknown, max: number): string | null =>
     typeof value === "string" && value ? value.slice(0, max) : null;
   return {

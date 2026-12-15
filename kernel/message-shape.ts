@@ -11,8 +11,8 @@ export interface ObjectFacts {
   author?: string | null;
   labels?: string[];
   draft?: boolean | null;
-  assignees?: string[];
-  reviewers?: string[];
+  assignees?: string[] | null;
+  reviewers?: string[] | null;
   milestone?: string | null;
   merge_status?: string | null;
 }

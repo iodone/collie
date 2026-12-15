@@ -169,8 +169,8 @@
     "author": { "type": ["string", "null"], "maxLength": 200, "description": "作者标识；null = 这个来源不知道。" },
     "labels": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 100 }, "description": "标签；来源没有标签概念时为空数组。" },
     "draft": { "type": ["boolean", "null"], "description": "是否草稿；null = 这个来源不知道。" },
-    "assignees": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "指派人；来源没有这个概念时为空数组。" },
-    "reviewers": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "评审人；来源没有这个概念时为空数组。" },
+    "assignees": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "指派人；null = 来源没有报告（不知道），确认为空时为 []。" },
+    "reviewers": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "评审人；null = 来源没有报告（不知道），确认为空时为 []。" },
     "milestone": { "type": ["string", "null"], "maxLength": 200, "description": "里程碑；null = 这个来源不知道。" },
     "merge_status": { "type": ["string", "null"], "maxLength": 40, "description": "合并状态；null = 这个来源不知道。" },
     "change": {

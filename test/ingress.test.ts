@@ -100,7 +100,8 @@ describe("pull sources", () => {
       // What the source says about the object, in Collie's own field names.
       expect(event).toMatchObject({
         state: "opened", author: "someone", labels: ["a", "b"], draft: false,
-        assignees: [], reviewers: [], milestone: null, merge_status: null,
+        // The item carries no assignees/reviewers: the source cannot say, which is null, not [].
+        assignees: null, reviewers: null, milestone: null, merge_status: null,
       });
       // A first sighting says "opened"; nothing the API returned is lost from the body.
       expect(event.change).toEqual({ action: "opened", fields: [] });

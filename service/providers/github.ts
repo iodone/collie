@@ -33,8 +33,9 @@ export const github: Provider = {
     };
   },
   facts(item) {
-    const names = (list: unknown): string[] =>
-      (Array.isArray(list) ? list : []).map((person: any) => String(person?.login ?? person?.name ?? "")).filter(Boolean);
+    // A list the payload does not carry is `null` (this system cannot know it), never `[]`.
+    const names = (list: unknown): string[] | null =>
+      Array.isArray(list) ? list.map((person: any) => String(person?.login ?? person?.name ?? "")).filter(Boolean) : null;
     return {
       state: typeof item.state === "string" ? item.state : null,
       author: typeof item.user?.login === "string" ? item.user.login : null,

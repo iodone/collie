@@ -893,10 +893,17 @@ export class Conversation {
         const used = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
         this.meta = { ...this.meta, model: m.model, effort: l.perTurnEffort ?? this.meta.effort, speed: u.speed ?? this.meta.speed, used: used || this.meta.used, at: time(l.timestamp) };
       }
-      for (const b of Array.isArray(m.content) ? m.content : []) {
+      for (const [bi, b] of (Array.isArray(m.content) ? m.content : []).entries()) {
         const told = narration(l, b);
         if (b?.type === "thinking" && !told && !this.open.size) this.doing = "Thinking";
-        const said = b?.type === "text" ? this.agentText(b.text ?? "") : told ? this.agentText(b.thinking) : "";
+        // Narration — a thinking block the terminal showed as an update — stays beside the reply,
+        // not folded into it: its own collapsible row (main.js "think").
+        if (told) {
+          const thought = this.agentText(b.thinking);
+          if (thought) this.push({ kind: "think", id: `t${off}.${bi}`, text: thought, at: time(l.timestamp) });
+          continue;
+        }
+        const said = b?.type === "text" ? this.agentText(b.text ?? "") : "";
         if (said) {
           // One reply can be written over several lines with the same id.
           const prev = this.replies.get(id);
