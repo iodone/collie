@@ -67,6 +67,7 @@ import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
+import { DEFAULT_POLICY, layerObject, machineKey, NOTIFY_KEYS, resolveNotify, resolvePolicy, resolveTaskStore, TASK_STORE_KEYS } from "../kernel/settings-model.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -225,6 +226,43 @@ export class CollieService {
       project: decision.project ?? null, playbook: decision.playbook?.name ?? null,
       kind: decision.run?.kind ?? "build", why: decision.why,
       decided_by: decision.decided_by, decided_at: decision.decided_at,
+    };
+  }
+
+  /**
+   * What one scope runs on, read through the one resolver: every task-store key with the value in
+   * force, the layer it came from, and whether the picked scope sets it itself. No space names
+   * beyond the one asked for; the page never reads settings.json itself.
+   */
+  workspaceSettings(input: { space?: string; machine?: string } = {}): Json {
+    const space = input.space ?? null;
+    const settings = readSettings(this.#options.settingsPath ?? settingsPath());
+    const target = { space, machine: input.machine ?? null };
+    const tasks = resolveTaskStore(settings, target);
+    const notify = resolveNotify(settings, target);
+    const layer = layerObject(settings, { layer: space ? "space" : "everywhere", space, machine: input.machine ?? null });
+    const ownTasks = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
+    const ownNotify = layer.notify && typeof layer.notify === "object" ? layer.notify as Json : {};
+    const withOwn = (resolved: Json, own: Json, keys: readonly string[]): Json => Object.fromEntries(keys.map((key) => [key, {
+      ...resolved[key],
+      own: own[key] !== undefined && own[key] !== null,
+    }]));
+    return {
+      scope: space ? "space" : "everywhere",
+      space,
+      machine: machineKey(settings, input.machine ?? null),
+      pushed_from: settings.pushed_from ?? null,
+      tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
+      notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
+      policy: {
+        // `value` is what the Coordinator reads for this scope; `own_text` is what this layer
+        // itself sets, which is what a Space's editor holds (empty means it inherits); `preset` is
+        // Collie's own policy, which Everywhere's Reset puts back.
+        ...resolvePolicy(settings, target),
+        own: typeof layer.policy === "string" && layer.policy !== "",
+        own_text: typeof layer.policy === "string" ? layer.policy : "",
+        preset: DEFAULT_POLICY,
+      },
     };
   }
 
