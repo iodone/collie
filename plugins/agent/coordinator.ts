@@ -148,35 +148,45 @@ export function validateCoordinatorResult(
 ): CoordinatorResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("CoordinatorResult must be a JSON object");
   const result = value as Json;
-  if (result.decision === null && result.request === null && result.message === null && !result.dismissed) {
+  // The envelope's spelling is normalized, not its content: a missing nullable key means null,
+  // and `why` is a one-line summary the schema caps at 140 characters — the service truncates its
+  // own `why` texts the same way.
+  const decision = result.decision ?? null;
+  const request = result.request ?? null;
+  const message = result.message ?? null;
+  if (decision && typeof decision.why === "string" && decision.why.length > 140) {
+    decision.why = decision.why.slice(0, 140);
+  }
+  if (decision === null && request === null && message === null && !result.dismissed) {
     throw new Error("CoordinatorResult requires at least one non-null output");
   }
   const candidate = {
     ...result,
-    decision: result.decision === null ? null : {
+    decision: decision === null ? null : {
       id: "dc_00000000", key: "coordinator:validate", space: options.space,
       origin: "event", event_ref: null, case_ref: null,
       decided_by: "coordinator", decided_at: options.at,
       occurrence: { object_key: "none:coordinator", kind: "none", round: 1, hops: 0 },
       risk: { tags: [], requires_approval: false },
       run: { kind: "build", task_ref: null },
-      ...result.decision,
+      ...decision,
     },
-    request: result.request === null ? null : {
+    request: request === null ? null : {
       request_id: "req_validation", space: options.space, case_ref: null,
       context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
       created_at: options.at, created_by: "coordinator",
-      ...result.request,
+      ...request,
     },
+    message,
   };
   const validation = protocol.validate(candidate, "urn:collie:coordinator-result:v1");
   if (!validation.valid) {
     throw new Error(`CoordinatorResult is invalid: ${validation.errors.map((error: Json) => `${error.path || "/"} ${error.message}`).join("; ")}`);
   }
   return {
-    decision: result.decision,
-    request: result.request,
-    message: result.message,
+    decision,
+    request,
+    message,
     ...(result.dismissed === undefined ? {} : { dismissed: result.dismissed ?? null }),
   };
 }
@@ -195,7 +205,7 @@ export async function runCoordinator(
   config: CoordinatorConfig,
   options: { run?: CoordinatorRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
 ): Promise<{ result: CoordinatorResult; session: string | null }> {
-  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 CoordinatorResult JSON。\n${JSON.stringify(job)}`;
+  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 CoordinatorResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
   const output = await (options.run ?? defaultRunner)({
     command: config.cli,
     args: coordinatorCliArgs(config),
