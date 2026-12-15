@@ -40,7 +40,7 @@ const assertValid = (value: unknown, urn: string) => {
   const result = protocol.validate(value, urn);
   if (!result.valid) throw new Error(`${urn}: ${JSON.stringify(result.errors)}`);
 };
-const messageOf = (dispatch: Dispatch): Json => dispatch.message ?? dispatch.event;
+const messageOf = (dispatch: Dispatch): Json => dispatch.message;
 
 function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
@@ -256,7 +256,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
       queue, running: options.running ?? [], recent, active, stale,
       rules_version: ruleset.version,
-      policy: (options.policy ?? "").slice(0, 2000),
+      policy: options.policy ?? "",
       ...(options.workspaceGuide?.length ? { workspace_guide: options.workspaceGuide } : {}),
       budget: {
         scope: "global", limit: budget.limit, used: budget.used + (origin === "event" ? 1 : 0), remaining: budget.remaining - (origin === "event" ? 1 : 0),

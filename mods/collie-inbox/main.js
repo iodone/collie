@@ -28,7 +28,6 @@ const h = () => div().flex().flex_row();
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
 // failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
 const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;

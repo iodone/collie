@@ -10,7 +10,6 @@ import { dirname, join } from "node:path";
 export interface TaskObject {
   kind: string;
   id: string;
-  at?: string;
 }
 
 const FILE = "task-objects.json";
@@ -40,10 +39,10 @@ export function loadObjects(stateDir: string): Record<string, TaskObject> {
 }
 
 /** Merge, never overwrite: one Task's object is one entry and a write must not drop the others. */
-export function recordObject(stateDir: string, ref: string, object: TaskObject, at: string): void {
+export function recordObject(stateDir: string, ref: string, object: TaskObject): void {
   const path = join(stateDir, FILE);
   const tasks = loadObjects(stateDir);
-  tasks[ref] = { ...tasks[ref], ...object, at };
+  tasks[ref] = { ...tasks[ref], ...object };
   mkdirSync(dirname(path), { recursive: true });
   // Written whole or not at all: a half-written index reads as no objects, and the guard that
   // reads it would silently stop refusing a second Task.

@@ -4,7 +4,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
 import { home } from "herdr";
 import { TEXT, RADIUS, H, button, copyable, menuRow, link, pageHeading, segmented, settingRow, toggleSwitch } from "../lib/ui.js";
-import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./data.js";
+import { TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./data.js";
 
   /** The Incoming page: the picked scope, the standing instructions, and what they produced. */
 export function incomingSection(owner, t) {
@@ -23,7 +23,7 @@ export function incomingBody(owner, t, picked, remote) {
     if (!view) return view;
     const resolved = view.policy ?? { value: "", source: "default", own: false };
     const count = owner.policyText().length;
-    const over = count > POLICY_MAX;
+    const over = owner.policyMax !== null && count > owner.policyMax;
     const status = owner.policyStatus();
     const inherited = `Inherited from ${SOURCE_WORD[resolved.source] ?? "Everywhere"}`;
     return v_flex().w_full().gap(8)
@@ -51,7 +51,7 @@ export function incomingBody(owner, t, picked, remote) {
               .child(copyable(resolved.own ? "Set for Everywhere ·" : "Not set ·", { size: TEXT.label, color: t.dim }))
               .child(link("ws-policy-reset", "Reset", (_e, cx) => owner.resetPolicy(cx)))))
         .child(div().flex_none().text_size(TEXT.label).text_color(over ? t.ansi1 : t.dim)
-          .child(copyable(`${count} / ${POLICY_MAX}`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
+          .child(copyable(owner.policyMax === null ? String(count) : `${count} / ${owner.policyMax}`, { size: TEXT.label, color: over ? t.ansi1 : t.dim })))
         .when(Boolean(status), (el) => el.child(div().flex_none().text_size(TEXT.label)
           .text_color(status === "Saved" ? t.accent : status === "Unsaved" ? t.muted : t.ansi1)
           .child(copyable(status, { size: TEXT.label, color: status === "Saved" ? t.accent : status === "Unsaved" ? t.muted : t.ansi1 })))));

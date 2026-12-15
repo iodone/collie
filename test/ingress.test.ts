@@ -39,7 +39,6 @@ describe("pull sources", () => {
       expect(event.object).toEqual({ kind: "mr", id: "olap/miergo!187", url: item.web_url });
       expect(event.revision).toEqual({ kind: "updated_at", value: item.updated_at });
       expect(event.repo).toEqual({ path: "olap/miergo", name: "miergo", url: "https://git.n.xiaomi.com/olap/miergo.git" });
-      expect(event.attachments).toEqual([{ kind: "mr", url: item.web_url, title: item.title }]);
       expect(event.space_candidates).toEqual(["spf57"]);
       expect(event.data_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(readFileSync(event.data_ref, "utf8")).toContain("\"updated_at\": \"2026-12-07T11:38:58.555+08:00\"");

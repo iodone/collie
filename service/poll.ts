@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
+import type { ProviderItem } from "./providers/types.ts";
 import { buildMessage, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
 import { changedFields, readPollState, type Sighting } from "./poll-state.ts";
 
@@ -65,23 +66,24 @@ export function cloneUrl(connection: ConnectionConfig, repo: string): string {
  * same bytes; a provider that reports a volatile field (a merge status, say) for an unchanged
  * revision produces a different body, which the pipeline treats as a duplicate with drift.
  */
-function canonicalBody(kind: string, repo: string, item: Json, read: { iid: string | number; url: string; created_at?: string; updated_at: string; title?: string }): string {
-  const fields: Json = kind === "merge_request"
-    ? {
-        kind, repo, iid: read.iid ?? null, title: read.title ?? "", state: item.state ?? "",
-        draft: item.draft === true, url: read.url ?? "", created_at: read.created_at ?? "",
-        updated_at: read.updated_at ?? "", source_branch: item.source_branch ?? null,
-        target_branch: item.target_branch ?? null, author: item.author?.username ?? null,
-        labels: [...(Array.isArray(item.labels) ? item.labels : [])].map(String).sort(),
-        description: item.description ?? "",
+function canonicalBody(kind: string, repo: string, item: Json, read: ProviderItem, facts: ObjectFacts): string {
+  // Every curated value comes from the provider's own view: `read` for what identifies the item,
+  // `facts` for what it says about the object. Nothing here reads a vendor's field names, so a
+  // GitHub pull and a GitLab merge request quote the same keys with their own values.
+  const fields: Json = {
+    kind, repo, iid: read.iid ?? null, title: read.title ?? "", state: facts.state ?? "",
+    ...(kind === "merge_request"
+      ? {
+        draft: facts.draft === true, url: read.url ?? "", created_at: read.created_at ?? "",
+        updated_at: read.updated_at ?? "", source_branch: read.source_branch ?? null,
+        target_branch: read.target_branch ?? null, author: facts.author ?? null,
+        labels: facts.labels ?? [], description: read.description ?? "",
       }
-    : {
-        kind, repo, iid: read.iid ?? null, title: read.title ?? "", state: item.state ?? "",
+      : {
         url: read.url ?? "", created_at: read.created_at ?? "", updated_at: read.updated_at ?? "",
-        author: item.author?.username ?? null,
-        labels: [...(Array.isArray(item.labels) ? item.labels : [])].map(String).sort(),
-        description: item.description ?? "",
-      };
+        author: facts.author ?? null, labels: facts.labels ?? [], description: read.description ?? "",
+      }),
+  };
   return `${JSON.stringify({ ...fields, raw: item }, null, 2)}\n`;
 }
 
@@ -103,6 +105,7 @@ export function buildEvent(input: {
   // The provider names its own item's id, url, timestamps and title; nothing here reads a
   // vendor's field names. GitHub calls them `number` and `html_url`, GitLab `iid` and `web_url`.
   const read = providerFor(provider).read(item);
+  const facts = providerFor(provider).facts(item);
   const updatedAt = typeof read.updated_at === "string" ? read.updated_at : "";
   const url = typeof read.url === "string" ? read.url : "";
   const iid = read.iid;
@@ -114,7 +117,7 @@ export function buildEvent(input: {
   const object: MessageObject = { kind: objectKind, id: objectId, url };
   const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
   const id = messageId(sourceName, messageKey(object, revision));
-  const body = canonicalBody(kind, repo, item, read);
+  const body = canonicalBody(kind, repo, item, read, facts);
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
   const digest = hash(body);
   const directory = join(stateDir, "event-bodies");
@@ -124,7 +127,6 @@ export function buildEvent(input: {
   const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.md`);
   writeFileSync(dataRef, body, { mode: 0o600 });
   const opened = typeof read.created_at === "string" && read.created_at === updatedAt;
-  const facts = providerFor(provider).facts(item);
   const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
   // A repository's local directory is declared, never inferred: the source says where it lives,
   // or the pipeline asks.
@@ -137,7 +139,6 @@ export function buildEvent(input: {
       revision,
       title: eventTitle(read.title),
       repo: { path: repo, name: repo.split("/").pop() ?? repo, url: cloneUrl(connection, repo) },
-      attachments: [{ kind: objectKind, url, title: eventTitle(read.title) }],
       ...(repodir ? { repodir } : {}),
       space_candidates: [space],
       facts,

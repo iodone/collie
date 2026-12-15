@@ -9,8 +9,6 @@ export interface Dispatch {
   space: string | null;
   /** The Message being judged. External Event is one source; human input is another. */
   message: Json;
-  /** Kept for external Event callers; human Messages need not carry it. */
-  event?: Json;
 }
 
 interface Lane {
@@ -80,7 +78,7 @@ export class Ingress {
 
     if (recordOnly) {
       const dispatch: Dispatch = {
-        kind: "record_only", laneKey, space: spaceFor(input), message: event, event,
+        kind: "record_only", laneKey, space: spaceFor(input), message: event,
       };
       this.#lanes.set(laneKey, { event, open: old?.open ?? false, dispatch });
       return { status: "recorded", event, dispatches: [dispatch] };
@@ -100,7 +98,7 @@ export class Ingress {
       return { status: "merged", event, dispatches: [] };
     }
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), message: event, event };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), message: event };
     this.#lanes.set(laneKey, { event, open: true, dispatch, cooldown_until: undefined, owed: false });
     return { status: "accepted", event, dispatches: [dispatch] };
   }

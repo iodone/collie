@@ -26,7 +26,7 @@ describe("task brief", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-brief-"));
     try {
       const path = renderBrief(
-        { kind: "coordinator", laneKey: "lane", space: "collie", event } as any,
+        { kind: "coordinator", laneKey: "lane", space: "collie", message: event },
         decision,
         dir,
         "/Users/mi/work/projects/miergo",
@@ -54,7 +54,7 @@ describe("task brief", () => {
   test("states the repository, the object, the acceptance and the proof the Decision named", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-brief-sections-"));
     try {
-      const path = renderBrief({ kind: "coordinator", laneKey: "lane", space: "collie", event } as any, decision, dir, "/Users/mi/work/projects/miergo");
+      const path = renderBrief({ kind: "coordinator", laneKey: "lane", space: "collie", message: event }, decision, dir, "/Users/mi/work/projects/miergo");
       const text = readFileSync(path, "utf8");
       expect(text).toContain("## Repository");
       expect(text).toContain('repo: "olap/miergo"');
@@ -82,7 +82,7 @@ describe("task brief", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-brief-spacefolder-"));
     try {
       const path = renderBrief(
-        { kind: "coordinator", laneKey: "lane", space: "collie", event } as any,
+        { kind: "coordinator", laneKey: "lane", space: "collie", message: event },
         { ...decision, actions: [{ ...decision.actions[0], spawn: { ...decision.actions[0].spawn, repodir: null } }] },
         dir,
         "/Users/mi/work/space",

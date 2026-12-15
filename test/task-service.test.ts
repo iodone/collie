@@ -594,7 +594,7 @@ describe("what a Task is about (its object)", () => {
   test("list annotates each Task with its object and filters by state and object", async () => {
     const dir = scratch();
     const calls: string[][] = [];
-    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" }, "2026-12-15T00:00:00Z");
+    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
     const service = serviceWith(dir, calls);
 
     const all = await service.taskCommand(["list", "--json"]) as any[];
@@ -610,7 +610,7 @@ describe("what a Task is about (its object)", () => {
   test("add is refused when an active Task already covers the object, and records it otherwise", async () => {
     const dir = scratch();
     const calls: string[][] = [];
-    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" }, "2026-12-15T00:00:00Z");
+    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
     const service = serviceWith(dir, calls);
 
     await expect(service.taskCommand(["add", "复审 sol-datum!90", "--space", "collie", "--object", "mr:olap/sol-datum!90", "--json"]))

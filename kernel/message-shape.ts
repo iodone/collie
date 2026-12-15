@@ -32,7 +32,6 @@ export interface MessageInput {
   received_at: string;
   title?: string;
   repo?: Json;
-  attachments?: Json[];
   repodir?: string;
   hops?: number;
   facts?: ObjectFacts;
@@ -129,7 +128,6 @@ export function buildMessage(input: MessageInput): Json {
     revision: input.revision,
     ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.repo === undefined ? {} : { repo: input.repo }),
-    ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
     ...(input.repodir === undefined ? {} : { repodir: input.repodir }),
     ...(input.facts === undefined ? {} : { ...input.facts }),
     ...(input.change === undefined ? {} : { change: input.change }),

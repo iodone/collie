@@ -26,7 +26,11 @@ export const github: Provider = {
     return { authorization: `Bearer ${token}`, accept: "application/json" };
   },
   read(item) {
-    return { iid: item.number ?? item.iid ?? item.id, url: item.html_url ?? item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
+    return {
+      iid: item.number ?? item.iid ?? item.id, url: item.html_url ?? item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at,
+      title: item.title ?? item.body, source_branch: item.head?.ref ?? null, target_branch: item.base?.ref ?? null,
+      description: item.body ?? "",
+    };
   },
   facts(item) {
     const names = (list: unknown): string[] =>

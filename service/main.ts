@@ -56,6 +56,7 @@ import {
   taskStoreForProcess,
   taskStoreValues,
   knownSpaces,
+  POLICY_MAX,
 } from "./settings.ts";
 
 const execFileAsync = promisify(execFile);
@@ -312,6 +313,8 @@ export class CollieService {
       const temporary = `${path}.${process.pid}.tmp`;
       writeFileSync(temporary, `${JSON.stringify({
         at: Date.now(), workspace, machines, collaboration: this.collaborationView(), ingress: this.ingressView(), last_write: this.#lastWrite,
+        // The cap the service enforces, so the page counts against the number that will refuse it.
+        policy: { max: POLICY_MAX },
       }, null, 2)}\n`, { mode: 0o600 });
       renameSync(temporary, path);
     } catch {
@@ -1214,9 +1217,9 @@ export class CollieService {
       onSpawn: async (task) => {
         // What this Task is about, in the Message object's own words: a later round about the
         // same object has to find it instead of spawning beside it.
-        const object = dispatch.message?.object ?? dispatch.event?.object;
+        const object = dispatch.message?.object;
         if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
-          recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id }, this.#at());
+          recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id });
         }
         bound = this.ledger.append("decision", {
           ...decision,
@@ -1254,7 +1257,7 @@ export class CollieService {
   async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
     const workspace = this.spaces.get(decision.space);
     if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
-    const message = dispatch.message ?? dispatch.event ?? {};
+    const message = dispatch.message ?? {};
     const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
       : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
     if (typeof decision.repodir !== "string") {
@@ -1309,7 +1312,7 @@ export class CollieService {
       // person is told once — counted up, never asked to decide. Every caller of `coordinate`
       // settles a dismissal here, so no path can drop it.
       try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
-      const message = dispatch.message ?? dispatch.event ?? {};
+      const message = dispatch.message ?? {};
       this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
         "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
       this.#projectIngress();
@@ -1584,10 +1587,10 @@ export class CollieService {
   async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
-      const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
+      const candidates = dispatch.message?.space_candidates ?? [];
       // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
       // same question from the Message itself.
-      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? dispatch.event ?? {});
+      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? {});
       const decide = choose
         ? () => ({
           decision: null,
@@ -1717,7 +1720,7 @@ export class CollieService {
         JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
       const task = await run(withoutFlags(line, ["--object"]));
       const ref = typeof task?.ref === "string" ? task.ref : null;
-      if (object && ref) recordObject(this.stateDir, ref, object, this.#at());
+      if (object && ref) recordObject(this.stateDir, ref, object);
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
@@ -1852,7 +1855,7 @@ export class CollieService {
         this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
         continue;
       }
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event, event: lane.event };
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event };
       try {
         await this.#dispatch(dispatch);
       } catch (error) {

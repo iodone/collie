@@ -945,7 +945,6 @@ Collie 的状态分三类，不混在同一个文件里：
 | `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
 | `notifications/<work-or-request.id>.json` | `#notifyNewTicket` | 新 Task 或可行动 Request 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
-| `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
 | `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽由 Task `todo` + hold metadata 表达；Reply 建议“立即执行这个任务”，由新 Decision 续接；Archive 完成当前 Task 并保留 Reply 事实，不生成 Needs you Request |
 | `api.json`、`service.log`、`coordinator-runtime.json` | service / 运维 | HTTP API 端点、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
 

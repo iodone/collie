@@ -31,7 +31,7 @@ export function renderBrief(
   catalog?: BriefCatalog,
   cliSkill?: string,
 ): string {
-  const message = dispatch.message ?? dispatch.event;
+  const message = dispatch.message;
   const spawn = decision.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn ?? {};
   const path = resolve(directory, `${message.id}.md`);
   mkdirSync(directory, { recursive: true });

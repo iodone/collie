@@ -26,7 +26,12 @@ export type Verdict =
   | { stage: "attribute"; verdict: "ask"; message: Json; dispatch: Dispatch; candidates: string[] }
   | { stage: "coordinate"; verdict: "judge"; message: Json; dispatch: Dispatch };
 
-/** More than one candidate Space is never resolved by taking the first. */
+/**
+ * More than one candidate Space is never resolved by taking the first. No adapter produces more
+ * than one today — a poll names the one its source maps, intake de-duplicates, and the HTTP
+ * ingress refuses a candidate that is not the app's own Space — so this branch is the guard that
+ * keeps the rule true, not a path in use.
+ */
 export function needsSpaceChoice(message: Json): boolean {
   return (message?.space_candidates?.length ?? 0) > 1;
 }
@@ -104,9 +109,9 @@ export function judge(message: Json, ingest: Ingest, options: JudgeOptions = {})
   }
   const dispatch = ingested.dispatches[0];
   if (!dispatch) throw new Error("ingest accepted a message without a dispatch");
-  if (dispatch.kind === "record_only") return { stage: "lane", verdict: "recorded", message: dispatch.event, dispatch };
+  if (dispatch.kind === "record_only") return { stage: "lane", verdict: "recorded", message: dispatch.message, dispatch };
   if (needsSpaceChoice(message)) {
-    return { stage: "attribute", verdict: "ask", message: dispatch.event, dispatch, candidates: message.space_candidates };
+    return { stage: "attribute", verdict: "ask", message: dispatch.message, dispatch, candidates: message.space_candidates };
   }
-  return { stage: "coordinate", verdict: "judge", message: dispatch.event, dispatch };
+  return { stage: "coordinate", verdict: "judge", message: dispatch.message, dispatch };
 }

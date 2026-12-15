@@ -198,7 +198,7 @@ sequenceDiagram
 | `receipts/<rc>.json` | Task 交回的 ready Receipt |
 | `notifications/<id>.json` | 一次性通知，Inbox mod 消费后删除 |
 | `outcomes/*.json` | `turn_id` / ticket key 的幂等结果 |
-| `policy/<space>.md` | 注入 Case 快照的 Space 策略（前 2000 字） |
+| `settings.json` 的 policy 层 | 注入 Case 快照的 Space 策略 |
 
 **配置目录**（`~/.config/collie`）
 

@@ -65,7 +65,6 @@ import { dayLabel, dayOf } from "./days.js";
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
 // failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
 const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.

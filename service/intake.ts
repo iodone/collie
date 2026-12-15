@@ -83,22 +83,6 @@ function repoOf(input: Json): Json | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** References the source already has (an MR, an issue, a note, a diff); the body stays in data_ref. */
-function attachmentsOf(input: Json): Json[] | undefined {
-  const value = input.attachments;
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value) || value.length > 20) throw new Error("invalid attachments");
-  return value.map((item) => {
-    if (typeof item !== "object" || Array.isArray(item) || typeof item.kind !== "string"
-      || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.kind)) {
-      throw new Error("invalid attachment");
-    }
-    const url = line(item.url, "attachment url", 1000);
-    if (item.title !== undefined && (typeof item.title !== "string" || item.title.length > 300)) throw new Error("invalid attachment title");
-    return item.title === undefined ? { kind: item.kind, url } : { kind: item.kind, url, title: item.title };
-  });
-}
-
 /** A source declares what version of the thing it is talking about; Collie only compares it. */
 function revisionOf(value: unknown): Json | undefined {
   if (value === undefined || value === null) return undefined;
@@ -174,7 +158,6 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     source, type, object, revision,
     title: `${type} ${object.id}`.slice(0, 200),
     ...(repoOf(input) ? { repo: repoOf(input) } : {}),
-    ...(attachmentsOf(input) ? { attachments: attachmentsOf(input) } : {}),
     facts: factsOf(input),
     change: changeOf(input),
     space_candidates: spaces,

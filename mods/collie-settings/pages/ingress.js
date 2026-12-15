@@ -20,7 +20,7 @@ export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
     const rest = record
-      ? `last event ${when(record.last_event_at)} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last event ${when(record.last_event_at)} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : null;
     // An app files into exactly one Space: the row says which, so a key is never a guess.
     const space = owner.liveSpaces().find((item) => item.id === app.space) ?? null;
@@ -105,7 +105,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const seen = record ?? owner.ingressState.activity?.sources?.[name] ?? null;
     const counts = seen?.counts ?? {};
     const status = seen
-      ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
     // The badge says a repository is there. An error is said once, in the line under the poll.
     const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : "";

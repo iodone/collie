@@ -264,7 +264,6 @@ Settings 不保存第二份 role/playbook 状态：列表来自运行中的 cata
 | User | coordinator / settings / sources / workspaces | 在对应页面配置 |
 | 远端机器 | 该机器上的 Space | 工作区页面只读 |
 | 推送副本 | `settings.json` 的 `pushed_from` | 拒绝写入 |
-| per-Space policy | `policy/<space>.md` | 只读展示 |
 
 Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；某个 Space 要自己的 runner，用 `collie settings write` 写 `spaces[space].roles.<role>`。
 

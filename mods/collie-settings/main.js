@@ -7,7 +7,6 @@ import { client } from "./lib/collie-client.js";
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
 // failure was: refused, unreachable, malformed or timed out.
 let api = null;
-try { api = client({ exec, bin: `${appHome()}/bin/collie` }); } catch { /* made on first use instead */ }
 const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
@@ -16,7 +15,7 @@ import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pa
 import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
-import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD, POLICY_MAX } from "./pages/data.js";
+import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 
@@ -61,8 +60,8 @@ export default class InboxSettings extends View {
     this.coordinatorCoord = null;
     this.runnerCoords = new Map();
     this.modelSigs = new Map();
+    this.policyMax = null;
     this.connectionInputs = {};
-    this.sourceInputs = {};
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
@@ -174,6 +173,8 @@ export default class InboxSettings extends View {
     this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
     this.roleRunners = collaboration.roles ?? {};
     this.ingressState = snapshot?.ingress ?? { connections: {}, sources: {}, clients: {}, poll: {} };
+    // The service's own cap on standing instructions; null until a snapshot says what it is.
+    this.policyMax = snapshot?.policy?.max ?? null;
     this.ensureIngressInputs();
     this.applyWorkspace(snapshot);
     this.applyMachines(snapshot);
@@ -302,8 +303,8 @@ export default class InboxSettings extends View {
       const text = state.content().text;
       // Back to what is in force: nothing to write, and no timer still pending.
       if (text === this.policyShown) { this.policyState = null; this.policyToken += 1; cx.notify(); return; }
-      if (text.length > POLICY_MAX) {
-        this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`;
+      if (this.policyMax !== null && text.length > this.policyMax) {
+        this.policyState = `Too long: ${text.length} / ${this.policyMax}`;
         this.policyToken += 1;
         cx.notify();
         return;
@@ -354,7 +355,7 @@ export default class InboxSettings extends View {
     this.policyToken += 1;
     const text = this.policyText();
     if (text === this.policyShown) { this.policyState = null; cx.notify(); return; }
-    if (text.length > POLICY_MAX) { this.policyState = `Too long: ${text.length} / ${POLICY_MAX}`; cx.notify(); return; }
+    if (this.policyMax !== null && text.length > this.policyMax) { this.policyState = `Too long: ${text.length} / ${this.policyMax}`; cx.notify(); return; }
     this.savePolicy(text, cx);
   }
 
@@ -414,7 +415,6 @@ export default class InboxSettings extends View {
   }
 
   ensureIngressInputs() {
-    const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
     // Both providers' forms exist, so switching the tab never shows a card without fields.
     const all = { ...(this.ingressState.connections ?? {}) };
     for (const provider of ["gitlab", "github"]) {
@@ -447,38 +447,6 @@ export default class InboxSettings extends View {
       token.on("blur", (_e, cx) => save(cx));
       token.on("submit", (_e, cx) => save(cx));
       this.connectionInputs[name] = { provider, apiBase, token };
-    }
-    for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
-      if (this.sourceInputs[name]) continue;
-      const connection = InputState.new({ placeholder: "connection name" });
-      const kinds = InputState.new({ placeholder: "merge_request, issue" });
-      const repos = InputState.new({ placeholder: "group/project, group/other" });
-      const states = InputState.new({ placeholder: "opened" });
-      const every = InputState.new({ placeholder: "60s" });
-      const space = InputState.new({ placeholder: "space (optional)" });
-      const map = InputState.new({ placeholder: "repo=space, repo=space" });
-      connection.set_value(source.connection ?? "");
-      kinds.set_value((source.kinds ?? []).join(", "));
-      repos.set_value((source.repos ?? []).join(", "));
-      states.set_value((source.states ?? []).join(", "));
-      every.set_value(source.every ?? "");
-      space.set_value(source.space ?? "");
-      map.set_value(Object.entries(source.space_map ?? {}).map(([key, value]) => `${key}=${value}`).join(", "));
-      connection.on("blur", (_e, cx) => this.saveSource(name, { connection: connection.content().text.trim() }, cx));
-      kinds.on("blur", (_e, cx) => this.saveSource(name, { kinds: list(kinds.content().text) }, cx));
-      repos.on("blur", (_e, cx) => this.saveSource(name, { repos: list(repos.content().text) }, cx));
-      states.on("blur", (_e, cx) => this.saveSource(name, { states: list(states.content().text) }, cx));
-      every.on("blur", (_e, cx) => this.saveSource(name, { every: every.content().text.trim() }, cx));
-      space.on("blur", (_e, cx) => this.saveSource(name, { space: space.content().text.trim() }, cx));
-      map.on("blur", (_e, cx) => {
-        const space_map = {};
-        for (const part of map.content().text.split(",")) {
-          const [key, value] = part.split("=").map((item) => item.trim());
-          if (key && value) space_map[key] = value;
-        }
-        this.saveSource(name, { space_map }, cx);
-      });
-      this.sourceInputs[name] = { connection, kinds, repos, states, every, space, map };
     }
   }
 
@@ -731,7 +699,6 @@ export default class InboxSettings extends View {
   removeSource(name, cx) {
     const sources = { ...(this.ingressState.sources ?? {}) };
     delete sources[name];
-    delete this.sourceInputs[name];
     this.ingressState = { ...this.ingressState, sources };
     this.saveIngress({ source: name, value: null }, cx);
     cx.notify();

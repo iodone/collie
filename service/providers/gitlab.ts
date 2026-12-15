@@ -23,7 +23,11 @@ export const gitlab: Provider = {
   },
   read(item) {
     // A note carries no `web_url` on every GitLab version; the comment's own page is `html_url`.
-    return { iid: item.iid ?? item.id, url: item.web_url ?? item.html_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
+    return {
+      iid: item.iid ?? item.id, url: item.web_url ?? item.html_url ?? "", created_at: item.created_at, updated_at: item.updated_at,
+      title: item.title ?? item.body, source_branch: item.source_branch ?? null, target_branch: item.target_branch ?? null,
+      description: item.description ?? "",
+    };
   },
   facts(item) {
     const names = (list: unknown): string[] =>
