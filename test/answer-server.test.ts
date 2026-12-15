@@ -138,7 +138,8 @@ describe("Service-owned Task command transport", () => {
     const base = await serveApi(service);
     const response = await post(base, { argv: ["list", "--all", "--json"] }, "/task");
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ tasks: [] });
+    // `list` answers the store groups the service filtered and annotated, not one bare result.
+    expect(response.body).toEqual([{ tasks: [] }]);
     // A read command is handed every store's resolved values too: the adapter answers from them.
     expect(calls).toHaveLength(1);
     expect(calls[0].slice(0, 3)).toEqual(["list", "--all", "--json"]);

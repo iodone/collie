@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollaborationRegistry } from "../service/collaboration.ts";
@@ -29,7 +29,7 @@ describe("collaboration registry", () => {
       expect(registry.roles.get("coordinator")?.origin).toBe("system");
       expect(registry.roles.get("driver")?.origin).toBe("system");
       expect(registry.roles.get("verifier")?.origin).toBe("defaults");
-      expect(registry.playbook("feature").instructions).toContain("reviewer");
+      expect(readFileSync(registry.playbook("feature").file, "utf8")).toContain("reviewer");
       expect(registry.catalog().playbooks.some((book) => book.name === "feature")).toBe(true);
       expect(registry.catalog()).not.toHaveProperty("roles");
       expect(registry.roleCatalog().roles.some((role) => role.name === "reviewer")).toBe(true);
@@ -49,7 +49,7 @@ describe("collaboration registry", () => {
       const registry = new CollaborationRegistry(dir);
       expect(registry.roles.get("security")?.description).toBe("security");
       expect(registry.roles.get("security")?.origin).toBe("config");
-      expect(registry.playbook("secure").instructions).toContain("威胁建模");
+      expect(readFileSync(registry.playbook("secure").file, "utf8")).toContain("威胁建模");
       writeFileSync(join(dir, "playbooks", "bad.md"), `---\nname: bad\ndescription: Bad\n---\n\nmissing version\n`);
       expect(() => new CollaborationRegistry(dir)).toThrow(/needs name, description and version/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
