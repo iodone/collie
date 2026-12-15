@@ -1,6 +1,6 @@
 ---
 name: "bug-fix"
-description: "修复 bug 或回归"
+description: "定位并修复缺陷或回归，含复现与回归测试。用于已有明确错误行为的修改；需要新行为大改时用 feature，只查不改时用 investigation。"
 version: 4
 ---
 

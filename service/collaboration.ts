@@ -15,7 +15,9 @@ export type CollaborationPlaybook = {
   description: string;
   version: number;
   origin?: "config" | "defaults";
-  file?: string;
+  /** The file the brief points to and the Driver reads; set by the registry for every playbook. */
+  file: string;
+  /** Kept in the registry for future on-demand reads; only name/description/version/file reach the brief. */
   instructions?: string;
 };
 
@@ -67,7 +69,7 @@ function normalizeRole(value: any, file: string): CollaborationRole {
   return { name, description, ...(command ? { command } : {}) };
 }
 
-function normalizePlaybook(value: any, file: string): CollaborationPlaybook {
+function normalizePlaybook(value: any, file: string): Omit<CollaborationPlaybook, "file" | "instructions"> {
   const name = text(value?.name);
   const description = text(value?.description);
   if (!name || !description || !Number.isInteger(value?.version)) {
@@ -159,7 +161,7 @@ export class CollaborationRegistry {
     };
   }
 
-  /** What Driver needs to start local role agents: names, descriptions and the prompt file. */
+  /** What Driver needs to start local role agents: name, description and the prompt file it reads; the service adds each runner. */
   roleCatalog() {
     return {
       roles: [...this.roles.values()]

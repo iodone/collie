@@ -1,6 +1,6 @@
 ---
 name: "prototype"
-description: "用最小原型验证方向"
+description: "用一次性原型回答一个设计问题，原型可丢弃、不进产品。用于方向未定、先验证可行性的探索；要交付正式实现时用 feature。"
 version: 4
 ---
 
