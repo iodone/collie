@@ -29,6 +29,7 @@ import { bindLane, originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
+import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
@@ -300,6 +301,21 @@ export class CollieService {
     try { value = sampleMachine(homedir()) as unknown as Json; } catch { value = null; }
     this.#health = { at: now, value };
     return value;
+  }
+
+  /**
+   * Keep a secret in this machine's vault by name: the file `collie secret` and chat's ask card
+   * use. Nothing here ever returns a value.
+   */
+  async writeSecret(input: { name?: string; value?: string; why?: string; connection?: string }): Promise<Json> {
+    const name = String(input.name ?? "");
+    const value = String(input.value ?? "");
+    if (!SECRET_NAME.test(name)) throw new Error("a secret needs a name like an environment variable: letters, digits and _");
+    if (!value) throw new Error("a secret needs a value");
+    // A connection's token_ref is set with the connection itself, and no connection is configured here yet.
+    if (input.connection) throw new Error(`no connection ${String(input.connection)}`);
+    keepSecret(name, value, typeof input.why === "string" ? input.why : undefined);
+    return { ok: true, name };
   }
 
   async inboxSnapshot(): Promise<Json> {
