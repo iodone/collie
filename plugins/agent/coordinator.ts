@@ -47,6 +47,10 @@ export function coordinatorCliArgs(config: CoordinatorConfig): string[] {
   }
   return [
     "-p", "--output-format", "json",
+    // A judgment needs none of the operator's MCP servers: they add their tool descriptions to
+    // every request (measured: 59.5k vs 38.1k input tokens) and cost seconds of startup before
+    // the first call. The Coordinator reads facts through `collie`, not through those servers.
+    "--strict-mcp-config",
     ...(model ? ["--model", model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
     ...(config.fast !== undefined ? ["--settings", JSON.stringify({ fastMode: Boolean(config.fast) })] : []),

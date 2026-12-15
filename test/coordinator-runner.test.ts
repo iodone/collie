@@ -38,7 +38,7 @@ describe("one-shot Coordinator", () => {
     expect(coordinatorCliArgs({ cli: "codex", model: "gpt-5", effort: "high" }))
       .toEqual(["exec", "--json", "-", "--model", "gpt-5", "-c", 'model_reasoning_effort="high"']);
     expect(coordinatorCliArgs({ cli: "claude", model: "default", effort: "medium" }))
-      .toEqual(["-p", "--output-format", "json", "--effort", "medium"]);
+      .toEqual(["-p", "--output-format", "json", "--strict-mcp-config", "--effort", "medium"]);
   });
 
   test("passes configured speed and permissions to one-shot Coordinators", () => {
@@ -46,7 +46,7 @@ describe("one-shot Coordinator", () => {
       "exec", "--json", "-", "-c", 'service_tier="default"', "-s", "read-only", "-a", "on-request",
     ]);
     expect(coordinatorCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
-      "-p", "--output-format", "json", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
+      "-p", "--output-format", "json", "--strict-mcp-config", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
     ]);
   });
 
