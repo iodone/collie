@@ -28,6 +28,7 @@ import { isoMs } from "../kernel/time.ts";
 import { bindLane, originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { sampleMachine } from "../plugins/machine/sample.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeRoot } from "../plugins/task/store.ts";
@@ -67,7 +68,7 @@ import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
-import { DEFAULT_POLICY, layerObject, machineKey, NOTIFY_KEYS, resolveNotify, resolvePolicy, resolveTaskStore, TASK_STORE_KEYS } from "../kernel/settings-model.ts";
+import { DEFAULT_POLICY, layerObject, machineKey, MACHINE_KEYS, NOTIFY_KEYS, resolveMachine, resolveNotify, resolvePolicy, resolveTaskStore, TASK_STORE_KEYS } from "../kernel/settings-model.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -264,6 +265,41 @@ export class CollieService {
         preset: DEFAULT_POLICY,
       },
     };
+  }
+
+  #health: { at: number; value: Json | null } | null = null;
+
+  /**
+   * One machine's rows: Everywhere's `machine`, then that machine's own, plus what the machine
+   * reports about itself. No Space is a layer here, so the page says so instead of offering one.
+   */
+  async machineSettings(input: { machine?: string; health?: boolean } = {}): Promise<Json> {
+    const settings = readSettings(this.#options.settingsPath ?? settingsPath());
+    const machine = input.machine ?? null;
+    const limits = resolveMachine(settings, machine);
+    const layer = layerObject(settings, { layer: machine ? "machine" : "everywhere", machine });
+    const own = layer.machine && typeof layer.machine === "object" ? layer.machine as Json : {};
+    return {
+      scope: machine ? "machine" : "everywhere",
+      machine,
+      limits: Object.fromEntries(MACHINE_KEYS.map((key) => [key, {
+        ...limits[key],
+        own: own[key] !== undefined && own[key] !== null,
+      }])),
+      pushed_from: settings.pushed_from ?? null,
+      health: input.health === false ? null : await this.#machineHealth(),
+    };
+  }
+
+  /** This machine's CPU, memory and disks, read here and kept for half a minute; nothing is stored,
+   *  and nothing is run outside the process. */
+  async #machineHealth(): Promise<Json | null> {
+    const now = Date.now();
+    if (this.#health && now - this.#health.at < 30_000) return this.#health.value;
+    let value: Json | null = null;
+    try { value = sampleMachine(homedir()) as unknown as Json; } catch { value = null; }
+    this.#health = { at: now, value };
+    return value;
   }
 
   async inboxSnapshot(): Promise<Json> {
