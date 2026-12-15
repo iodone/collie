@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -25,20 +25,18 @@ export function parseObjectFlag(value: string | undefined): TaskObject | null {
   return { kind: value.slice(0, index), id: value.slice(index + 1) };
 }
 
-export function sameObject(a: TaskObject | null | undefined, b: TaskObject | null | undefined): boolean {
-  return Boolean(a && b && a.kind === b.kind && a.id === b.id);
-}
-
-/** The Task → object index. A missing or unreadable file is simply no objects. */
+/** The Task → object index. A missing file is no objects; one that cannot be read is an error:
+ * a guard that silently sees nothing would let a second Task spawn beside the first. */
 export function loadObjects(stateDir: string): Record<string, TaskObject> {
   const path = join(stateDir, FILE);
   if (!existsSync(path)) return {};
+  let tasks: unknown;
   try {
-    const tasks = JSON.parse(readFileSync(path, "utf8"))?.tasks;
-    return tasks && typeof tasks === "object" && !Array.isArray(tasks) ? tasks as Record<string, TaskObject> : {};
-  } catch {
-    return {};
+    tasks = JSON.parse(readFileSync(path, "utf8"))?.tasks;
+  } catch (error) {
+    throw new Error(`task-objects index at ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
   }
+  return tasks && typeof tasks === "object" && !Array.isArray(tasks) ? tasks as Record<string, TaskObject> : {};
 }
 
 /** Merge, never overwrite: one Task's object is one entry and a write must not drop the others. */
@@ -47,5 +45,9 @@ export function recordObject(stateDir: string, ref: string, object: TaskObject, 
   const tasks = loadObjects(stateDir);
   tasks[ref] = { ...tasks[ref], ...object, at };
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`);
+  // Written whole or not at all: a half-written index reads as no objects, and the guard that
+  // reads it would silently stop refusing a second Task.
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`);
+  renameSync(temporary, path);
 }

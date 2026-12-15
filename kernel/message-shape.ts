@@ -64,6 +64,38 @@ export function occurrenceKey(message: Json): string {
     ?? `${message?.object?.kind ?? "none"}:${message?.object?.id ?? message?.id}`;
 }
 
+/** Two objects are the same when their kind and id are equal; nothing else about them counts. */
+export function sameObject(
+  a: { kind?: string; id?: string } | null | undefined,
+  b: { kind?: string; id?: string } | null | undefined,
+): boolean {
+  return Boolean(a && b && a.kind === b.kind && a.id === b.id);
+}
+
+/**
+ * The Case view of a Message: the flat shape the Coordinator judges from and the Case schema
+ * validates. One owner, so a field added to the Message reaches both instead of one of them.
+ */
+export function projectMessage(message: Json): Json {
+  const carried = (key: string): Json => (message[key] === undefined ? {} : { [key]: message[key] });
+  return {
+    ref: message.id, key: message.key, source: message.source, type: message.type, object: message.object,
+    title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
+    ...(message.reply ? { reply: message.reply } : {}),
+    hops: message.hops ?? 0, received_at: message.received_at,
+    lane_key: message.merge?.lane_key ?? `message:${message.id}`,
+    object_key: occurrenceKey(message),
+    occurrences: message.merge?.occurrences ?? 1,
+    ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
+    ...(message.revision ? { revision: message.revision } : {}),
+    // What the source says about the object, and what changed this time: the Coordinator judges
+    // from these, not from the body.
+    ...carried("state"), ...carried("author"), ...carried("labels"), ...carried("draft"),
+    ...carried("assignees"), ...carried("reviewers"), ...carried("milestone"),
+    ...carried("merge_status"), ...carried("change"),
+  };
+}
+
 export function messageId(source: string, key: string): string {
   return `ev_${hash(`${source}:${key}`).slice(0, 16)}`;
 }

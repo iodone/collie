@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { occurrenceKey } from "./message-shape.ts";
+import { occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -42,7 +42,7 @@ const assertValid = (value: unknown, urn: string) => {
 };
 const messageOf = (dispatch: Dispatch): Json => dispatch.message ?? dispatch.event;
 
-function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
+function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
     const decision = ledger.decisions.findLast((item) => item.space === space && item.run?.task_ref === task.ref);
@@ -73,21 +73,28 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       task_state: tasks.find((task) => task.ref === request.task_ref)?.state ?? null,
       covered_revision: null,
     }));
-  return [...activeTasks, ...activeRequests].slice(0, RECENT_DECISIONS_MAX);
+  return [...activeTasks, ...activeRequests];
 }
 
-/** Active Tasks that already cover the object this dispatch is about, by task_ref. */
-function boundTasks(
-  active: Json[],
-  object: Json | undefined,
-  objects: Record<string, { kind: string; id: string }>,
+/** Active Tasks (running / ready) that already cover this object, by ref. One owner for the rule:
+ * the spawn gate and `collie task add --object` both ask it, over their own list of Tasks. */
+export function boundTasks(
+  tasks: { ref: string; state: string }[],
+  object: { kind?: string; id?: string } | null | undefined,
+  objects: Record<string, { kind?: string; id?: string }>,
 ): string[] {
   if (!object || typeof object.kind !== "string" || object.kind === "none" || typeof object.id !== "string") return [];
-  return active
-    .filter((item) => item.task_ref && (item.task_state === "running" || item.task_state === "ready"))
-    .map((item) => ({ ref: String(item.task_ref), about: objects[String(item.task_ref)] }))
-    .filter((item) => item.about?.kind === object.kind && item.about?.id === object.id)
-    .map((item) => item.ref);
+  return tasks
+    .filter((task) => task.ref && (task.state === "running" || task.state === "ready"))
+    .filter((task) => sameObject(objects[task.ref], object))
+    .map((task) => task.ref);
+}
+
+/** A directory a Decision, a ticket or a Chat result names has to be an absolute path (or ~/…);
+ * one owner for the shape, so every way into a Decision refuses the same things. */
+export function assertRepodir(value: unknown): string {
+  if (typeof value !== "string" || !/^(\/|~\/)/.test(value)) throw new Error("invalid repodir");
+  return value;
 }
 
 function buildRequest(
@@ -133,7 +140,7 @@ function buildDecision(
   const repodir = proposal.repodir
     ?? (typeof spawnRepodir === "string" ? spawnRepodir : undefined)
     ?? message.repodir;
-  if (repodir !== undefined && (typeof repodir !== "string" || !/^(\/|~\/)/.test(repodir))) throw new Error("invalid repodir");
+  if (repodir !== undefined) assertRepodir(repodir);
   return {
     id: ledgerId("dc"),
     key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
@@ -217,7 +224,10 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
-  const active = activeSnapshot(ledger, dispatch.space, options.activeTasks ?? [], at);
+  // The snapshot the Coordinator reads is capped; the spawn gate has to see every active Task, or
+  // a Task past the cap stops refusing a second one beside it.
+  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
+  const active = activeAll.slice(0, RECENT_DECISIONS_MAX);
   // A source declares the current version of what it talks about; a Task declares what it covered.
   // Same kind and different value means the Task's conclusion is out of date.
   const eventRevision = message.revision ?? null;
@@ -240,28 +250,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       primary: dispatch.space, candidates,
       resolution: candidates.length === 1 ? "single" : "remembered",
     },
-    message: {
-      ref: message.id, key: message.key, source: message.source, type: message.type, object: message.object,
-      title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
-      ...(message.reply ? { reply: message.reply } : {}),
-      hops: message.hops ?? 0, received_at: message.received_at,
-      lane_key: message.merge?.lane_key ?? `message:${message.id}`,
-      object_key: objectKeyOfMessage,
-      occurrences: message.merge?.occurrences ?? 1,
-      ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
-      ...(message.revision ? { revision: message.revision } : {}),
-      // What the source says about the object, and what changed this time: the Coordinator judges
-      // from these, not from the body.
-      ...(message.state !== undefined ? { state: message.state } : {}),
-      ...(message.author !== undefined ? { author: message.author } : {}),
-      ...(message.labels !== undefined ? { labels: message.labels } : {}),
-      ...(message.draft !== undefined ? { draft: message.draft } : {}),
-      ...(message.assignees !== undefined ? { assignees: message.assignees } : {}),
-      ...(message.reviewers !== undefined ? { reviewers: message.reviewers } : {}),
-      ...(message.milestone !== undefined ? { milestone: message.milestone } : {}),
-      ...(message.merge_status !== undefined ? { merge_status: message.merge_status } : {}),
-      ...(message.change !== undefined ? { change: message.change } : {}),
-    },
+    message: projectMessage(message),
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
@@ -358,7 +347,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     }
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
-    const bound = spawns.length && !outputRequest ? boundTasks(active, message.object, options.taskObjects ?? {}) : [];
+    const bound = spawns.length && !outputRequest
+      ? boundTasks(
+        activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+        message.object,
+        options.taskObjects ?? {},
+      )
+      : [];
     if (bound.length) {
       request = buildRequest(dispatch, at, job.id, "system", {
         kind: "question",
