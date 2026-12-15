@@ -3028,6 +3028,18 @@ export default class Chat extends View {
       .child(v_flex().absolute().left(0).right(0).bottom(0).children(fade.map((o) => div().w_full().h(8).bg(bg).opacity(o))));
   }
 
+  // A secondary press on a row: its words to the clipboard. Rows inside the transcript's virtual
+  // list take no handlers, so a text selection cannot start there; this copies a message without
+  // hunting for its band's icon. A reply copies its whole text, a code block its code.
+  copyRow(key, rows, cx) {
+    const row = rows.find((r) => r.id === key);
+    const text = row?.bar?.target ?? row?.code ?? (typeof row?.text === "string" ? row.text : "");
+    if (!text) return;
+    this.copy(text, row.bar?.id ?? row.id, cx);
+    toast({ title: "Copied", body: `${text.split("\n").length} lines`, level: "info" });
+    cx.notify();
+  }
+
   // A press on a row: open a tools row, copy a code block, or a message action.
   clickRow(key, rows, cx, sizes) {
     const row = rows.find((r) => r.id === key);
@@ -3880,7 +3892,8 @@ export default class Chat extends View {
           });
         })
           .track_scroll(this.scroll).size_full()
-          .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes)))
+          .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes))
+          .on_item_secondary_click((key, _e, cx) => this.copyRow(key, rows, cx)))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
         .child(this.measurer(rows, keys, t))
         // Cards' controls measured (strips.js hit()), and where question cards' keys come in.
