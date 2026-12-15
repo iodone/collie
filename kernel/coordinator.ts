@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
+import { occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -10,6 +11,8 @@ export interface CoordinatorResult {
   decision: Json | null;
   request: Json | null;
   message: string | null;
+  /** "This does not belong on the work surface": closes the lane, spawns nothing, notifies. */
+  dismissed?: Json | null;
 }
 export interface CoordinateOptions {
   ledger: Ledger;
@@ -26,6 +29,10 @@ export interface CoordinateOptions {
   playbook?: { name: string; version: number };
   catalog?: Json;
   ignoreBudget?: boolean;
+  /** What each active Task is about (task_ref → Message object), so a spawn cannot duplicate it. */
+  taskObjects?: Record<string, { kind: string; id: string }>;
+  /** The Space folder root's own AGENTS.md / CLAUDE.md, truncated, with their paths. */
+  workspaceGuide?: { path: string; text: string }[];
 }
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
@@ -33,9 +40,9 @@ const assertValid = (value: unknown, urn: string) => {
   const result = protocol.validate(value, urn);
   if (!result.valid) throw new Error(`${urn}: ${JSON.stringify(result.errors)}`);
 };
-const messageOf = (dispatch: Dispatch): Json => dispatch.message ?? dispatch.event;
+const messageOf = (dispatch: Dispatch): Json => dispatch.message;
 
-function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
+function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
     const decision = ledger.decisions.findLast((item) => item.space === space && item.run?.task_ref === task.ref);
@@ -49,6 +56,7 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       goal: String(task.title ?? task.ref).slice(0, 200),
       detail_ref: task.brief_ref ?? spawn?.brief_ref ?? null,
       task_state: task.state,
+      covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
   const activeRequests = ledger.pendingRequests(at)
@@ -63,8 +71,30 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       goal: String(request.prompt).slice(0, 200),
       detail_ref: null,
       task_state: tasks.find((task) => task.ref === request.task_ref)?.state ?? null,
+      covered_revision: null,
     }));
-  return [...activeTasks, ...activeRequests].slice(0, RECENT_DECISIONS_MAX);
+  return [...activeTasks, ...activeRequests];
+}
+
+/** Active Tasks (running / ready) that already cover this object, by ref. One owner for the rule:
+ * the spawn gate and `collie task add --object` both ask it, over their own list of Tasks. */
+export function boundTasks(
+  tasks: { ref: string; state: string }[],
+  object: { kind?: string; id?: string } | null | undefined,
+  objects: Record<string, { kind?: string; id?: string }>,
+): string[] {
+  if (!object || typeof object.kind !== "string" || object.kind === "none" || typeof object.id !== "string") return [];
+  return tasks
+    .filter((task) => task.ref && (task.state === "running" || task.state === "ready"))
+    .filter((task) => sameObject(objects[task.ref], object))
+    .map((task) => task.ref);
+}
+
+/** A directory a Decision, a ticket or a Chat result names has to be an absolute path (or ~/…);
+ * one owner for the shape, so every way into a Decision refuses the same things. */
+export function assertRepodir(value: unknown): string {
+  if (typeof value !== "string" || !/^(\/|~\/)/.test(value)) throw new Error("invalid repodir");
+  return value;
 }
 
 function buildRequest(
@@ -102,16 +132,21 @@ function buildDecision(
 ): Json {
   if (!dispatch.space) throw new Error("decision requires a resolved space");
   const message = messageOf(dispatch);
-  const project = proposal.project ?? message.project;
   const run = { kind: proposal.run?.kind ?? "build", task_ref: proposal.run?.task_ref ?? null };
   const proposalAction = proposal.actions?.find((action: Json) => action.kind === "propose_policy");
+  // The repository directory a Task runs in: the Decision may name one, the spawn action says it
+  // (null there means "the Space folder is the repository"), else the message it answers.
+  const spawnRepodir = proposal.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn?.repodir;
+  const repodir = proposal.repodir
+    ?? (typeof spawnRepodir === "string" ? spawnRepodir : undefined)
+    ?? message.repodir;
+  if (repodir !== undefined) assertRepodir(repodir);
   return {
     id: ledgerId("dc"),
     key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
     space: dispatch.space,
     origin: options.origin ?? (message.source === "human" ? "human" : "event"),
     playbook: proposal.playbook ?? options.playbook ?? null,
-    ...(project ? { project } : {}),
     space_candidates: message.space_candidates ?? [dispatch.space],
     event_ref: message.source === "human" ? null : message.id,
     case_ref: caseRef,
@@ -119,11 +154,12 @@ function buildDecision(
     decided_by: decidedBy,
     decided_at: at,
     occurrence: {
-      object_key: message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`,
+      object_key: occurrenceKey(message),
       kind: message.object?.kind ?? "none",
       round,
       hops: message.hops ?? 0,
     },
+    ...(repodir ? { repodir } : {}),
     actions: proposal.actions,
     risk: { tags: [], requires_approval: false },
     run,
@@ -142,10 +178,18 @@ function validateApproval(request: Json | null, decision: Json | null): void {
 }
 
 export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
-  const request = buildRequest(dispatch, at, null, "system", {
-    kind: "question",
-    prompt: `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`,
-  });
+  return systemQuestion(dispatch, at, `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
+}
+
+/** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
+export function systemQuestion(
+  dispatch: Dispatch,
+  at: string,
+  prompt: string,
+  caseRef: string | null = null,
+  refs: { task_ref?: string | null; receipt_ref?: string | null } = {},
+): Json {
+  const request = buildRequest(dispatch, at, caseRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
   assertValid(request, "urn:collie:request:v1");
   return request;
 }
@@ -157,8 +201,8 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const at = (options.now ?? (() => new Date()))().toISOString();
   const message = messageOf(dispatch);
   const origin = options.origin ?? (message.source === "human" ? "human" : "event");
-  const occurrenceKey = message.merge?.object_key ?? `${message.object?.kind ?? "none"}:${message.object?.id ?? message.id}`;
-  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === occurrenceKey).length + 1;
+  const objectKeyOfMessage = occurrenceKey(message);
+  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfMessage).length + 1;
 
   const budget = checkBudget(ledger.cases, at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
@@ -180,7 +224,22 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
-  const active = activeSnapshot(ledger, dispatch.space, options.activeTasks ?? [], at);
+  // The snapshot the Coordinator reads is capped; the spawn gate has to see every active Task, or
+  // a Task past the cap stops refusing a second one beside it.
+  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
+  const active = activeAll.slice(0, RECENT_DECISIONS_MAX);
+  // A source declares the current version of what it talks about; a Task declares what it covered.
+  // Same kind and different value means the Task's conclusion is out of date.
+  const eventRevision = message.revision ?? null;
+  const stale = eventRevision
+    ? active.filter((item) => item.task_ref && item.covered_revision
+      && item.covered_revision.kind === eventRevision.kind
+      && item.covered_revision.value !== eventRevision.value)
+      .map((item) => ({
+        task_ref: item.task_ref, kind: eventRevision.kind,
+        covered: item.covered_revision.value, current: eventRevision.value,
+      }))
+    : [];
   const queue = active.map((item) => ({
     task_ref: item.task_ref, request_id: item.request_id, goal: item.goal,
   }));
@@ -191,23 +250,14 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       primary: dispatch.space, candidates,
       resolution: candidates.length === 1 ? "single" : "remembered",
     },
-    message: {
-      ref: message.id, key: message.key, source: message.source, type: message.type, object: message.object,
-      title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
-      ...(message.reply ? { reply: message.reply } : {}),
-      hops: message.hops ?? 0, received_at: message.received_at,
-      lane_key: message.merge?.lane_key ?? `message:${message.id}`,
-      object_key: occurrenceKey,
-      occurrences: message.merge?.occurrences ?? 1,
-      ...(message.project ? { project: message.project } : {}),
-      ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
-    },
+    message: projectMessage(message),
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
-      queue, running: options.running ?? [], recent, active,
+      queue, running: options.running ?? [], recent, active, stale,
       rules_version: ruleset.version,
-      policy: (options.policy ?? "").slice(0, 2000),
+      policy: options.policy ?? "",
+      ...(options.workspaceGuide?.length ? { workspace_guide: options.workspaceGuide } : {}),
       budget: {
         scope: "global", limit: budget.limit, used: budget.used + (origin === "event" ? 1 : 0), remaining: budget.remaining - (origin === "event" ? 1 : 0),
         window_start: budget.window_start, reset_at: budget.reset_at,
@@ -228,6 +278,14 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       else if (job.snapshot.policy) job.snapshot.policy = job.snapshot.policy.slice(0, Math.max(0, job.snapshot.policy.length - 200));
       else if (job.snapshot.space_note) job.snapshot.space_note = job.snapshot.space_note.slice(0, Math.max(0, job.snapshot.space_note.length - 100));
       else if (job.snapshot.active.length) job.snapshot.active.pop();
+      else if (job.snapshot.stale.length) job.snapshot.stale.pop();
+      else if (job.snapshot.workspace_guide?.length) {
+        // The guide is what lets the Coordinator say where a repository lives, so it is trimmed
+        // last: first shorten the text, then drop an entry.
+        const last = job.snapshot.workspace_guide.at(-1)!;
+        if (last.text.length > 200) last.text = last.text.slice(0, last.text.length - 200);
+        else job.snapshot.workspace_guide.pop();
+      }
       else break;
     }
   }
@@ -241,9 +299,26 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const proposal = output.decision ?? null;
   const outputRequest = output.request ?? null;
   const naturalMessage = output.message ?? null;
-  if (!proposal && !outputRequest && naturalMessage === null) throw new Error("CoordinatorResult requires at least one non-null field");
+  const dismissed = output.dismissed ?? null;
+  if (!proposal && !outputRequest && naturalMessage === null && dismissed === null) {
+    throw new Error("CoordinatorResult requires at least one non-null field");
+  }
   if (origin !== "human" && naturalMessage !== null) throw new Error("natural message is allowed only for human origin");
   if (naturalMessage !== null && typeof naturalMessage !== "string") throw new Error("CoordinatorResult.message must be a string or null");
+  if (dismissed !== null) {
+    // A dismissal is a verdict, not a Decision: it records nothing, spawns nothing, and the
+    // service closes the lane and tells the person once.
+    if (proposal || outputRequest || naturalMessage !== null) {
+      throw new Error("dismissed cannot be combined with a Decision, a Request or a message");
+    }
+    if (typeof dismissed !== "object" || Array.isArray(dismissed)
+      || typeof dismissed.reason !== "string" || !dismissed.reason.trim() || dismissed.reason.length > 200) {
+      throw new Error("CoordinatorResult.dismissed requires reason ≤ 200 chars");
+    }
+    const verdict = { decision: null, request: null, message: null, dismissed: { reason: dismissed.reason } };
+    assertValid(verdict, "urn:collie:coordinator-result:v1");
+    return verdict;
+  }
 
   let decision: Json | null = null;
   let request: Json | null = null;
@@ -256,6 +331,44 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
     if (continuation && proposal.run?.task_ref == null) throw new Error("continuation requires run.task_ref");
     if (continuation && spawns.length) throw new Error("continuation cannot spawn_task; continue the existing Task");
+    // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
+    const staleRefs = stale.map((item) => item.task_ref);
+    const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
+    if (staleRefs.length && !continuesStale && !outputRequest) {
+      request = buildRequest(dispatch, at, job.id, "system", {
+        kind: "question",
+        prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        task_ref: null,
+      });
+      const asked = { decision: null, request, message: naturalMessage };
+      assertValid(asked, "urn:collie:coordinator-result:v1");
+      ledger.append("request", request);
+      return asked;
+    }
+    // What this spawn is about: its own declaration first, then the Message's object. A human
+    // Message names no object, so a spawn from chat declares one for this gate to see it.
+    const declared = spawns[0]?.spawn?.object;
+    const subject = declared && typeof declared.kind === "string" ? declared : message.object;
+    // A spawn about an object an active Task already covers is a second Task beside the first
+    // round, not a new one: ask which to continue instead of creating it.
+    const bound = spawns.length && !outputRequest
+      ? boundTasks(
+        activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+        subject,
+        options.taskObjects ?? {},
+      )
+      : [];
+    if (bound.length) {
+      request = buildRequest(dispatch, at, job.id, "system", {
+        kind: "question",
+        prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        task_ref: null,
+      });
+      const asked = { decision: null, request, message: naturalMessage };
+      assertValid(asked, "urn:collie:coordinator-result:v1");
+      ledger.append("request", request);
+      return asked;
+    }
     const target = proposal.supersedes_ref
       ? ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;

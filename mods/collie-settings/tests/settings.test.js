@@ -1,6 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 
 const reads = new Map();
+globalThis.fetch = async (url) => {
+  const file = new URL(url).searchParams.get("file") ?? "";
+  const entry = reads.get(file);
+  const text = entry ? await entry.promise : null;
+  return { ok: true, json: async () => ({ text }) };
+};
 const noop = () => {};
 mock.module("herdr", () => ({
   appHome: () => "/app", closeOverlay: noop, exec: async () => ({ code: 0, stdout: "" }), home: () => "/home",
@@ -14,11 +20,14 @@ mock.module("gpui-kit", () => ({ View: class {}, div: noop, svg: noop, image: no
 mock.module("gpui-base", () => ({
   v_flex: noop, h_flex: noop, Scrollbar: noop, InputState: class {}, Input: noop,
   TextareaState: class {}, Textarea: noop,
+  // The page's text is selectable and its example is a read-only editor; this test only imports it.
+  TextView: { html: () => ({ selectable: () => ({ text_size: () => ({ font_family: () => ({}) }) }) }), markdown: () => ({ selectable: () => ({ text_size: () => ({}) }) }) },
+  EditorState: { new: () => ({ value: () => "", set_value: noop, release: () => true }) },
+  Editor: { new: noop },
 }));
 
 const { default: InboxSettings } = await import("../main.js");
 const { choiceFor } = await import("../lib/model-choice.js");
-const { mergeCoordinator } = await import("../lib/inbox-settings.js");
 const { parseDefaults, menuFor } = await import("../core/agents.js");
 mock.restore();
 
@@ -88,13 +97,6 @@ describe("model choices", () => {
     });
   });
 
-  test("Coordinator can use model-default effort and persist speed", () => {
-    const next = mergeCoordinator({ everywhere: { coordinator: { effort: "high" } } }, {
-      cli: "codex", effort: null, fast: true, perm: "full",
-    });
-    expect(next.everywhere.coordinator).toEqual({ cli: "codex", fast: true, perm: "full" });
-  });
-
   test("Coordinator and Role selections save to their own profiles", () => {
     const settings = Object.create(InboxSettings.prototype);
     const saves = [];
@@ -111,30 +113,5 @@ describe("model choices", () => {
       ["reviewer", { model: "sonnet" }],
     ]);
     expect(settings.coordinatorCoord.sel).toMatchObject({ effort: "xhigh", fast: true, perm: "full" });
-  });
-
-  test("configuration writes are serialized per file", async () => {
-    const settings = Object.create(InboxSettings.prototype);
-    const order = [];
-    settings.saveQueues = {};
-    let release;
-    const first = () => new Promise((done) => {
-      order.push("first:start");
-      release = () => { order.push("first:end"); done(); };
-    });
-    const cx = { notify: noop, timer: { after: noop }, spawn: async (fn) => fn(cx) };
-    settings.queueSave("tasks", first, cx);
-    settings.queueSave("tasks", async () => { order.push("second:end"); }, cx);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    release();
-    await settings.saveQueues.tasks;
-    expect(order).toEqual(["first:start", "first:end", "second:end"]);
-  });
-
-  test("roles named like object properties get their own model selection", () => {
-    const settings = Object.create(InboxSettings.prototype);
-    Object.assign(settings, { modelData: data, taskCfg: {}, modelSigs: new Map(), runnerCoords: new Map() });
-    const coord = settings.roleCoord("constructor");
-    expect(coord.sel).toEqual({ agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" });
   });
 });

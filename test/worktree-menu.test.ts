@@ -10,7 +10,8 @@ test("opening a worktree from its menu selects the same checkout as Files", asyn
       exec: async () => ({ code: 0, stdout: "" }), setShared: (key, value) => { state.shared[key] = value; }, shared: (key) => state.shared[key], focused: () => null,
     }));
     mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}), svg: () => ({}) }));
-    mock.module("gpui-base", () => ({ v_flex: () => ({}), h_flex: () => ({}) }));
+    mock.module("gpui-base", () => ({ Input: { new: () => ({}) },
+  TextView: { html: (id, html) => ({ id, text: String(html).replace(/<[^>]*>/g, "") }), markdown: (id, md) => ({ id, text: md }) }, v_flex: () => ({}), h_flex: () => ({}) }));
     const { default: SpaceMenu } = await import(${JSON.stringify(`${import.meta.dir}/../mods/collie-space-menu/main.js`)});
     new SpaceMenu().choose(1);
     console.log(JSON.stringify(state));

@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-from .base import addon_off, hc_json, MAX_RUNNING, now, run, STORE
+from .base import addon_off, hc_json, now, run, STORE
 from .settings import DEFAULTS, LOCAL_MACHINE, SETTINGS, agent_key, bare, read_settings
 from .launch import coordinators, is_coordinator
 from . import reactions
@@ -89,25 +89,18 @@ def rows(space, d=None, auto=None):
     on, every, direction = autopilot_of(space, d) if auto is None else auto
 
     def lines(cfg, autopilot):
-        t = cfg["tasks"]
-        notes = [w for w, k in (("start", "start_notes"), ("finish", "finish_notes")) if str(t.get(k) or "").strip()]
         a_on, a_every, a_dir = autopilot
         reacting = (cfg.get("agents") or {}).get("reactions") is not False
         offering = (cfg.get("agents") or {}).get("feedback") is not False
         from .feedback import feedback_repo
         repo = feedback_repo(d)
-        return [
-            ("agent", "Task agent", pick_words(cfg.get("driver") or cfg.get("worker"), "claude, its own default model and effort"),
-             pick_words(cfg.get("driver") or cfg.get("worker"), "claude").replace(", model ", "/").replace(", effort ", "/"),
-             [("driver", None), ("worker", None)]),
-            ("base", "Base branch", f"{t['base']} (new tasks branch from it)" if str(t.get("base") or "").strip()
-             else "the folder's checked-out branch", str(t.get("base") or "").strip(), [("tasks", "base")]),
-            ("worktrees", "Worktrees", "on (in a git repo, a worktree and branch per task)" if t.get("worktrees") is not False
-             else "off (tasks work in the folder itself)", "off" if t.get("worktrees") is False else "on", [("tasks", "worktrees")]),
-            ("max_running", "Tasks at once", f"{t.get('max_running') or MAX_RUNNING} per folder (more wait and start by themselves)",
-             str(t.get("max_running") or MAX_RUNNING), [("tasks", "max_running")]),
-            ("notes", "Task notes", (" and ".join(notes) + " notes set (every brief includes them)") if notes else "none",
-             ",".join(notes) or "none", [("tasks", "start_notes"), ("tasks", "finish_notes")]),
+        # Task-store keys are resolved by CollieService per space/project and handed to the Task
+        # adapter; this block must not fork that resolution, so it says nothing about them.
+        driver = (cfg.get("roles") or {}).get("driver") or {}
+        out = [
+            ("agent", "Task agent", pick_words(driver, "claude, its own default model and effort"),
+             pick_words(driver, "claude").replace(", model ", "/").replace(", effort ", "/"),
+             [("roles", "driver")]),
             ("autopilot", "Autopilot", ("on, " + a_every + (f", direction: {a_dir}" if a_dir else "")) if a_on
              else "off" + (f" (direction when on: {a_dir})" if a_dir else ""), "on" if a_on else "off",
              [("autopilot", "every"), ("autopilot", "events"), ("autopilot", "direction"), ("autopilot", None)]),
@@ -117,6 +110,7 @@ def rows(space, d=None, auto=None):
              if offering else "off (never offer feedback for Shepherdr; file nothing)", "on" if offering else "off",
              [("agents", "feedback"), ("agents", "feedback_repo")]),
         ]
+        return out
     have = lines(resolve(ls), (on, every, direction))
     default = {x[0]: x[2] for x in lines(resolve([]), (False, every, ""))}
     out = []

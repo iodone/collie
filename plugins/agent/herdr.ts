@@ -105,6 +105,9 @@ export async function spawnHerdrTask(
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
     "--prompt-file", spawn.brief_ref, "--worktree",
+    // The task-store settings CollieService resolved for this space, as explicit
+    // arguments: the adapter reads none of them from settings.json itself.
+    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
@@ -122,7 +125,12 @@ export async function spawnHerdrTask(
     ...(rule.to.project ? { project: rule.to.project } : {}), previousState: "todo",
   };
   await options.onSpawn?.(task);
-  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
+  // start is a second adapter process: it resolves nothing itself, so it is told the same
+  // already-resolved task-store settings the add got.
+  await run([
+    "start", ref, "--folder", folder, "--space", space, "--json",
+    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
+  ]);
   return task;
 }
 
@@ -157,11 +165,18 @@ export async function waitForHerdrReceipt(
     if (!proof || typeof proof !== "object") throw new Error("ready task is missing proof");
     const proofId = text(proof.id, "proof id");
     const proofTitle = text(proof.title, "proof title");
-    const commits = (evidence.commits?.list ?? []).map((row: unknown) =>
-      Array.isArray(row) ? `commit:${row[0]}` : `commit:${String(row)}`,
-    );
-    const proofRef = `artifact:${proofId}`;
-    const refs = [...new Set([...commits, proofRef])] as string[];
+    // The Task layer reports commits as {sha, subject} and changed files as {path, added, removed};
+    // it cannot declare refs of its own. So the anchors are derived from what it does report, and
+    // nothing is invented: an artifact id is not an anchor anyone can re-open.
+    const commits = (evidence.commits?.list ?? []).flatMap((row: unknown) => {
+      const sha = Array.isArray(row) ? row[0] : (row as Json)?.sha;
+      return typeof sha === "string" && sha ? [`commit:${sha}`] : [];
+    });
+    const files = (evidence.diff?.list ?? []).flatMap((row: unknown) => {
+      const path = Array.isArray(row) ? row[0] : (row as Json)?.path;
+      return typeof path === "string" && path ? [`file:${path}`] : [];
+    });
+    const refs = [...new Set([...commits, ...files])] as string[];
 
     return {
       id: receiptId(),

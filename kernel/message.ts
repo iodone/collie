@@ -1,3 +1,5 @@
+import { laneKeyFor, objectKey } from "./message-shape.ts";
+
 type Json = Record<string, any>;
 
 export interface HumanMessageInput {
@@ -9,7 +11,7 @@ export interface HumanMessageInput {
   dataRef: string;
   dataDigest: string;
   at: string;
-  project?: string;
+  repodir?: string;
 }
 
 /** The one envelope for a person's words. It is a Message, never a synthetic Event. */
@@ -26,12 +28,12 @@ export function humanMessage(input: HumanMessageInput): Json {
     hops: 0,
     received_at: input.at,
     merge: {
-      lane_key: `coordinator:none:${input.id}`,
-      object_key: `none:${input.id}`,
+      lane_key: laneKeyFor({ kind: "none", id: input.id }),
+      object_key: objectKey({ kind: "none", id: input.id }),
       first_seen_at: input.at,
       occurrences: 1,
     },
     space_candidates: [input.space],
-    ...(input.project ? { project: input.project } : {}),
+    ...(input.repodir ? { repodir: input.repodir } : {}),
   };
 }

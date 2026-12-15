@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, readTextFile, writeTextFile } from "herdr";
 import { taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
@@ -197,6 +197,18 @@ export default class Agents extends View {
     run("terminal.peek", { terminal: addr });
   }
 
+  // A terminal that has a pane is focused there; a parked one (a sub-agent behind its chat) has
+  // none, and pane.focus answers "no such pane" — so it is peeked instead.
+  focusTerminal(addr) {
+    if (panes().some((p) => p.terminal === addr)) return run("pane.focus", { terminal: addr });
+    this.peek(addr);
+  }
+
+  focusAgent(a) {
+    if (a.pane && panes().some((p) => p.pane === a.pane)) return run("pane.focus", { pane: a.pane });
+    this.peek(a.address);
+  }
+
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
   tree(all, addr, lead = []) {
     const kids = all.filter((k) => k.parent === addr && k.state === "live");
@@ -226,7 +238,7 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
+      .on_click(() => (this.listed.has(k.address) ? this.focusTerminal(k.address) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
@@ -245,6 +257,7 @@ export default class Agents extends View {
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
+
 
   render(cx) {
     const t = theme();
@@ -364,7 +377,7 @@ export default class Agents extends View {
           .gap(4)
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click(() => (a.pane ? run("pane.focus", { pane: a.pane }) : this.peek(a.address)))
+          .on_click(() => this.focusAgent(a))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -408,7 +421,7 @@ export default class Agents extends View {
           else if (this.hovered === a.address) this.hovered = null;
           cx.notify();
         })
-        .on_click(() => run("pane.focus", { pane: a.pane }))
+        .on_click(() => this.focusAgent(a))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();

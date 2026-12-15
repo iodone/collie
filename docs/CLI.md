@@ -18,7 +18,7 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 
 ```text
 --root <dir>       隔离的 HOME，用于测试安装
---state-dir <dir>  Ledger / queue / socket 所在目录
+--state-dir <dir>  Ledger / queue / api.json 所在目录
 ```
 
 默认 `--root` 是当前 HOME，默认 state 是 `~/.local/state/collie`。
@@ -38,7 +38,10 @@ service 的本地 HTTP 路由（`/ticket`、`/decision`、`/v1/collaboration`）
 | `collie reply` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
 | `collie decision deliver` | 重试仍具 current valid Approval Request 和结构化 final Reply 授权的 `emit_command` |
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；不提供其他子命令 |
-| `collie intake event` | 以 native Event client 身份调用 `/v1/ingress` |
+| `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`);没有 key 直接报错 |
+| `collie app list / create / rotate / remove` | 管理可以发事件的 app;`create` / `rotate` 只打印一次明文 key |
+| `collie source poll [name]` | 立刻读一个 source（或所有到点的 source）；外部事件只走轮询，没有 webhook 入站面 |
+| `collie source list` | 连接、source 与轮询计数 / 最近错误 |
 | `collie status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service status` | 只查 service 健康 |
 | `collie service install/start/stop/uninstall` | 管理 service 生命周期 |
@@ -321,11 +324,21 @@ collie intake event --file - --space <space> < payload.json
 ```
 
 CLI 会把 payload POST 到 service 的 `/v1/ingress`。
-如果 payload 已经是完整 Collie Event，原样使用；否则由 `intakeEvent` 生成 Event shell，正文写入：
+如果 payload 已经是完整 Collie Message，原样使用；否则由 `intakeEvent` 生成 Message 外壳，正文写入：
 
 ```text
 ~/.local/state/collie/intake/ev_*.json
 ```
+
+**身份是对象加版本，不是投递。** `key` 恒等于 `object.id @ revision.value`，`id` 由 `source + key` 推导，所以：
+
+- payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
+- payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
+- `native_id` / `key` 不再是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
+- 同一身份带不同正文也是 `duplicate`：正文按自己的 digest 落盘，第一次的正文不会被覆盖，drift 记成一条 fyi 通知。
+- `change` 说明这一次变了什么：声明 `change: {action, fields}`，或给 webhook 的 `action` / `changes`；都没有就写 `unknown`（来源知道但没说）。
+- 对象事实 `state` / `author` / `draft` / `milestone` / `merge_status` 声明了就带，没声明就是 `null`（这个来源不知道）；`labels` / `assignees` / `reviewers` 没声明就是空数组。
+- envelope **不能**指定 Task 运行的目录：`repodir` 来自 source 的 `repo_dirs` 或 Coordinator，sender 写的会被忽略。
 
 可选 bearer token：
 
@@ -359,7 +372,8 @@ collie coordinator restart <terminal>
 - 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
-- 对外 ingress 只有 `/v1/ingress` 和 `/v1/in/<source>`；`collie intake event` 是 native client 的 CLI 包装。
+- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。
+- `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 轮询拉取，`collie source poll` 手动触发一次。
 - 当前格式只支持不可变 Decision / Request / Reply 和四态 Task。旧 Decision `open / waiting / settled`、`Decision.settled`、Decision 内嵌 ask / Request / Card、持久化 Card answer 及旧 Decision 生命周期命令格式均不受支持；没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是启用当前版本前的运维操作，不属于本命令面。
 
 ## 9. 相关文档

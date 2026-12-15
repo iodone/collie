@@ -17,7 +17,6 @@ before it:
   store        Where a folder's tasks live (~/.local/share/collie/tasks/<slug>.json) and the locked Store that
                edits them.
   queues       Queues: tasks that come after others, and how many may run at once.
-  archive      The archive: done tasks set aside after a while.
   output       Output: a task as JSON and as one line of text.
   scheduler    Keeps the scheduler (herdr-automations) running on this machine.
   commands     Task execution commands: add, start, status, ready, accept and done.

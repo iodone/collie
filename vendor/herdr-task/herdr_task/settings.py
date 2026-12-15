@@ -3,9 +3,8 @@ the Settings block a task's brief ends with."""
 
 import json
 import os
-import re
 
-from .base import Fail, HOME, MAX_RUNNING
+from .base import Fail, HOME, MAX_RUNNING, STORE
 
 
 # What each agent key starts by default. Unknown keys run as themselves; --argv overrides.
@@ -18,10 +17,97 @@ SETTINGS = os.environ.get("COLLIE_TASK_SETTINGS") or os.path.join(HOME, ".config
 # The role instructions are herdr-core templates (`hc templates` lists them).
 TEMPLATES = os.environ.get("COLLIE_TASK_TEMPLATES") or os.path.join(HOME, ".config", "herdr-core", "templates")
 ASSISTANT_TEMPLATES = ("coordinator",)
-DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "worktrees": True, "start_notes": "", "finish_notes": "",
-                      "archive_after": 7, "base": "", "branch": ""},
-            "automations": {"enabled": True}, "driver": {}, "worker": {}, "coordinator": {}, "backup": {},
+DEFAULTS = {"tasks": {"max_running": MAX_RUNNING, "base": "", "start_notes": "", "finish_notes": ""},
+            "automations": {"enabled": True}, "roles": {}, "coordinator": {}, "backup": {},
             "agents": {"reactions": True, "feedback": True, "feedback_repo": "iodone/collie"}}
+
+# Task-store settings are resolved by CollieService and handed to this adapter as explicit
+# arguments (see task_store()); the adapter never reads them from settings.json. What the adapter
+# falls back to when nobody passed any is its own default.
+TASK_STORE_KEYS = ("max_running", "base", "start_notes", "finish_notes")
+TASK_STORE_DEFAULTS = dict(DEFAULTS["tasks"])
+
+# What this process was told by the one that resolved the layers (CollieService, through
+# --task-store <json>). None until told. Two shapes, both already resolved by exact id:
+#   {"max_running": 3, ...}                          one target: every store this process touches
+#   {"everywhere": {...}, "spaces": {"alpha": {...}}}
+#                                                    one entry per space, for a process that
+#                                                    touches several (tick)
+_task_store = None
+
+# The layered values this machine's CollieService most recently resolved, kept where the scheduler
+# it starts can read them. The scheduler is its own process (`collie-task scheduler`), and it
+# ticks and sets automations off for every store on the machine, so a single-target
+# (flat) store is not written: only the layered map covers all of them.
+TASK_STORE_FILE = os.path.join(STORE, ".task-store.json")
+
+
+def set_task_store(values):
+    """Tell this process the task-store settings it must work from; None goes back to the
+    adapter's own defaults."""
+    global _task_store
+    if not values:
+        _task_store = None
+        return
+    layered = isinstance(values.get("spaces"), dict) or isinstance(values.get("everywhere"), dict)
+    if layered:
+        _task_store = _layers(values)
+        _write_task_store_file(_task_store)
+    else:
+        _task_store = {"flat": _keys(values)}
+
+
+def _write_task_store_file(values):
+    """Leaves the resolved map for the scheduler (writing a file it later reads, not settings)."""
+    try:
+        os.makedirs(STORE, exist_ok=True)
+        tmp = f"{TASK_STORE_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(values, f)
+        os.replace(tmp, TASK_STORE_FILE)
+    except OSError:
+        pass  # a scheduler that cannot read it falls back to the values it was started with
+
+
+def reload_task_store():
+    """Picks up the values the service last resolved: the scheduler calls this each round, so
+    settings changed in the window reach it without restarting the scheduler."""
+    try:
+        with open(TASK_STORE_FILE) as f:
+            values = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(values, dict):
+        return
+    global _task_store
+    _task_store = _layers(values)
+
+
+def _layers(values):
+    """The layered map: Everywhere's values, then one entry per Space, named by its bare id.
+    There is no Project layer: a "<space>/<project>" entry is not a Space and is dropped."""
+    return {"everywhere": _keys(values.get("everywhere")),
+            "spaces": {k: _keys(v) for k, v in (values.get("spaces") or {}).items()
+                       if isinstance(v, dict) and "/" not in k}}
+
+
+def _keys(values):
+    return {k: v for k, v in (values or {}).items() if k in TASK_STORE_KEYS}
+
+
+def task_store(space=None):
+    """The task-store settings for a space: the entry named by exact id, else what was given for
+    everything, else this adapter's defaults. Nothing here reads a folder or a settings file."""
+    out = dict(TASK_STORE_DEFAULTS)
+    given = _task_store or {}
+    if "flat" in given:
+        out.update(given["flat"])
+        return out
+    out.update(given.get("everywhere") or {})
+    spaces = given.get("spaces") or {}
+    if space:
+        out.update(spaces.get(bare(space)) or {})
+    return out
 
 
 # The machine layer's key for the computer whose Herdr window wrote the file. A copy the window
@@ -50,38 +136,6 @@ def autopilot_layers(d, space=None):
     return part(d.get("everywhere")), part((d.get("spaces") or {}).get(space) if space else None)
 
 
-def write_autopilot(space, values):
-    """Sets Autopilot fields at one level of the settings file (space None: Everywhere's); a value
-    None unsets it there, so it follows the level above again. Refused on a copy the window
-    pushed here: the window's machine holds the truth and would put its own back."""
-    d = read_settings()
-    if d.get("pushed_from"):
-        raise Fail("This machine's Shepherdr settings are a copy from the machine whose window sets them: change Autopilot in Settings there.")
-    if space:
-        layer = (d.setdefault("spaces", {})).setdefault(space, {})
-    else:
-        layer = d.setdefault("everywhere", {})
-    a = dict(layer.get("autopilot") or {})
-    for k, v in values.items():
-        if v is None:
-            a.pop(k, None)
-        else:
-            a[k] = v
-    if a:
-        layer["autopilot"] = a
-    else:
-        layer.pop("autopilot", None)
-    if space and not layer:
-        d["spaces"].pop(space, None)
-    d["version"] = 1
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    tmp = f"{SETTINGS}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, SETTINGS)
-
-
 def reactions_on(space=None, d=None):
     """Settings › Agents › Reactions in a space, for every agent there (reactions.py): the space's
     own, else Everywhere's, else on. A layer's agents.reactions, else what SHEP-42 kept as
@@ -98,34 +152,34 @@ def reactions_on(space=None, d=None):
 
 
 def settings_layers(s, space=None):
-    """(Everywhere's, this machine's, this folder's) raw settings, least specific first: the
-    folder's are those of the space working in it (--space's when several do)."""
+    """(Everywhere's, this machine's, this space's) raw settings, least specific first. A space
+    layer is found by its exact id only: there is no folder fallback, so two spaces on one folder
+    never borrow each other's values. The task-store keys are not read here (task_store())."""
     try:
         with open(SETTINGS) as f:
             d = json.load(f)
     except (OSError, ValueError):
         d = {}
     spaces = d.get("spaces") or {}
-    mine = [v for k, v in spaces.items() if (v or {}).get("folder") == s.loc["folder"]]
-    pick = (spaces.get(bare(space)) if space and (spaces.get(bare(space)) or {}).get("folder") == s.loc["folder"] else None) or (mine[0] if mine else None)
+    pick = spaces.get(bare(space)) if space else None
     machine = (d.get("machines") or {}).get(d.get("here") or LOCAL_MACHINE)
     return d.get("everywhere") or {}, machine or {}, pick or {}
 
 
 def settings_for(s, space=None):
-    """The settings for this folder's tasks: Shepherdr settings' Everywhere, then this machine's,
-    then the override of the space working in this folder (--space's when several do): the most
-    specific wins. The window no longer writes agent or task values for a machine (only its
-    machine-only rows, read by machine_limits/machine_option); ones set before still apply here. Written by Collie settings; herdr-task only
-    reads them."""
+    """The settings this adapter still reads for itself: Shepherdr settings' Everywhere, then this
+    machine's, then the space named by --space (exact id). Task-store keys come from
+    task_store(), which CollieService resolves and passes in; the `tasks` section here is
+    deliberately empty."""
     everywhere, machine, pick = settings_layers(s, space)
     out = {k: dict(v) for k, v in DEFAULTS.items()}
+    out["tasks"] = {}
 
     def merge(part):
         for k, v in (part or {}).items():
+            if k == "tasks":
+                continue
             if isinstance(v, dict) and isinstance(out.get(k), dict):
-                if k == "tasks":
-                    v = {kk: vv for kk, vv in v.items() if kk in out[k]}
                 out[k].update({kk: vv for kk, vv in v.items() if vv is not None})
             elif k in out and v is not None:
                 out[k] = v
@@ -137,10 +191,10 @@ def settings_for(s, space=None):
 
 def notes(s, task, which, space=None):
     """A task's "When a task starts" / "finishes" notes (which: "start" or "finish"): its own
-    (--start-notes / --finish-notes), else its folder's from Shepherdr settings. Herdr runs
+    (--start-notes / --finish-notes), else the ones resolved for its space/project. Herdr runs
     nothing itself: the notes go into the agents' starting prompts."""
     own = (task.get(f"{which}_notes") or "").strip()
-    return own or (settings_for(s, space or task.get("space"))["tasks"].get(f"{which}_notes") or "").strip()
+    return own or str(task_store(space or task.get("space")).get(f"{which}_notes") or "").strip()
 
 
 def notes_part(head, text):
@@ -148,10 +202,10 @@ def notes_part(head, text):
     return f"{head}:\n{text}" if "\n" in text else f"{head}: {text}" if text else ""
 
 
-def worktrees_on(s, space=None):
-    """Tasks here get a git worktree each: in a git repo, unless the person's Shepherdr settings
-    turn worktrees off for it (then it works in the folder itself, as a folder without git)."""
-    return s.loc["kind"] == "repo" and settings_for(s, space)["tasks"].get("worktrees") is not False
+def worktrees_on(s):
+    """Tasks here get a git worktree each: in a git repo. Worktrees are not a setting; a Task
+    that works in the folder itself says so with its own --here."""
+    return s.loc["kind"] == "repo"
 
 
 def argv_for(pick):
@@ -194,12 +248,18 @@ def argv_for(pick):
     return [agent] if agent else None
 
 
+def driver_runner(cfg):
+    """The driver role's runner from a resolved settings dict, in the one layered schema:
+    `roles.driver`. Nothing reads a root-level `driver` / `worker` profile."""
+    return dict((cfg.get("roles") or {}).get("driver") or {})
+
+
 def worker_pick(s, task, space=None, agent=None):
-    """What a task's agent runs on, {agent, model, effort, fast, perm}: Settings' worker, then the
+    """What a task's agent runs on, {agent, model, effort, fast, perm}: the Space's driver runner, then the
     task's own --agent / --model / --effort / --fast / --perm, then `agent` (start --agent). Another CLI than
     Settings' starts from its own defaults (models and permissions differ per CLI)."""
     cfg = settings_for(s, space)
-    pick = dict((cfg.get("driver") or cfg.get("worker") or {}))
+    pick = driver_runner(cfg)
     for key in (task.get("agent"), agent):
         if key and key != pick.get("agent"):
             pick = {"agent": key}
@@ -242,7 +302,7 @@ def argv_model(argv):
 # The brief's own words win over the block.
 
 SETTINGS_HEAD = "Settings: (from the task configuration; where the brief above says otherwise, it wins)"
-SET_BY = {"task": "set by the assistant for this task", "folder": "this folder's setting", "machine": "this machine's setting",
+SET_BY = {"task": "set by the assistant for this task", "space": "this Space's setting", "machine": "this machine's setting",
           "all": "your setting everywhere"}
 SET_KEYS = {
     "agent": "agent", "task.agent": "agent", "model": "model", "task.model": "model",
@@ -287,11 +347,11 @@ def set_opts(t, args):
 
 
 def by_layer(s, space, section, key, value, default):
-    """Who set a setting that differs from Herdr's default: "folder", "machine", "all", or None."""
+    """Who set a setting that differs from Herdr's default: "space", "machine", "all", or None."""
     if value == default:
         return None
     everywhere, machine, mine = settings_layers(s, space)
-    for by, layer in (("folder", mine), ("machine", machine), ("all", everywhere)):
+    for by, layer in (("space", mine), ("machine", machine), ("all", everywhere)):
         if key in ((layer.get(section) or {}) if key else {}) or (not key and layer.get(section)):
             return by
     return None
@@ -305,7 +365,7 @@ def task_settings(s, t, space=None, argv=None):
     agent = agent_key(argv)
     model, effort = argv_model(argv)
     driver_by = "task" if any(t.get(f) for f in ("agent", "model", "effort")) else by_layer(
-        s, space, "driver" if cfg.get("driver") else "worker", None, bool(cfg.get("driver") or cfg.get("worker")), False
+        s, space, "roles", "driver", bool(driver_runner(cfg)), False
     )
     lines = [{
         "label": "Agent",
@@ -316,7 +376,7 @@ def task_settings(s, t, space=None, argv=None):
     if t.get("base_set"):
         lines.append({
             "label": "Base", "text": f"{t['base']}: your branch starts from it", "value": t["base"],
-            "by": "folder" if t.get("base_by") == "space" else "task",
+            "by": "space" if t.get("base_by") == "space" else "task",
         })
     lines.append({"label": "Proof", "text": PROOF_WORDS, "value": True, "by": None})
     return lines
@@ -331,30 +391,15 @@ def settings_block(s, t, space=None, argv=None):
 
 
 def space_base(s, space=None):
-    """The branch a space's new tasks branch from (Collie settings > Tasks > Base branch,
-    per space); "" when unset: the folder's current branch."""
-    return str(settings_for(s, space)["tasks"].get("base") or "").strip()
+    """The branch this space's new tasks branch from (resolved by CollieService: the Space's own,
+    else Everywhere's); "" when unset: the folder's current branch. Captured when a task is added,
+    so a later change only touches new tasks."""
+    return str(task_store(space).get("base") or "").strip()
 
 
-# Shepherdr settings > Tasks > Branch names (tasks.branch, #570): a folder's new task branches.
-# {n}: the task's number, {key}: its id (SHEP-4), {slug}: its title's words. Unset: this.
+# A folder's new task branches: {n}: the task's number, {key}: its id (SHEP-4), {slug}: its
+# title's words. Not a setting: a task names its own with --branch.
 BRANCH_PATTERN = "task/{n}-{slug}"
-
-
-def branch_pattern_problem(pattern):
-    """Why a Branch names pattern can't be used, or None (core/settings.js branchPattern says the same)."""
-    p = str(pattern or "").strip()
-    if not p:
-        return None
-    if "{n}" not in p and "{key}" not in p:
-        return "Put {n} or {key} in it, so each task's branch is its own."
-    if re.search(r"\{(?!(?:n|key|slug)\})[^}]*\}", p):
-        return "Only {n}, {key} and {slug} can be filled in."
-    sample = p.replace("{n}", "4").replace("{key}", "ABC-4").replace("{slug}", "fix-login")
-    if (sample.startswith("-") or sample.startswith("/") or sample.endswith("/") or sample.endswith(".") or sample.endswith(".lock")
-            or re.search(r"[\s~^:?*\[\\]|\.\.|@\{|//|/\.", sample)):
-        return "That isn't a name git allows for a branch."
-    return None
 
 
 

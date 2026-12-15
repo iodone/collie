@@ -31,7 +31,9 @@ import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSett
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
-import { countActivity, emptyClientActivity, readActivity, writeActivity } from "./activity.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
+import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
 import { loadSpaceRegistry, spaceList as spaceListOf, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -102,6 +104,8 @@ export interface CollieServiceOptions {
   runtime?: { run?: RuntimeRunner };
   /** The page's connection checks; a test hands in its own fetch. */
   check?: { fetch?: FetchLike };
+  /** Polling a source; a test hands in the items instead of reaching the provider. */
+  poll?: { fetchItems?: Fetcher };
   /** The task store the ported task layer reads; without it a task command says it has none. */
   taskStore?: { dir?: string };
 }
@@ -484,6 +488,75 @@ export class CollieService {
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
     renameSync(temporary, path);
+  }
+
+  /** An event no Space owns: told once per source and subject, so a poll's refusals are visible. */
+  #notifyUnattributed(input: Json): void {
+    const source = String(input.source ?? "external");
+    const key = String(input.native_id ?? input.key ?? input.subject ?? "unknown");
+    const id = `unattributed-${createHash("sha256").update(`${source}:${key}`).digest("hex").slice(0, 16)}`;
+    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`);
+  }
+
+  /**
+   * Read every source that is due, once. What a poll saw is remembered only once the pipeline has
+   * taken the Message, so a judgment that threw does not make the next poll call it unchanged.
+   */
+  async pollSources(force?: string): Promise<Json> {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.stateDir);
+    const state = activity.sources;
+    const now = (this.#options.now ?? (() => new Date()))();
+    const polled: Json = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      if (source.enabled === false) continue;
+      if (force && force !== name) continue;
+      const record = state[name] ?? emptySourceActivity();
+      const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
+      if (!force && !due) continue;
+      record.last_polled_at = now.toISOString();
+      const connection = config.connections[source.connection ?? ""];
+      const token = connection ? credentialOf(connection) : "";
+      if (!connection || connection.enabled === false || !token) {
+        record.last_error = !connection || connection.enabled === false
+          ? `source names no enabled connection (${source.connection ?? "none"})`
+          : `connection ${source.connection} has no token in the vault (token_ref)`;
+        state[name] = record;
+        polled[name] = { error: record.last_error };
+        continue;
+      }
+      const result = await pollSource({
+        connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
+        fetchItems: this.#options.poll?.fetchItems, name,
+      });
+      for (const repo of result.refused) {
+        this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
+      }
+      const seen = new Map(result.remembered.map((sighting) => [sighting.objectId, sighting]));
+      const accepted: Sighting[] = [];
+      for (const event of result.events) {
+        try {
+          const outcome = await this.handleEvent(event);
+          countActivity(record, outcome.status);
+          record.last_event_at = event.received_at;
+          const sighting = seen.get(event.object.id);
+          if (sighting) accepted.push(sighting);
+        } catch (error) {
+          result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      const rememberedState = readPollState(this.stateDir, name);
+      rememberSightings(rememberedState, accepted);
+      writePollState(this.stateDir, name, rememberedState);
+      record.counts.refused += result.refused.length;
+      record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      state[name] = record;
+      polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
+    }
+    writeActivity(this.stateDir, activity);
+    // The page reads the snapshot: a poll that just ran must show up there without waiting.
+    await this.refreshSettingsSnapshot();
+    return { polled };
   }
 
   /** The Spaces Collie may act in, sorted: what the page's Space picker lists. */

@@ -8,7 +8,7 @@
 - 桌面工作台：Herdr GPUI layout + JavaScript mods。
 - 运行服务：Bun / TypeScript `CollieService`，本地 socket 与 CLI transport。
 - 持久事实：append-only Ledger、task store、Artifact store、Herdr terminal / tab / pane / space。
-- 外部输入：native ingress、GitLab / GitHub / vendor webhook adapters。
+- 外部输入：native ingress（`/v1/ingress`），以及 service 主动轮询的外部系统（首期 GitLab，GitHub 后续）；没有 webhook 入站面。
 - UI 复用：Herdr 原生 Agents、Terminal、diff viewer、artifact viewer；Collie 只拥有业务投影与交互组合。
 
 ## 1. 概念层
@@ -176,8 +176,8 @@ Collie Workbench
 ### 3.2 外部 Event
 
 ```text
-source / webhook
-  → ingress 验签、归一、去重、归并、space 解析
+source（service 轮询外部 API）/ native client
+  → ingress 归一、去重、归并、space 解析
   → 一次性 Coordinator job
   → Decision
   → Card / Task / noop

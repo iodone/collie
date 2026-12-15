@@ -1,5 +1,4 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 export type CollaborationRole = {
@@ -16,8 +15,8 @@ export type CollaborationPlaybook = {
   description: string;
   version: number;
   origin?: "config" | "defaults";
-  file?: string;
-  instructions?: string;
+  /** The file the brief points to and the Driver reads; set by the registry for every playbook. */
+  file: string;
 };
 
 const SYSTEM_ROLES = new Set(["coordinator", "driver"]);
@@ -30,13 +29,14 @@ const sourceDefaults = (() => {
 })();
 
 function systemDir(): string {
-  const installed = join(homedir(), ".config", "herdr-core", "templates");
-  return existsSync(join(sourceTemplates, "coordinator.md")) ? sourceTemplates
-    : existsSync(join(installed, "coordinator.md")) ? installed
-    : sourceTemplates;
+  // The system role prompts ship with the runtime, and that is the one place they are read from.
+  if (!existsSync(join(sourceTemplates, "coordinator.md"))) {
+    throw new Error(`collie templates are missing at ${sourceTemplates}; reinstall collie`);
+  }
+  return sourceTemplates;
 }
 
-type Definition<T> = { value: T; body: string; file: string };
+type Definition<T> = { value: T; file: string };
 
 function readDefinitions<T>(directory: string): Definition<T>[] {
   if (!existsSync(directory)) return [];
@@ -52,7 +52,7 @@ function readDefinitions<T>(directory: string): Definition<T>[] {
       if (!yaml) throw new Error("Bun.YAML is required to read role/playbook templates");
       const value = yaml.parse(match[1]) as T;
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} frontmatter must be an object`);
-      return { value, body: text.slice(match[0].length), file };
+      return { value, file };
     });
 }
 
@@ -67,7 +67,7 @@ function normalizeRole(value: any, file: string): CollaborationRole {
   return { name, description, ...(command ? { command } : {}) };
 }
 
-function normalizePlaybook(value: any, file: string): CollaborationPlaybook {
+function normalizePlaybook(value: any, file: string): Omit<CollaborationPlaybook, "file"> {
   const name = text(value?.name);
   const description = text(value?.description);
   if (!name || !description || !Number.isInteger(value?.version)) {
@@ -102,9 +102,9 @@ export class CollaborationRegistry {
     this.roles.set(role.name, { ...role, origin, prompt: file, file });
   }
 
-  #addPlaybook(value: any, body: string, file: string, origin: "config" | "defaults" = "config"): void {
+  #addPlaybook(value: any, file: string, origin: "config" | "defaults" = "config"): void {
     const book = normalizePlaybook(value, file);
-    this.playbooks.set(book.name, { ...book, origin, file, instructions: body.trim() });
+    this.playbooks.set(book.name, { ...book, origin, file });
   }
 
   loadSystem(): void {
@@ -120,8 +120,8 @@ export class CollaborationRegistry {
       if (!allowSystem && SYSTEM_ROLES.has(name)) throw new Error(`${name} is a system role and cannot be overridden`);
       this.#addRole(value, file, "config");
     }
-    for (const { value, body, file } of readDefinitions<any>(join(root, "playbooks"))) {
-      this.#addPlaybook(value, body, file);
+    for (const { value, file } of readDefinitions<any>(join(root, "playbooks"))) {
+      this.#addPlaybook(value, file);
     }
   }
 
@@ -135,9 +135,9 @@ export class CollaborationRegistry {
       const name = text(value?.name);
       if (!this.roles.has(name)) this.#addRole(value, file, "defaults");
     }
-    for (const { value, body, file } of readDefinitions<any>(join(this.directives.defaults, "playbooks"))) {
+    for (const { value, file } of readDefinitions<any>(join(this.directives.defaults, "playbooks"))) {
       const name = text(value?.name);
-      if (!this.playbooks.has(name)) this.#addPlaybook(value, body, file, "defaults");
+      if (!this.playbooks.has(name)) this.#addPlaybook(value, file, "defaults");
     }
   }
 
@@ -159,7 +159,7 @@ export class CollaborationRegistry {
     };
   }
 
-  /** What Driver needs to start local role agents: names, descriptions and the prompt file. */
+  /** What Driver needs to start local role agents: name, description and the prompt file it reads; the service adds each runner. */
   roleCatalog() {
     return {
       roles: [...this.roles.values()]

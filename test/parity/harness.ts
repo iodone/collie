@@ -178,8 +178,15 @@ function scrubbers(root: string, folder: string): [string, string][] {
     // A store key is the folder with the home directory dropped and separators turned into dashes.
     const home = homedir();
     const relative = path.startsWith(`${home}/`) ? path.slice(home.length + 1) : path;
+    // A store key is a slug: separators and everything else outside [A-Za-z0-9._-] become dashes,
+    // and the leading and trailing ones go. With the home directory dropped when the path is under
+    // it, and kept when it is not — the tests run against a home of their own, so both shapes turn
+    // up, and a trace has to survive either.
+    const slug = (text: string): string =>
+      text.replace(/^\/+/, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+/, "").replace(/-+$/, "");
     return [path, relative, path.replace(/\//g, "-"), relative.replace(/\//g, "-"),
-      path.replace(/[^A-Za-z0-9._-]+/g, "-"), relative.replace(/[^A-Za-z0-9._-]+/g, "-")];
+      path.replace(/[^A-Za-z0-9._-]+/g, "-"), relative.replace(/[^A-Za-z0-9._-]+/g, "-"),
+      slug(path), slug(relative)];
   };
   // The checkout and the interpreter are this machine's too: a golden trace has to survive a move.
   const machine: [string, string][] = [

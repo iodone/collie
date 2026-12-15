@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -22,6 +23,7 @@ const spawn = () => ({
     why: "MR update needs a worker",
     actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
       title: event.title, brief_ref: "/tmp/original-brief.md", base: "current", access: "edit",
+      repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
     } }],
     run: { kind: "build", task_ref: null },
   },
@@ -209,6 +211,27 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.requests).toHaveLength(1);
   });
 
+  test("an event with no Space is refused, and the person is told which event it was", () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+
+    const files = notifications(dir);
+    expect(files).toHaveLength(1);
+    const note = JSON.parse(readFileSync(join(dir, "notifications", files[0]), "utf8"));
+    expect(note.title).toBe("事件没有 space 归属");
+    expect(note.body).toContain("olap/materialize!113");
+
+    // The same event again says nothing new; an event that names its Space needs no notice.
+    expect(() => service.intake({
+      native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
+    })).toThrow("generic intake requires space or space_candidates");
+    expect(notifications(dir)).toHaveLength(1);
+  });
+
   test("guarded spawn waits for current Approval then executes only that original action", async () => {
     const dir = scratch();
     const agent = worker();
@@ -245,6 +268,52 @@ describe("CoordinatorResult service cutover", () => {
     expect(agent.calls.filter((call) => call[0] === "start")).toHaveLength(1);
     expect(service.ledger.decisions[0].run.task_ref).toBeNull();
     expect(service.ledger.receipts[0].decision_ref).not.toBe(pending.decision!.id);
+  });
+
+  test("a Coordinator start runs a Task in the repository directory the Decision names, not the Space root", async () => {
+    const dir = scratch();
+    const root = join(dir, "space");
+    const project = join(root, "projects", "collie");
+    mkdirSync(project, { recursive: true });
+    const calls: string[][] = [];
+    const task = { ref: "COLL2-1", id: 1, title: "Settings", space: "collie", folder: project, state: "running", started_at: 1 };
+    // The adapter answers like the real one: a folder's store knows only its own prefix.
+    const run = async (args: string[]) => {
+      calls.push([...args]);
+      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
+      // Nothing has listed this Task yet, so the service's own cache is cold for it.
+      if (args[0] === "list") return [{ folder: project, tasks: [] }];
+      if (["show", "start", "release"].includes(args[0])) {
+        if (folder !== project) throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
+        if (args[0] === "show") {
+          return { ...task, state: "ready", ready_at: 2, evidence: {
+            summary: "ready", details: "tested", commits: { list: [["abc1234", "work"]] }, proof: { id: "proof-1", title: "tests passed" },
+          } };
+        }
+        if (args[0] === "start") return { ...task, state: "running" };
+        return { ref: task.ref, released: ["t1"] };
+      }
+      return {};
+    };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run },
+      workspaces: { collie: { folder: root } },
+      runtime: { run: async () => "{}" },
+      // A Decision that names the Space and the folder the Task lives in, and no action of its
+      // own: the service starts the Task the Decision already points at.
+      decide: () => ({
+        decision: { why: "Start the adopted task", repodir: project, actions: [], run: { kind: "build", task_ref: "COLL2-1" } },
+        request: null, message: null,
+      }),
+    });
+
+    await service.process(event);
+
+    const start = calls.find((call) => call[0] === "start")!;
+    expect(start[start.indexOf("--folder") + 1]).toBe(project);
+    // The ready Receipt that follows releases the Task's agents in the same store.
+    const release = calls.find((call) => call[0] === "release")!;
+    expect(release[release.indexOf("--folder") + 1]).toBe(project);
   });
 
   test("noop supersession remains history and never restarts its Task", async () => {
@@ -444,7 +513,10 @@ describe("CoordinatorResult service cutover", () => {
     expect(await service.deliver(decision.id)).toEqual(answered.delivery);
     await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
-    const next = await service.process({ ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next" });
+    const next = await service.process({
+      ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next",
+      revision: { kind: "git", value: "delivery-next" },
+    });
     expect(next).toHaveLength(1);
     expect(next[0].decision?.event_ref).toBe("ev_deliverylane1");
     expect(service.ledger.history("decision")).toHaveLength(2);
@@ -485,8 +557,12 @@ describe("CoordinatorResult service cutover", () => {
     const incoming = join(dir, "incoming");
     mkdirSync(incoming, { recursive: true });
     const source = (n: number) => ({
-      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`, key: `drain-${n}`,
+      ...structuredClone(event), id: `ev_drain${String(n).padStart(4, "0")}`,
+      key: `mr!${n}@drain-${n}`, revision: { kind: "git", value: `drain-${n}` },
       object: { ...event.object, id: `mr!${n}` },
+      // A file dropped into the intake directory is an outside party: its body has to be a file
+      // Collie itself wrote.
+      data_ref: join(dir, `drain-${n}.json`),
       merge: { ...event.merge, lane_key: `mr-review:mr:mr!${n}`, object_key: `mr:mr!${n}` },
     });
     writeFileSync(join(incoming, "02-second.json"), JSON.stringify(source(2)));
@@ -554,7 +630,7 @@ describe("service review regressions", () => {
         shows += 1;
         if (shows === 1) throw new Error("proof temporarily unavailable");
         return { ref: "RETRY-2", state: "ready", started_at: 1, ready_at: 2,
-          evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-retry", title: "proof" } } };
+          evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-retry", title: "proof" } } };
       }
       return { ok: true };
     };
@@ -562,6 +638,7 @@ describe("service review regressions", () => {
       space: "collie", turn_id: "turn-retry-spawn",
       result: { decision: { why: "Spawn once", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Retry spawn", brief_ref: "/tmp/retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -576,13 +653,14 @@ describe("service review regressions", () => {
     expect(adds).toBe(1);
     expect(completed.decision?.run.task_ref).toBe("RETRY-2");
     expect(starts).toBe(1);
-    expect(shows).toBe(3);
+    // One more show than before: a folder is confirmed against the store that owns the ref.
+    expect(shows).toBe(4);
     expect(restarted.ledger.receipts).toHaveLength(1);
     const afterRestart = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     expect(await afterRestart.commitCoordinatorResult(input)).toEqual(completed);
     expect(adds).toBe(1);
     expect(starts).toBe(1);
-    expect(shows).toBe(3);
+    expect(shows).toBe(4);
     await expect(afterRestart.commitCoordinatorResult({ ...input, space: "other" })).rejects.toThrow("different space");
     await expect(afterRestart.commitCoordinatorResult({
       ...input, result: { ...input.result, decision: { ...input.result.decision, why: "Different payload" } },
@@ -643,7 +721,10 @@ describe("service review regressions", () => {
     await service.process(event);
     const receipt = service.ledger.receipts[0];
     await service.reply({ task_ref: "HAT-42", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-close-task-lane" });
-    const next = await service.process({ ...event, id: "ev_nextlane00001", key: "mr!93@next-lane" });
+    const next = await service.process({
+      ...event, id: "ev_nextlane00001", key: "mr!93@next-lane",
+      revision: { kind: "git", value: "next-lane" },
+    });
     expect(next).toHaveLength(1);
     expect(service.ledger.decisions.some((decision) => decision.event_ref === "ev_nextlane00001"
       && decision.actions.some((action) => action.kind === "spawn_task"))).toBe(true);
@@ -661,7 +742,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { state = "running"; return { ref: "EXISTING-1", state }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "EXISTING-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "continued", details: "tested", commits: { list: [] }, proof: { id: "proof-existing", title: "proof" } } };
+        evidence: { summary: "continued", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-existing", title: "proof" } } };
     };
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
     const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
@@ -694,12 +775,13 @@ describe("service review regressions", () => {
       if (args[0] === "release") return { ok: true };
       if (args[0] === "show" && !args.includes("--evidence")) return { ref: "START-RETRY-1", folder: "/repo", state };
       return { ref: "START-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-start-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-start-retry", title: "proof" } } };
     };
     const input = {
       space: "collie", turn_id: "turn-start-retry",
       result: { decision: { why: "Bind before start", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: "Start retry", brief_ref: "/tmp/start-retry.md", base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
       } }], run: { kind: "build", task_ref: null } }, request: null, message: null },
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } } });
@@ -724,7 +806,7 @@ describe("service review regressions", () => {
       if (args[0] === "start") { starts += 1; return { ref: "RECEIPT-RETRY-1", state: "running" }; }
       if (args[0] === "release") return { ok: true };
       return { ref: "RECEIPT-RETRY-1", state: "ready", started_at: 1, ready_at: 2,
-        evidence: { summary: "ready", details: "tested", commits: { list: [] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
+        evidence: { summary: "ready", details: "tested", commits: { list: [{ sha: "abc1234", subject: "work" }] }, proof: { id: "proof-receipt-retry", title: "proof" } } };
     };
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
@@ -795,9 +877,387 @@ describe("service review regressions", () => {
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
       if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);
-      const next = await service.process({ ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next` });
+      const next = await service.process({
+        ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next`,
+        revision: { kind: "git", value: `${mode}-next` },
+      });
       expect(next).toHaveLength(1);
       expect(next[0].request?.prompt).toBe("Resolve this Event");
     }
+  });
+
+  test("the Task adapter receives explicit task-store settings for one Space", async () => {
+    const dir = scratch();
+    const web = join(dir, "web");
+    mkdirSync(web, { recursive: true });
+    // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
+    mkdirSync(join(web, ".git"), { recursive: true });
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1, start_notes: "install" } },
+      spaces: { collie: { tasks: { max_running: 2, base: "release" } } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: dir } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await service.commitCoordinatorResult({
+      space: "collie", repodir: web, turn_id: "turn-task-store",
+      result: {
+        decision: {
+          why: "Build the web project", repodir: web,
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Web work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: web, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
+          run: { kind: "build", task_ref: null },
+        },
+        request: null, message: null,
+      },
+    });
+    const add = agent.calls.find((call) => call[0] === "add")!;
+    expect(add).toContain("--task-store");
+    // The folder the Decision named is where the Task runs; it is not a settings layer.
+    expect(add[add.indexOf("--folder") + 1]).toBe(web);
+    const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
+    // The Space's own values, with Everywhere's where it sets none, and the adapter's defaults.
+    expect(passed).toEqual({ max_running: 2, base: "release", start_notes: "install", finish_notes: "" });
+    // start is a second adapter process: it resolves nothing itself, so it is told the same values.
+    const start = agent.calls.find((call) => call[0] === "start")!;
+    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(passed);
+  });
+
+  test("one Space's max_running never reaches another Space's store", async () => {
+    const dir = scratch();
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1 } },
+      spaces: { collie: { tasks: { max_running: 5 } }, philip: { tasks: { max_running: 3 } } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: join(dir, "collie") }, philip: { folder: join(dir, "philip") } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    for (const space of ["collie", "philip"] as const) {
+      await service.commitCoordinatorResult({
+        space, turn_id: `turn-${space}`,
+        result: {
+          decision: {
+            why: `Build ${space}`,
+            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
+            run: { kind: "build", task_ref: null },
+          },
+          request: null, message: null,
+        },
+      });
+    }
+    const values = agent.calls.filter((call) => call[0] === "add").map((call) => JSON.parse(call[call.indexOf("--task-store") + 1]));
+    expect(values.map((value) => value.max_running)).toEqual([5, 3]);
+
+    // A Space with no override at all still gets Everywhere's value.
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
+    const plain = new CollieService({
+      stateDir: scratch(), ruleset, agent: { run: agent.run }, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await plain.commitCoordinatorResult({
+      space: "collie", turn_id: "turn-everywhere",
+      result: {
+        decision: {
+          why: "Build the space",
+          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
+          run: { kind: "build", task_ref: null },
+        },
+        request: null, message: null,
+      },
+    });
+    const last = agent.calls.filter((call) => call[0] === "add").at(-1)!;
+    expect(JSON.parse(last[last.indexOf("--task-store") + 1]).max_running).toBe(1);
+  });
+
+  test("a per-Space driver and Role runner override reach the adapter, not a root profile", async () => {
+    const dir = scratch();
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    // A stale root-level profile: it must no longer be read at all.
+    writeFileSync(settingsPath, JSON.stringify({
+      driver: { agent: "claude", model: "root-model", effort: "low" },
+      reviewer: { agent: "claude" },
+      spaces: {
+        collie: {
+          roles: {
+            driver: { agent: "codex", model: "space-model", effort: "xhigh", fast: true, perm: "full" },
+            reviewer: { agent: "codex", model: "review-model" },
+          },
+        },
+      },
+    }));
+    const briefs: string[] = [];
+    const run = async (args: string[]) => {
+      if (args[0] === "add") briefs.push(readFileSync(args[args.indexOf("--prompt-file") + 1], "utf8"));
+      return agent.run(args);
+    };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run }, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+    });
+    await service.process(event);
+    const add = agent.calls.find((call) => call[0] === "add")!;
+    // The Space's driver layer is what starts the Task: the root profile no longer overrides it.
+    expect(add.slice(add.indexOf("--agent"), add.indexOf("--agent") + 2)).toEqual(["--agent", "codex"]);
+    expect(add).toContain("--model");
+    expect(add[add.indexOf("--model") + 1]).toBe("space-model");
+    expect(add[add.indexOf("--effort") + 1]).toBe("xhigh");
+    expect(add[add.indexOf("--perm") + 1]).toBe("full");
+    expect(add).not.toContain("root-model");
+    // The reviewer runner goes into the brief's Role catalog, from the Space layer.
+    expect(briefs[0]).toContain("review-model");
+    expect(briefs[0]).toContain("review-model");
+    expect(briefs[0]).not.toContain("root-model");
+  });
+});
+
+describe("Workspace settings surface", () => {
+  test("the page gets every task key with its source, and whether the picked scope sets it", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { tasks: { max_running: 1 } },
+      spaces: { collie: { tasks: { base: "release" } } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath,
+      workspaces: { collie: { folder: dir }, philip: { folder: join(dir, "philip") } },
+    });
+    const space = service.workspaceSettings({ space: "collie" });
+    expect(space.scope).toBe("space");
+    expect(space.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: false });
+    expect(space.tasks.base).toEqual({ value: "release", source: "space", own: true });
+    expect(space.tasks.start_notes).toEqual({ value: "", source: "default", own: false });
+    // The page picks Spaces from Herdr's live list, so the view carries none of its own.
+    expect(space.spaces).toBeUndefined();
+
+    const everywhere = service.workspaceSettings();
+    expect(everywhere.scope).toBe("everywhere");
+    expect(everywhere.space).toBeNull();
+    expect(everywhere.tasks.max_running).toEqual({ value: 1, source: "everywhere", own: true });
+    // A Space's own key is not in force at Everywhere: there it is the default, unset here.
+    expect(everywhere.tasks.base).toEqual({ value: "", source: "default", own: false });
+  });
+
+  test("writing refuses an empty coordinator key and an unknown layer, and clears a text override on an empty value", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ spaces: { collie: { tasks: { base: "release" } } } }));
+    const coordinatorPath = join(dir, "coordinator.json");
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+    });
+    expect(() => service.writeWorkspaceSetting({
+      file: "coordinator", layer: "space", space: "collie", kind: "coordinator", value: "x",
+    })).toThrow("a coordinator setting needs a key");
+    expect(() => service.writeWorkspaceSetting({
+      layer: "project", space: "collie", kind: "task", key: "base", value: "x",
+    })).toThrow("unknown layer: project");
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", kind: "task", key: "worktrees", value: false,
+    })).toThrow("unknown task setting: worktrees");
+    service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "task", key: "base", value: "" });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces?.collie?.tasks).toBeUndefined();
+  });
+
+
+  test("a connection and a repository are checked against the provider, without ever returning a token", async () => {
+    const { checkConnection, checkRepo } = await import("../service/verify.ts");
+    const now = new Date("2026-01-01T00:00:00Z");
+    const seen: string[] = [];
+    const ok = (body: unknown) => async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push(`${url} ${JSON.stringify(init.headers)}`);
+      return { ok: true, status: 200, statusText: "OK", json: async () => body };
+    };
+    const missing = async () => ({ ok: false, status: 404, statusText: "Not Found", json: async () => ({}) });
+    const gitlab = { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "gl" };
+    const github = { provider: "github", api_base_url: "https://api.github.com", token_ref: "gh" };
+
+    process.env.COLLIE_SECRETS_HOME = scratch();
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(`${process.env.COLLIE_SECRETS_HOME}/`, { recursive: true });
+    writeFileSync(`${process.env.COLLIE_SECRETS_HOME}/vault.json`, JSON.stringify({ secrets: { gl: "glpat-x", gh: "ghp-y" } }));
+
+    // The token travels in the provider's own header and never comes back in the answer.
+    const who = await checkConnection(gitlab, now, ok({ username: "zhang" }) as never);
+    expect(who).toEqual({ vault: true, api: { ok: true, who: "zhang", at: now.toISOString() }, at: now.toISOString() });
+    expect(JSON.stringify(who)).not.toContain("glpat-x");
+    expect(seen.at(-1)).toContain("private-token");
+    expect(await checkConnection(github, now, ok({ login: "mi" }) as never)).toMatchObject({ api: { who: "mi" } });
+    expect(seen.at(-1)).toContain("Bearer");
+
+    // A repository is one call: GitLab by encoded path, GitHub by owner/name.
+    expect(await checkRepo(gitlab, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/projects/olap%2Fmiergo");
+    expect(await checkRepo(github, "olap/miergo", now, ok({}) as never)).toEqual({ ok: true, at: now.toISOString() });
+    expect(seen.at(-1)).toContain("/repos/olap/miergo");
+    expect(await checkRepo(gitlab, "nope/nope", now, missing as never)).toEqual({ ok: false, error: "404 not found", at: now.toISOString() });
+
+    // No token in the vault: nothing is called.
+    const before = seen.length;
+    expect(await checkConnection({ provider: "gitlab", api_base_url: "https://x/api/v4", token_ref: "absent" }, now, ok({}) as never))
+      .toEqual({ vault: false, at: now.toISOString() });
+    expect(seen.length).toBe(before);
+  });
+
+  test("how often sources are read is one interval, written at the root of sources.json", () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    const service = new CollieService({ stateDir: dir, ruleset, configDir });
+    service.writeWorkspaceSetting({ kind: "ingress", every: "2m" });
+    expect(JSON.parse(readFileSync(join(configDir, "sources.json"), "utf8")).poll).toEqual({ every: "2m" });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    // A source's own interval no longer counts: the pace belongs to the machine.
+    service.writeWorkspaceSetting({ kind: "ingress", source: "s", value: { connection: "c", repos: ["g/p"], every: "5s" } });
+    expect(service.ingressView().poll).toEqual({ every: "2m" });
+    expect(service.ingressView().sources.s.every).toBe("5s");
+  });
+
+
+  test("a write naming another machine's Space is refused, and this machine's passes", () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ here: "local", spaces: { collie: {} } }));
+    const service = new CollieService({ stateDir: dir, ruleset, settingsPath });
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", machine: "vm-b", kind: "task", key: "max_running", value: 3,
+    })).toThrow("another machine");
+    service.writeWorkspaceSetting({
+      layer: "space", space: "collie", machine: "local", kind: "task", key: "max_running", value: 3,
+    });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).spaces.collie.tasks.max_running).toBe(3);
+  });
+});
+
+describe("Notify and Machines settings", () => {
+  test("a Task always alerts, a Request follows the Space's Notify level, and alerts off silences both", async () => {
+    const off = scratch();
+    const offPath = join(off, "settings.json");
+    writeFileSync(offPath, JSON.stringify({ spaces: { collie: { notify: { level: "off" } } } }));
+    const quiet = new CollieService({
+      stateDir: off, ruleset, agent: { run: worker().run }, settingsPath: offPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+    });
+    await quiet.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-off", result: question("Which one?") });
+    expect(notifications(off)).toEqual([]);
+    // A new Task still alerts: tasks always do, whatever the Space's level.
+    await quiet.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-task", result: spawn() });
+    expect(notifications(off)).toHaveLength(1);
+
+    const silent = scratch();
+    const silentPath = join(silent, "settings.json");
+    writeFileSync(silentPath, JSON.stringify({ everywhere: { notify: { alerts: false } } }));
+    const device = new CollieService({
+      stateDir: silent, ruleset, agent: { run: worker().run }, settingsPath: silentPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+    });
+    await device.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-silent", result: question("Which one?") });
+    await device.commitCoordinatorResult({ space: "collie", turn_id: "turn-notify-silent-task", result: spawn() });
+    expect(notifications(silent)).toEqual([]);
+  });
+
+  test("the Machines page gets one machine's rows and its health, and a write lands in that layer", async () => {
+    const dir = scratch();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { machine: { start_memory: 70 } } }));
+    const probes: { file: string; args: string[]; env?: Record<string, string> }[] = [];
+    const service = new CollieService({
+      stateDir: dir, ruleset, settingsPath,
+      runtime: { run: async (file, args, options) => {
+        probes.push({ file, args, env: options?.env });
+        return JSON.stringify({ health: { at: 1, cores: 8, load: 3.4, cpu: 43, mem_total: 100, mem_used: 60, memory: 60, disk: 80, disks: [] } });
+      } },
+    });
+    const view = await service.machineSettings();
+    expect(view.scope).toBe("everywhere");
+    expect(view.limits.start_memory).toEqual({ value: 70, source: "everywhere", own: true });
+    expect(view.limits.start_load).toEqual({ value: 1, source: "default", own: false });
+    expect(view.health).toMatchObject({ cpu: 43, cores: 8 });
+    // The probe reads memory with sysctl, so it must be run with a PATH that has /usr/sbin.
+    expect(probes[0].file).toBe("python3");
+    expect(probes[0].env?.PATH).toContain("/usr/sbin");
+
+    await service.writeWorkspaceSetting({ layer: "machine", machine: "local", kind: "machine", key: "start_memory", value: 50 });
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).machines.local.machine).toEqual({ start_memory: 50 });
+    const own = await service.machineSettings({ machine: "local" });
+    expect(own.limits.start_memory).toEqual({ value: 50, source: "machine", own: true });
+    expect(() => service.writeWorkspaceSetting({
+      layer: "space", space: "collie", kind: "machine", key: "start_memory", value: 50,
+    })).toThrow("a machine setting is set Everywhere or per machine");
+  });
+});
+
+describe("the settings snapshot and queued writes", () => {
+});
+
+describe("every configuration write goes through the service", () => {
+  test("a Coordinator runner field is validated there, and clearing one deletes it", () => {
+    const dir = scratch();
+    const coordinatorPath = join(dir, "coordinator.json");
+    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "claude", model: "sonnet" } } }));
+    const service = new CollieService({
+      stateDir: dir, ruleset, configDir: dir, coordinator: { settingsPath: coordinatorPath },
+      runtime: { run: async () => "{}" },
+    });
+    expect(() => service.writeWorkspaceSetting({
+      file: "coordinator", layer: "everywhere", kind: "coordinator", key: "cli", value: "pi",
+    })).toThrow("CLI must be claude or codex");
+    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "effort", value: "xhigh" });
+    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+      .toEqual({ cli: "claude", model: "sonnet", effort: "xhigh" });
+    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "model", value: "" });
+    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+      .toEqual({ cli: "claude", effort: "xhigh" });
+  });
+
+});
+
+
+describe("the snapshot carries what the Collaboration and Ingress tabs show", () => {
+  test("roles, Coordinator and ingress, each with the layer it came from", async () => {
+    const dir = scratch();
+    const configDir = join(dir, "config");
+    mkdirSync(configDir, { recursive: true });
+    const settingsPath = join(configDir, "settings.json");
+    const coordinatorPath = join(configDir, "coordinator.json");
+    writeFileSync(settingsPath, JSON.stringify({ everywhere: { roles: { reviewer: { model: "sonnet" } } } }));
+    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "codex" } } }));
+    writeFileSync(join(configDir, "sources.json"), JSON.stringify({
+      sources: { gitlab: { adapter: "gitlab", enabled: true } },
+      clients: { native: { token_env: "COLLIE_TOKEN" } },
+    }));
+    const service = new CollieService({
+      stateDir: dir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+      agent: { run: async () => ({}) }, runtime: { run: async () => "{}" }, workspaces: {},
+    });
+    await service.refreshSettingsSnapshot();
+
+    const snapshot = JSON.parse(readFileSync(join(dir, "settings-snapshot.json"), "utf8"));
+    const reviewer = snapshot.collaboration.roles.reviewer;
+    expect(reviewer.value).toEqual({ model: "sonnet" });
+    expect(reviewer.source).toBe("everywhere");
+    expect(reviewer.own).toBe(true);
+    // A role nobody set is still listed, so the tab can show the adapter's default.
+    expect(snapshot.collaboration.roles.driver).toEqual({ value: {}, source: "default", own: false });
+    expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
+    expect(snapshot.collaboration.pushed_from).toBeNull();
+    expect(snapshot.ingress).toEqual({
+      poll: {}, checks: { connections: {}, repos: {} }, secrets_error: null,
+      connections: {},
+      sources: { gitlab: { adapter: "gitlab", enabled: true } },
+      apps: {},
+      legacy_clients: ["native"],
+      activity: { sources: {}, clients: {} },
+      listener: null,
+    });
   });
 });

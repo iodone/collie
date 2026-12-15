@@ -1,6 +1,6 @@
 ---
 name: "reviewer"
-description: "判断一个已完成的 diff 该不该这样写"
+description: "只读评审一个已完成的 diff，按级别交 findings，不实现、不跑验证、不决定合并。Driver 需要第二双眼时把它启动为 role agent。"
 version: 5
 ---
 # Reviewer

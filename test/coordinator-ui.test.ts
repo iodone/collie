@@ -11,7 +11,7 @@ const state = {
   tabProps: null as any,
 };
 
-mock.module("herdr", () => ({
+const HERDR = {
   appHome: () => "/app",
   exec: async (file: string, args: string[]) => {
     if (file !== "herdr-app") return { code: 0, stdout: "", stderr: "" };
@@ -37,9 +37,29 @@ mock.module("herdr", () => ({
   settings: () => ({ dark: true }),
   theme: () => ({}),
   notify: () => {},
-}));
-mock.module("gpui-kit", () => ({ div: () => ({}), svg: () => ({}) }));
-mock.module("gpui-base", () => ({ h_flex: () => ({}) }));
+};
+
+// bun's module mocks are process-wide and the first registration of a module wins for every
+// file this process runs later. Naming only what coordinator.js imports leaves gpui-kit and
+// gpui-base short for the mod tests that follow, so those fail with "Export named ... not
+// found". Each mock therefore names every export any mod imports from it.
+for (const [name, module] of [
+  ["herdr", ["agents", "appHome", "closeOverlay", "exec", "focused", "hc", "home", "keys", "knownAgents",
+    "layout", "machines", "nextCommand", "notify", "openOverlay", "panes", "pickFolder", "playSound",
+    "props", "readTextFile", "run", "setAgentOrder", "setShared", "settings", "shared", "spaces",
+    "terminals", "theme", "updates", "watchFolder", "window", "writeTextFile"]],
+  ["gpui-kit", ["View", "div", "svg", "image"]],
+  ["gpui-base", ["v_flex", "h_flex", "Scrollbar", "InputState", "Input", "TextareaState", "Textarea",
+    "VirtualListScrollHandle", "TextView", "v_virtual_list"]],
+] as const) {
+  const stub = () => ({});
+  // The explicit mocks above win: only the names they leave out get a stub.
+  const own = name === "herdr" ? HERDR : {};
+  mock.module(name, () => ({
+    ...Object.fromEntries(module.map((key) => [key, key === "View" ? class {} : stub])),
+    ...own,
+  }));
+}
 
 // Test-only dynamic import: Herdr and GPUI mocks must be registered before module evaluation.
 const { isCoordinator, openCoordinator } = await import("../mods/collie-tabs/coordinator.js");

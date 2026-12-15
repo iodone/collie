@@ -183,7 +183,7 @@ def record_of(k):
 
 
 def task_of(k):
-    """A task agent's task (read only), or None (gone, archived)."""
+    """A task agent's task (read only), or None (gone)."""
     from .store import read_list
     from .base import STORE
     key = (k.get("labels") or {}).get("herdr.task") or ""
