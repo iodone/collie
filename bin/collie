@@ -450,7 +450,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
   }
 }
 
-const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot} ...
+const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
 
 Offline, manifest-driven installer for the collie add-on.`;
 
@@ -511,6 +511,35 @@ async function main(argv: string[]): Promise<number> {
     case "coordinator": return coordinatorCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "status": return statusCommand(homedir(), rest);
+    // What a mod asks the service for through the client (lib/collie-client.js): by name, or by
+    // route. Each answer is one line of JSON, and a refusal is the service's own words on stderr.
+    case "inbox": {
+      const { flags } = leading(rest, ["--root", "--state-dir"]);
+      printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
+      return 0;
+    }
+    case "receipts": {
+      const { flags } = leading(rest, ["--root", "--state-dir", "--task"]);
+      const task = text(flags, "task");
+      printJson(await get(rootOf(flags), task ? `/receipts?task=${encodeURIComponent(task)}` : "/receipts", text(flags, "state-dir")));
+      return 0;
+    }
+    case "api": {
+      const { flags, rest: words } = leading(rest, ["--root", "--state-dir"]);
+      const [method, route, ...more] = words;
+      const verb = (method ?? "").toUpperCase();
+      if (verb !== "GET" && verb !== "POST") throw new UsageError(`api takes GET or POST, not ${method ?? "(nothing)"}`);
+      if (!route?.startsWith("/")) throw new UsageError("api needs a route that starts with /");
+      const at = more.indexOf("--body");
+      let body: unknown = {};
+      if (at >= 0) {
+        try { body = JSON.parse(more[at + 1] ?? "null"); }
+        catch { throw new UsageError("--body is not JSON"); }
+      }
+      const state = text(flags, "state-dir");
+      printJson(verb === "GET" ? await get(rootOf(flags), route, state) : await post(rootOf(flags), route, body, state));
+      return 0;
+    }
     default:
       throw new UsageError(`argument command: invalid choice: '${command}'`);
   }
