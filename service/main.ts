@@ -17,6 +17,7 @@ import { assertBodyInside, intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
 import { loadObjects, parseObjectFlag, recordObject, sameObject, type TaskObject } from "./objects.ts";
+import { replyInput } from "./reply-input.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
@@ -2012,19 +2013,14 @@ export class CollieService {
 
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
-    option?: string; message: string; turn_id: string; snooze_until?: string;
+    option?: string; message?: string | null; turn_id: string; snooze_until?: string;
     /** Record the fact only: the Coordinator that already has the words judges and commits. */
     record_only?: boolean;
   }): Promise<Json> {
-    if (typeof input.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");
-    if (typeof input.message !== "string") throw new Error("reply message must be a string");
-    if (input.option === "later" && (!input.request_id || typeof input.snooze_until !== "string")) {
-      throw new Error("later requires request_id and snooze_until");
-    }
-    if (input.snooze_until !== undefined
-      && (typeof input.snooze_until !== "string" || !Number.isFinite(Date.parse(input.snooze_until)))) {
-      throw new Error("invalid snooze_until");
-    }
+    // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
+    // message is "", as `collie reply` fills an absent --message. `message` below is the human
+    // Message envelope, so the Reply's own words are `words`.
+    const { message: words } = replyInput(input);
     const previous = this.ledger.messages.find((message) => message.type === "human.reply" && message.reply?.turn_id === input.turn_id);
     const request = input.request_id
       ? this.ledger.requests.find((item) => item.request_id === input.request_id)
@@ -2053,7 +2049,7 @@ export class CollieService {
       task_ref: taskRef,
       receipt_ref: input.receipt_ref ?? null,
       option: input.option ?? null,
-      message: input.message,
+      message: words,
       turn_id: input.turn_id,
       snooze_until: input.snooze_until ?? null,
     };
@@ -2073,7 +2069,7 @@ export class CollieService {
       const body = JSON.stringify(reply);
       message = humanMessage({
         id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
-        title: (input.message || input.option || "Reply").slice(0, 80),
+        title: (words || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
         ...(linked?.repodir ? { repodir: linked.repodir } : {}),
       });

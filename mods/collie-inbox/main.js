@@ -12,6 +12,7 @@ import {
   ticketGroup, ticketRef, ticketStage, taskTitle, todoReason, originLabel, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { projectWork } from "./core/inbox-projection.js";
+import { replyPayload } from "./core/reply-payload.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
@@ -936,16 +937,8 @@ export default class Inbox extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const payload = { turn_id: freshTurnId(option ?? "reply") };
-        if (work.space) payload.space = work.space;
-        if (requestId) payload.request_id = requestId;
-        if (taskRef) payload.task_ref = taskRef;
-        if (receiptRef) payload.receipt_ref = receiptRef;
-        if (option) payload.option = option;
-        else {
-          if (!message.trim()) throw new Error("Reply message is empty.");
-          payload.message = message;
-        }
+        const payload = { turn_id: freshTurnId(option ?? "reply"), ...replyPayload({ work, target, receipt, option, message }) };
+        if (!option && !message.trim()) throw new Error("Reply message is empty.");
         await apiClient().reply(payload);
         backToInbox();
         const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
