@@ -243,6 +243,64 @@
    ]
   },
   {
+   "name": "pack",
+   "steps": [
+    {
+     "name": "publish",
+     "out": "{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"], \"mod\": \"art-{ID}\", \"installed\": true, \"warnings\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pack",
+     "out": "tar:./ ./.record.json ./pic.svg ./recipe.json",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pack-json",
+     "out": "tar:./ ./.record.json ./pic.svg ./recipe.json",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pack-missing",
+     "out": "",
+     "err": "collie-artifact: No artifact 'nope' on this machine. `collie artifact list --all` shows them.\n",
+     "code": 1
+    }
+   ]
+  },
+  {
+   "name": "pull",
+   "steps": [
+    {
+     "name": "publish",
+     "out": "{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"], \"mod\": \"art-{ID}\", \"installed\": true, \"warnings\": []}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pull",
+     "out": "art-{ID}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pull-json",
+     "out": "{\"mod\": \"art-{ID}\"}\n",
+     "err": "",
+     "code": 0
+    },
+    {
+     "name": "pull-from",
+     "out": "{\"error\": \"Couldn't unpack {ID} from vm.\"}\n",
+     "err": "",
+     "code": 1
+    }
+   ]
+  },
+  {
    "name": "task-binding",
    "steps": [
     {

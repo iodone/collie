@@ -176,6 +176,12 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 
 验收：`rg 'collie vendored|herdr_task' service plugins kernel bin mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
 
+### 跨机器：`--on` 要求对端是当前版本的 Collie
+
+`--on <machine>` 现在在对端执行 **`collie <verb>`**（`hc exec --on <machine> -- collie task|artifact|auto|home|…`，以及远端 tick 的 `collie service tick`）；重构前执行的是 `collie-task`。因此**对端必须装的是这次重构之后的 Collie**：一台还装着旧版的机器，它的 `collie` 不认识这些 verb，`--on` 会失败，而不是回落到 vendored 层。
+
+把连着的机器升到当前版本是 `collie machines sync` 的事（service 的 machines pass：工具在本机稳定 30 秒后、或对端刚连上时同步一次，`--check` 只报告、`--force` 覆盖对端改过的模板）。一台从没被同步过的机器不会被自动升级 —— 这是这次重构唯一一条跨版本的行为变化。
+
 对齐基线怎么用：已经不再用。`vendor/herdr-task/**` 与 artifact adapter 作为参考留在仓库里，没有任何测试运行它们；`npm test` 是唯一的门槛，不需要解释器。`test/goldens/**` 与 `test/parity/golden/**` 是当时录下的答案与 trace，移植层仍然逐字节对着它们。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
 - 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。

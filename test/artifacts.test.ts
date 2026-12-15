@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { artifactRead } from "../service/flows/artifacts.ts";
 import { defaultRuntimeRunner } from "../plugins/runtime/runner.ts";
-import { CASES, runCase, sandbox, type Answer, type Exec, type Recorded } from "./artifacts-fixtures.ts";
+import { CASES, runCase, sandbox, tarEntries, type Answer, type Exec, type Recorded } from "./artifacts-fixtures.ts";
 
 const MOD = join(import.meta.dir, "..", "mods", "collie-artifacts");
 const golden = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "artifacts.json"), "utf8")) as { cases: Recorded[] };
@@ -20,8 +20,8 @@ const exec: Exec = async (args, box): Promise<Answer> => {
     const answer = await artifactRead({
       args, cwd: box.folder, home: box.home, modDir: MOD, env: box.env, run: defaultRuntimeRunner,
     });
-    // `pack` answers with a tar (its bytes carry the files' times); the CLI test covers it.
-    return { out: answer.tar === undefined ? answer.text ?? "" : "", err: "", code: 0 };
+    // `pack` answers with a tar: compared by what it holds, not by its bytes.
+    return { out: answer.tar === undefined ? answer.text ?? "" : tarEntries(Buffer.from(answer.tar, "base64")), err: "", code: 0 };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return args.includes("--json")
