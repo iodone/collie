@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { loadObjects, recordObject } from "../service/objects.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -60,7 +61,9 @@ class TaskStore {
       evidence: {
         summary: "评审交付",
         details: "- 已复核",
-        commits: { list: [] },
+        // The Task layer reports commits as objects and cannot declare refs of its own: the
+        // anchors Collie checks are derived from these.
+        commits: { list: [{ sha: "abc1234", subject: "review" }] },
         proof: { id: "proof-1", title: "review proof" },
       },
     };
@@ -407,7 +410,7 @@ describe("service-owned Task commands", () => {
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    await service.taskCommand(["add", "Prepare release", "--object", "none", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(service.ledger.decisions).toHaveLength(1);
     // The public add and start hand the adapter the values the resolver produced, exactly as a
     // spawn does: the adapter never reads these keys from settings.json itself.
@@ -563,5 +566,83 @@ describe("service-owned Task commands", () => {
     await service.taskCommand(["list", "--all", "--json"]);
     await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
     expect(service.ledger.decisions).toHaveLength(0);
+  });
+});
+
+describe("what a Task is about (its object)", () => {
+  const tasks = () => [
+    { ref: "SD-2", title: "评审 sol-datum!90", state: "ready", space: "collie", folder: "/repo", started_at: 1 },
+    { ref: "SD-9", title: "别的对象", state: "done", space: "collie", folder: "/repo", started_at: 1 },
+  ];
+  const serviceWith = (stateDir: string, calls: string[][]) => new CollieService({
+    stateDir, ruleset,
+    agent: {
+      run: async (args: string[]) => {
+        calls.push(args);
+        // The adapter refuses a flag it does not know, the way argparse does.
+        const known = new Set(["list", "add", "show", "--all", "--slim", "--json", "--task-store", "--folder", "--space"]);
+        const unknown = args.filter((arg) => arg.startsWith("--") && !known.has(arg));
+        if (unknown.length) throw new Error(`collie-task: error: unrecognized arguments: ${unknown.join(" ")}`);
+        if (args[0] === "list") return [{ folder: "/repo", tasks: tasks() }];
+        return { ref: "SD-10", title: "复审", prompt: "复审", state: "todo", space: "collie", folder: "/repo", started_at: 1 };
+      },
+    },
+    settingsPath: join(stateDir, "settings.json"),
+    workspaces: { collie: { folder: "/repo" } },
+  });
+
+  test("list annotates each Task with its object and filters by state and object", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
+    const service = serviceWith(dir, calls);
+
+    const all = await service.taskCommand(["list", "--json"]) as any[];
+    expect(all[0].tasks.map((task: any) => [task.ref, task.object?.id ?? null]))
+      .toEqual([["SD-2", "olap/sol-datum!90"], ["SD-9", null]]);
+
+    const bound = await service.taskCommand(["list", "--json", "--state", "running,ready", "--object", "mr:olap/sol-datum!90"]) as any[];
+    expect(bound[0].tasks.map((task: any) => task.ref)).toEqual(["SD-2"]);
+    // The service answers its own flags; the adapter never sees them.
+    expect(calls.every((call) => !call.includes("--state") && !call.includes("--object"))).toBe(true);
+  });
+
+  test("add is refused when an active Task already covers the object, and records it otherwise", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
+    const service = serviceWith(dir, calls);
+
+    await expect(service.taskCommand(["add", "复审 sol-datum!90", "--space", "collie", "--object", "mr:olap/sol-datum!90", "--json"]))
+      .rejects.toThrow(/SD-2/);
+    expect(calls.some((call) => call[0] === "add")).toBe(false);
+
+    const created = await service.taskCommand(["add", "评审 sol-datum!91", "--space", "collie", "--object", "mr:olap/sol-datum!91", "--json"]) as any;
+    expect(created.ref).toBe("SD-10");
+    expect(loadObjects(dir)["SD-10"]).toMatchObject({ kind: "mr", id: "olap/sol-datum!91" });
+    expect(calls.find((call) => call[0] === "add")!.includes("--object")).toBe(false);
+  });
+
+  test("add refuses a Task that names no object", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = serviceWith(dir, calls);
+
+    await expect(service.taskCommand(["add", "无对象", "--space", "collie", "--json"]))
+      .rejects.toThrow(/--object/);
+    expect(calls.some((call) => call[0] === "add")).toBe(false);
+  });
+
+  test("adopt records the object the adopted Task is about", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = serviceWith(dir, calls);
+
+    const adopted = await service.adoptTicket({
+      space: "collie", task_ref: "SD-2", title: "复审 sol-datum!90", brief: "复审", kind: "review",
+      object: { kind: "mr", id: "olap/sol-datum!90" },
+    });
+    expect(adopted.adopted).toBe(true);
+    expect(loadObjects(dir)["SD-2"]).toEqual({ kind: "mr", id: "olap/sol-datum!90" });
   });
 });

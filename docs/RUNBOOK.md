@@ -9,7 +9,7 @@
 | layout、mods、lib、CLI | `.config/herdr-app/` |
 | 用户配置 | `.config/collie/` |
 | 公共 helper（`collie` / `collie-sync` / `collie-secret`） | `.local/bin/`；herdr-app 的 `bin/` 也保留一份 |
-| 内部 UI transport / Task adapter（`collie-inbox` / `collie-receipts` / `collie-task` / `collie_service.py`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH；`collie_service.py` 是 import 模块，不是独立命令 |
+| Task adapter（`collie-task`） | 仅 `.config/herdr-app/bin/`，不加入公共 PATH。mod 只通过 `lib/collie-client.js` 出门；client 在 Herdr 的 bridge 上运行已安装的 `collie`（mod 自己没有网络） |
 | 系统提示词 | `.local/share/collie/templates/` |
 | 后台 runtime（service / kernel / plugins / protocol） | `.local/share/collie/` |
 | 运行状态与初始 `ruleset.json` | `.local/state/collie/` |
@@ -141,7 +141,7 @@ app key：`collie app create <name> --space <id>` 打印一次明文 key（配�
 - Settled 必须同时满足 Task `done` 和没有 current pending Request；Task done 但仍有 pending Request 时不投影 Settled。Accept / Archive 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
 - Ticket 默认打开最左侧 Detail，展示 Task 元信息、pending Request / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作可由 Coordinator 写 `Decision.run.kind = build | review | verify` 作为可选的不可变元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
-- 用户 policy 放在 `~/.local/state/collie/policy/<space>.md`（没有时读 `policy.md`），coordinator 只读。
+- 用户 policy 在 Settings › Incoming 里写（Everywhere 或某个 Space），由 service 存进 `~/.config/collie/settings.json` 的 policy 层，coordinator 只读。
 - `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。预算耗尽不会伪造 pending Decision、Request 或新 Task：已有 `todo` Task 继续按 Todo 可见，没有 Task 的内部等待不生成 active Work。Todo 提供 Reply / Archive；Reply 默认建议“立即执行这个任务”，点击建议本身不创建 Decision，由 Coordinator 判断后才可追加引用当前 Task 的新 Decision；Archive 将当前 Task 终结为 `done`。`max_hops` 与 `ask_first` 护栏需要授权时产生 Approval Request。
 - 旧 Decision / Card 生命周期格式及 Decision 内嵌 Ask / Request 格式不受支持，也没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是上线前后的运维操作，不属于运行时恢复逻辑。
 

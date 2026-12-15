@@ -10,8 +10,16 @@ export default class CloseSpace extends View {
   async cleanup() {
     const space = props().space;
     const on = space.machine ? { on: space.machine } : {};
+    // A Space whose folder is not a repository has no worktrees to remove: git's "not a git
+    // repository (or any of the parent directories)" must not block closing it. Every other
+    // failure — including a broken gitdir — still stops the close.
+    if (!space.folder) return;
     const listed = await exec("git", ["-C", space.folder, "worktree", "list", "--porcelain"], on);
-    if (listed.code !== 0) throw new Error(listed.stderr.trim() || `Can't list worktrees for ${space.name}.`);
+    if (listed.code !== 0) {
+      const reason = listed.stderr.trim();
+      if (/not a git repository \(or any of the parent directories\)/i.test(reason)) return;
+      throw new Error(reason || `Can't list worktrees for ${space.name}.`);
+    }
     await removeWorktrees(parseWorktreeList(listed.stdout), async (worktree) => {
       if (worktree.remove) {
         const removed = await exec("git", ["-C", space.folder, "worktree", "remove", worktree.path], on);

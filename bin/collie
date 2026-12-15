@@ -14,13 +14,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 NAME = "collie"
 APP = Path(".config/herdr-app")
@@ -152,7 +153,7 @@ def source_files(source: Path, root: Path) -> dict[str, Path]:
     ruleset = source / "protocol/fixtures/ruleset.json"
     if ruleset.is_file():
         files[(STATE / "ruleset.json").as_posix()] = ruleset
-    for name in ("collie", "collie-sync", "collie-task", "collie-receipts", "collie-inbox", "collie-secret", "collie_service.py"):
+    for name in ("collie", "collie-sync", "collie-task", "collie-secret"):
         path = source / "bin" / name
         if path.is_file():
             files[(APP / "bin" / name).as_posix()] = path
@@ -473,6 +474,8 @@ def install(args, source_override: Path | None = None) -> int:
     write_json(manifest_path(root), manifest)
     print(f"manifest: {manifest_path(root)}")
     args.installing = True
+    if not getattr(args, "no_restart", False) and not args.dry_run and service_needs_restart(root):
+        restart_service(root)
     return doctor(args)
 
 
@@ -519,13 +522,86 @@ def without_dynamic_terminals(value):
     return out
 
 
-def service_running(root: Path) -> bool:
-    """Is a service running for this root? A process for another root is not this one's business."""
+def service_pids(root: Path) -> list[int]:
+    """The processes running this root's service entry; another root's is not this one's business."""
     try:
         entry = str(target_path(root, RUNTIME / "service/main.ts"))
-        return subprocess.run(["pgrep", "-f", entry], capture_output=True).returncode == 0
+        found = subprocess.run(["pgrep", "-f", entry], capture_output=True, text=True).stdout
     except OSError:
+        return []
+    return [int(line) for line in found.split() if line.isdigit()]
+
+
+def service_running(root: Path) -> bool:
+    return bool(service_pids(root))
+
+
+def service_needs_restart(root: Path) -> bool:
+    """The running service loaded code older than what is installed."""
+    if not service_running(root):
         return False
+    installed = target_path(root, RUNTIME / "service/main.ts")
+    try:
+        booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+    except (InstallError, OSError):
+        booted = 0.0
+    # api.json carries mtimeMs and stat() is seconds.
+    return booted < installed.stat().st_mtime * 1000 - 1000
+
+
+def _service_unit_loaded(root: Path) -> bool:
+    if root != Path.home():
+        return False
+    if sys.platform == "darwin":
+        return subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/dev.collie.service"],
+                              capture_output=True).returncode == 0
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "collie.service"]).returncode == 0
+
+
+def restart_service(root: Path) -> None:
+    """An install only takes effect once the service has loaded it. A unit Collie manages is
+    restarted in place; a bare process is stopped and started again. Never raises: the install has
+    already succeeded, and doctor reports whatever is still wrong."""
+    if _service_unit_loaded(root):
+        command = (["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/dev.collie.service"] if sys.platform == "darwin"
+                   else ["systemctl", "--user", "restart", "collie.service"])
+        subprocess.run(command, capture_output=True)
+        print("service: restarted the managed unit")
+        return
+    for pid in service_pids(root):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while service_pids(root) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    for pid in service_pids(root):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    entry = target_path(root, RUNTIME / "service/main.ts")
+    bun = shutil.which("bun")
+    if not bun:
+        print("service: bun is not on PATH; the stale service was stopped and not started again", file=sys.stderr)
+        return
+    log = target_path(root, STATE / "service.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as stream:
+        subprocess.Popen([bun, str(entry)], stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                         start_new_session=True, cwd=str(root))
+    # The new process names the code it loaded; wait for that, so doctor judges the fresh one.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
+        except (InstallError, OSError):
+            booted = 0.0
+        if booted >= entry.stat().st_mtime * 1000 - 1000:
+            break
+        time.sleep(0.2)
+    print(f"service: restarted (log {log})")
 
 
 def doctor(args) -> int:
@@ -574,7 +650,9 @@ def doctor(args) -> int:
             booted = float(read_json(target_path(root, STATE / "api.json")).get("code_mtime") or 0)
         except (InstallError, OSError):
             booted = 0.0
-        fresh = booted >= installed.stat().st_mtime - 1
+        # api.json carries mtimeMs; stat() is seconds. Compared as written, a stale service always
+        # looked fresh, so an installed fix could sit there unrun with doctor saying all was well.
+        fresh = booted >= installed.stat().st_mtime * 1000 - 1000
         if fresh:
             check(True, "running service loaded the installed code")
         elif getattr(args, "installing", False):
@@ -720,6 +798,12 @@ def service_control(root: Path, action: str) -> int:
     else:
         command = ["systemctl", "--user", action, "collie.service"]
     result = subprocess.run(command)
+    if result.returncode and action == "start" and sys.platform == "darwin":
+        # bootout unloads the job but keeps its plist, and kickstart cannot find an unloaded job:
+        # load it again from the plist the install wrote.
+        unit = Path.home() / "Library" / "LaunchAgents" / "dev.collie.service.plist"
+        if unit.is_file():
+            return subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(unit)]).returncode
     return result.returncode
 
 
@@ -901,14 +985,18 @@ def _api_url(root: Path, state_dir: Path | None = None) -> str:
     raise InstallError(f"the collie API is not running (no api.json at {path}; start the service or set COLLIE_API_URL)")
 
 
-def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None) -> dict:
+def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 120) -> dict:
     parsed = urlparse(url)
-    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
+    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=timeout)
     try:
         connection.request(method, route, body=body, headers={"connection": "close", **(headers or {})})
         response = connection.getresponse()
         raw = response.read()
         status = response.status
+    except TimeoutError as exc:
+        # socket.timeout is TimeoutError: the service is there, it simply has not answered yet. Saying
+        # "can't reach" sends the reader looking for a dead process while the work is still running.
+        raise InstallError(f"the collie API at {url} did not answer within {timeout:.0f}s (timed out); the work may still be running") from exc
     except OSError as exc:
         raise InstallError(f"can't reach the collie API at {url}: {exc}") from exc
     finally:
@@ -922,10 +1010,10 @@ def _api_request(method: str, url: str, route: str, body: bytes | None = None, h
     return data
 
 
-def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None, timeout: float = 120) -> dict:
     url = _api_url(root, state_dir)
     body = json.dumps(payload).encode("utf-8")
-    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})})
+    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})}, timeout)
 
 
 def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: Path | None = None, attempts: int = 3) -> dict:
@@ -1049,7 +1137,9 @@ def roles_reload(args) -> int:
 
 def source_poll(args) -> int:
     payload = {"name": args.name} if args.name else {}
-    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir)
+    # A poll reads, judges and can spawn before it answers, so it waits longer than a lookup. It is
+    # not repeatable either: a second poll would read the sources again, so no retry on timeout.
+    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir, timeout=300)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -1099,6 +1189,10 @@ def coordinator_commit(args) -> int:
 
 def reply(args) -> int:
     payload = {"message": args.message if args.message is not None else "", "turn_id": args.turn_id}
+    if args.record_only:
+        # Record the human Reply fact and nothing else: the Coordinator already judging it (a chat
+        # pane) commits its own result, so this call must not start a second judgment.
+        payload["record_only"] = True
     for key, value in (
         ("space", args.space), ("request_id", args.request_id), ("task_ref", args.task),
         ("receipt_ref", args.receipt), ("option", args.option), ("snooze_until", args.snooze),
@@ -1110,9 +1204,69 @@ def reply(args) -> int:
     return 0
 
 
+def inbox_command(args) -> int:
+    """The service-owned Inbox projection; the UI never assembles store files itself."""
+    print(json.dumps(_service_get(args.root, "/inbox", args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def receipts_command(args) -> int:
+    """Task Receipts, read through the service: one by id, or every one of a Task."""
+    if args.receipt_id:
+        route = f"/receipts/{quote(args.receipt_id, safe='')}"
+    else:
+        query = urlencode({"task": args.task}) if args.task else ""
+        route = f"/receipts?{query}" if query else "/receipts"
+    print(json.dumps(_service_get(args.root, route, args.state_dir), ensure_ascii=False))
+    return 0
+
+
+def api_command(args) -> int:
+    """One service route, for the mods: they run in a sandbox with no network of their own."""
+    body = None if args.body is None else args.body.encode("utf-8")
+    headers = None if body is None else {"content-type": "application/json"}
+    print(json.dumps(_api_request(args.method.upper(), _api_url(args.root, args.state_dir), args.route, body, headers), ensure_ascii=False))
+    return 0
+
+
 def decision_deliver(args) -> int:
     result = _service_post(args.root, "/deliver", {"decisionId": args.decision}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def coordinator_restart(args) -> int:
+    """Restart a Coordinator's agent with a new command, parked behind its chat.
+
+    The chat keeps the same agent and resumes its conversation when it can: the argv it sends
+    already carries `--resume`. The old terminal ends, the new one takes the chat's labels so the
+    chat follows the same conversation, and the address printed is the new terminal's.
+    """
+    try:
+        argv = json.loads(args.argv)
+    except ValueError as exc:
+        raise InstallError(f"--argv must be JSON: {exc}") from exc
+    if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item for item in argv):
+        raise InstallError("--argv must be a JSON array of non-empty strings")
+    terminal = _hc_json("get", args.address)
+    labels = terminal.get("labels") or {}
+    folder = (terminal.get("foreground") or {}).get("cwd") or terminal.get("cwd")
+    chat = args.chat or labels.get("herdr.chat")
+    origin = labels.get("herdr.chat.origin") or args.address
+    _hc("kill", args.address, required=False)
+    command = ["run", "--bg", "--json", "--no-parent", "--keep"]
+    if folder:
+        command += ["--cwd", folder]
+    if chat:
+        command += ["--label", f"herdr.chat={chat}", "--label", f"herdr.chat.origin={origin}"]
+    started = _hc_json(*command, *argv)
+    address = started.get("address")
+    if not isinstance(address, str) or not address:
+        raise InstallError("hc run printed no terminal address")
+    _hc("rm", args.address, required=False)
+    if chat:
+        subprocess.run(["herdr-app", "do", "terminal.park", "--terminal", address], capture_output=True, text=True)
+    print(address)
     return 0
 
 
@@ -1122,9 +1276,22 @@ def coordinator_retry(args) -> int:
     return 0
 
 
+def _object_flag(value):
+    """`mr:olap/sol-datum!90` -> {"kind": "mr", "id": "olap/sol-datum!90"}; `none` -> no object."""
+    if value is None:
+        return None
+    if value == "none":
+        return {"kind": "none", "id": "none"}
+    kind, separator, ident = value.partition(":")
+    if not separator or not kind or not ident:
+        raise InstallError(f"--object needs <kind>:<id> (for example mr:olap/sol-datum!90), got {value}")
+    return {"kind": kind, "id": ident}
+
+
 def ticket_adopt(args) -> int:
     result = _service_post(args.root, "/ticket/adopt", {
         "space": args.space, "task_ref": args.task, "folder": args.folder, "kind": args.kind,
+        "object": _object_flag(args.object),
     }, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -1284,6 +1451,8 @@ def parser() -> argparse.ArgumentParser:
         common(command)
         command.add_argument("--adopt", action="store_true")
         command.add_argument("--keys", choices=("ask", "keep", "ours"), default="ask")
+        command.add_argument("--no-restart", action="store_true",
+                             help="leave a running service alone even when it predates the install")
         command.set_defaults(function=function)
     command = sub.add_parser("doctor")
     command.add_argument("--root", type=Path, default=Path.home())
@@ -1384,6 +1553,7 @@ def parser() -> argparse.ArgumentParser:
     adopt.add_argument("--task", required=True)
     adopt.add_argument("--folder", required=True)
     adopt.add_argument("--kind", choices=("build", "review", "verify"), default="build")
+    adopt.add_argument("--object", help="<kind>:<id> the Task is about, or none when it is about no object")
     adopt.set_defaults(function=ticket_adopt)
     show = ticket_sub.add_parser("show")
     show.add_argument("--root", type=Path, default=Path.home())
@@ -1403,6 +1573,26 @@ def parser() -> argparse.ArgumentParser:
     intake_event_command.add_argument("--token-env", help="environment variable holding the ingress token")
     intake_event_command.set_defaults(function=intake_event)
 
+    inbox_parser = sub.add_parser("inbox", help="the service-owned Inbox projection")
+    inbox_parser.add_argument("--root", type=Path, default=Path.home())
+    inbox_parser.add_argument("--state-dir", type=Path)
+    inbox_parser.set_defaults(function=inbox_command)
+
+    receipts_parser = sub.add_parser("receipts", help="Task Receipts, read through the service")
+    receipts_parser.add_argument("--root", type=Path, default=Path.home())
+    receipts_parser.add_argument("--state-dir", type=Path)
+    receipts_parser.add_argument("--task", help="only this Task's Receipts")
+    receipts_parser.add_argument("receipt_id", nargs="?", help="one Receipt by id")
+    receipts_parser.set_defaults(function=receipts_command)
+
+    api_parser = sub.add_parser("api", help="call one service route and print its JSON")
+    api_parser.add_argument("method", help="GET or POST")
+    api_parser.add_argument("route", help="the route, e.g. /settings/snapshot")
+    api_parser.add_argument("--body", help="JSON body, for a POST")
+    api_parser.add_argument("--root", type=Path, default=Path.home())
+    api_parser.add_argument("--state-dir", type=Path)
+    api_parser.set_defaults(function=api_command)
+
     reply_command = sub.add_parser("reply")
     reply_command.add_argument("--root", type=Path, default=Path.home())
     reply_command.add_argument("--state-dir", type=Path)
@@ -1414,6 +1604,7 @@ def parser() -> argparse.ArgumentParser:
     reply_command.add_argument("--message")
     reply_command.add_argument("--turn-id", required=True)
     reply_command.add_argument("--snooze")
+    reply_command.add_argument("--record-only", action="store_true")
     reply_command.set_defaults(function=reply)
 
     decision = sub.add_parser("decision")
@@ -1434,6 +1625,12 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--file", default="-")
     commit.add_argument("--turn-id")
     commit.set_defaults(function=coordinator_commit)
+    restart = coordinator_sub.add_parser("restart")
+    restart.add_argument("address", help="the terminal whose agent is restarted")
+    restart.add_argument("--argv", required=True, help="JSON array: the new agent's command")
+    restart.add_argument("--chat", help="the chat pane the new agent is parked behind")
+    restart.add_argument("--resume", action="store_true", help="the command resumes the same conversation")
+    restart.set_defaults(function=coordinator_restart)
     retry = coordinator_sub.add_parser("retry")
     retry.add_argument("--root", type=Path, default=Path.home())
     retry.add_argument("--state-dir", type=Path)

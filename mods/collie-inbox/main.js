@@ -12,20 +12,23 @@ import {
   ticketGroup, ticketRef, ticketStage, taskTitle, todoReason, originLabel, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { projectWork } from "./core/inbox-projection.js";
+import { replyPayload } from "./core/reply-payload.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
+import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
-const COLLIE_CLI = () => `${appHome()}/bin/collie`;
-const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
-const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
-const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
+let api = null;
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
@@ -191,9 +194,7 @@ function openTicket(work, target, receipt, _cx, showReceipt = false) {
 }
 
 async function loadInbox() {
-  const result = await exec(INBOX_CLI(), []);
-  if (result.code !== 0) throw new Error(result.stderr || "Collie service could not load the Inbox");
-  return JSON.parse(result.stdout || "{}");
+  return await apiClient().inbox();
 }
 
 async function navigation(works, groups) {
@@ -203,11 +204,8 @@ async function navigation(works, groups) {
     let target = taskTarget(work, groups);
     if (target && (!target.start || !target.worktree)) {
       try {
-        const shown = await taskExec(["show", target.ref, "--folder", target.folder, "--json"]);
-        if (shown.code === 0) {
-          const detail = JSON.parse(shown.stdout);
-          target = taskTarget(work, groups, detail);
-        }
+        const detail = await apiClient().task(["show", target.ref, "--folder", target.folder, "--json"]);
+        target = taskTarget(work, groups, detail);
       } catch { /* keep the list-only target */ }
     }
     return [work.id, { target, receipt }];
@@ -568,8 +566,7 @@ export default class Inbox extends View {
     this.receiptsBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const result = await exec(RECEIPTS_CLI(), ["list", "--task", ref, "--json"]);
-        const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
+        const out = await apiClient().receipts(ref).catch(() => ({}));
         const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
         const active = ticket();
@@ -939,18 +936,9 @@ export default class Inbox extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const args = ["reply", "--turn-id", freshTurnId(option ?? "reply")];
-        if (work.space) args.push("--space", work.space);
-        if (requestId) args.push("--request-id", requestId);
-        if (taskRef) args.push("--task", taskRef);
-        if (receiptRef) args.push("--receipt", receiptRef);
-        if (option) args.push("--option", option);
-        else {
-          if (!message.trim()) throw new Error("Reply message is empty.");
-          args.push("--message", message);
-        }
-        const result = await exec(COLLIE_CLI(), args);
-        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || `Work ${option ?? "reply"} failed`);
+        const payload = { turn_id: freshTurnId(option ?? "reply"), ...replyPayload({ work, target, receipt, option, message }) };
+        if (!option && !message.trim()) throw new Error("Reply message is empty.");
+        await apiClient().reply(payload);
         backToInbox();
         const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
         toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Reply recorded.", level: "success" });

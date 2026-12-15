@@ -26,9 +26,11 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
+import { client } from "./lib/collie-client.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
+import { fillBox } from "./core/box.js";
 import { ChatReader } from "./core/chat-reader.js";
 import { words, howAnswered, codexOnScreen, codexSteps } from "./core/asks.js";
 // The rows' words and rules the web app's chat draws by too (core/chat-view.js).
@@ -59,7 +61,11 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 
-const COLLIE = () => `${appHome()}/bin/collie`;
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
+let api = null;
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 80;
@@ -1308,22 +1314,32 @@ export default class Chat extends View {
   }
 
   deliverWorkReply(msg, cx) {
-    const p = { id: `pending-${msg.id}`, text: msg.text, replyTo: null, files: [], paths: [], at: Date.now(),
-      sent: msg.text, match: norm(msg.text).slice(0, 60) || null, msg };
-    this.pending.push(p);
+    // A Reply is the Task's context plus the person's words, and it goes to the agent in this pane
+    // like any other message — that is the whole point of it. The ledger fact is recorded beside
+    // it, without a judgment of its own: the Coordinator in this pane judges and commits its own
+    // result, so nothing here waits on a second Coordinator run (or trips a 30 s budget).
+    const reply = msg.reply;
+    const sent = this.deliver({ ...msg, reply: null }, cx);
+    // Only an answer to a pending Request is a ledger fact: it is what ends the Request and closes
+    // its lane. Steering a Task is a conversation with the Coordinator, whose own committed result
+    // is the record — nothing is written for it here.
+    if (!reply.request_id) return sent;
     cx.spawn(async (cx) => {
-      const reply = msg.reply;
-      const args = ["reply", "--message", msg.text, "--turn-id", reply.turn_id];
-      for (const [flag, value] of [["--space", reply.space], ["--request-id", reply.request_id],
-        ["--task", reply.task_ref], ["--receipt", reply.receipt_ref]]) {
-        if (value) args.push(flag, value);
+      const payload = { turn_id: reply.turn_id, message: msg.text, record_only: true };
+      if (reply.space) payload.space = reply.space;
+      if (reply.request_id) payload.request_id = reply.request_id;
+      if (reply.task_ref) payload.task_ref = reply.task_ref;
+      if (reply.receipt_ref) payload.receipt_ref = reply.receipt_ref;
+      try {
+        await apiClient().reply(payload);
+      } catch (error) {
+        // The words are already with the agent; only the record failed, so say that instead of
+        // marking the message unsent.
+        this.note = { id: `note-${msg.id}`, text: `Reply sent, but recording it failed: ${String(error?.message ?? error).slice(0, 120)}` };
       }
-      const result = await exec(COLLIE(), args).catch((error) => ({ code: 1, stderr: String(error?.message ?? error) }));
-      if (result.code !== 0) p.failed = (result.stderr || result.stdout || "Reply failed").trim();
-      else p.delivered = true;
       cx.notify();
     });
-    return true;
+    return sent;
   }
 
   deliver(msg, cx) {
@@ -1864,9 +1880,8 @@ export default class Chat extends View {
     const folder = this.t?.foreground?.cwd ?? this.t?.cwd;
     if (!folder) return;
     const args = [...(this.machine ? ["--on", this.machine] : []), "list", "--json", "--folder", folder];
-    const r = await exec(COLLIE(), ["task", ...args]).catch(() => null);
     try {
-      const d = JSON.parse(r?.stdout ?? "{}");
+      const d = await apiClient().task(args).catch(() => ({}));
       this.tasks = (d.tasks ?? []).map((x) => ({ ...x, folder: d.folder }));
     } catch {
       // a list that isn't JSON leaves the last known tasks in place
@@ -1908,8 +1923,8 @@ export default class Chat extends View {
   // Every folder's tasks on its machine (collie-task list --all): a space's tasks can be in any
   // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
-    const r = await exec(COLLIE(), ["task", ...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
-    try { const d = JSON.parse(r?.stdout ?? "null"); if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder }))); } catch {}
+    const d = await apiClient().task([...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
+    if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder })));
   }
 
   taskSig() {
@@ -2331,10 +2346,10 @@ export default class Chat extends View {
     this.resuming = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(COLLIE(), ["task", ...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder]);
-        let out = null;
-        try { out = JSON.parse(r.stdout || "null"); } catch {}
-        if (r.code !== 0 || !out?.terminal) throw new Error(out?.error || r.stderr?.trim().split("\n").pop() || "Its agent didn't start.");
+        const out = await apiClient()
+          .task([...(k.machine ? ["--on", k.machine] : []), "start", String(k.id), "--json", "--folder", k.folder])
+          .catch((error) => ({ error: String(error?.message ?? error) }));
+        if (!out?.terminal) throw new Error(out?.error || "Its agent didn't start.");
         const addr = k.machine && !String(out.terminal).includes("/") ? `${k.machine}/${out.terminal}` : out.terminal;
         setShared("tasks.thread", { ...(shared("tasks.thread") ?? {}), terminal: addr, log: null, note: null, at: Date.now() });
       } catch (e) {
@@ -2653,7 +2668,7 @@ export default class Chat extends View {
   key(x) {
     const q = this.findQuery();
     const found = q && String(x.text ?? x.code ?? "").toLowerCase().includes(q.toLowerCase()) ? `|f:${q}` : "";
-    const open = (x.kind === "tools" || x.kind === "brief") && this.opened.has(x.id);
+    const open = (x.kind === "tools" || x.kind === "brief" || x.kind === "think") && this.opened.has(x.id);
     const shown = open && x.steps ? x.steps.filter((s) => this.results.get(s.id) != null).length : 0;
     const streaming = x.streaming === true;
     return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}${streaming ? "|streaming" : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
@@ -2765,6 +2780,7 @@ export default class Chat extends View {
       case "day": return 18;
       case "user": case "pending": return 30 + lines(x.text, w * 0.8 - 24) * 20 + (x.from ? 17 : 0) + ((x.images || x.files?.length) ? 20 : 0);
       case "agent": return 30 + (x.clip ?? lines(x.text, w * 0.8 - 24) * 21);
+      case "think": return this.opened.has(x.id) ? 26 + lines(x.text, w) * 19 : 20;
       case "tools": return this.opened.has(x.id) ? 26 + x.steps.length * 19 : 20;
       case "artifact": return x.pending || x.line ? 20 : 62;
       case "tasknews": return 20;
@@ -2906,6 +2922,17 @@ export default class Chat extends View {
       case "imgs":
         return col(h_flex().w_full().gap(THUMB_GAP).items_start().justify_end().when(Boolean(x.faded), (el) => el.opacity(0.55))
           .children(this.fitThumbs(x.paths).boxes.map((b) => this.shot(t, b).cursor_pointer())), 18, 4);
+      case "think": {
+        // A narration block: its own fold, closed by default; open, its text (selectable) sits under the line.
+        const open = this.opened.has(x.id);
+        return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+          .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
+            .child(svg(`mods/collie-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none())
+            .child(div().flex_none().text_color(t.muted).child("Thinking"))
+            .when(!open, (el) => el.child(div().flex_1().min_w(0).truncate().child(String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))))
+          .when(open, (el) => el.child(div().pl(18).pt(6).text_size(12.5).text_color(t.muted)
+            .child(TextView.markdown(`${pre}chat-think-${x.id}`, x.text || " ").selectable(true)))), 12, 0);
+      }
       case "agent":
         return pad(theirs(x.text));
       case "codehead": {
@@ -3001,6 +3028,18 @@ export default class Chat extends View {
       .child(v_flex().absolute().left(0).right(0).bottom(0).children(fade.map((o) => div().w_full().h(8).bg(bg).opacity(o))));
   }
 
+  // A secondary press on a row: its words to the clipboard. Rows inside the transcript's virtual
+  // list take no handlers, so a text selection cannot start there; this copies a message without
+  // hunting for its band's icon. A reply copies its whole text, a code block its code.
+  copyRow(key, rows, cx) {
+    const row = rows.find((r) => r.id === key);
+    const text = row?.bar?.target ?? row?.code ?? (typeof row?.text === "string" ? row.text : "");
+    if (!text) return;
+    this.copy(text, row.bar?.id ?? row.id, cx);
+    toast({ title: "Copied", body: `${text.split("\n").length} lines`, level: "info" });
+    cx.notify();
+  }
+
   // A press on a row: open a tools row, copy a code block, or a message action.
   clickRow(key, rows, cx, sizes) {
     const row = rows.find((r) => r.id === key);
@@ -3021,7 +3060,7 @@ export default class Chat extends View {
       if (c?.kind === "input") (c.state ?? null)?.focus();
       else c?.fn?.(cx);
     }
-    else if (row.kind === "brief") { if (this.opened.has(key)) this.opened.delete(key); else this.opened.add(key); }
+    else if (row.kind === "brief" || row.kind === "think") { if (this.opened.has(key)) this.opened.delete(key); else this.opened.add(key); }
     else if (row.kind === "fold") {
       // Only on its words (as rowBare() draws them: the column's edge, the bubble's padding in).
       const off = (this.press?.x ?? -1) - this.edges().left - 12;
@@ -3456,13 +3495,13 @@ export default class Chat extends View {
 
   // The box's height. A hidden copy of the words at the box's width (composer()) says how many
   // rows they take; the textarea gets one row more than that, the spare one tucked under the
-  // toolbar, so its words never overflow it: no scrollbar and no nudge while they fit (8
-  // rows). Past 8 it shows 8 and scrolls, with its bar. A taller box shortens the list above
+  // toolbar, so its words never overflow it: no scrollbar and no nudge while they fit (16
+  // rows). Past 16 it shows 16 and scrolls, with its bar. A taller box shortens the list above
   // it, so the list goes back to its end the same frame when it was following the newest.
   sizeBox() {
     const rows = this.lineH && this.textH ? Math.max(1, Math.round(this.textH / this.lineH)) : 1;
-    const want = Math.min(rows, 8);
-    const spare = Boolean(this.lineH) && rows <= 8;
+    const want = Math.min(rows, 16);
+    const spare = Boolean(this.lineH) && rows <= 16;
     const key = `${want}|${spare}`;
     if (key === this.boxKey) return;
     this.boxKey = key;
@@ -3581,7 +3620,7 @@ export default class Chat extends View {
       .child(this.slashList(t, list) ?? div())
       .child(this.tiles(t) ?? div())
       // The padding is around the textarea, not on it: its own height is then exactly its rows
-      // (auto-grow, 1 to 8), so it never overflows itself by the padding, which showed a
+      // (auto-grow, 1 to 16), so it never overflows itself by the padding, which showed a
       // scrollbar in an empty box and made it scroll a few pixels on each new line.
       .child(div().relative().w_full().min_h(TEXT_ROW).px(12).pt(9).pb(4)
         // Measured, unseen: a line's height, and the words' height at the box's width (sizeBox()).
@@ -3702,8 +3741,7 @@ export default class Chat extends View {
       const text = request.action.text;
       cx.timer.after(0, () => {
         const had = this.box.value().trim();
-        this.box.set_value(had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
-        this.box.focus();
+        fillBox(this.box, had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
       });
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
@@ -3854,7 +3892,8 @@ export default class Chat extends View {
           });
         })
           .track_scroll(this.scroll).size_full()
-          .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes)))
+          .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes))
+          .on_item_secondary_click((key, _e, cx) => this.copyRow(key, rows, cx)))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
         .child(this.measurer(rows, keys, t))
         // Cards' controls measured (strips.js hit()), and where question cards' keys come in.

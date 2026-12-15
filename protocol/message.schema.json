@@ -113,21 +113,6 @@
         "name": { "type": "string", "maxLength": 200, "description": "仓库名。" }
       }
     },
-    "attachments": {
-      "type": "array",
-      "maxItems": 20,
-      "description": "来源已经有的引用(MR / issue / note / diff 等);正文仍在 data_ref,这里只放指针。",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["kind", "url"],
-        "properties": {
-          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "description": "引用种类,由来源命名。" },
-          "url": { "type": "string", "maxLength": 1000, "description": "引用地址。" },
-          "title": { "type": "string", "maxLength": 300, "description": "可选标题,便于人读。" }
-        }
-      }
-    },
     "space_candidates": {
       "type": "array",
       "items": {
@@ -161,6 +146,29 @@
           "description": "可选的对象链接。"
         }
       }
+    },
+    "state": { "type": ["string", "null"], "maxLength": 40, "description": "对象在来源侧的状态；null = 这个来源不知道。" },
+    "author": { "type": ["string", "null"], "maxLength": 200, "description": "作者标识；null = 这个来源不知道。" },
+    "labels": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 100 }, "description": "标签；来源没有标签概念时为空数组。" },
+    "draft": { "type": ["boolean", "null"], "description": "是否草稿；null = 这个来源不知道。" },
+    "assignees": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "指派人；null = 来源没有报告（不知道），确认为空时为 []。" },
+    "reviewers": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "maxLength": 200 }, "description": "评审人；null = 来源没有报告（不知道），确认为空时为 []。" },
+    "milestone": { "type": ["string", "null"], "maxLength": 200, "description": "里程碑；null = 这个来源不知道。" },
+    "merge_status": { "type": ["string", "null"], "maxLength": 40, "description": "合并状态；null = 这个来源不知道。" },
+    "change": {
+      "description": "这一次变了什么。\"unknown\" = 来源知道但没说。",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "fields"],
+          "properties": {
+            "action": { "type": "string", "minLength": 1, "maxLength": 40 },
+            "fields": { "type": "array", "maxItems": 40, "items": { "type": "string", "maxLength": 40 } }
+          }
+        },
+        { "const": "unknown" }
+      ]
     },
     "reply": {
       "$ref": "#/$defs/reply",

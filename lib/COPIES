@@ -2,6 +2,7 @@
 # A mod can only import files in its own folder, so each needs its own copy.
 # core/<file>: the shared core (core/ beside lib/), copied to mods/<mod>/core/<file>.
 # ui.js: the shared UI primitives, copied into each mod that draws with them.
+collie-client.js: collie-inbox collie-chat collie-settings
 inbox-queue.js: collie-inbox collie-chat
 ticket-dot.js: collie-inbox
 artview.js: collie-inbox collie-artifacts

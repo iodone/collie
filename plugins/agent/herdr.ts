@@ -184,11 +184,18 @@ export async function waitForHerdrReceipt(
     if (!proof || typeof proof !== "object") throw new Error("ready task is missing proof");
     const proofId = text(proof.id, "proof id");
     const proofTitle = text(proof.title, "proof title");
-    const commits = (evidence.commits?.list ?? []).map((row: unknown) =>
-      Array.isArray(row) ? `commit:${row[0]}` : `commit:${String(row)}`,
-    );
-    const proofRef = `artifact:${proofId}`;
-    const refs = [...new Set([...commits, proofRef])] as string[];
+    // The Task layer reports commits as {sha, subject} and changed files as {path, added, removed};
+    // it cannot declare refs of its own. So the anchors are derived from what it does report, and
+    // nothing is invented: an artifact id is not an anchor anyone can re-open.
+    const commits = (evidence.commits?.list ?? []).flatMap((row: unknown) => {
+      const sha = Array.isArray(row) ? row[0] : (row as Json)?.sha;
+      return typeof sha === "string" && sha ? [`commit:${sha}`] : [];
+    });
+    const files = (evidence.diff?.list ?? []).flatMap((row: unknown) => {
+      const path = Array.isArray(row) ? row[0] : (row as Json)?.path;
+      return typeof path === "string" && path ? [`file:${path}`] : [];
+    });
+    const refs = [...new Set([...commits, ...files])] as string[];
 
     return {
       id: receiptId(),

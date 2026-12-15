@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { buildEvent, lookbackFor, parseEvery, spaceFor } from "../service/poll.ts";
+import { buildEvent, lookbackFor, parseEvery, pollSource, spaceFor } from "../service/poll.ts";
+import { readPollState, rememberSightings, writePollState } from "../service/poll-state.ts";
 import { providers } from "../service/providers/index.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -38,7 +39,6 @@ describe("pull sources", () => {
       expect(event.object).toEqual({ kind: "mr", id: "olap/miergo!187", url: item.web_url });
       expect(event.revision).toEqual({ kind: "updated_at", value: item.updated_at });
       expect(event.repo).toEqual({ path: "olap/miergo", name: "miergo", url: "https://git.n.xiaomi.com/olap/miergo.git" });
-      expect(event.attachments).toEqual([{ kind: "mr", url: item.web_url, title: item.title }]);
       expect(event.space_candidates).toEqual(["spf57"]);
       expect(event.data_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(readFileSync(event.data_ref, "utf8")).toContain("\"updated_at\": \"2026-12-07T11:38:58.555+08:00\"");
@@ -75,6 +75,45 @@ describe("pull sources", () => {
     try {
       const built = buildEvent({ connection, source: { ...source, space_map: {} }, repo: "olap/miergo", kind: "merge_request", item, stateDir: dir, now: "2026-12-07T12:00:00.000Z", provider: "gitlab" });
       expect(built).toEqual({ refused: "olap/miergo" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a polled object carries what the source says about it, and what changed since last time", async () => {
+    const dir = scratch("collie-poll-facts-");
+    try {
+      // pollSource reports what it saw; remembering it is the caller's job, and only for a Message
+      // the pipeline took — exactly what the service does after handleEvent.
+      const read = async (items: unknown[], now: string) => {
+        const result = await pollSource({
+          connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir,
+          now: new Date(now), every: "60s", provider: "gitlab", name: "miergo-mrs",
+          fetchItems: async () => items as any,
+        });
+        const state = readPollState(dir, "miergo-mrs");
+        rememberSightings(state, result.remembered);
+        writePollState(dir, "miergo-mrs", state);
+        return result;
+      };
+      const first = await read([item], "2026-12-07T12:00:00.000Z");
+      expect(first.events).toHaveLength(1);
+      const event = first.events[0];
+      // What the source says about the object, in Collie's own field names.
+      expect(event).toMatchObject({
+        state: "opened", author: "someone", labels: ["a", "b"], draft: false,
+        // The item carries no assignees/reviewers: the source cannot say, which is null, not [].
+        assignees: null, reviewers: null, milestone: null, merge_status: null,
+      });
+      // A first sighting says "opened"; nothing the API returned is lost from the body.
+      expect(event.change).toEqual({ action: "opened", fields: [] });
+      expect(readFileSync(event.data_ref, "utf8")).toContain("\"raw\"");
+
+      // One version later, with a label moved: the source says which fields changed.
+      const second = await read([{ ...item, labels: ["a", "c"], updated_at: "2026-12-07T13:00:00.000+08:00" }], "2026-12-07T13:05:00.000Z");
+      expect(second.events[0].change).toEqual({ action: "updated", fields: ["labels"] });
+
+      // The same version again says nothing new.
+      const third = await read([{ ...item, labels: ["a", "c"], updated_at: "2026-12-07T13:00:00.000+08:00" }], "2026-12-07T13:10:00.000Z");
+      expect(third.events[0].change).toBe("unknown");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -227,8 +227,8 @@
         "spawn": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["title", "brief_ref", "base", "access"],
-          "description": "spawn_task 的执行目标与权限。",
+          "required": ["title", "brief_ref", "base", "access", "repodir", "acceptance", "proof_required"],
+          "description": "spawn_task 的执行目标与权限。Task 描述必须自足：仓库、目录、验收与 proof 要求都写在这里，不靠 Task 自己从正文猜。",
           "properties": {
             "title": {
               "type": "string",
@@ -236,6 +236,16 @@
               "maxLength": 200,
               "pattern": "^(?![\\s-])[^{}\\r\\n]*$",
               "description": "不会解释为命令行选项或模板的 Task 标题。"
+            },
+            "object": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "id"],
+              "description": "这个 Task 关于哪个对象：service 用它保证一个对象只有一个活跃 Task，并把 Task 记进对象索引。省略时用 message.object；确实不属于任何对象写 kind 为 none。",
+              "properties": {
+                "kind": { "enum": ["mr", "issue", "note", "pipeline", "none"], "description": "Collie 自己的对象种类；GitHub 的 PR 也是 mr。" },
+                "id": { "type": "string", "minLength": 1, "maxLength": 300, "description": "对象在来源侧的 id，例如 olap/sol-datum!90。" }
+              }
             },
             "brief_ref": {
               "type": "string",
@@ -255,6 +265,36 @@
             "access": {
               "enum": ["read", "edit", "full"],
               "description": "worker 沙箱权限；full 会命中权限护栏。"
+            },
+            "repodir": {
+              "type": ["string", "null"],
+              "pattern": "^(/|~/).+",
+              "maxLength": 500,
+              "description": "Task 运行的仓库目录（绝对路径）。null 表示『Space folder 就是仓库』——不许缺省，缺省就是猜。消息自己指名了仓库时 null 不成立，service 会问。"
+            },
+            "repo": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "来源侧仓库事实，原样带进 brief 的 Repository 段。",
+              "properties": {
+                "path": { "type": "string", "maxLength": 500, "description": "来源侧仓库路径，例如 group/project。" },
+                "url": { "type": "string", "maxLength": 500, "description": "clone URL。" },
+                "name": { "type": "string", "maxLength": 200, "description": "仓库名。" }
+              }
+            },
+            "acceptance": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "description": "验收条件：交付时必须成立的事实。Task 不自己推断。"
+            },
+            "proof_required": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 10,
+              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "description": "proof.refs 必须给出的锚点，例如 commit:*、file:tests/…（结尾的 * 按前缀匹配）。留空表示这份交付没有约定的锚点：它必须有可以打开的凭据。"
             }
           },
           "allOf": [

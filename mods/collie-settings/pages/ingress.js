@@ -1,7 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
-import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
+import { TEXT, RADIUS, H, button, copyable, field, iconButton, menuRow, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
+import { spaceControl } from "./workspace.js";
 
 
 /** A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM. */
@@ -19,7 +20,7 @@ export function appRow(owner, t, name, app, record = null) {
     const key = owner.appKeys[name] ?? null;
     const counts = record?.counts ?? {};
     const rest = record
-      ? `last event ${when(record.last_event_at)} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last event ${when(record.last_event_at)} · accepted ${counts.accepted ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : null;
     // An app files into exactly one Space: the row says which, so a key is never a guess.
     const space = owner.liveSpaces().find((item) => item.id === app.space) ?? null;
@@ -37,7 +38,11 @@ export function appRow(owner, t, name, app, record = null) {
 }
 
 export function spaceOfRepo(owner, source, repo) {
-    return source.space_map?.[repo] || source.space || null;
+    const map = source.space_map ?? {};
+    // A mapping this repository names itself is its own answer, even an empty one (refused at the
+    // poll); only a repository that names none rides the source's Space.
+    if (Object.prototype.hasOwnProperty.call(map, repo)) return map[repo] || null;
+    return source.space || null;
 }
 
 export function routedRepos(owner, source, spaceId) {
@@ -100,7 +105,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const seen = record ?? owner.ingressState.activity?.sources?.[name] ?? null;
     const counts = seen?.counts ?? {};
     const status = seen
-      ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · refused ${counts.refused ?? 0}`
+      ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet";
     // The badge says a repository is there. An error is said once, in the line under the poll.
     const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : "";
@@ -109,10 +114,25 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       .split("; ")
       .map((line) => line.replace(/^\S+ \S+: /, "").replace(/\s+for\s+\S+$/, "").trim())
       .filter(Boolean))].join(" · ");
-    const picked = spaces.find((space) => space.id === source.space) ?? null;
+    // Where this row's repository goes, by the same rule the poll resolves it with. A repository
+    // that resolves to nothing is refused at the poll, so an unbound row says so.
+    const routedId = owner.spaceOfRepo(source, repo);
+    const routed = spaces.find((space) => space.id === routedId) ?? null;
     const open = owner.repoSpaceOpen === name;
     const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
     const states = source.states?.length ? source.states : ["opened"];
+    const map = source.space_map ?? {};
+    const others = [
+      ...Object.entries(map).filter(([repoName]) => repoName !== repo).map(([repoName, id]) => `${repoName} → ${id || "没有 Space"}`),
+      ...(source.repos ?? []).filter((repoName) => repoName !== repo && !Object.prototype.hasOwnProperty.call(map, repoName))
+        .map((repoName) => `${repoName} → ${source.space || "没有 Space"}（跟随默认）`),
+    ];
+    // A pick writes this repository's own mapping and nothing else: the source's Space stays what
+    // the other repositories ride, so a pick for one repository never moves another.
+    const pick = (spaceId, cx) => {
+      owner.repoSpaceOpen = null;
+      owner.saveSource(name, { space_map: { ...map, [repo]: spaceId ?? "" } }, cx);
+    };
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
@@ -121,6 +141,19 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
           kind: "secondary", disabled: owner.polling === name,
           onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
+      // The Space this repository's events go to, and the picker that changes it.
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().w(56).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("Space", { color: t.dim })))
+        .child(spaceControl(owner, t, `ingress-${name}`, routed, open, false, () => { owner.repoSpaceOpen = open ? null : name; }))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(routed ? t.dim : t.ansi1)
+          .child(copyable(routed ? (routed.folder ?? routed.id) : "没有 Space：这个仓库的事件会被拒绝", { color: routed ? t.dim : t.ansi1 }))))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .child(menuRow(`ingress-${name}-none`, "没有 Space（不投递）", { check: !routedId, onClick: (_e, cx) => pick(null, cx) }))
+        .children(spaces.map((space) => menuRow(`ingress-${name}-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ?? null, check: space.id === routedId, onClick: (_e, cx) => pick(space.id, cx),
+        })))))
+      .when(Boolean(others.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim)
+        .child(copyable(`其它仓库的映射：${others.join("，")}`, { color: t.dim }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
 }
@@ -163,7 +196,7 @@ export function exampleSection(owner, t, tabs, box) {
 export function examples(owner, t, app, listener, spaceId) {
     const key = app ? `${app.key_prefix ?? "collie_sk_"}…` : "<key>";
     const url = listener ? `http://${listener.host}:${listener.port}/v1/ingress` : "http://127.0.0.1:8787/v1/ingress";
-    const envelope = `{"source":"im","event":"im.message","native_id":"om_1","subject":"…","space":"${spaceId}"}`;
+    const envelope = `{"source":"im","event":"im.message","subject":"…","revision":{"kind":"updated_at","value":"2026-12-09T10:00:00Z"},"space":"${spaceId}"}`;
     const text = owner.exampleTab === "http"
       ? [`export COLLIE_INGRESS_KEY=${key}`, `curl -X POST ${url} -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`, ``, `# event.json`, envelope].join("\n")
       : [`export COLLIE_INGRESS_KEY=${key}`, `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`, ``, `# event.json`, envelope].join("\n");
@@ -238,6 +271,10 @@ export function pullPage(owner, t) {
         .child(div().w(240).flex_none().child(Input.new(owner.newSource).w_full().text_size(TEXT.label)))
         .child(div().flex_1())
         .child(iconButton("ingress-add-source", "mods/collie-chrome/plus.svg", (cx) => owner.addRepo(cx))))
+      // Why a repository was not added: already listed, no connection yet, or a refused write.
+      // Without this the button looks dead.
+      .when(Boolean(owner.sourceError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(`error: ${owner.sourceError}`, { color: t.ansi1 }))))
 }
 
 export function pushPage(owner, t) {

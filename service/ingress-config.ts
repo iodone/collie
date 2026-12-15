@@ -13,6 +13,15 @@ export type ConnectionConfig = {
   enabled?: boolean;
 };
 
+/** What a source wants and what it refuses; a hit never reaches the Coordinator. */
+export type SourceRules = {
+  labels?: string[];
+  authors?: string[];
+  assignees?: string[];
+  draft?: boolean;
+  bot?: boolean;
+};
+
 /** What to read on a connection, how often, and which Space each repository belongs to. */
 export type SourceConfig = {
   connection?: string;
@@ -22,6 +31,10 @@ export type SourceConfig = {
   every?: string;
   space?: string;
   space_map?: Record<string, string>;
+  /** Declared, never inferred: where a repository this source reads lives on this machine. */
+  repo_dirs?: Record<string, string>;
+  include?: SourceRules;
+  exclude?: SourceRules;
   enabled?: boolean;
 };
 

@@ -125,11 +125,12 @@ class InstallTest(unittest.TestCase):
         self.assertTrue((self.root / ".config/herdr-app/bin/collie-secret").is_file())
         self.assertTrue((self.root / ".local/share/collie/service/main.ts").is_file())
         self.assertTrue((self.root / ".local/share/collie/protocol/invariants.mjs").is_file())
-        self.assertFalse((self.root / ".local/bin/collie-receipts").exists())
-        self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-receipts", os.X_OK))
-        self.assertFalse((self.root / ".local/bin/collie-inbox").exists())
-        self.assertTrue(os.access(self.root / ".config/herdr-app/bin/collie-inbox", os.X_OK))
-        self.assertTrue((self.root / ".config/herdr-app/bin/collie_service.py").is_file())
+        # The Inbox and Receipt reads are `collie inbox` / `collie receipts` now, and the mods read
+        # them through the client: neither has a binary of its own any more.
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie-receipts").exists())
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie-inbox").exists())
+        # No transport module of its own any more: the mods read the service through the client.
+        self.assertFalse((self.root / ".config/herdr-app/bin/collie_service.py").exists())
         self.assertFalse((self.root / ".local/bin/collie-task").exists())
         task = self.root / ".config/herdr-app/bin/collie-task"
         self.assertTrue(task.is_file())
@@ -145,13 +146,85 @@ class InstallTest(unittest.TestCase):
         result = self.run_cli("doctor", "--root", self.root)
         self.assertIn("doctor: all checks passed", result.stdout)
 
-    def test_installed_query_helpers_resolve_the_shared_transport(self):
+    def stale_service(self):
+        """A process that looks like this root's service, and an api.json naming older code."""
+        entry = self.root / ".local/share/collie/service/main.ts"
+        api = self.root / ".local/state/collie/api.json"
+        api.parent.mkdir(parents=True, exist_ok=True)
+        api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": entry.stat().st_mtime * 1000 - 600_000}))
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", str(entry)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, entry, api
+
+    def test_install_restarts_a_service_that_predates_it(self):
+        self.install()
+        # A stand-in `bun`: it names the code it loaded, then stays up like a service.
+        (self.fake_bin / "bun").write_text(
+            "#!/bin/sh\n"
+            'python3 - "$1" <<\'PY\'\n'
+            "import json, pathlib, sys, time\n"
+            "entry = pathlib.Path(sys.argv[1])\n"
+            "state = entry.parents[4] / '.local/state/collie'\n"
+            "state.mkdir(parents=True, exist_ok=True)\n"
+            "(state / 'api.json').write_text(json.dumps({'host': '127.0.0.1', 'port': 8787,"
+            " 'code_mtime': entry.stat().st_mtime * 1000}))\n"
+            "time.sleep(60)\n"
+            "PY\n"
+        )
+        (self.fake_bin / "bun").chmod(0o755)
+        stale, entry, api = self.stale_service()
+        result = self.install()
+        # The old process is gone, a new one runs the installed entry, and doctor is green.
+        running = subprocess.run(["pgrep", "-f", str(entry)], capture_output=True, text=True).stdout.split()
+        self.assertNotIn(str(stale.pid), running)
+        self.assertTrue(running, "no service is running after the restart")
+        self.assertIn("doctor: all checks passed", result.stdout)
+        self.assertGreaterEqual(json.loads(api.read_text())["code_mtime"], entry.stat().st_mtime * 1000 - 1000)
+
+    def test_install_leaves_a_stale_service_alone_when_told_not_to(self):
+        self.install()
+        stale, entry, _ = self.stale_service()
+        result = self.install("--no-restart")
+        self.assertIn(str(stale.pid), subprocess.run(["pgrep", "-f", str(entry)], capture_output=True, text=True).stdout)
+        self.assertIn("predates the installed code", result.stdout)
+
+    def test_doctor_says_a_service_that_predates_the_install_is_stale(self):
+        self.install()
+        entry = self.root / ".local/share/collie/service/main.ts"
+        api = self.root / ".local/state/collie/api.json"
+        # `service_running` asks pgrep for this entry path, so the stand-in carries it.
+        stand_in = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; time.sleep(60)", str(entry)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.addCleanup(stand_in.wait)
+            self.addCleanup(stand_in.kill)
+            installed_ms = entry.stat().st_mtime * 1000
+            # Loaded what is installed: fresh.
+            api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": installed_ms}))
+            fresh = self.run_cli("doctor", "--root", self.root)
+            self.assertIn("running service loaded the installed code", fresh.stdout)
+            # Loaded the code from before the install: stale, and doctor has to fail.
+            api.write_text(json.dumps({"host": "127.0.0.1", "port": 8787, "code_mtime": installed_ms - 60_000}))
+            stale = self.run_cli("doctor", "--root", self.root, expected=1)
+            self.assertIn("running service predates the installed code", stale.stdout)
+        finally:
+            stand_in.kill()
+
+    def test_installed_query_commands_reach_the_service(self):
         self.install()
         environment = os.environ.copy()
         environment.update({"HOME": str(self.root), "PATH": f"{self.fake_bin}:/usr/bin:/bin"})
-        for name, args in (("collie-inbox", []), ("collie-receipts", ["list", "--json"])):
+        # The Inbox and Receipt reads are subcommands of the one CLI, and they fail by saying the
+        # service is not there — not by failing to import anything.
+        for args in (["inbox"], ["receipts"]):
             result = subprocess.run(
-                [sys.executable, str(self.root / ".config/herdr-app/bin" / name), *args],
+                [sys.executable, str(self.root / ".config/herdr-app/bin/collie"), *args],
                 capture_output=True, text=True, env=environment, timeout=20, check=False,
             )
             self.assertNotIn("ModuleNotFoundError", result.stderr)

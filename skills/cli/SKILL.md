@@ -102,13 +102,13 @@ collie task show <task> --json
 
 | Command | Use |
 |---|---|
-| `collie task add <title> [--prompt <brief>]` | Create a `todo` Task. |
-| `collie task list --json` | List Tasks. |
+| `collie task add <title> --object <kind>:<id> [--prompt <brief>]` | Create a `todo` Task. The object is required: `mr:olap/sol-datum!90` (a GitHub pull request is `mr` too), `issue:olap/miergo#225`, or `none` for work about no object. Without it the service refuses the add. Adding a Task for an object that already has a `running` / `ready` Task is refused. |
+| `collie task list --json [--all] [--slim] [--state running,ready] [--object <kind>:<id>]` | List Tasks; each one carries the `object` it is about. Filter to what is still active before creating anything. |
 | `collie task show <task> --json` | Read one Task. |
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
-| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. |
+| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. Collie derives the proof's refs from the commits and the changed files you report. The delivery is refused when it carries nothing a person can open, or when its refs miss an anchor the brief names under `## Proof`. |
 | `collie task accept <task>` | Accept a ready delivery: `ready → done`. |
 | `collie task done <task>` | Finish a Task that should not continue. |
 

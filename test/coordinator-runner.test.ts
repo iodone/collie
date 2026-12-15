@@ -38,7 +38,7 @@ describe("one-shot Coordinator", () => {
     expect(coordinatorCliArgs({ cli: "codex", model: "gpt-5", effort: "high" }))
       .toEqual(["exec", "--json", "-", "--model", "gpt-5", "-c", 'model_reasoning_effort="high"']);
     expect(coordinatorCliArgs({ cli: "claude", model: "default", effort: "medium" }))
-      .toEqual(["-p", "--output-format", "json", "--effort", "medium"]);
+      .toEqual(["-p", "--output-format", "json", "--strict-mcp-config", "--effort", "medium"]);
   });
 
   test("passes configured speed and permissions to one-shot Coordinators", () => {
@@ -46,7 +46,7 @@ describe("one-shot Coordinator", () => {
       "exec", "--json", "-", "-c", 'service_tier="default"', "-s", "read-only", "-a", "on-request",
     ]);
     expect(coordinatorCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
-      "-p", "--output-format", "json", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
+      "-p", "--output-format", "json", "--strict-mcp-config", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
     ]);
   });
 
@@ -149,6 +149,18 @@ describe("CoordinatorResult validation", () => {
       run: async () => JSON.stringify(message),
     });
     expect(output.result).toEqual(message);
+  });
+
+  test("normalizes a missing nullable key and a one-line why", () => {
+    // A model that omits `message` and writes a long `why` still made a decision: the envelope's
+    // spelling is repaired, and the summary is cut to the cap the schema states.
+    const long = "x".repeat(160);
+    const normalized = validateCoordinatorResult({
+      decision: { why: long, actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } },
+      request: null,
+    }, options);
+    expect(normalized.message).toBeNull();
+    expect(normalized.decision?.why).toHaveLength(140);
   });
 
   test("rejects an all-null result and blank messages", () => {

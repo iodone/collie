@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { loadIngressConfig } from "../service/ingress-config.ts";
+import { DEFAULT_POLICY } from "../service/settings.ts";
+
+const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -79,4 +82,51 @@ describe("Settings writes", () => {
     // The token_ref names an entry that is not in the vault: the page must be able to say so.
     expect(service.settingsSnapshot().ingress.checks.connections.gitlab).toMatchObject({ vault: false });
   });
+});
+
+describe("Standing instructions", () => {
+  test("Everywhere is the standard; a Space's own replaces it, and Reset goes back a layer", async () => {
+    const { service } = serviceWith({});
+    // The first start filled Everywhere with Collie's own policy, and offers it as what Reset puts back.
+    expect(service.workspaceSettings().policy).toMatchObject({ value: DEFAULT_POLICY, source: "everywhere", own: true, preset: DEFAULT_POLICY });
+    await expect(service.writeWorkspaceSetting({ layer: "machine", kind: "policy", value: "x" }))
+      .rejects.toThrow("Everywhere or per Space");
+
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "只接指派给我的。" });
+    expect(service.workspaceSettings().policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: true, own_text: "只接指派给我的。" });
+    // A Space that sets nothing runs on Everywhere's words, and its own editor is empty.
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: false, own_text: "" });
+
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: "这里只做数据修复。" });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "这里只做数据修复。", source: "space", own: true, own_text: "这里只做数据修复。" });
+    // A Space's own replaces what it inherits: it is not read under Everywhere's words.
+    expect(service.workspaceSettings().policy.value).toBe("只接指派给我的。");
+
+    // Reset takes one layer off: the Space inherits again, and Everywhere's own Reset is Collie's.
+    await service.writeWorkspaceSetting({ layer: "space", space: "sp1", kind: "policy", value: null });
+    expect(service.workspaceSettings({ space: "sp1" }).policy).toMatchObject({ value: "只接指派给我的。", source: "everywhere", own: false });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: null });
+    expect(service.workspaceSettings().policy).toMatchObject({ value: "", source: "default", own: false });
+  });
+
+  test("a Space that sets nothing is still in the snapshot, with an empty editor of its own", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-policy-space-"));
+    paths.push(dir);
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
+      workspaces: { sp1: { name: "One", folder: dir } },
+    });
+    await service.refreshSettingsSnapshot();
+    // The registry knows it, settings.json does not: the page must still be able to show it.
+    expect(service.settingsSnapshot().workspace.sp1.policy).toMatchObject({ own: false, own_text: "", value: DEFAULT_POLICY, source: "everywhere" });
+  });
+
+  test("the cap is the Case's: over it is refused, at it is kept", async () => {
+    const { service } = serviceWith({});
+    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2001) }))
+      .rejects.toThrow("at most 2000 characters");
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: "x".repeat(2000) });
+    expect(service.workspaceSettings().policy.value).toHaveLength(2000);
+  });
+
 });
