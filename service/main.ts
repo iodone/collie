@@ -73,7 +73,11 @@ import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
-import { DEFAULT_POLICY, layerObject, machineKey, MACHINE_KEYS, NOTIFY_KEYS, resolveMachine, resolveNotify, resolvePolicy, resolveTaskStore, TASK_STORE_KEYS } from "../kernel/settings-model.ts";
+import {
+  DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeCoordinatorRunner, NOTIFY_KEYS, POLICY_MAX,
+  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner,
+  setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
+} from "../kernel/settings-model.ts";
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
@@ -93,6 +97,8 @@ export interface CollieServiceOptions {
   coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
+  /** Where the page's settings snapshot is written; the state directory unless told otherwise. */
+  settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
   /** The page's connection checks; a test hands in its own fetch. */
   check?: { fetch?: FetchLike };
@@ -106,6 +112,9 @@ export class CollieService {
   readonly stateDir: string;
   readonly configDir: string;
   readonly collaboration: CollaborationRegistry;
+  readonly settingsFilesDir: string;
+  /** What the last settings write did, for the page's snapshot. */
+  #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
   /** The Spaces Collie may act in; an explicit option stands in for workspaces.json. */
   spaces: SpaceRegistry;
   spacesAt = 0;
@@ -128,6 +137,8 @@ export class CollieService {
     // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
     // mirror of Herdr's Spaces, and an explicit option stands in for it.
     this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
+    this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
+    mkdirSync(this.settingsFilesDir, { recursive: true });
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
     this.ledger = openLedger(join(this.stateDir, "ledger.json"));
@@ -137,6 +148,136 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    // The Settings page reads this when the window cannot run the CLI. At boot it is seeded without
+    // the health probe, so starting the service runs nothing but its own bookkeeping.
+    void this.refreshSettingsSnapshot(false);
+  }
+
+  /** Where the settings file the page reads and writes is; the service's own reader decides. */
+  #settingsPath(): string {
+    return this.#options.settingsPath ?? join(this.configDir, "settings.json");
+  }
+
+  #coordinatorPath(): string {
+    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
+  }
+
+  /** Every Space the page can pick: those with a layer of their own, and those Collie acts in. */
+  #taskStoreTargets(): string[] {
+    return [...new Set([...knownSpaces(this.#taskSettings()), ...Object.keys(this.#options.workspaces ?? {})])].sort();
+  }
+
+  /** Everywhere's Coordinator runner and role runners, each with its layer and whether Everywhere
+   *  sets it: what the Settings page's Collaboration tab shows. */
+  collaborationView(): Json {
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+    const settings = this.#taskSettings();
+    const coordinatorFile = this.#coordinatorSettings();
+    const ownCoordinator = asMap(asMap(coordinatorFile.everywhere).coordinator);
+    const ownRoles = asMap(asMap(settings.everywhere).roles);
+    const roles: Json = {};
+    for (const role of this.collaboration.roleCatalog().roles) {
+      roles[role.name] = {
+        ...resolveRoleRunner(settings, {}, role.name),
+        own: Object.keys(asMap(ownRoles[role.name])).length > 0,
+      };
+    }
+    return {
+      pushed_from: settings.pushed_from ?? null,
+      coordinator: { ...resolveCoordinator(coordinatorFile, null), own: Object.keys(ownCoordinator).length > 0 },
+      roles,
+    };
+  }
+
+  /** The same snapshot the page reads, over the API instead of the file. */
+  settingsSnapshot(): Json {
+    try {
+      return JSON.parse(readFileSync(join(this.settingsFilesDir, "settings-snapshot.json"), "utf8"));
+    } catch { return null; }
+  }
+
+  /** What the page shows when it cannot ask: every scope, the machines, the collaboration, the
+   *  ingress and the policy cap, in one file. A snapshot that cannot be written leaves the last. */
+  async refreshSettingsSnapshot(withHealth = true): Promise<void> {
+    try {
+      const workspace: Json = { everywhere: this.workspaceSettings() };
+      // Every Space the page can pick, not only those that already have a layer of their own: a
+      // Space that sets nothing still has values in force, and an empty editor for its own words.
+      const scopes = [...new Set([...this.#taskStoreTargets(), ...this.spaces.keys()])].sort();
+      for (const id of scopes) workspace[id] = this.workspaceSettings({ space: id });
+      const machines = await this.machineSettings({ health: withHealth });
+      const path = join(this.settingsFilesDir, "settings-snapshot.json");
+      const temporary = `${path}.${process.pid}.tmp`;
+      writeFileSync(temporary, `${JSON.stringify({
+        at: Date.now(), workspace, machines, collaboration: this.collaborationView(), ingress: this.ingressView(), last_write: this.#lastWrite,
+        // The cap the service enforces, so the page counts against the number that will refuse it.
+        policy: { max: POLICY_MAX },
+      }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(temporary, path);
+    } catch {
+      // A snapshot that cannot be written leaves the last one in place.
+    }
+  }
+
+  /**
+   * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
+   * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
+   * machine: the settings file belongs to the machine whose window set it.
+   */
+  async writeWorkspaceSetting(input: {
+    file?: string; layer: string; space?: string; machine?: string;
+    kind: string; role?: string; key?: string; value?: unknown;
+    source?: string; client?: string;
+  }): Promise<Json> {
+    // Ingress connections, sources and clients are not layered: they are one file's three maps.
+    if (input.kind === "ingress") return await this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
+    const layer = input.layer as "everywhere" | "machine" | "space";
+    if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
+    const readBack = { space: layer === "space" ? where.space ?? undefined : undefined };
+    const settings = this.#taskSettings();
+    try {
+      if (input.machine && input.machine !== machineKey(settings)) {
+        throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
+      }
+      if (isPushedCopy(settings)) {
+        throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
+      if (input.file === "coordinator") {
+        if (!input.key) throw new Error("a coordinator setting needs a key");
+        const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
+        this.#writeJson(this.#coordinatorPath(), next);
+        void this.refreshSettingsSnapshot();
+        return this.workspaceSettings(readBack);
+      }
+      if (input.kind === "task") {
+        if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
+      } else if (input.kind === "notify") {
+        if (!input.key || !NOTIFY_KEYS.includes(input.key as never)) throw new Error(`unknown notify setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setNotifyKey(settings, where, input.key as never, input.value ?? null));
+      } else if (input.kind === "machine") {
+        if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
+        void this.refreshSettingsSnapshot();
+        return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
+      } else if (input.kind === "role") {
+        if (!input.role) throw new Error("a role setting needs a role");
+        this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+      } else if (input.kind === "policy") {
+        // The Coordinator's standing instructions for this scope; an empty text deletes them.
+        this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
+      } else {
+        throw new Error(`unknown setting kind: ${input.kind}`);
+      }
+    } catch (error) {
+      this.#lastWrite = { at: Date.now(), ok: false, keys: [input.key ?? input.kind], error: error instanceof Error ? error.message : String(error) };
+      void this.refreshSettingsSnapshot();
+      throw error;
+    }
+    this.#lastWrite = { at: Date.now(), ok: true, keys: [input.key ?? input.kind] };
+    void this.refreshSettingsSnapshot();
+    return this.workspaceSettings(readBack);
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -256,7 +397,7 @@ export class CollieService {
    */
   workspaceSettings(input: { space?: string; machine?: string } = {}): Json {
     const space = input.space ?? null;
-    const settings = readSettings(this.#options.settingsPath ?? settingsPath());
+    const settings = this.#taskSettings();
     const target = { space, machine: input.machine ?? null };
     const tasks = resolveTaskStore(settings, target);
     const notify = resolveNotify(settings, target);
@@ -293,7 +434,7 @@ export class CollieService {
    * reports about itself. No Space is a layer here, so the page says so instead of offering one.
    */
   async machineSettings(input: { machine?: string; health?: boolean } = {}): Promise<Json> {
-    const settings = readSettings(this.#options.settingsPath ?? settingsPath());
+    const settings = this.#taskSettings();
     const machine = input.machine ?? null;
     const limits = resolveMachine(settings, machine);
     const layer = layerObject(settings, { layer: machine ? "machine" : "everywhere", machine });
@@ -493,6 +634,7 @@ export class CollieService {
     // The person who just saved is waiting: check before this answers, so the page's next read is
     // current. Nothing waits for a tick.
     await this.refreshChecks(true);
+    void this.refreshSettingsSnapshot();
     return next;
   }
 
