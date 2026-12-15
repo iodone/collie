@@ -1229,6 +1229,41 @@ def decision_deliver(args) -> int:
     return 0
 
 
+def coordinator_restart(args) -> int:
+    """Restart a Coordinator's agent with a new command, parked behind its chat.
+
+    The chat keeps the same agent and resumes its conversation when it can: the argv it sends
+    already carries `--resume`. The old terminal ends, the new one takes the chat's labels so the
+    chat follows the same conversation, and the address printed is the new terminal's.
+    """
+    try:
+        argv = json.loads(args.argv)
+    except ValueError as exc:
+        raise InstallError(f"--argv must be JSON: {exc}") from exc
+    if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item for item in argv):
+        raise InstallError("--argv must be a JSON array of non-empty strings")
+    terminal = _hc_json("get", args.address)
+    labels = terminal.get("labels") or {}
+    folder = (terminal.get("foreground") or {}).get("cwd") or terminal.get("cwd")
+    chat = args.chat or labels.get("herdr.chat")
+    origin = labels.get("herdr.chat.origin") or args.address
+    _hc("kill", args.address, required=False)
+    command = ["run", "--bg", "--json", "--no-parent", "--keep"]
+    if folder:
+        command += ["--cwd", folder]
+    if chat:
+        command += ["--label", f"herdr.chat={chat}", "--label", f"herdr.chat.origin={origin}"]
+    started = _hc_json(*command, *argv)
+    address = started.get("address")
+    if not isinstance(address, str) or not address:
+        raise InstallError("hc run printed no terminal address")
+    _hc("rm", args.address, required=False)
+    if chat:
+        subprocess.run(["herdr-app", "do", "terminal.park", "--terminal", address], capture_output=True, text=True)
+    print(address)
+    return 0
+
+
 def coordinator_retry(args) -> int:
     result = _service_post(args.root, "/coordinator/retry", {"message": args.message}, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
@@ -1584,6 +1619,12 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--file", default="-")
     commit.add_argument("--turn-id")
     commit.set_defaults(function=coordinator_commit)
+    restart = coordinator_sub.add_parser("restart")
+    restart.add_argument("address", help="the terminal whose agent is restarted")
+    restart.add_argument("--argv", required=True, help="JSON array: the new agent's command")
+    restart.add_argument("--chat", help="the chat pane the new agent is parked behind")
+    restart.add_argument("--resume", action="store_true", help="the command resumes the same conversation")
+    restart.set_defaults(function=coordinator_restart)
     retry = coordinator_sub.add_parser("retry")
     retry.add_argument("--root", type=Path, default=Path.home())
     retry.add_argument("--state-dir", type=Path)
