@@ -6,7 +6,7 @@ import { sourceEvent, verifySource } from "./sources.ts";
 import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/settings/workspace/write", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -53,6 +53,9 @@ export function serviceHandler(service: CollieService, { requireSecrets = false,
       }
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
+      }
+      if (request.method === "GET" && url === "/settings/snapshot") {
+        return send(response, 200, service.settingsSnapshot());
       }
       if (request.method === "GET" && url === "/settings/workspace") {
         return send(response, 200, service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined }));
@@ -136,6 +139,8 @@ export function serviceHandler(service: CollieService, { requireSecrets = false,
           ? await service.reach(input)
         : url === "/reach/probe"
           ? await service.reachProbe(input)
+        : url === "/settings/workspace/write"
+          ? await service.writeWorkspaceSetting(input)
         : url === "/v1/secret"
           ? await service.writeSecret(input)
         : url === "/app"
