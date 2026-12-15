@@ -1580,7 +1580,10 @@ export class CollieService {
     const folder = this.spaces.get(space)?.folder;
     const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
       ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
-      timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
+      // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
+      // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the
+      // lane open, so the budget is generous on purpose.
+      timeoutMs: this.#options.coordinator?.timeoutMs ?? 1_200_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(folder ? { cwd: folder } : {}),
     }));
