@@ -38,7 +38,11 @@ export function appRow(owner, t, name, app, record = null) {
 }
 
 export function spaceOfRepo(owner, source, repo) {
-    return source.space_map?.[repo] || source.space || null;
+    const map = source.space_map ?? {};
+    // A mapping this repository names itself is its own answer, even an empty one (refused at the
+    // poll); only a repository that names none rides the source's Space.
+    if (Object.prototype.hasOwnProperty.call(map, repo)) return map[repo] || null;
+    return source.space || null;
 }
 
 export function routedRepos(owner, source, spaceId) {
@@ -110,21 +114,24 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       .split("; ")
       .map((line) => line.replace(/^\S+ \S+: /, "").replace(/\s+for\s+\S+$/, "").trim())
       .filter(Boolean))].join(" · ");
-    // Where this row's repository goes: its own mapping first, then the source's Space. A
-    // repository that resolves to nothing is refused at the poll, so an unbound row says so.
-    const routedId = source.space_map?.[repo] || source.space || null;
+    // Where this row's repository goes, by the same rule the poll resolves it with. A repository
+    // that resolves to nothing is refused at the poll, so an unbound row says so.
+    const routedId = owner.spaceOfRepo(source, repo);
     const routed = spaces.find((space) => space.id === routedId) ?? null;
     const open = owner.repoSpaceOpen === name;
     const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
     const states = source.states?.length ? source.states : ["opened"];
-    const others = Object.entries(source.space_map ?? {}).filter(([repoName]) => repoName !== repo);
-    // A pick rebinds this row's repository to the source's Space, so its own mapping goes; the
-    // other repositories keep theirs.
+    const map = source.space_map ?? {};
+    const others = [
+      ...Object.entries(map).filter(([repoName]) => repoName !== repo).map(([repoName, id]) => `${repoName} → ${id || "没有 Space"}`),
+      ...(source.repos ?? []).filter((repoName) => repoName !== repo && !Object.prototype.hasOwnProperty.call(map, repoName))
+        .map((repoName) => `${repoName} → ${source.space || "没有 Space"}（跟随默认）`),
+    ];
+    // A pick writes this repository's own mapping and nothing else: the source's Space stays what
+    // the other repositories ride, so a pick for one repository never moves another.
     const pick = (spaceId, cx) => {
       owner.repoSpaceOpen = null;
-      const space_map = { ...(source.space_map ?? {}) };
-      delete space_map[repo];
-      owner.saveSource(name, { space: spaceId ?? "", space_map }, cx);
+      owner.saveSource(name, { space_map: { ...map, [repo]: spaceId ?? "" } }, cx);
     };
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
@@ -146,7 +153,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
           hint: space.machine ?? null, check: space.id === routedId, onClick: (_e, cx) => pick(space.id, cx),
         })))))
       .when(Boolean(others.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(`其它仓库的映射：${others.map(([repoName, id]) => `${repoName} → ${id}`).join("，")}`, { color: t.dim }))))
+        .child(copyable(`其它仓库的映射：${others.join("，")}`, { color: t.dim }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
 }

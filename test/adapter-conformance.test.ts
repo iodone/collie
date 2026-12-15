@@ -66,6 +66,29 @@ describe("adapter conformance", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a GitHub pull fills it too: its id is `number` and its url is `html_url`", () => {
+    const dir = scratch("collie-conformance-github-");
+    try {
+      const built = buildEvent({
+        connection: { provider: "github", api_base_url: "https://api.github.com" },
+        source: { space: "spf57" }, repo: "iodone/collie", kind: "merge_request",
+        item: {
+          number: 187, title: "fix(dt): 工具结果带当前空间", state: "open", draft: false,
+          html_url: "https://github.com/iodone/collie/pull/187",
+          created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
+          head: { ref: "fix/dt" }, base: { ref: "main" }, user: { login: "someone" },
+          labels: [{ name: "b" }, { name: "a" }], body: "body",
+        },
+        stateDir: dir, now: "2026-12-07T12:00:00.000Z", provider: "github",
+      });
+      expect("event" in built).toBe(true);
+      if (!("event" in built)) return;
+      expect(built.event.object.id).toBe("iodone/collie!187");
+      expect(built.event.object.url).toBe("https://github.com/iodone/collie/pull/187");
+      expect(conforming(built.event, new Ingress())).toMatchObject({ stage: "coordinate", verdict: "judge" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("the ingress API and the CLI fill the same shape, and a redelivery is a duplicate", () => {
     const dir = scratch("collie-conformance-intake-");
     try {

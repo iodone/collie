@@ -658,16 +658,49 @@ describe("Settings › Connections", () => {
     expect(shown).toContain("Alpha");
     expect(shown).toContain("没有 Space：这个仓库的事件会被拒绝");
 
-    // The picker lists every Space and the unbound choice; a pick queues the rebind and drops
-    // this repository's own mapping, so the pick takes effect.
+    // The picker lists every Space and the unbound choice; a pick queues this repository's own
+    // mapping, so the pick takes effect for it and for nothing else.
     await click("ingress-miergo-mrs-pick");
     expect(texts()).toContain("没有 Space（不投递）");
     expect(texts()).toContain("Beta");
     await click("ingress-miergo-mrs-beta");
     const rebind = queued().at(-1);
     expect(rebind).toMatchObject({ kind: "ingress", source: "miergo-mrs" });
-    expect(rebind.value.space).toBe("beta");
-    expect(rebind.value.space_map["olap/miergo"]).toBeUndefined();
+    expect(rebind.value.space_map["olap/miergo"]).toBe("beta");
+    expect(rebind.value.space).toBeUndefined();
+  });
+
+  test("a pick for one repository of a source leaves the others on the source's Space", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      ...pullConfig,
+      sources: {
+        "two-repos": { connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/one", "olap/two"], states: ["opened"], every: "60s", space: "alpha" },
+      },
+    }, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+
+    // The row shows the first repository; the other one rides the source's Space and says so.
+    expect(texts()).toContain("olap/one");
+    expect(texts().some((text) => typeof text === "string" && text.includes("olap/two → alpha（跟随默认）"))).toBe(true);
+
+    await click("ingress-two-repos-pick");
+    await click("ingress-two-repos-beta");
+    const picked = queued().at(-1);
+    expect(picked).toMatchObject({ kind: "ingress", source: "two-repos" });
+    expect(picked.value.space_map).toEqual({ "olap/one": "beta" });
+    // The source's Space is untouched, so olap/two keeps reading into Alpha.
+    expect(picked.value.space).toBe("alpha");
+
+    // Refusing one repository refuses that one only.
+    await click("ingress-two-repos-pick");
+    await click("ingress-two-repos-none");
+    expect(queued().at(-1).value.space_map).toEqual({ "olap/one": "" });
+    expect(queued().at(-1).value.space).toBe("alpha");
   });
 
   test("the sidebar lists Client and the two providers, and a provider groups sources by the Space they read into", async () => {

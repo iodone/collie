@@ -16,9 +16,9 @@ const compact = (value: unknown, max: number): string => String(value ?? "").rep
 /** A title the Event invariants accept: no braces, and no leading blank or dash. */
 const eventTitle = (value: unknown): string => compact(String(value ?? "").replace(/[{}]/g, ""), 200).replace(/^[\s-]+/, "");
 
-/** The object a polled item is about, in Collie's own naming. One owner: build and state agree. */
-export function objectIdFor(repo: string, kind: string, item: Json): string {
-  const iid = kind === "note" ? item.id : item.iid;
+/** The object a polled item is about, in Collie's own naming. One owner: build and state agree.
+ * The id is the provider's own (`read().iid`), never a vendor's field name read here. */
+export function objectIdFor(repo: string, kind: string, iid: string | number): string {
   return kind === "merge_request" ? `${repo}!${iid}` : kind === "note" ? `${repo}#note:${iid}` : `${repo}#${iid}`;
 }
 
@@ -37,9 +37,13 @@ export function lookbackFor(everyMs: number): number {
   return Math.max(everyMs * 2, 300_000);
 }
 
-/** Which Space a repository belongs to. An unmapped repository is refused, never guessed. */
+/** Which Space a repository belongs to. An unmapped repository is refused, never guessed. A
+ * repository that names its own mapping does not fall back to the source's Space — not even when
+ * that mapping is empty, which is how one repository of a multi-repository source is refused
+ * while the others keep the default. */
 export function spaceFor(source: SourceConfig, repo: string): string | null {
-  const value = source.space_map?.[repo] || source.space;
+  const map = source.space_map ?? {};
+  const value = Object.prototype.hasOwnProperty.call(map, repo) ? map[repo] : source.space;
   return typeof value === "string" && value ? value : null;
 }
 
@@ -61,19 +65,19 @@ export function cloneUrl(connection: ConnectionConfig, repo: string): string {
  * same bytes; a provider that reports a volatile field (a merge status, say) for an unchanged
  * revision produces a different body, which the pipeline treats as a duplicate with drift.
  */
-function canonicalBody(kind: string, repo: string, item: Json): string {
+function canonicalBody(kind: string, repo: string, item: Json, read: { iid: string | number; url: string; created_at?: string; updated_at: string; title?: string }): string {
   const fields: Json = kind === "merge_request"
     ? {
-        kind, repo, iid: item.iid ?? null, title: item.title ?? "", state: item.state ?? "",
-        draft: item.draft === true, url: item.web_url ?? "", created_at: item.created_at ?? "",
-        updated_at: item.updated_at ?? "", source_branch: item.source_branch ?? null,
+        kind, repo, iid: read.iid ?? null, title: read.title ?? "", state: item.state ?? "",
+        draft: item.draft === true, url: read.url ?? "", created_at: read.created_at ?? "",
+        updated_at: read.updated_at ?? "", source_branch: item.source_branch ?? null,
         target_branch: item.target_branch ?? null, author: item.author?.username ?? null,
         labels: [...(Array.isArray(item.labels) ? item.labels : [])].map(String).sort(),
         description: item.description ?? "",
       }
     : {
-        kind, repo, iid: item.iid ?? null, title: item.title ?? "", state: item.state ?? "",
-        url: item.web_url ?? "", created_at: item.created_at ?? "", updated_at: item.updated_at ?? "",
+        kind, repo, iid: read.iid ?? null, title: read.title ?? "", state: item.state ?? "",
+        url: read.url ?? "", created_at: read.created_at ?? "", updated_at: read.updated_at ?? "",
         author: item.author?.username ?? null,
         labels: [...(Array.isArray(item.labels) ? item.labels : [])].map(String).sort(),
         description: item.description ?? "",
@@ -96,18 +100,21 @@ export function buildEvent(input: {
   // A source is the unit that declares things (its Space, its repo_dirs, its rules), so it is also
   // the dedupe namespace: two sources reading one repository are two Messages, not one.
   const sourceName = input.name ?? provider;
-  const updatedAt = typeof item.updated_at === "string" ? item.updated_at : "";
-  const url = typeof item.web_url === "string" ? item.web_url : typeof item.html_url === "string" ? item.html_url : "";
-  const iid = kind === "note" ? item.id : item.iid;
+  // The provider names its own item's id, url, timestamps and title; nothing here reads a
+  // vendor's field names. GitHub calls them `number` and `html_url`, GitLab `iid` and `web_url`.
+  const read = providerFor(provider).read(item);
+  const updatedAt = typeof read.updated_at === "string" ? read.updated_at : "";
+  const url = typeof read.url === "string" ? read.url : "";
+  const iid = read.iid;
   if (!updatedAt || !url || iid === undefined || iid === null) return { error: `${repo} ${kind} without id, updated_at or url` };
   const space = spaceFor(source, repo);
   if (!space) return { refused: repo };
   const objectKind = kind === "merge_request" ? "mr" : kind === "note" ? "note" : "issue";
-  const objectId = objectIdFor(repo, kind, item);
+  const objectId = objectIdFor(repo, kind, iid);
   const object: MessageObject = { kind: objectKind, id: objectId, url };
   const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
   const id = messageId(sourceName, messageKey(object, revision));
-  const body = canonicalBody(kind, repo, item);
+  const body = canonicalBody(kind, repo, item, read);
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
   const digest = hash(body);
   const directory = join(stateDir, "event-bodies");
@@ -116,7 +123,7 @@ export function buildEvent(input: {
   // cannot overwrite the body the ledger recorded.
   const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.md`);
   writeFileSync(dataRef, body, { mode: 0o600 });
-  const opened = typeof item.created_at === "string" && item.created_at === updatedAt;
+  const opened = typeof read.created_at === "string" && read.created_at === updatedAt;
   const facts = providerFor(provider).facts(item);
   const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
   // A repository's local directory is declared, never inferred: the source says where it lives,
@@ -128,9 +135,9 @@ export function buildEvent(input: {
       type: `${kind}.${opened ? "opened" : "updated"}`,
       object,
       revision,
-      title: eventTitle(kind === "note" ? item.body ?? item.title : item.title),
+      title: eventTitle(read.title),
       repo: { path: repo, name: repo.split("/").pop() ?? repo, url: cloneUrl(connection, repo) },
-      attachments: [{ kind: objectKind, url, title: eventTitle(item.title) }],
+      attachments: [{ kind: objectKind, url, title: eventTitle(read.title) }],
       ...(repodir ? { repodir } : {}),
       space_candidates: [space],
       facts,
@@ -205,7 +212,7 @@ export async function pollSource(input: {
             }))).flat()
           : items;
         for (const item of objects) {
-          const objectId = objectIdFor(repo, kind, item);
+          const objectId = objectIdFor(repo, kind, system.read(item).iid);
           const built = buildEvent({
             connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,
             name: stateName,

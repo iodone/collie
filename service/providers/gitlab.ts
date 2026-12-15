@@ -22,7 +22,8 @@ export const gitlab: Provider = {
     return { "private-token": token, accept: "application/json" };
   },
   read(item) {
-    return { iid: item.iid ?? item.id, url: item.web_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
+    // A note carries no `web_url` on every GitLab version; the comment's own page is `html_url`.
+    return { iid: item.iid ?? item.id, url: item.web_url ?? item.html_url ?? "", created_at: item.created_at, updated_at: item.updated_at, title: item.title ?? item.body };
   },
   facts(item) {
     const names = (list: unknown): string[] =>
