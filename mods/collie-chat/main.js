@@ -30,6 +30,7 @@ import { client } from "./lib/collie-client.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
+import { fillBox } from "./core/box.js";
 import { ChatReader } from "./core/chat-reader.js";
 import { words, howAnswered, codexOnScreen, codexSteps } from "./core/asks.js";
 // The rows' words and rules the web app's chat draws by too (core/chat-view.js).
@@ -3717,8 +3718,7 @@ export default class Chat extends View {
       const text = request.action.text;
       cx.timer.after(0, () => {
         const had = this.box.value().trim();
-        this.box.set_value(had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
-        this.box.focus();
+        fillBox(this.box, had && !had.startsWith(text) ? `${text}\n\n${had}` : had || text);
       });
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
