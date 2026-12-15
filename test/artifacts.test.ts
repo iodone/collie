@@ -47,3 +47,43 @@ describe("collie artifact", () => {
     expect(JSON.parse((await exec(["list", "--json"], box)).out).artifacts).toEqual([]);
   });
 });
+
+describe("the commands the golden suite does not cover", () => {
+  test("open asks the caller's screen, and runs herdr-app in the caller's environment", async () => {
+    const box = sandbox();
+    const published = await exec(["publish", "./report", "--title", "Coverage by package", "--json"], box);
+    const id = JSON.parse(published.out).id as string;
+    const calls: { file: string; args: string[]; env?: Record<string, string> }[] = [];
+    const run = async (file: string, args: string[], options?: { env?: Record<string, string> }) => {
+      calls.push({ file, args, ...(options?.env ? { env: options.env } : {}) });
+      return "{}";
+    };
+    const answer = await artifactRead({
+      args: ["open", id, "--json"], cwd: box.folder, home: box.home, modDir: MOD, run,
+      env: { ...box.env, HC_TERMINAL_ID: "t9" },
+    });
+    // The caller's terminal is labelled, and herdr-app is run as the caller would run it.
+    expect(JSON.parse(answer.text ?? "{}").screen).toBe(true);
+    expect(calls[0].file).toBe("hc");
+    expect(calls[0].args.slice(0, 2)).toEqual(["label", "t9"]);
+    const app = calls.find((call) => call.file === "herdr-app");
+    expect(app?.args[0]).toBe("do");
+    expect(app?.env?.HERDR_APP_HOME).toBe(box.app);
+    // Without a terminal of the caller's, nothing is asked.
+    const quiet = await artifactRead({
+      args: ["open", id, "--json"], cwd: box.folder, home: box.home, modDir: MOD, run,
+      env: { ...box.env, HC_TERMINAL_ID: "" },
+    });
+    expect(JSON.parse(quiet.text ?? "{}").screen).toBe(false);
+  });
+
+  test("convert takes no artifact id, and picture needs a version", async () => {
+    const box = sandbox();
+    const published = await exec(["publish", "./report", "--title", "Coverage by package", "--json"], box);
+    const id = JSON.parse(published.out).id as string;
+    // The baseline's parser refused both; the port refuses in its own words.
+    await expect(exec(["convert", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("convert takes no artifact id") });
+    await expect(exec(["picture", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("--version is needed") });
+    await expect(exec(["picture", id, "--json"], box)).resolves.toMatchObject({ code: 1, out: expect.stringContaining('"error"') });
+  });
+});

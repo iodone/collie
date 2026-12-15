@@ -324,6 +324,7 @@ async function answer(
   }
 
   if (command === "convert") {
+    if (words.length) throw new ArtifactError(`convert takes no artifact id: it is --id ${words[0]}`);
     return convert(flags, json, root, input);
   }
 
@@ -467,11 +468,15 @@ async function publish(
 /** Asks the web app's page the person uses to open it: the label herdr.show on this agent's own
  *  terminal. True once asked (whether a page is on screen to show it, only the serving machine knows). */
 async function askScreen(id: string, input: ArtifactOptions): Promise<boolean> {
-  const me = process.env.HC_TERMINAL_ID;
-  if (!me || !Bun.which("hc")) return false;
+  // The caller's terminal, not the service's own environment: an agent's `collie artifact open` asks
+  // the person's screen through the terminal it runs in, and the service is not in that terminal.
+  // The CLI forwards the terminal it was run in; a caller that says nothing gets no screen.
+  const env = input.env ?? {};
+  const me = env.HC_TERMINAL_ID;
+  if (!me || !Bun.which("hc", env.PATH ? { PATH: env.PATH } : undefined)) return false;
   const ask = { id: randomBytes(4).toString("hex"), at: Date.now(), artifact: id };
   try {
-    await input.run("hc", ["label", me, `${SHOW}=${pyJson(ask, { compact: true })}`]);
+    await input.run("hc", ["label", me, `${SHOW}=${pyJson(ask, { compact: true })}`], { env });
     return true;
   } catch {
     return false;
@@ -492,7 +497,7 @@ async function openWindow(
     : ["do", "pane.split", "--direction", typeof flags.direction === "string" ? flags.direction : "right", "--mod", mod,
       ...(typeof flags.beside === "string" ? ["--pane", flags.beside] : [])];
   try {
-    await input.run("herdr-app", args);
+    await input.run("herdr-app", args, { env: input.env ?? {} });
   } catch (error) {
     throw new ArtifactError(error instanceof Error ? error.message : String(error));
   }
