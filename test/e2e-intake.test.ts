@@ -33,11 +33,11 @@ function serve(service: CollieService, dir: string): Promise<string> {
   return promise.then(() => socket);
 }
 
-function nativeIntake(socket: string, envelope: unknown): Promise<{ code: number; stdout: string; stderr: string }> {
+function nativeIntake(socket: string, envelope: unknown, token: string): Promise<{ code: number; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const child = Bun.spawn([
       bun, join(root, "bin", "collie"), "intake", "event",
-      "--state-dir", join(socket, ".."), "--space", "system-weaver", "--file", "-",
+      "--state-dir", join(socket, ".."), "--space", "system-weaver", "--token", token, "--file", "-",
     ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     child.stdin.write(JSON.stringify(envelope));
     child.stdin.end();
@@ -51,15 +51,16 @@ describe("Collie native client e2e", () => {
   test("collie intake event reaches /v1/ingress and returns a CoordinatorResult", async () => {
     const dir = scratch();
     const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run: async () => [] },
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
       decide: () => ({ decision: { why: "e2e intake needs no execution", actions: [{ kind: "noop", risk_tags: [] }],
         run: { kind: "build", task_ref: null } }, request: null, message: null }),
     });
+    const app = await service.createApp({ name: "e2e", space: "system-weaver" });
     const socket = await serve(service, dir);
     const result = await nativeIntake(socket, {
       native_id: "native-e2e-1", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!1", payload: { object_attributes: { iid: 1 } },
-    });
+    }, app.key);
     expect(result.code).toBe(0);
     const response = JSON.parse(result.stdout);
     expect(response.status).toBe("accepted");
@@ -90,7 +91,7 @@ describe("Collie native client e2e", () => {
       };
     };
     const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run },
+      stateDir: dir, configDir: dir, ruleset, agent: { run },
       workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
       decide: (job) => job.message.type === "task.ready" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
@@ -101,11 +102,12 @@ describe("Collie native client e2e", () => {
           run: { kind: "review", task_ref: null } }, request: null, message: null,
       }),
     });
+    const app = await service.createApp({ name: "e2e", space: "system-weaver" });
     const socket = await serve(service, dir);
     const result = await nativeIntake(socket, {
       native_id: "native-e2e-project", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!2", payload: {},
-    });
+    }, app.key);
     expect(result.code).toBe(0);
     const response = JSON.parse(result.stdout);
     expect(response.event.project).toBe("collie");
