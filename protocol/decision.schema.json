@@ -237,6 +237,16 @@
               "pattern": "^(?![\\s-])[^{}\\r\\n]*$",
               "description": "不会解释为命令行选项或模板的 Task 标题。"
             },
+            "object": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "id"],
+              "description": "这个 Task 关于哪个对象：service 用它保证一个对象只有一个活跃 Task，并把 Task 记进对象索引。省略时用 message.object；确实不属于任何对象写 kind 为 none。",
+              "properties": {
+                "kind": { "enum": ["mr", "issue", "note", "pipeline", "none"], "description": "Collie 自己的对象种类；GitHub 的 PR 也是 mr。" },
+                "id": { "type": "string", "minLength": 1, "maxLength": 300, "description": "对象在来源侧的 id，例如 olap/sol-datum!90。" }
+              }
+            },
             "brief_ref": {
               "type": "string",
               "pattern": "^/[^\\s]+$",

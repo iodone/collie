@@ -345,12 +345,16 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       ledger.append("request", request);
       return asked;
     }
+    // What this spawn is about: its own declaration first, then the Message's object. A human
+    // Message names no object, so a spawn from chat declares one for this gate to see it.
+    const declared = spawns[0]?.spawn?.object;
+    const subject = declared && typeof declared.kind === "string" ? declared : message.object;
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
     const bound = spawns.length && !outputRequest
       ? boundTasks(
         activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
-        message.object,
+        subject,
         options.taskObjects ?? {},
       )
       : [];

@@ -410,7 +410,7 @@ describe("service-owned Task commands", () => {
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    await service.taskCommand(["add", "Prepare release", "--object", "none", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(service.ledger.decisions).toHaveLength(1);
     // The public add and start hand the adapter the values the resolver produced, exactly as a
     // spawn does: the adapter never reads these keys from settings.json itself.
@@ -621,5 +621,28 @@ describe("what a Task is about (its object)", () => {
     expect(created.ref).toBe("SD-10");
     expect(loadObjects(dir)["SD-10"]).toMatchObject({ kind: "mr", id: "olap/sol-datum!91" });
     expect(calls.find((call) => call[0] === "add")!.includes("--object")).toBe(false);
+  });
+
+  test("add refuses a Task that names no object", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = serviceWith(dir, calls);
+
+    await expect(service.taskCommand(["add", "无对象", "--space", "collie", "--json"]))
+      .rejects.toThrow(/--object/);
+    expect(calls.some((call) => call[0] === "add")).toBe(false);
+  });
+
+  test("adopt records the object the adopted Task is about", async () => {
+    const dir = scratch();
+    const calls: string[][] = [];
+    const service = serviceWith(dir, calls);
+
+    const adopted = await service.adoptTicket({
+      space: "collie", task_ref: "SD-2", title: "复审 sol-datum!90", brief: "复审", kind: "review",
+      object: { kind: "mr", id: "olap/sol-datum!90" },
+    });
+    expect(adopted.adopted).toBe(true);
+    expect(loadObjects(dir)["SD-2"]).toEqual({ kind: "mr", id: "olap/sol-datum!90" });
   });
 });

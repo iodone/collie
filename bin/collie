@@ -1235,9 +1235,22 @@ def coordinator_retry(args) -> int:
     return 0
 
 
+def _object_flag(value):
+    """`mr:olap/sol-datum!90` -> {"kind": "mr", "id": "olap/sol-datum!90"}; `none` -> no object."""
+    if value is None:
+        return None
+    if value == "none":
+        return {"kind": "none", "id": "none"}
+    kind, separator, ident = value.partition(":")
+    if not separator or not kind or not ident:
+        raise InstallError(f"--object needs <kind>:<id> (for example mr:olap/sol-datum!90), got {value}")
+    return {"kind": kind, "id": ident}
+
+
 def ticket_adopt(args) -> int:
     result = _service_post(args.root, "/ticket/adopt", {
         "space": args.space, "task_ref": args.task, "folder": args.folder, "kind": args.kind,
+        "object": _object_flag(args.object),
     }, args.state_dir)
     print(json.dumps(result, ensure_ascii=False))
     return 0
@@ -1499,6 +1512,7 @@ def parser() -> argparse.ArgumentParser:
     adopt.add_argument("--task", required=True)
     adopt.add_argument("--folder", required=True)
     adopt.add_argument("--kind", choices=("build", "review", "verify"), default="build")
+    adopt.add_argument("--object", help="<kind>:<id> the Task is about, or none when it is about no object")
     adopt.set_defaults(function=ticket_adopt)
     show = ticket_sub.add_parser("show")
     show.add_argument("--root", type=Path, default=Path.home())

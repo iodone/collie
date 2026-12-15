@@ -1217,7 +1217,10 @@ export class CollieService {
       onSpawn: async (task) => {
         // What this Task is about, in the Message object's own words: a later round about the
         // same object has to find it instead of spawning beside it.
-        const object = dispatch.message?.object;
+        // The spawn's own declaration first: a human Message names no object, so a Task spawned
+        // from chat reaches this anchor only by declaring what it is about.
+        const declared = decision.actions.find((action: Json) => action.kind === "spawn_task")?.spawn?.object;
+        const object = declared ?? dispatch.message?.object;
         if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
           recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id });
         }
@@ -1517,7 +1520,7 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: TaskObject }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const taskRef = input.task_ref;
@@ -1527,6 +1530,11 @@ export class CollieService {
     if (typeof title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(title)) throw new Error("invalid title");
     const kind = input.kind ?? "build";
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
+    // What the adopted Task is about, when the caller knows it: the same anchor a spawn writes,
+    // so the "one active Task per object" gate sees this Task from now on.
+    if (input.object && input.object.kind !== "none" && input.object.id) {
+      recordObject(this.stateDir, taskRef, input.object);
+    }
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
@@ -1638,7 +1646,7 @@ export class CollieService {
     return result;
   }
 
-  async #taskDecision(task: Json): Promise<Json> {
+  async #taskDecision(task: Json, object?: TaskObject): Promise<Json> {
     const ref = String(task.ref);
     this.#tasks.set(ref, structuredClone(task));
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === ref);
@@ -1646,6 +1654,7 @@ export class CollieService {
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
+      ...(object ? { object } : {}),
     });
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
@@ -1706,8 +1715,15 @@ export class CollieService {
       // A human's add gets the same resolved values a spawn gets. The long form names each
       // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
       // Space's layer. The adapter resolves none of these keys itself.
-      const object = parseObjectFlag(argValue(args, "--object"));
-      if (object) {
+      // A Task is about an object, and the object is declared here: without the declaration a
+      // second Task for the same object could never be refused. `none` is the explicit no-object.
+      const declared = argValue(args, "--object");
+      if (declared === undefined) {
+        throw new Error("collie task add 需要 --object <kind>:<id>；确实不属于任何对象就写 --object none");
+      }
+      const object = declared === "none" ? { kind: "none", id: "none" } : parseObjectFlag(declared);
+      if (!object) throw new Error("collie task add 需要 --object <kind>:<id>");
+      if (object.kind !== "none") {
         const hits = await this.#boundTasks(object);
         if (hits.length) {
           throw new Error(`这个对象已有活跃 Task：${hits.join("、")}；`
@@ -1720,8 +1736,8 @@ export class CollieService {
         JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
       const task = await run(withoutFlags(line, ["--object"]));
       const ref = typeof task?.ref === "string" ? task.ref : null;
-      if (object && ref) recordObject(this.stateDir, ref, object);
-      const decision = await this.#taskDecision(task);
+      if (object.kind !== "none" && ref) recordObject(this.stateDir, ref, object);
+      const decision = await this.#taskDecision(task, object);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
     }
