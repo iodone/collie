@@ -16,6 +16,7 @@ import { startApiServer } from "./answer-server.ts";
 import { assertBodyInside, intakeEvent } from "./intake.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { loadObjects, parseObjectFlag, recordObject, sameObject, type TaskObject } from "./objects.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
@@ -127,6 +128,16 @@ export interface CollieServiceOptions {
 const argValue = (args: string[], name: string): string | undefined => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;
+};
+
+/** Drop `--name value` pairs: flags the service answers itself never reach the adapter. */
+const withoutFlags = (args: string[], names: string[]): string[] => {
+  const out: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (names.includes(args[index])) { index += 1; continue; }
+    out.push(args[index]);
+  }
+  return out;
 };
 
 const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
@@ -1103,6 +1114,7 @@ export class CollieService {
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
+      taskObjects: loadObjects(this.stateDir),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
@@ -1184,6 +1196,12 @@ export class CollieService {
     const spawned = await spawnHerdrTask(effective, rule, {
       ...this.#options.agent,
       onSpawn: async (task) => {
+        // What this Task is about, in the Message object's own words: a later round about the
+        // same object has to find it instead of spawning beside it.
+        const object = dispatch.message?.object ?? dispatch.event?.object;
+        if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
+          recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id }, this.#at());
+        }
         bound = this.ledger.append("decision", {
           ...decision,
           id: ledgerId("dc"),
@@ -1608,6 +1626,22 @@ export class CollieService {
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
 
+  /** Active Tasks (running / ready) that are about this object, by ref. */
+  async #boundTasks(object: TaskObject): Promise<string[]> {
+    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const groups = await run(["list", "--all", "--slim", "--json"]);
+    const objects = loadObjects(this.stateDir);
+    const hits: string[] = [];
+    for (const group of Array.isArray(groups) ? groups : [groups]) {
+      for (const task of group?.tasks ?? []) {
+        const ref = typeof task?.ref === "string" ? task.ref : null;
+        if (!ref || !["running", "ready"].includes(String(task.state))) continue;
+        if (sameObject(objects[ref], object)) hits.push(ref);
+      }
+    }
+    return hits;
+  }
+
   async #showTask(ref: string, folder?: string): Promise<Json> {
     const run = this.#options.agent?.run ?? defaultHerdrRunner;
     return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
@@ -1631,17 +1665,43 @@ export class CollieService {
     if (["list", "show", "status", "edit"].includes(command)) {
       // These answer from the stores too (a queued Task's reason is its store's max_running),
       // so they get every store's resolved values, picked by the Task's own ids.
-      return run(args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
-        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
+      const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
+        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
+      if (command !== "list") return run(line);
+      // `list` is how the Coordinator asks what already exists, so the service filters and
+      // annotates here; the adapter never sees a flag it does not know.
+      const states = argValue(args, "--state")?.split(",").map((state) => state.trim()).filter(Boolean) ?? null;
+      const object = parseObjectFlag(argValue(args, "--object"));
+      const groups = await run(withoutFlags(line, ["--state", "--object"]));
+      const objects = loadObjects(this.stateDir);
+      return (Array.isArray(groups) ? groups : [groups]).map((group: Json) => ({
+        ...group,
+        tasks: (group?.tasks ?? [])
+          .map((task: Json) => ({ ...task, object: objects[String(task.ref)] ?? null }))
+          .filter((task: Json) => (!states || states.includes(String(task.state)))
+            && (!object || sameObject(task.object, object))),
+      }));
     }
 
     if (command === "add") {
       // A human's add gets the same resolved values a spawn gets. The long form names each
       // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
       // Space's layer. The adapter resolves none of these keys itself.
+      const object = parseObjectFlag(argValue(args, "--object"));
+      if (object) {
+        const hits = await this.#boundTasks(object);
+        if (hits.length) {
+          throw new Error(`这个对象已有活跃 Task：${hits.join("、")}；`
+            + (hits.length > 1
+              ? "先发 Question Request 让人选要续接哪一个，不要新建第二个 Task。"
+              : "续接请用 collie task start <task>，不要新建第二个 Task。"));
+        }
+      }
       const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
         JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
-      const task = await run(line);
+      const task = await run(withoutFlags(line, ["--object"]));
+      const ref = typeof task?.ref === "string" ? task.ref : null;
+      if (object && ref) recordObject(this.stateDir, ref, object, this.#at());
       const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };

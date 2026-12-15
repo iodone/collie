@@ -77,11 +77,17 @@ catalog.playbooks = [{ name, description, version }]
 ## 判断过程
 
 1. **提取目标。** 理解输入要达成的结果、对象、约束和证据；不要根据 MR、Issue、Review、Merge 等词套固定类型。
-2. **寻找已有任务。** 先读 `snapshot.active`：显式 task_ref / request_id 优先，其次比较目标与详情。同一目标才续接；同一对象的独立目标仍是新任务。
+2. **寻找已有任务。** 先读 `snapshot.active`：显式 task_ref / request_id 优先，其次比较目标与详情。同一目标必须续接；**同一个对象的第二轮（复审、返工、增量）也是同一目标，不得新建 Task**。
 3. **选择 Task 动作。** `run.kind` 只能是 `build / review / verify`：build 产出或修改交付物，review 评审质量与风险，verify 按明确判据核验事实。动作不是状态，也不是去重身份。
 4. **决定续接或新建。** 同一活跃目标追加引用同一 `task_ref` 的新 Decision，可带 `supersedes_ref=<previous_decision_id>`；continuation 与 `spawn_task` 互斥。只有独立目标才可新建。不得改写旧 Decision 或生成同 ID revision。
-5. **处理不确定。** 找不到目标、动作或归属依据且需要人补充时，输出独立 Question Request；只需解释时自然语言回答；明确不需要工作时才输出 noop Decision。不要靠标题、head 或动作名称猜测并新建。
-6. **选择 playbook 并输出。** 一个 dispatch / continuation Decision 锁定一个主 playbook；`why` 说明判断，`actions` 只说明 dispatch / continuation / delivery / noop。Question Request 与自然语言回答都不是 Decision。
+5. **新建前必须反查对象。** 要建 Task（`collie task add` 或 `spawn_task`）时，先确定这条工作关于哪个对象——`kind` 用 `mr / issue / note / pipeline`（GitHub 的 PR 也是 `mr`），`id` 用 `<repo>!<iid>`（MR）或 `<repo>#<iid>`（issue）——然后跑
+   `collie task list --json --all --slim --state running,ready --object <kind>:<id>`：
+   - 命中 1 个 → 不新建。用 `collie task start <task>` 续接，并输出引用同一 `task_ref` 的 continuation Decision（可带 `supersedes_ref`）。
+   - 命中多个 → 不新建。输出独立 Question Request，列出候选 `task_ref` 让人选要续接哪一个。
+   - 命中 0 个 → 才新建，并且必须声明对象：`collie task add … --object <kind>:<id>`（`spawn_task` 由 service 按 `message.object` 记录）。
+   service 会拒绝为已有活跃 Task 的对象再建一个；被拒时读错误里的 `task_ref`，按上面三条处理。
+6. **处理不确定。** 找不到目标、动作或归属依据且需要人补充时，输出独立 Question Request；只需解释时自然语言回答；明确不需要工作时才输出 noop Decision。不要靠标题、head 或动作名称猜测并新建。
+7. **选择 playbook 并输出。** 一个 dispatch / continuation Decision 锁定一个主 playbook；`why` 说明判断，`actions` 只说明 dispatch / continuation / delivery / noop。Question Request 与自然语言回答都不是 Decision。
 
 **过期必须续接。** `snapshot.stale` 里出现某个 `task_ref`，说明它此前覆盖的版本已经不是当前版本：输出引用同一 `task_ref` 的 continuation Decision，让 service 用 `start` 把它拉回 running 重新处理。不得 noop，也不得在没核对 `message.revision` 与 `covered_revision` 时写「无变化」「无新内容」之类的结论。
 

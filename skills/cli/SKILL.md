@@ -102,8 +102,8 @@ collie task show <task> --json
 
 | Command | Use |
 |---|---|
-| `collie task add <title> [--prompt <brief>]` | Create a `todo` Task. |
-| `collie task list --json` | List Tasks. |
+| `collie task add <title> [--prompt <brief>] [--object <kind>:<id>]` | Create a `todo` Task. Declare what it is about: `mr:olap/sol-datum!90` (a GitHub pull request is `mr` too), `issue:olap/miergo#225`. Adding a Task for an object that already has a `running` / `ready` Task is refused. |
+| `collie task list --json [--all] [--slim] [--state running,ready] [--object <kind>:<id>]` | List Tasks; each one carries the `object` it is about. Filter to what is still active before creating anything. |
 | `collie task show <task> --json` | Read one Task. |
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |

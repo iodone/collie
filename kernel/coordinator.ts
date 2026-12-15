@@ -29,6 +29,8 @@ export interface CoordinateOptions {
   playbook?: { name: string; version: number };
   catalog?: Json;
   ignoreBudget?: boolean;
+  /** What each active Task is about (task_ref → Message object), so a spawn cannot duplicate it. */
+  taskObjects?: Record<string, { kind: string; id: string }>;
   /** The Space folder root's own AGENTS.md / CLAUDE.md, truncated, with their paths. */
   workspaceGuide?: { path: string; text: string }[];
 }
@@ -72,6 +74,20 @@ function activeSnapshot(ledger: Ledger, space: string, rawTasks: Json[], at: str
       covered_revision: null,
     }));
   return [...activeTasks, ...activeRequests].slice(0, RECENT_DECISIONS_MAX);
+}
+
+/** Active Tasks that already cover the object this dispatch is about, by task_ref. */
+function boundTasks(
+  active: Json[],
+  object: Json | undefined,
+  objects: Record<string, { kind: string; id: string }>,
+): string[] {
+  if (!object || typeof object.kind !== "string" || object.kind === "none" || typeof object.id !== "string") return [];
+  return active
+    .filter((item) => item.task_ref && (item.task_state === "running" || item.task_state === "ready"))
+    .map((item) => ({ ref: String(item.task_ref), about: objects[String(item.task_ref)] }))
+    .filter((item) => item.about?.kind === object.kind && item.about?.id === object.id)
+    .map((item) => item.ref);
 }
 
 function buildRequest(
@@ -333,6 +349,20 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       request = buildRequest(dispatch, at, job.id, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        task_ref: null,
+      });
+      const asked = { decision: null, request, message: naturalMessage };
+      assertValid(asked, "urn:collie:coordinator-result:v1");
+      ledger.append("request", request);
+      return asked;
+    }
+    // A spawn about an object an active Task already covers is a second Task beside the first
+    // round, not a new one: ask which to continue instead of creating it.
+    const bound = spawns.length && !outputRequest ? boundTasks(active, message.object, options.taskObjects ?? {}) : [];
+    if (bound.length) {
+      request = buildRequest(dispatch, at, job.id, "system", {
+        kind: "question",
+        prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
       });
       const asked = { decision: null, request, message: naturalMessage };

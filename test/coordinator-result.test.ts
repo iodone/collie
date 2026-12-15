@@ -383,3 +383,46 @@ describe("public kernel CoordinatorResult", () => {
     expect(ledger.cases).toHaveLength(1);
   });
 });
+
+describe("a spawn about an object an active Task already covers", () => {
+  const activeTasks = [
+    { ref: "SD-2", space: "alpha", state: "ready", title: "评审 sol-datum!90" },
+    { ref: "SD-9", space: "alpha", state: "done", title: "别的对象" },
+  ];
+  const taskObjects = { "SD-2": { kind: "mr", id: "olap/sol-datum!90" } };
+  const about = (n: number, id = "olap/sol-datum!90") => {
+    const dispatch = dispatchFor(n);
+    dispatch.message.object = { kind: "mr", id };
+    return dispatch;
+  };
+  const review = () => envelope({ why: "复审这条 MR", actions: [spawn()], run: { kind: "review", task_ref: null } });
+
+  test("asks which Task to continue instead of spawning beside it", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(200), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(result.decision).toBeNull();
+    expect(result.request?.prompt).toContain("SD-2");
+    expect(ledger.decisions).toHaveLength(0);
+  });
+
+  test("another object, or a Task that is done, still spawns", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(201, "olap/sol-datum!91"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(result.decision).not.toBeNull();
+    expect(result.request).toBeNull();
+  });
+
+  test("continuing that Task is not a duplicate", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(202), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "续接复审", actions: [], run: { kind: "review", task_ref: "SD-2" } }),
+    });
+    expect(result.decision?.run?.task_ref).toBe("SD-2");
+    expect(result.request).toBeNull();
+  });
+});
