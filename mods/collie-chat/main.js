@@ -3472,13 +3472,13 @@ export default class Chat extends View {
 
   // The box's height. A hidden copy of the words at the box's width (composer()) says how many
   // rows they take; the textarea gets one row more than that, the spare one tucked under the
-  // toolbar, so its words never overflow it: no scrollbar and no nudge while they fit (8
-  // rows). Past 8 it shows 8 and scrolls, with its bar. A taller box shortens the list above
+  // toolbar, so its words never overflow it: no scrollbar and no nudge while they fit (16
+  // rows). Past 16 it shows 16 and scrolls, with its bar. A taller box shortens the list above
   // it, so the list goes back to its end the same frame when it was following the newest.
   sizeBox() {
     const rows = this.lineH && this.textH ? Math.max(1, Math.round(this.textH / this.lineH)) : 1;
-    const want = Math.min(rows, 8);
-    const spare = Boolean(this.lineH) && rows <= 8;
+    const want = Math.min(rows, 16);
+    const spare = Boolean(this.lineH) && rows <= 16;
     const key = `${want}|${spare}`;
     if (key === this.boxKey) return;
     this.boxKey = key;
@@ -3597,7 +3597,7 @@ export default class Chat extends View {
       .child(this.slashList(t, list) ?? div())
       .child(this.tiles(t) ?? div())
       // The padding is around the textarea, not on it: its own height is then exactly its rows
-      // (auto-grow, 1 to 8), so it never overflows itself by the padding, which showed a
+      // (auto-grow, 1 to 16), so it never overflows itself by the padding, which showed a
       // scrollbar in an empty box and made it scroll a few pixels on each new line.
       .child(div().relative().w_full().min_h(TEXT_ROW).px(12).pt(9).pb(4)
         // Measured, unseen: a line's height, and the words' height at the box's width (sizeBox()).

@@ -644,6 +644,32 @@ describe("Settings › Connections", () => {
     expect(texts().some((text) => typeof text === "string" && text.includes("error:"))).toBe(false);
   });
 
+  test("a repository's row says which Space it reads into, and a pick rebinds it", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+
+    const shown = texts();
+    // miergo-mrs routes through its own mapping; stray-issues resolves to nothing and says so.
+    expect(shown).toContain("Alpha");
+    expect(shown).toContain("没有 Space：这个仓库的事件会被拒绝");
+
+    // The picker lists every Space and the unbound choice; a pick queues the rebind and drops
+    // this repository's own mapping, so the pick takes effect.
+    await click("ingress-miergo-mrs-pick");
+    expect(texts()).toContain("没有 Space（不投递）");
+    expect(texts()).toContain("Beta");
+    await click("ingress-miergo-mrs-beta");
+    const rebind = queued().at(-1);
+    expect(rebind).toMatchObject({ kind: "ingress", source: "miergo-mrs" });
+    expect(rebind.value.space).toBe("beta");
+    expect(rebind.value.space_map["olap/miergo"]).toBeUndefined();
+  });
+
   test("the sidebar lists Client and the two providers, and a provider groups sources by the Space they read into", async () => {
     writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
     process.env.COLLIE_TEST_TOKEN = "tok";

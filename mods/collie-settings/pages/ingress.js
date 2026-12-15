@@ -1,7 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Editor } from "gpui-base";
 import { exec, spaces } from "herdr";
-import { TEXT, RADIUS, H, button, copyable, field, iconButton, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
+import { TEXT, RADIUS, H, button, copyable, field, iconButton, menuRow, pageHeading, sectionLabel, segmented, settingRow } from "../lib/ui.js";
+import { spaceControl } from "./workspace.js";
 
 
 /** A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM. */
@@ -109,10 +110,22 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       .split("; ")
       .map((line) => line.replace(/^\S+ \S+: /, "").replace(/\s+for\s+\S+$/, "").trim())
       .filter(Boolean))].join(" · ");
-    const picked = spaces.find((space) => space.id === source.space) ?? null;
+    // Where this row's repository goes: its own mapping first, then the source's Space. A
+    // repository that resolves to nothing is refused at the poll, so an unbound row says so.
+    const routedId = source.space_map?.[repo] || source.space || null;
+    const routed = spaces.find((space) => space.id === routedId) ?? null;
     const open = owner.repoSpaceOpen === name;
     const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
     const states = source.states?.length ? source.states : ["opened"];
+    const others = Object.entries(source.space_map ?? {}).filter(([repoName]) => repoName !== repo);
+    // A pick rebinds this row's repository to the source's Space, so its own mapping goes; the
+    // other repositories keep theirs.
+    const pick = (spaceId, cx) => {
+      owner.repoSpaceOpen = null;
+      const space_map = { ...(source.space_map ?? {}) };
+      delete space_map[repo];
+      owner.saveSource(name, { space: spaceId ?? "", space_map }, cx);
+    };
     return v_flex().w_full().py(10).border_b(1).border_color(t.border).gap(6)
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
@@ -121,6 +134,19 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
           kind: "secondary", disabled: owner.polling === name,
           onClick: (_e, cx) => owner.pollNow(name, cx) }))
         .child(iconButton(`source-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeSource(name, cx))))
+      // The Space this repository's events go to, and the picker that changes it.
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().w(56).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("Space", { color: t.dim })))
+        .child(spaceControl(owner, t, `ingress-${name}`, routed, open, false, () => { owner.repoSpaceOpen = open ? null : name; }))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(routed ? t.dim : t.ansi1)
+          .child(copyable(routed ? (routed.folder ?? routed.id) : "没有 Space：这个仓库的事件会被拒绝", { color: routed ? t.dim : t.ansi1 }))))
+      .when(open, (el) => el.child(v_flex().w_full().p(4).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.popover)
+        .child(menuRow(`ingress-${name}-none`, "没有 Space（不投递）", { check: !routedId, onClick: (_e, cx) => pick(null, cx) }))
+        .children(spaces.map((space) => menuRow(`ingress-${name}-${space.id}`, space.name ?? space.id, {
+          hint: space.machine ?? null, check: space.id === routedId, onClick: (_e, cx) => pick(space.id, cx),
+        })))))
+      .when(Boolean(others.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim)
+        .child(copyable(`其它仓库的映射：${others.map(([repoName, id]) => `${repoName} → ${id}`).join("，")}`, { color: t.dim }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
 }
