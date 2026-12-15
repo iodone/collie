@@ -42,7 +42,11 @@ afterAll(() => {
 });
 
 async function route(query = ""): Promise<any> {
-  const response = await fetch(`http://localhost/settings/workspace${query}`, { unix: socket } as any);
+  return await get(`/settings/workspace${query}`);
+}
+
+async function get(path: string): Promise<any> {
+  const response = await fetch(`http://localhost${path}`, { unix: socket } as any);
   expect(response.status).toBe(200);
   return await response.json();
 }
@@ -79,5 +83,27 @@ describe("what one scope runs on", () => {
     expect(view.policy).toMatchObject({ value: "Be careful.", source: "everywhere", own: false, own_text: "" });
     const missing = await route("?space=nope");
     expect(missing.tasks.base).toEqual({ value: "main", source: "everywhere", own: false });
+  });
+});
+
+describe("one machine's limits and health", () => {
+  test("Everywhere's machine keys, the machine's own on top, and the health read here", async () => {
+    const view = await get("/settings/machines");
+    expect(view.scope).toBe("everywhere");
+    expect(view.machine).toBeNull();
+    expect(view.limits.start_memory).toEqual({ value: "2g", source: "machine", own: false });
+    expect(view.limits.start_disk).toEqual({ value: 90, source: "default", own: false });
+    // Read in this process, not by running the vendored module: nothing went through the runtime.
+    expect(calls).toEqual([]);
+    expect(view.health).toMatchObject({ cores: expect.any(Number), memory: expect.any(Number), disk: expect.any(Number) });
+    expect(Array.isArray(view.health.disks)).toBe(true);
+
+    const mine = await get("/settings/machines?machine=local");
+    expect(mine.scope).toBe("machine");
+    expect(mine.limits.start_memory).toEqual({ value: "2g", source: "machine", own: true });
+    expect(mine.limits.low_priority).toEqual({ value: true, source: "default", own: false });
+
+    // Health is read once a half minute: the second answer is the first.
+    expect(mine.health.at).toBe(view.health.at);
   });
 });
