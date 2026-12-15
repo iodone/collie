@@ -979,14 +979,18 @@ def _api_url(root: Path, state_dir: Path | None = None) -> str:
     raise InstallError(f"the collie API is not running (no api.json at {path}; start the service or set COLLIE_API_URL)")
 
 
-def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None) -> dict:
+def _api_request(method: str, url: str, route: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 120) -> dict:
     parsed = urlparse(url)
-    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=120)
+    connection = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=timeout)
     try:
         connection.request(method, route, body=body, headers={"connection": "close", **(headers or {})})
         response = connection.getresponse()
         raw = response.read()
         status = response.status
+    except TimeoutError as exc:
+        # socket.timeout is TimeoutError: the service is there, it simply has not answered yet. Saying
+        # "can't reach" sends the reader looking for a dead process while the work is still running.
+        raise InstallError(f"the collie API at {url} did not answer within {timeout:.0f}s (timed out); the work may still be running") from exc
     except OSError as exc:
         raise InstallError(f"can't reach the collie API at {url}: {exc}") from exc
     finally:
@@ -1000,10 +1004,10 @@ def _api_request(method: str, url: str, route: str, body: bytes | None = None, h
     return data
 
 
-def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None) -> dict:
+def _service_post(root: Path, route: str, payload: dict, state_dir: Path | None = None, headers: dict | None = None, timeout: float = 120) -> dict:
     url = _api_url(root, state_dir)
     body = json.dumps(payload).encode("utf-8")
-    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})})
+    return _api_request("POST", url, route, body, {"content-type": "application/json", **(headers or {})}, timeout)
 
 
 def _service_post_idempotent(root: Path, route: str, payload: dict, state_dir: Path | None = None, attempts: int = 3) -> dict:
@@ -1127,7 +1131,9 @@ def roles_reload(args) -> int:
 
 def source_poll(args) -> int:
     payload = {"name": args.name} if args.name else {}
-    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir)
+    # A poll reads, judges and can spawn before it answers, so it waits longer than a lookup. It is
+    # not repeatable either: a second poll would read the sources again, so no retry on timeout.
+    result = _service_post(args.root.expanduser().resolve(), "/source/poll", payload, args.state_dir, timeout=300)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
