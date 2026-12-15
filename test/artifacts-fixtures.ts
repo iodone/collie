@@ -3,6 +3,7 @@
 // has to print the same words. Both sides run through here, so a step, a sandbox and a scrubbed
 // answer mean the same thing to each.
 
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,12 +114,30 @@ export const CASES: Case[] = [
     { name: "no-such-folder", args: ["publish", "./missing", "--title", "Gone"] },
     { name: "export-missing", args: ["export", "nope", "--out", "{base}/out", "--json"] },
   ] },
+  { name: "pack", steps: [
+    { name: "publish", args: ["publish", "./report", "--title", "Coverage by package", "--json"] },
+    { name: "pack", args: ["pack", "{id}"] },
+    { name: "pack-json", args: ["pack", "{id}", "--json"] },
+    { name: "pack-missing", args: ["pack", "nope"] },
+  ] },
+  { name: "pull", steps: [
+    { name: "publish", args: ["publish", "./report", "--title", "Coverage by package", "--json"] },
+    { name: "pull", args: ["pull", "{id}"] },
+    { name: "pull-json", args: ["pull", "{id}", "--json"] },
+    { name: "pull-from", args: ["pull", "{id}", "--from", "vm", "--json"] },
+  ] },
   { name: "task-binding", steps: [
     { name: "publish", args: ["publish", "./report", "--title", "Bound", "--task", "WORK-1", "--json"] },
     { name: "show-json", args: ["show", "{id}", "--json"] },
     { name: "list-json", args: ["list", "--json"] },
   ] },
 ];
+
+/** What a tar holds, as words: its entries' names, sorted. The bytes carry the files' times. */
+export function tarEntries(tar: Buffer): string {
+  const listed = spawnSync("tar", ["-tf", "-"], { input: tar, encoding: "utf8" }).stdout ?? "";
+  return `tar:${listed.split("\n").filter(Boolean).sort().join(" ")}`;
+}
 
 const idsIn = (text: string): string[] => {
   const found: string[] = [];
