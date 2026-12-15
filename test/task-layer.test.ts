@@ -641,7 +641,7 @@ describe("ported start: what a start decides before an agent exists", () => {
       ],
     });
   };
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const options = (root: StoreRoot, folder: string, over: Json = {}) => ({
     root, settings: {}, folder, ref: "1", flags: { at: "2030-01-02 09:00" }, now: NOW, run: hc(),
     templates: join(root.dir, "templates"), machine, ...over,
@@ -1128,7 +1128,7 @@ describe("an agent's session", () => {
 
 describe("the service's agent watch", () => {
   const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const running = (address: string, over: Json = {}): Json => ({
     address, state: "live", foreground: { name: "claude" }, status: { state: "working" }, labels: {}, ...over,
   });
@@ -1216,7 +1216,7 @@ describe("the service's agent watch", () => {
 
 describe("the tick's own pass", () => {
   const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const tick = (root: StoreRoot, folder: string, over: Json = {}) => {
     const calls: string[][] = [];
     const run: RuntimeRunner = async (_file, args) => {
@@ -1465,7 +1465,7 @@ describe("what an Accept card shows", () => {
 });
 
 describe("the commands a person runs on a list", () => {
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+  const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
 
   test("rm takes a task out of its list, and nothing waits for it any more", async () => {
     const { root, folder, dir } = sandbox();
@@ -1703,7 +1703,7 @@ describe("the tick's passes over finished work", () => {
 });
 
 describe("an agent that comes back", () => {
-  const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null };
+  const machine = { entry: "collie", browserPath: null };
 
   test("the argv to start an agent again has no resume and no first message", () => {
     expect(baseArgv(["sh", "-lic", "claude", "--model", "sonnet", "--resume", "sess-1", "do the thing"]))

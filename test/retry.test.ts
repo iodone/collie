@@ -7,7 +7,7 @@ import { cantGoOn, handover, head, retryOne, retryPass, takesOver } from "../ser
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = new Date(2026, 11, 5, 10, 0, 0, 0).getTime();
-const machine = { python: "/bin/echo", entry: "collie-task", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
+const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
 
 /** A log that ends on a provider cut, after `tries` cuts and a nudge in between. */
 const cutLog = (tries: number, error: Json = { text: "API error 529", code: "server_overloaded", status: 529 }, at = NOW): string => {

@@ -42,7 +42,7 @@ plugins/                 # 只做 IO，不做判断
   agent/herdr.ts         # herdr 终端与 Receipt 等待
   agent/coordinator.ts   delivery/*
   state/files.ts         # service 自己的状态文件：ingress / queue / outcomes / notifications / policy
-  runtime/runner.ts      # hc / herdr-app / python 的运行与 JSON 读取
+  runtime/runner.ts      # hc / herdr-app / git / magick / tar 的运行与 JSON 读取
   herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
   worktree.ts  store.ts  remote.ts  artifacts.ts   # 随移植补齐
 service/
