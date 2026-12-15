@@ -1264,11 +1264,14 @@ export class CollieService {
     return { ok: true, folder: target };
   }
 
-  /** What the Decision that spawned this Task said its proof has to contain. */
+  /** What the Decision that spawned this Task said its proof has to contain. The Decision that
+   * names the Task is the bound one, which carries no spawn of its own: the spawn it superseded
+   * does. */
   #proofRequiredFor(taskRef: string): string[] {
     const spawn = this.ledger.decisions
       .filter((decision) => decision.run?.task_ref === taskRef)
-      .flatMap((decision) => decision.actions ?? [])
+      .map((decision) => this.ledger.decisions.find((item) => item.id === decision.supersedes_ref))
+      .flatMap((decision) => decision?.actions ?? [])
       .find((action: Json) => action.kind === "spawn_task")?.spawn;
     return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
   }
@@ -1395,7 +1398,9 @@ export class CollieService {
               // folder is the repository, and the brief says so instead of leaving it open.
               repodir: input.repodir ? folder : null,
               acceptance: ["brief 里写的目标全部达成"],
-              proof_required: ["commit:* 或 file:*"],
+              // A build has to have committed; a review or a verification changes nothing, so it
+              // carries no commit and no changed file, and the person checks the proof they open.
+              proof_required: kind === "build" ? ["commit:*"] : [],
             },
           }],
           run: { kind },
@@ -1590,7 +1595,7 @@ export class CollieService {
           };
         });
       const result = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
         policy: this.#policy(dispatch.space ?? ""),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -2285,7 +2290,11 @@ export class CollieService {
     // can check. Only a missing anchor the Decision asked for, or nothing to open, is asked about.
     const required = this.#proofRequiredFor(receipt.task.id);
     const refs = (receipt.proof?.refs ?? []).filter((ref: unknown): ref is string => typeof ref === "string");
-    const missing = required.filter((anchor) => !refs.some((ref) => ref.startsWith(anchor)));
+    // `commit:*` names a family of anchors, so a trailing `*` is a prefix; anything else is literal.
+    const missing = required.filter((anchor) => {
+      const prefix = anchor.endsWith("*") ? anchor.slice(0, -1) : anchor;
+      return !refs.some((ref) => ref.startsWith(prefix));
+    });
     const openable = typeof receipt.proof?.id === "string" && receipt.proof.id.trim() !== "";
     if (missing.length || !openable) {
       const reason = missing.length

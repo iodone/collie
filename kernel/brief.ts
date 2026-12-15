@@ -55,8 +55,9 @@ export function renderBrief(
     ["## Acceptance", ...list(spawn.acceptance).map((item) => `- ${item}`)].join("\n"),
     [
       "## Proof",
-      "交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；它必须包含：",
-      ...list(spawn.proof_required).map((item) => `- ${item}`),
+      ...(list(spawn.proof_required).length
+        ? ["交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；它必须包含：", ...list(spawn.proof_required).map((item) => `- ${item}`)]
+        : ["交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；这份交付没有约定的锚点，但必须给出人可以打开的凭据。"]),
     ].join("\n"),
   ];
   if (playbook) {

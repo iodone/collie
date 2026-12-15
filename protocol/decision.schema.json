@@ -281,10 +281,10 @@
             },
             "proof_required": {
               "type": "array",
-              "minItems": 1,
+              "minItems": 0,
               "maxItems": 10,
               "items": { "type": "string", "minLength": 1, "maxLength": 300 },
-              "description": "proof.refs 必须给出的锚点，例如 commit:*、file:tests/…；没有可核对锚点的交付不算交付。"
+              "description": "proof.refs 必须给出的锚点，例如 commit:*、file:tests/…（结尾的 * 按前缀匹配）。留空表示这份交付没有约定的锚点：它必须有可以打开的凭据。"
             }
           },
           "allOf": [

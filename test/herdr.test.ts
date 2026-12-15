@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { checkProofRefs } from "../protocol/invariants.mjs";
 import { readFile } from "node:fs/promises";
 import { runHerdrTask, spawnHerdrTask, waitForHerdrReceipt, runningHerdrTasks } from "../plugins/agent/herdr.ts";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -61,7 +60,7 @@ describe("plugins/agent/herdr", () => {
     expect(receipt.proof.refs).toEqual(["commit:9f2c1ab", "file:kernel/pipeline.ts", "file:test/pipeline.test.ts"]);
   });
 
-  test("a delivery with no commit and no changed file has no anchor, and is not accepted", async () => {
+  test("a delivery with no commit and no changed file has no anchor", async () => {
     const fake = fakeRunner([
       { id: 42, key: "HAT-42", state: "running", started_at: 1_763_664_030_000 },
       {
@@ -75,7 +74,6 @@ describe("plugins/agent/herdr", () => {
     ]);
     const receipt = await runHerdrTask(decision, rule, { run: fake.run, now: () => fixedNow, sleep: async () => {} });
     expect(receipt.proof.refs).toEqual([]);
-    expect(checkProofRefs(receipt.proof.refs).ok).toBe(false);
   });
 
   test("一条 MR Decision 变成一个 ready 回执，对话零注入", async () => {

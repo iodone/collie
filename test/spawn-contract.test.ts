@@ -43,6 +43,29 @@ async function adopted(dir: string): Promise<{ service: CollieService; decisionI
   return { service, decisionId: created.decision_id };
 }
 
+/** What a real spawn leaves in the ledger: the Decision that named the anchors, and the bound
+ * Decision that names the Task and supersedes it with no action of its own. */
+const spawned = (service: CollieService, proofRequired: string[]): void => {
+  service.ledger.append("decision", {
+    id: "dc_proofspawn0001", key: "gitlab:mr!93@head_sha", space: "collie", origin: "event",
+    why: "needs a test file", decided_by: "coordinator", decided_at: "2026-11-13T09:00:00Z",
+    occurrence: { object_key: "mr:mr!93", kind: "mr", round: 1, hops: 0 },
+    actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+      title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit",
+      repodir: null, acceptance: ["测试通过"], proof_required: proofRequired,
+    } }],
+    risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: null },
+  });
+  service.ledger.append("decision", {
+    id: "dc_proofbound0001", key: "gitlab:mr!93@head_sha", space: "collie", origin: "event",
+    why: "needs a test file", decided_by: "system", decided_at: "2026-11-13T09:00:01Z",
+    occurrence: { object_key: "mr:mr!93", kind: "mr", round: 2, hops: 0 },
+    actions: [{ kind: "noop", risk_tags: [] }],
+    risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: "MIER-1" },
+    supersedes_ref: "dc_proofspawn0001",
+  });
+};
+
 describe("the spawn contract", () => {
   test("a spawn that omits repodir, acceptance or proof_required is refused", async () => {
     const dir = scratch();
@@ -125,19 +148,20 @@ describe("a delivery has to be checkable by someone", () => {
     try {
       const { service, decisionId } = await adopted(dir);
       // The Decision that spawned this Task demanded a specific file, not just any commit.
-      service.ledger.append("decision", {
-        id: "dc_proofreq00001", key: "gitlab:mr!93@head_sha", space: "collie", origin: "event",
-        why: "needs a test file", decided_by: "coordinator", decided_at: "2026-11-13T09:00:00Z",
-        occurrence: { object_key: "mr:mr!93", kind: "mr", round: 1, hops: 0 },
-        actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
-          title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit",
-          repodir: null, acceptance: ["测试通过"], proof_required: ["file:tests/pipeline.test.ts"],
-        } }],
-        risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: "MIER-1" },
-      });
+      spawned(service, ["file:tests/pipeline.test.ts"]);
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["commit:9f2c1ab"]), dir);
       expect(result.decision).toBeNull();
       expect(result.request?.prompt).toContain("file:tests/pipeline.test.ts");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an anchor that ends in * is a prefix, so the vocabulary the template names is satisfiable", async () => {
+    const dir = scratch();
+    try {
+      const { service, decisionId } = await adopted(dir);
+      spawned(service, ["commit:*"]);
+      const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["commit:9f2c1ab"]), dir);
+      expect(result.request).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

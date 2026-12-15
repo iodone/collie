@@ -175,7 +175,7 @@ sequenceDiagram
 | 13 | `#executeSpawn` | 先 `#locateRepoDir`：Decision 指名的目录必须存在、是 git 仓库，且 `origin` 就是消息指名的仓库；消息指名仓库却没有目录就写 Question Request 并关泳道，**不再退回 Space folder**。然后渲染 `briefs/<messageId>.md`（可信指令 + 指向**不可信正文**的 `data_ref`，外加 `Repository` / `Object` / `Acceptance` / `Proof` 四段；来源值一律 JSON 引号成一行，目录是 service 真正启动 Task 的那个）→ `collie-task add` + `collie-task start` | `service/main.ts#locateRepoDir`、`#executeSpawn`、`kernel/brief.ts` |
 | 14 | `onSpawn` | 追加**绑定 Decision**（`decided_by:"system"`、`run.task_ref`、`supersedes_ref`、round+1），绑车道，投影 queue | `service/main.ts` |
 | 15 | `waitForHerdrReceipt` | 每 5s 轮询 `collie-task show`，最多 720 次；ready 必须带 `evidence.summary` / `details` / `proof`；`proof.refs` 由 Task 层报的 commit（`{sha, subject}`）与改动文件（`diff.list[].path`）推导，**不再合成** `artifact:<id>` | `plugins/agent/herdr.ts#waitForHerdrReceipt` |
-| 16 | `acceptReceipt` | 先 `checkProofRefs`（`refs` 非空且至少一条 `commit:*` / `file:*`），再核对 spawn 那个 Decision 的 `proof_required`；不满足就**记下 receipt 事实、写 Question Request 并通知**，不继续判断——没人能重新打开的交付不算交付 | `service/main.ts#acceptReceipt`、`protocol/invariants.mjs#checkProofRefs` |
+| 16 | `acceptReceipt` | 核对 spawn 那个 Decision 的 `proof_required`（锚点以 `*` 结尾时按前缀匹配）与凭据能否打开；不满足就**记下 receipt 事实、写 Question Request 并通知**，不继续判断——没人能重新打开的交付不算交付 | `service/main.ts#acceptReceipt` |
 | 17 | `acceptReceipt` | 写 `receipts/<id>.json`，追加 Receipt **和**一条 `task.ready` Message，释放终端，然后**再 coordinate 一次** | `service/main.ts` |
 | 18 | `deliver` | 只允许一个 `emit_command`；必须有当前 Approval Request 且人已 accept；按 target 选适配器（`glab` / `gh` / `lark-cli`） | `service/main.ts`、`plugins/delivery/*.ts` |
 
