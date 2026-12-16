@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { readPassState } from "../plugins/state/pass-state.ts";
 import { buildEvent } from "../service/poll.ts";
 
 type Json = Record<string, any>;
@@ -11,9 +13,13 @@ const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", impo
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-relevance-"));
-const fyi = (dir: string): Json[] =>
-  readdirSync(join(dir, "notifications")).filter((name) => name.startsWith("fyi-"))
-    .map((name) => JSON.parse(readFileSync(join(dir, "notifications", name), "utf8")));
+/** The FYI notices waiting to be told: the rows the Inbox takes. */
+const fyi = (dir: string): Json[] => {
+  const db = openStateDb(dir);
+  try {
+    return Object.values(readPassState(db, "notifications")).filter((note: Json) => String(note.id).startsWith("fyi-"));
+  } finally { db.close(); }
+};
 
 /** The same object one version later: what an update of it looks like. */
 const later = (at: string): Json => ({

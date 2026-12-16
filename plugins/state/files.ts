@@ -1,11 +1,9 @@
 // The service's own state files. IO only: what a document contains is decided elsewhere.
 
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Database } from "bun:sqlite";
-import { readPassState, writePassState } from "./pass-state.ts";
 
 type Json = Record<string, any>;
 
@@ -16,38 +14,30 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(temporary, path);
 }
 
-export function outcomePath(stateDir: string, kind: "reply" | "commit", turnId: string): string {
-  return join(stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
+/** What a turn's outcome was, per kind and turn: the CoordinatorResult a reply or commit left, so
+ *  a turn that is retried does not run twice. */
+export function readOutcome(db: Database, kind: string, turnId: string): Json | null {
+  const row = db.query("SELECT value FROM pass_state WHERE pass = 'outcome' AND scope = ? AND key = ?").get(kind, turnId) as { value: string } | null;
+  return row ? JSON.parse(row.value) : null;
 }
 
-export function readOutcome(stateDir: string, kind: "reply" | "commit", turnId: string): Json | null {
-  try { return JSON.parse(readFileSync(outcomePath(stateDir, kind, turnId), "utf8")); }
-  catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-export function writeOutcome(stateDir: string, kind: "reply" | "commit", turnId: string, outcome: Json): void {
-  const path = outcomePath(stateDir, kind, turnId);
-  mkdirSync(dirname(path), { recursive: true });
-  writeJsonAtomic(path, outcome);
+export function writeOutcome(db: Database, kind: string, turnId: string, outcome: Json): void {
+  db.run("INSERT OR REPLACE INTO pass_state (pass, scope, key, value, at) VALUES ('outcome', ?, ?, ?, ?)",
+    kind, turnId, JSON.stringify(outcome), new Date().toISOString());
 }
 
 /** One notification per id: the file existing is what "already told" means. */
-export function notify(db: Database, id: string, title: string, body: string): void {
-  const pending = readPassState(db, "notifications");
-  if (id in pending) return;
-  pending[id] = { id, title, body };
-  writePassState(db, "notifications", pending);
+export function notify(db: Database, id: string, title: string, body: string, options: { replace?: boolean; extra?: Json } = {}): void {
+  // One row per id, written on its own: two notifications never overwrite each other. `replace`
+  // is the latest words for an id already waiting (an FYI whose count grew).
+  db.run(`INSERT OR ${options.replace ? "REPLACE" : "IGNORE"} INTO pass_state (pass, scope, key, value, at) VALUES ('notifications', '', ?, ?, ?)`,
+    id, JSON.stringify({ id, title, body, ...(options.extra ?? {}) }), new Date().toISOString());
 }
 
 /** What is waiting to be told, taken: a notification is shown once, whoever asks first. */
 export function takeNotifications(db: Database): Json[] {
-  const pending = readPassState(db, "notifications");
-  if (Object.keys(pending).length === 0) return [];
-  writePassState(db, "notifications", {});
-  return Object.values(pending);
+  const rows = db.query("DELETE FROM pass_state WHERE pass = 'notifications' AND scope = '' RETURNING value").all() as { value: string }[];
+  return rows.map((row) => JSON.parse(row.value));
 }
 
 /** Where the person's settings live: `COLLIE_TASK_SETTINGS`, else Collie's own file. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { restorePlan, restoreSpaces } from "../plugins/backups/state.ts";
@@ -28,6 +28,19 @@ describe("what a backup would recreate", () => {
     expect(text).toContain("t1: claude in /home/me");
     expect(text).toContain("t2: terminal (not live when saved)");
     expect(text).toContain("vm-c: not saved (timed out)");
+  });
+
+  test("Collie's own state in a backup is not a machine's document", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-restore-state-"));
+    try {
+      const backup = join(dir, "2023-11-14T22-13-20Z");
+      mkdirSync(backup, { recursive: true });
+      writeFileSync(join(backup, "this-computer.json"), JSON.stringify({ machine: null, doc: { value: {} }, terminals: [] }));
+      writeFileSync(join(backup, "sidebar.json"), JSON.stringify({}));
+      // What a round saves of the database: restored with `collie state import`, never as a Space.
+      writeFileSync(join(backup, "collie-state.json"), JSON.stringify({ machine: null, tables: { facts: [] } }));
+      expect(restorePlan(backup).machines).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("no backup named lists them, and one that isn't there is refused", () => {

@@ -73,6 +73,18 @@ export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: st
   return out;
 }
 
+/** What a round compares: the tables a lost disk would take. A pass rewrites its own state on every
+ *  tick and a row's `at` says when, not what — those are saved, but a round that only they changed
+ *  saves nothing. */
+const DURABLE = ["artifacts", "facts", "task_lists", "tasks"];
+const comparable = (files: Record<string, Json>): Record<string, Json> =>
+  Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, content]) => [
+    name,
+    name === "collie-state.json"
+      ? { ...content, tables: Object.fromEntries(DURABLE.map((table) => [table, content.tables?.[table] ?? []])) }
+      : content,
+  ]));
+
 /** The backups saved so far, oldest first. */
 export function backups(appHome: string): string[] {
   const dir = join(appHome, "data", "backups");
@@ -95,7 +107,7 @@ export async function backupPass(input: {
   const last = readPassState(input.db, "backups");
   if (!input.force && input.now - (last.at || 0) < BACKUP_EVERY_MS) return null;
   const files = await backupNow(input);
-  const digest = createHash("sha1").update(JSON.stringify(Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))))).digest("hex");
+  const digest = createHash("sha1").update(JSON.stringify(comparable(files))).digest("hex");
   let names = backups(input.appHome);
   let made: string | null = null;
   if (digest !== last.hash || names.length === 0) {
@@ -143,7 +155,8 @@ export function restorePlan(folder: string): Json {
   let names: string[] = [];
   try { names = readdirSync(folder).sort((a, b) => (a === `${THIS}.json` ? -1 : b === `${THIS}.json` ? 1 : a < b ? -1 : 1)); } catch { names = []; }
   for (const name of names) {
-    if (!name.endsWith(".json") || name === "sidebar.json") continue;
+    // Collie's own state is not a machine's document: it is restored with `collie state import`.
+    if (!name.endsWith(".json") || name === "sidebar.json" || name === "collie-state.json") continue;
     const data = readJson(join(folder, name)) ?? {};
     const machine = data.machine ?? null;
     const prefix = machine ? `${machine}/` : "";

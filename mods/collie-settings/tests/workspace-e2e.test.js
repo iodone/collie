@@ -755,7 +755,7 @@ describe("Settings › Connections", () => {
     await view.readSnapshotState(cx);
     await settle();
 
-    const state = JSON.parse(readFileSync(join(stateDir, "ingress-activity.json"), "utf8"));
+    const state = service.ingressView().activity;
     expect(state.sources["miergo-mrs"].counts.accepted).toBe(1);
     expect(state.sources["miergo-mrs"].last_error).toBeNull();
     const status = texts().find((text) => typeof text === "string" && text.startsWith("last poll "));

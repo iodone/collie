@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { openStateDb } from "../plugins/state/db.ts";
 import { buildEvent, lookbackFor, parseEvery, pollSource, spaceFor } from "../service/poll.ts";
 import { readPollState, rememberSightings, writePollState } from "../service/poll-state.ts";
 import { providers } from "../service/providers/index.ts";
@@ -80,18 +81,19 @@ describe("pull sources", () => {
 
   test("a polled object carries what the source says about it, and what changed since last time", async () => {
     const dir = scratch("collie-poll-facts-");
+    const db = openStateDb(dir);
     try {
       // pollSource reports what it saw; remembering it is the caller's job, and only for a Message
       // the pipeline took — exactly what the service does after handleEvent.
       const read = async (items: unknown[], now: string) => {
         const result = await pollSource({
-          connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir,
+          connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir, db,
           now: new Date(now), every: "60s", provider: "gitlab", name: "miergo-mrs",
           fetchItems: async () => items as any,
         });
-        const state = readPollState(dir, "miergo-mrs");
+        const state = readPollState(db, "miergo-mrs");
         rememberSightings(state, result.remembered);
-        writePollState(dir, "miergo-mrs", state);
+        writePollState(db, "miergo-mrs", state);
         return result;
       };
       const first = await read([item], "2026-12-07T12:00:00.000Z");
@@ -158,7 +160,7 @@ describe("pull sources", () => {
       const again = await service.pollSources("miergo-mrs");
       expect(again.polled["miergo-mrs"]).toMatchObject({ events: 1 });
       expect(service.ledger.events).toHaveLength(1);
-      const state = JSON.parse(readFileSync(join(dir, "ingress-activity.json"), "utf8"));
+      const state = service.ingressView().activity;
       expect(state.sources["miergo-mrs"].counts).toMatchObject({ accepted: 1, duplicate: 1, refused: 0 });
       expect(state.sources["miergo-mrs"].last_error).toBeNull();
     } finally {

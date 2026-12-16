@@ -79,6 +79,8 @@ const TASK_COLUMNS = ["title", "prompt", "mode", "state", "created_at", "started
   "agents_md", "base_set", "agent", "model", "queued_at", "scheduled_for", "attention"] as const;
 /** Columns that hold a value, not a scalar: {address: turns} is the shape ready_turns has. */
 const TASK_VALUES = ["agents", "backup", "ready_turns"] as const;
+/** Columns that hold a flag: `true`/`false` in a task, 1/0 in a row. */
+const FLAGS = new Set<string>(["base_set"]);
 
 const parse = (value: unknown): Json | null => (typeof value === "string" ? JSON.parse(value) : null);
 
@@ -87,7 +89,12 @@ function taskOf(row: Record<string, any>): Task {
   // never had stays absent. `absent` lists the columns the task has no key for.
   const absent = new Set<string>((parse(row.absent) as string[] | null) ?? []);
   const task: Json = { id: row.id };
-  for (const name of TASK_COLUMNS) if (!absent.has(name)) task[name] = row[name] ?? null;
+  for (const name of TASK_COLUMNS) {
+    if (absent.has(name)) continue;
+    const value = row[name] ?? null;
+    // A flag is a boolean in a task and an integer in a row.
+    task[name] = FLAGS.has(name) && value !== null ? Boolean(value) : value;
+  }
   for (const name of TASK_VALUES) {
     if (row[name] === null || row[name] === undefined) continue;
     task[name] = parse(row[name]);
