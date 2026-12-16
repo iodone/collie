@@ -25,9 +25,10 @@ import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
-import { bindLane, originInfo, queueFacts } from "../kernel/projection.ts";
+import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { notify, projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
@@ -83,6 +84,11 @@ import {
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
+
+// One lane is silent for this long after a judgment that produced nothing to do.
+const LANE_COOLDOWN_MS = 5 * 60 * 1000;
+// The same FYI is told once per window, then only counted.
+const FYI_WINDOW_MS = 60 * 60 * 1000;
 
 export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
 
@@ -307,7 +313,22 @@ export class CollieService {
   }
 
   #bindLane(decision: Json, fallback?: string): void {
-    bindLane({ ingress: this.ingress, ledger: this.ledger, decision, fallback });
+    let laneKey = decision.supersedes_ref ? this.ingress.laneForDecision(decision.supersedes_ref) : null;
+    if (!laneKey && decision.run?.task_ref) {
+      for (const candidate of [...this.ledger.decisions].reverse()) {
+        if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
+          laneKey = this.ingress.laneForDecision(candidate.id);
+          if (laneKey) break;
+        }
+      }
+    }
+    laneKey ??= fallback ?? null;
+    if (laneKey) {
+      try { this.ingress.bindDecision(laneKey, decision.id); }
+      catch (error) {
+        if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
+      }
+    }
   }
 
   #originInfo(fact: Json): Json | null {
@@ -332,20 +353,58 @@ export class CollieService {
     projectQueue(this.stateDir, this.#queueFacts());
   }
 
-  #notify(id: string, title: string, body: string): void {
-    notify(this.stateDir, id, title, body);
+  #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
+    const notify = resolveNotify(this.#taskSettings(), { space });
+    // This device shows nothing at all when its alerts are off.
+    if (notify.alerts.value === false) return;
+    // A Task always alerts; what the Space's Coordinator pushes follows its Notify level.
+    if (kind === "request" && notify.level.value === "off") return;
+    const directory = join(this.stateDir, "notifications");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${id}.json`);
+    if (existsSync(path)) return;
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ id, title, body }), { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  /** Something that needed no judgment, told once per window and then only counted. */
+  #notifyFyi(source: string, objectKey: string, title: string, body: string, space: string | null, at: string): void {
+    const notify = resolveNotify(this.#taskSettings(), { space });
+    if (notify.alerts.value === false) return;
+    const id = `fyi-${createHash("sha256").update(`${source}:${objectKey}`).digest("hex").slice(0, 16)}`;
+    const windows = join(this.stateDir, "fyi");
+    mkdirSync(windows, { recursive: true });
+    const windowPath = join(windows, `${id}.json`);
+    let previous: Json | null = null;
+    try { previous = JSON.parse(readFileSync(windowPath, "utf8")); } catch {}
+    const withinWindow = previous !== null && Date.parse(at) - Date.parse(String(previous.last_seen)) <= FYI_WINDOW_MS;
+    const record = withinWindow
+      ? { ...previous, count: Number(previous!.count ?? 1) + 1, last_seen: at }
+      : { id, title, count: 1, first_seen: at, last_seen: at };
+    const temporary = `${windowPath}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
+    renameSync(temporary, windowPath);
+
+    const directory = join(this.stateDir, "notifications");
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, `${id}.json`);
+    const shown = `${body}（${record.count} 次，${record.first_seen} 起）`;
+    const notification = `${path}.${process.pid}.tmp`;
+    writeFileSync(notification, JSON.stringify({ id, title, body: shown, count: record.count, first_seen: record.first_seen, last_seen: record.last_seen }), { mode: 0o600 });
+    renameSync(notification, path);
   }
 
   #notifyNewTask(decision: Json): void {
     const origin = this.#originInfo(decision);
     const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
     const title = origin?.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
-    this.#notify(decision.id, "New ticket", `${source} · ${title}`);
+    this.#notify(decision.id, "New ticket", `${source} · ${title}`, decision.space ?? null, "task");
   }
 
   #notifyResult(result: CoordinatorResult): void {
     if (result.request && this.ledger.pendingRequests(this.#at()).some((request) => request.request_id === result.request?.request_id)) {
-      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt);
+      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt, result.request.space ?? null, "request");
     }
   }
 
@@ -360,17 +419,48 @@ export class CollieService {
     return folder;
   }
 
-  /** The one event boundary: validate, dedupe, merge, dispatch, and project. */
-  async handleEvent(event: Json): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
-    const result = this.ingress.ingest(event);
-    const normalized = result.dispatches.length ? result.dispatches.map((dispatch) => dispatch.event) : [result.event];
-    for (const item of normalized) this.ledger.append("event", item);
+  /** What a source declared it wants and refuses; nothing here is inferred. */
+  #rulesFor(source: string): RelevanceRules | undefined {
+    const declared = loadIngressConfig(this.configDir).sources[source];
+    if (!declared) return undefined;
+    return {
+      ...(declared.include ? { include: declared.include } : {}),
+      ...(declared.exclude ? { exclude: declared.exclude } : {}),
+    };
+  }
+
+  /** A Message a rule refuses never becomes a Case: the lane closes and the person is told once. */
+  #dismiss(message: Json, reason: string, laneKey: string, space: string | null, at: string, opened: boolean): void {
+    const source = String(message.source ?? "event");
+    if (opened) this.ingress.completeLane(laneKey, at, LANE_COOLDOWN_MS);
+    this.#notifyFyi(source, String(message.merge?.object_key ?? laneKey), "不处理这条消息", `${source} · ${reason}`, space, at);
+  }
+
+  /** The one event boundary: the pipeline judges the Message, the service records and executes. */
+  async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
+    const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
+    if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
+    this.ledger.append("event", verdict.message);
     this.#projectIngress();
     this.#projectQueue();
     const results: CoordinatorResult[] = [];
-    for (const dispatch of result.dispatches) results.push(await this.#dispatch(dispatch));
+    const at = this.#at();
+    if (verdict.stage === "relevance") {
+      this.#dismiss(verdict.message, verdict.reason, verdict.laneKey, verdict.message.space_candidates?.[0] ?? null, at, verdict.opened);
+      this.#projectIngress();
+    } else if (verdict.stage === "lane" && verdict.verdict === "duplicate") {
+      if (verdict.drift) {
+        this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "同一版本的内容变了",
+          `${verdict.message.source} · ${verdict.message.merge.object_key} 的正文与第一次投递不同；第一次的正文仍然有效`,
+          verdict.message.space_candidates?.[0] ?? null, at);
+      }
+    } else if (verdict.stage !== "lane" || verdict.verdict === "recorded") {
+      const result = await this.#dispatch(verdict.dispatch, verdict);
+      // A covered object produces no judgment at all: only judgments are reported.
+      if (result.decision || result.request || result.message || result.dismissed) results.push(result);
+    }
     this.#projectQueue();
-    return { status: result.status, event: result.event, results };
+    return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.message, results };
   }
 
   async process(event: Json): Promise<CoordinatorResult[]> {
@@ -495,7 +585,7 @@ export class CollieService {
     const source = String(input.source ?? "external");
     const key = String(input.native_id ?? input.key ?? input.subject ?? "unknown");
     const id = `unattributed-${createHash("sha256").update(`${source}:${key}`).digest("hex").slice(0, 16)}`;
-    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`);
+    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
   }
 
   /**
@@ -1227,11 +1317,14 @@ export class CollieService {
     return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
   }
 
-  async #dispatch(dispatch: Dispatch): Promise<CoordinatorResult> {
+  async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
-      const candidates = dispatch.message?.space_candidates ?? dispatch.event?.space_candidates ?? [];
-      const decide = candidates.length > 1
+      const candidates = dispatch.message?.space_candidates ?? [];
+      // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
+      // same question from the Message itself.
+      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? {});
+      const decide = choose
         ? () => ({
           decision: null,
           request: {
@@ -1253,7 +1346,7 @@ export class CollieService {
           };
         });
       const result = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide, origin: "event",
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
         policy: this.#policy(dispatch.space ?? ""),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -1261,13 +1354,38 @@ export class CollieService {
       if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
       const executed = await this.#executeResult(result, dispatch);
       if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
-        this.ingress.completeLane(dispatch.laneKey);
+        this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
       }
       this.#projectIngress();
       this.#projectQueue();
       return executed;
     }
     throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
+  }
+
+  /** Every lane whose cooldown has passed is judged again, under the source's own rules. */
+  async #flushDueLanes(): Promise<number> {
+    const due = this.ingress.dueLanes(this.#at());
+    for (const lane of due) {
+      // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
+      // Message: an object a rule refuses never becomes a Case, however it got here.
+      const refusal = relevanceRefusal(lane.event, this.#rulesFor(String(lane.event.source ?? "")));
+      if (refusal) {
+        this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
+        continue;
+      }
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event };
+      try {
+        await this.#dispatch(dispatch);
+      } catch (error) {
+        // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
+        // of leaving the object silent forever.
+        console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
+      }
+    }
+    if (due.length) { this.#projectIngress(); this.#projectQueue(); }
+    return due.length;
   }
 
   #recordOnly(dispatch: Dispatch): CoordinatorResult {
@@ -1824,7 +1942,8 @@ export class CollieService {
       return [] as string[];
     });
     await this.reconcileReadyReceipts();
-    return { ...result, ...report, reaped };
+    const rejudged = await this.#flushDueLanes();
+    return { ...result, ...report, reaped, rejudged };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
