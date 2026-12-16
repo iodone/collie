@@ -8,7 +8,8 @@ import {homedir, hostname, type as osType} from "node:os";
 import {basename, join} from "node:path";
 import {promisify} from "node:util";
 import {nodes, type Json, type Node} from "../../kernel/reach.ts";
-import {readPassState, withPassState, writePassState} from "../state/pass-state.ts";
+import {readPassState, writePassState} from "../state/pass-state.ts";
+import {tryAcquireSpan} from "../state/span.ts";
 import type {StoreRoot} from "../task/store.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
 
@@ -179,15 +180,23 @@ const readMap = (root: StoreRoot): Json | null => {
  *  second waits and reads the first's). */
 export async function reach(input: {
   root: StoreRoot; run: RuntimeRunner; now: number; refresh?: boolean; maxAge?: number; sh?: Sh; home?: string;
+  /** The map as last checked, never a probe of its own: what a reader wants. */
+  stored?: boolean;
 }): Promise<Json> {
   let map = readMap(input.root);
+  if (input.stored) return map ?? { at: 0, graph: null };
   if (input.refresh || !map || input.now - (map.at ?? 0) > (input.maxAge ?? REACH_EVERY_MS * 2)) {
-    map = await withPassState(input.root.db, "reach", async () => {
+    const release = tryAcquireSpan("the reach pass's state", true);
+    // One check at a time: while one runs, a second reads what there is and leaves the answer to it.
+    if (!release) return map ?? { at: 0, graph: null };
+    try {
       const again = readMap(input.root);
-      return again && (again.at ?? 0) > ((map ?? {}).at ?? 0) && !input.refresh
+      map = again && (again.at ?? 0) > ((map ?? {}).at ?? 0) && !input.refresh
         ? again
         : await probe({ root: input.root, run: input.run, now: input.now, ...(input.sh ? { sh: input.sh } : {}), ...(input.home ? { home: input.home } : {}) });
-    });
+    } finally {
+      release();
+    }
   }
   return map;
 }

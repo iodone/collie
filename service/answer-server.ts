@@ -4,6 +4,8 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
+/** What `collie state import` may carry: a dump of the whole database. */
+const DUMP_BODY = 512 * 1_048_576;
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
 type Answer = (input: Json, query: URLSearchParams) => unknown;
@@ -15,12 +17,12 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(body);
 }
 
-function readBody(request: IncomingMessage): Promise<string> {
+function readBody(request: IncomingMessage, max = MAX_BODY): Promise<string> {
   return new Promise((resolve, reject) => {
     let body = "";
     request.on("data", (chunk) => {
       body += chunk;
-      if (body.length > MAX_BODY) request.destroy(new Error("request body too large"));
+      if (body.length > max) request.destroy(new Error("request body too large"));
     });
     request.on("end", () => resolve(body));
     request.on("error", reject);
@@ -127,7 +129,8 @@ export function apiHandler(service: CollieService) {
       if (!hostAllowed(request)) return send(response, 403, { error: "host not allowed" });
       const answer = request.method === "GET" ? routes.get.get(url) ?? byId(service, url) : request.method === "POST" ? routes.post.get(url) : undefined;
       if (!answer) return send(response, 404, { error: "not found" });
-      const input = request.method === "POST" ? JSON.parse((await readBody(request)) || "{}") : {};
+      // A state dump is the whole database: it is the one body that is not a command's words.
+      const input = request.method === "POST" ? JSON.parse((await readBody(request, url === "/state/import" ? DUMP_BODY : MAX_BODY)) || "{}") : {};
       const result = await answer(input, query);
       // A route that found nothing (an event nobody filed) answers the same way as no route at all.
       if (result === undefined) return send(response, 404, { error: "not found" });

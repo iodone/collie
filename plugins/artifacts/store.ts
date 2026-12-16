@@ -216,7 +216,7 @@ export async function writeStore<T>(
   input: { db: Database; store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T | Promise<T>,
 ): Promise<T> {
   const slug = input.loc.slug ?? storePath(input.db, input.store, input.loc.folder, input.home).slug;
-  const release = acquireSpan(`the artifact list ${slug}`, true);
+  const release = acquireSpan(`the artifact list ${input.store} ${slug}`, true);
   try {
     const store = readStore({ ...input, loc: { ...input.loc, slug } });
     let dirty = false;

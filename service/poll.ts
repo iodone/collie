@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
@@ -171,12 +172,12 @@ export type PollResult = { events: Json[]; refused: string[]; errors: string[]; 
  * what changed; a repeated object is dropped by Ingress on `source + key`.
  */
 export async function pollSource(input: {
-  connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; now: Date;
+  connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; db: Database; now: Date;
   every?: string; provider?: string; fetchItems?: Fetcher;
   /** The source's name in sources.json; its remembered objects live under that name. */
   name?: string;
 }): Promise<PollResult> {
-  const { connection, source, token, stateDir, now } = input;
+  const { connection, source, token, stateDir, db, now } = input;
   const provider = input.provider ?? connection.provider ?? "gitlab";
   const fetchItems = input.fetchItems ?? httpFetch;
   const stateName = input.name ?? provider;
@@ -189,7 +190,7 @@ export async function pollSource(input: {
   if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [] };
   const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
   const headers = system.headers(token);
-  const state = readPollState(stateDir, stateName);
+  const state = readPollState(db, stateName);
   const remembered: Sighting[] = [];
   const events: Json[] = [];
   const refused: string[] = [];

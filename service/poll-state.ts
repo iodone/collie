@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import type { Database } from "bun:sqlite";
 import type { ObjectFacts } from "../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
@@ -18,12 +16,6 @@ const MAX_OBJECTS = 2_000;
 
 const empty = (): PollState => ({ version: 1, objects: {} });
 
-export function pollStatePath(stateDir: string, source: string): string {
-  // Hashed, not sanitised: `a.b`, `a/b` and `a_b` are three sources and must not share one memory.
-  const name = createHash("sha256").update(source).digest("hex").slice(0, 16);
-  return join(stateDir, "poll-state", `${name}.json`);
-}
-
 /** Record what a poll saw; only sightings the caller passes in are written. */
 export function rememberSightings(state: PollState, sightings: Sighting[]): void {
   for (const sighting of sightings) {
@@ -32,23 +24,14 @@ export function rememberSightings(state: PollState, sightings: Sighting[]): void
   }
 }
 
-export function readPollState(stateDir: string, source: string): PollState {
-  const path = pollStatePath(stateDir, source);
-  if (!existsSync(path)) return empty();
-  try {
-    const saved = JSON.parse(readFileSync(path, "utf8"));
-    if (saved?.version !== 1 || typeof saved.objects !== "object" || saved.objects === null) return empty();
-    return { version: 1, objects: saved.objects as Record<string, SeenObject> };
-  } catch {
-    // A state file that cannot be read is treated as absent: the next poll reports every object as
-    // opened, which is a wrong `change` and nothing worse — the Messages themselves are deduped by
-    // identity, so nothing is re-judged.
-    return empty();
-  }
+/** What one source's poll saw, as the database holds it: one row per object. */
+export function readPollState(db: Database, source: string): PollState {
+  const rows = db.query("SELECT key, value FROM pass_state WHERE pass = 'poll' AND scope = ?").all(source) as { key: string; value: string }[];
+  return { version: 1, objects: Object.fromEntries(rows.map((row) => [row.key, JSON.parse(row.value)])) };
 }
 
-export function writePollState(stateDir: string, source: string, state: PollState): void {
-  const path = pollStatePath(stateDir, source);
+/** What one source's poll saw, replaced: the objects it stopped reporting go with the eviction. */
+export function writePollState(db: Database, source: string, state: PollState): void {
   const objects = Object.entries(state.objects);
   if (objects.length > MAX_OBJECTS) {
     // Evict by oldest sighting: seen_at moves on every sighting, so this drops what the source
@@ -56,10 +39,11 @@ export function writePollState(stateDir: string, source: string, state: PollStat
     objects.sort((a, b) => String(b[1].seen_at).localeCompare(String(a[1].seen_at)));
     state.objects = Object.fromEntries(objects.slice(0, MAX_OBJECTS));
   }
-  mkdirSync(join(stateDir, "poll-state"), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-  renameSync(temporary, path);
+  db.transaction(() => {
+    db.run("DELETE FROM pass_state WHERE pass = 'poll' AND scope = ?", source);
+    const insert = db.query("INSERT INTO pass_state (pass, scope, key, value, at) VALUES ('poll', ?, ?, ?, ?)");
+    for (const [key, seen] of Object.entries(state.objects)) insert.run(source, key, JSON.stringify(seen), new Date().toISOString());
+  })();
 }
 
 /** The fields whose value differs between two sightings of one object. */

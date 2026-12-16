@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import type { Database } from "bun:sqlite";
 
 type Json = Record<string, any>;
 
@@ -14,31 +13,26 @@ const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 
 export const emptySourceActivity = (): SourceActivity => ({ last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts() });
 export const emptyClientActivity = (): ClientActivity => ({ last_event_at: null, last_error: null, counts: emptyCounts() });
 
-export const activityPath = (stateDir: string): string => join(stateDir, "ingress-activity.json");
-
-export function readActivity(stateDir: string): IngressActivity {
+/** What polling has seen, as the database holds it: one row per source and per client. */
+export function readActivity(db: Database): IngressActivity {
   const out: IngressActivity = { sources: {}, clients: {} };
-  const path = activityPath(stateDir);
-  if (!existsSync(path)) return out;
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8"));
-    for (const [name, value] of Object.entries((raw?.sources ?? {}) as Json)) {
-      out.sources[name] = { ...emptySourceActivity(), ...(value as Json), counts: { ...emptyCounts(), ...((value as Json)?.counts ?? {}) } };
-    }
-    for (const [name, value] of Object.entries((raw?.clients ?? {}) as Json)) {
-      out.clients[name] = { ...emptyClientActivity(), ...(value as Json), counts: { ...emptyCounts(), ...((value as Json)?.counts ?? {}) } };
-    }
-  } catch {
-    // A state file that cannot be read starts empty; the page then shows "never".
+  const rows = db.query("SELECT scope, key, value FROM pass_state WHERE pass = 'activity'").all() as { scope: string; key: string; value: string }[];
+  for (const row of rows) {
+    const value = JSON.parse(row.value) as Json;
+    if (row.scope === "sources") out.sources[row.key] = { ...emptySourceActivity(), ...value, counts: { ...emptyCounts(), ...(value.counts ?? {}) } };
+    else if (row.scope === "clients") out.clients[row.key] = { ...emptyClientActivity(), ...value, counts: { ...emptyCounts(), ...(value.counts ?? {}) } };
   }
   return out;
 }
 
-export function writeActivity(stateDir: string, activity: IngressActivity): void {
-  const path = activityPath(stateDir);
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify({ version: 1, ...activity }, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, path);
+export function writeActivity(db: Database, activity: IngressActivity): void {
+  db.transaction(() => {
+    db.run("DELETE FROM pass_state WHERE pass = 'activity'");
+    const insert = db.query("INSERT INTO pass_state (pass, scope, key, value, at) VALUES ('activity', ?, ?, ?, ?)");
+    const at = new Date().toISOString();
+    for (const [name, value] of Object.entries(activity.sources)) insert.run("sources", name, JSON.stringify(value), at);
+    for (const [name, value] of Object.entries(activity.clients)) insert.run("clients", name, JSON.stringify(value), at);
+  })();
 }
 
 /** One more of something a source or a client did; an unknown status is not counted. */

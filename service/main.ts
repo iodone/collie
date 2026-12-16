@@ -34,7 +34,7 @@ import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { notify, readOutcome, readSettings, settingsPath, takeNotifications, writeOutcome } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
-import { readPassState } from "../plugins/state/pass-state.ts";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "./objects.ts";
 import { replyInput } from "./reply-input.ts";
 import { projectMessage } from "../kernel/message-shape.ts";
@@ -207,9 +207,9 @@ export class CollieService {
     // does not hold yet.
     this.db = openStateDb(this.stateDir);
     const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes) {
+    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes || imported.notifications) {
       console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists, ${imported.artifacts} artifact lists, `
-        + `${imported.lanes} lanes and ${imported.passes} passes' state into ${join(this.stateDir, "state.db")}`);
+        + `${imported.lanes} lanes, ${imported.passes} passes' state and ${imported.notifications} notifications into ${join(this.stateDir, "state.db")}`);
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
@@ -364,11 +364,11 @@ export class CollieService {
   }
 
   #readOutcome(kind: "reply" | "commit" | "ticket", turnId: string): Json | null {
-    return readOutcome(this.stateDir, kind, turnId);
+    return readOutcome(this.db, kind, turnId);
   }
 
   #writeOutcome(kind: "reply" | "commit" | "ticket", turnId: string, outcome: Json): void {
-    writeOutcome(this.stateDir, kind, turnId, outcome);
+    writeOutcome(this.db, kind, turnId, outcome);
   }
 
   #bindLane(decision: Json, fallback?: string): void {
@@ -465,29 +465,22 @@ export class CollieService {
 
   /** Something that needed no judgment, told once per window and then only counted. */
   #notifyFyi(source: string, objectKey: string, title: string, body: string, space: string | null, at: string): void {
-    const notify = resolveNotify(this.#taskSettings(), { space });
-    if (notify.alerts.value === false) return;
+    const settings = resolveNotify(this.#taskSettings(), { space });
+    if (settings.alerts.value === false) return;
     const id = `fyi-${createHash("sha256").update(`${source}:${objectKey}`).digest("hex").slice(0, 16)}`;
-    const windows = join(this.stateDir, "fyi");
-    mkdirSync(windows, { recursive: true });
-    const windowPath = join(windows, `${id}.json`);
-    let previous: Json | null = null;
-    try { previous = JSON.parse(readFileSync(windowPath, "utf8")); } catch {}
+    // The window it counts in is the fyi pass's own state; what the Inbox shows is a notification,
+    // the latest words for this id while it waits.
+    const windows = readPassState(this.db, "fyi");
+    const previous = (windows[id] ?? null) as Json | null;
     const withinWindow = previous !== null && Date.parse(at) - Date.parse(String(previous.last_seen)) <= FYI_WINDOW_MS;
     const record = withinWindow
       ? { ...previous, count: Number(previous!.count ?? 1) + 1, last_seen: at }
       : { id, title, count: 1, first_seen: at, last_seen: at };
-    const temporary = `${windowPath}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
-    renameSync(temporary, windowPath);
-
-    const directory = join(this.stateDir, "notifications");
-    mkdirSync(directory, { recursive: true });
-    const path = join(directory, `${id}.json`);
-    const shown = `${body}（${record.count} 次，${record.first_seen} 起）`;
-    const notification = `${path}.${process.pid}.tmp`;
-    writeFileSync(notification, JSON.stringify({ id, title, body: shown, count: record.count, first_seen: record.first_seen, last_seen: record.last_seen }), { mode: 0o600 });
-    renameSync(notification, path);
+    windows[id] = record;
+    writePassState(this.db, "fyi", windows);
+    notify(this.db, id, title, `${body}（${record.count} 次，${record.first_seen} 起）`, {
+      replace: true, extra: { count: record.count, first_seen: record.first_seen, last_seen: record.last_seen },
+    });
   }
 
   #notifyNewTask(decision: Json): void {
@@ -677,7 +670,7 @@ export class CollieService {
    */
   async pollSources(force?: string): Promise<Json> {
     const config = loadIngressConfig(this.configDir);
-    const activity = readActivity(this.stateDir);
+    const activity = readActivity(this.db);
     const state = activity.sources;
     const now = (this.#options.now ?? (() => new Date()))();
     const polled: Json = {};
@@ -699,7 +692,7 @@ export class CollieService {
         continue;
       }
       const result = await pollSource({
-        connection, source, token, stateDir: this.stateDir, now, every: config.poll?.every,
+        connection, source, token, stateDir: this.stateDir, db: this.db, now, every: config.poll?.every,
         fetchItems: this.#options.poll?.fetchItems, name,
       });
       for (const repo of result.refused) {
@@ -718,15 +711,15 @@ export class CollieService {
           result.errors.push(`${event.key}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      const rememberedState = readPollState(this.stateDir, name);
+      const rememberedState = readPollState(this.db, name);
       rememberSightings(rememberedState, accepted);
-      writePollState(this.stateDir, name, rememberedState);
+      writePollState(this.db, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
       state[name] = record;
       polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
     }
-    writeActivity(this.stateDir, activity);
+    writeActivity(this.db, activity);
     // The page reads the snapshot: a poll that just ran must show up there without waiting.
     await this.refreshSettingsSnapshot();
     return { polled };
@@ -775,7 +768,7 @@ export class CollieService {
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
         poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
-        activity: readActivity(this.stateDir), listener: this.listener,
+        activity: readActivity(this.db), listener: this.listener,
       };
     } catch {
       return {
@@ -788,7 +781,7 @@ export class CollieService {
   /** Every app: the key's prefix, never the key, the Space it may file into, and what it has sent. */
   appList(): Json {
     const config = loadIngressConfig(this.configDir);
-    const activity = readActivity(this.stateDir).clients;
+    const activity = readActivity(this.db).clients;
     return {
       apps: Object.entries(config.apps).map(([name, app]) => ({
         name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
@@ -799,13 +792,13 @@ export class CollieService {
 
   /** What one app did, for the Push page: counts, the last event and the last refusal. */
   recordAppActivity(name: string, status: string, error: string | null = null): void {
-    const activity = readActivity(this.stateDir);
+    const activity = readActivity(this.db);
     const record = activity.clients[name] ?? emptyClientActivity();
     countActivity(record, status);
     record.last_event_at = this.#at();
     record.last_error = error;
     activity.clients[name] = record;
-    writeActivity(this.stateDir, activity);
+    writeActivity(this.db, activity);
   }
 
   /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
@@ -934,7 +927,11 @@ export class CollieService {
   /** `collie state import <file>`: the database becomes what a dump holds. */
   stateImport(dump: Json): Json {
     // `collie state dump` prints the tables themselves; a backup holds them under `tables`.
-    return { rows: importState(this.db, dump?.tables ?? dump) };
+    const rows = importState(this.db, dump?.tables ?? dump);
+    // What this process holds is what it loaded at boot: the lanes are rows now, and the next
+    // projection would write the old ones back.
+    this.ingress.restore(readIngress(this.db));
+    return { rows };
   }
 
   /** `collie state dump`: every table, as it is kept. */
@@ -1738,8 +1735,10 @@ export class CollieService {
     const map = await reach({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
+      // `--map` is the map as last checked, which a mod walks; without it, the view a person reads,
+      // probed when it has gone stale.
+      ...(input.map ? { stored: true } : {}),
     });
-    // `--map` is the map itself, which a mod walks; without it, the view a person reads.
     return input.map ? map : reachView(map);
   }
 

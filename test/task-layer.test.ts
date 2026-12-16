@@ -100,6 +100,16 @@ describe("ported store", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a task's flag comes back as a flag", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ base_set: true })] });
+      expect(readList(root, storePath(root, folder).slug).tasks[0].base_set).toBe(true);
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ base_set: false })] });
+      expect(readList(root, storePath(root, folder).slug).tasks[0].base_set).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a task with an unsupported state is refused", () => {
     const { root, folder, dir } = sandbox();
     try {

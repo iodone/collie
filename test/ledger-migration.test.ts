@@ -2,7 +2,7 @@
 // importing it moves that namespace, and the keys derived from it, to what Collie writes now.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
@@ -15,6 +15,7 @@ import { seedList } from "./support/store.ts";
 import { CollieService } from "../service/main.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
 const old = (): { version: number; entries: unknown[] } => ({
   version: 1,
@@ -96,8 +97,9 @@ describe("a service started beside the files an older Collie kept", () => {
     expect(dump.task_lists.map((list) => list.prefix)).toEqual(["FOLD"]);
     expect(dump.tasks.map((task) => task.title)).toEqual(["First"]);
     expect(dump.pass_state.map((row) => `${row.pass}/${row.key}`).sort()).toEqual(["news/outbox", "news/seen"]);
+    expect(service.db.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     // A second import has nothing to do: the database answers for both files now.
-    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, skipped: [] });
+    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, notifications: 0, skipped: [] });
   });
 });
 
@@ -126,5 +128,37 @@ describe("a state dump", () => {
   test("is refused when it holds a table this Collie does not have", () => {
     const db = openStateDb(mkdtempSync(join(tmpdir(), "collie-state-import-")));
     expect(() => importState(db, { nonsense: [] })).toThrow("does not have: nonsense");
+  });
+});
+
+describe("a restore into a running service", () => {
+  test("takes effect at once: the lanes a dump holds survive the next event", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-state-restore-"));
+    const service = (stateDir: string) => new CollieService({
+      stateDir, configDir: join(dir, "config"), ruleset,
+      agent: { run: async () => [] }, runtime: { run: async () => "{}" },
+      decide: () => ({
+        decision: null,
+        request: {
+          kind: "question", prompt: "?", context_ref: null, task_ref: null,
+          receipt_ref: null, action_ref: null, supersedes_ref: null,
+        },
+        message: null,
+      }),
+    });
+    try {
+      const first = service(dir);
+      await first.process(event);
+      const dump = first.stateDump();
+      expect(dump.lanes).toHaveLength(1);
+
+      // Another machine's service takes the dump in, then sees the same event again: a duplicate,
+      // and the projection that follows must not write the lanes it loaded at boot back over it.
+      const other = service(join(dir, "other"));
+      other.stateImport(dump);
+      expect(other.stateDump().lanes).toHaveLength(1);
+      await other.handleEvent(event);
+      expect(other.stateDump().lanes).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

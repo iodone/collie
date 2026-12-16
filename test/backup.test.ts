@@ -76,7 +76,9 @@ describe("a backup of every machine's spaces", () => {
       expect(first).toBe(join(appHome, "data", "backups", "2023-11-14T22-13-20Z"));
       expect(report.backups).toEqual([first]);
       expect(readdirSync(first).sort()).toEqual(["collie-state.json", "sidebar.json", `${THIS}.json`]);
-      // Ten minutes later nothing changed: nothing is saved.
+      // Ten minutes later nothing changed: nothing is saved. A pass rewriting its own state in
+      // between is not a change a backup is for either.
+      writePassState(db, "news", { seen: { folder: { _init: true } }, outbox: [] });
       expect(await backupPass({ ...options, now: NOW + 10 * 60_000 })).toBeNull();
       // Something changed: a new moment, and the state says which is latest.
       spaces = [{ id: "sp0" }, { id: "sp1" }];
