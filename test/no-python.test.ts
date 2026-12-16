@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { slugOf, storeRoot } from "../plugins/task/store.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { seedList } from "./support/store.ts";
 import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -180,11 +182,12 @@ describe("a machine with no python", () => {
     // says which Space it needs. A task added now always has one — its Decision needs it.
     const plain = join(base, "plain");
     mkdirSync(plain, { recursive: true });
-    const store = join(home, ".local", "share", "collie", "tasks");
-    writeFileSync(join(store, `${slugOf(storeRoot(store), plain)}.json`), JSON.stringify({
+    const db = openStateDb(state);
+    seedList(storeRoot(join(home, ".local", "share", "collie", "tasks"), db), plain, {
       version: 1, folder: plain, kind: "folder", name: "plain", prefix: "PLAIN", next: 2,
       tasks: [{ id: 1, title: "No space", prompt: "", mode: "here", state: "todo", space: null, created_at: 1, depends_on: [] }],
-    }));
+    });
+    db.close();
     const noSpace = await cli(["task", "start", "PLAIN-1", "--folder", plain, "--json"]);
     expect(noSpace.code).not.toBe(0);
     expect(`${noSpace.out}${noSpace.err}`).toContain("Which space?");

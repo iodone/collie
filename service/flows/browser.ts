@@ -11,6 +11,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs
 import { join } from "node:path";
 import { machineOption } from "../../plugins/herdr/launch.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
+import { readList, type StoreRoot } from "../../plugins/task/store.ts";
 
 const IDLE_MIN = 10;
 const YOU_FRESH_MS = 120_000; // as herdr-browser: a take-over the panel stopped refreshing has ended
@@ -25,18 +26,17 @@ function idleMs(settings: Json): number | null {
 }
 
 /** The task a browser belongs to; `ok: false` when its list can't be read here (leave it alone). */
-function taskOf(store: string, key: string): { ok: boolean; task: Json | null } {
+function taskOf(root: StoreRoot, key: string): { ok: boolean; task: Json | null } {
   const at = key.indexOf("#");
   if (at < 0) return { ok: true, task: null };
-  const slug = key.slice(0, at);
-  const id = key.slice(at + 1);
-  let data: Json;
+  let data: Json | null;
   try {
-    data = JSON.parse(readFileSync(join(store, `${slug}.json`), "utf8"));
+    data = readList(root, key.slice(0, at));
   } catch {
     return { ok: false, task: null };
   }
-  return { ok: true, task: (data.tasks ?? []).find((task: Json) => String(task.id) === id) ?? null };
+  if (!data) return { ok: true, task: null };
+  return { ok: true, task: (data.tasks ?? []).find((task: Json) => String(task.id) === key.slice(at + 1)) ?? null };
 }
 
 const ageMs = (path: string, now: number): number | null => {
@@ -67,7 +67,7 @@ async function liveSessions(run: RuntimeRunner): Promise<Set<string>> {
 
 /** Closes Done/removed tasks' browsers (forgetting sign-ins) and idle ones (keeping them). */
 export async function browserPass(input: {
-  home: string; settings: Json; store: string; now: number; run: RuntimeRunner; report?: Json;
+  home: string; settings: Json; taskRoot: StoreRoot; now: number; run: RuntimeRunner; report?: Json;
 }): Promise<void> {
   const root = join(input.home, ".herdr", "browser");
   let names: string[];
@@ -88,7 +88,7 @@ export async function browserPass(input: {
     } catch {
       continue;
     }
-    const found = taskOf(input.store, key);
+    const found = taskOf(input.taskRoot, key);
     if (!found.ok) continue;
     if (!found.task || found.task.state === "done") {
       await close(input.run, browser, key);

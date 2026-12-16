@@ -48,8 +48,7 @@ export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
   if (!details) throw new Error("ready needs --details: record how the work was done and checked.");
 
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
-  const path = storePath(options.root, loc.folder).path;
-  const data = existsSync(path) ? readList(path) : null;
+  const data = readList(options.root, storePath(options.root, loc.folder).slug);
 
   const now = options.now ?? Date.now();
   const store = openStore(options.root, loc);

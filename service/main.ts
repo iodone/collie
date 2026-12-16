@@ -3,7 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
+import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../plugins/state/brief.ts";
@@ -45,7 +48,7 @@ import { checkConnection, checkRepo, type Check, type ConnectionCheck, type Fetc
 import { loadSpaceRegistry, spaceList as spaceListOf, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
-import { storeRoot } from "../plugins/task/store.ts";
+import { storeFiles, storeRoot } from "../plugins/task/store.ts";
 import { artifactsDir } from "../plugins/task/artifacts.ts";
 import { listTasks } from "./flows/task-list.ts";
 import { showTask } from "./flows/task-show.ts";
@@ -158,6 +161,8 @@ export interface CollieServiceOptions {
 
 export class CollieService {
   readonly ledger: Ledger;
+  /** What the service keeps between runs: one database, opened with its schema. */
+  readonly db: Database;
   readonly ingress: Ingress;
   readonly stateDir: string;
   readonly configDir: string;
@@ -195,7 +200,16 @@ export class CollieService {
     mkdirSync(this.settingsFilesDir, { recursive: true });
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
-    this.ledger = openLedger(join(this.stateDir, "ledger.json"));
+    // One database holds what the service keeps between runs. What an older Collie kept as files
+    // comes in the first time: its history when this database holds none, and every task list it
+    // does not hold yet.
+    this.db = openStateDb(this.stateDir);
+    const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
+    if (imported.history || imported.lists) {
+      console.error(`collie: imported ${imported.history} history entries and ${imported.lists} task lists into ${join(this.stateDir, "state.db")}`);
+    }
+    for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
+    this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
     // queue.json is a projection, not an independent state file. Restore it on boot so a
     // deleted/stale projection never leaves the Inbox empty while the Ledger still has work.
     this.#projectQueue();
@@ -424,17 +438,9 @@ export class CollieService {
   }
 
   #storeFolders(): Set<string> {
-    const directory = process.env.COLLIE_TASK_STORE?.trim() || join(homedir(), ".local", "share", "collie", "tasks");
     const folders = new Set<string>();
-    let names: string[] = [];
-    try { names = readdirSync(directory); } catch { return folders; }
-    for (const name of names) {
-      if (!name.endsWith(".json")) continue;
-      try {
-        const data = JSON.parse(readFileSync(join(directory, name), "utf8"));
-        const folder = data?.folder ?? (Array.isArray(data) ? data[0]?.folder : null);
-        if (typeof folder === "string" && folder) folders.add(folder);
-      } catch { /* a file that is not a store */ }
+    for (const data of storeFiles(storeRoot(this.#options.taskStore?.dir, this.db))) {
+      if (typeof data.folder === "string" && data.folder) folders.add(data.folder);
     }
     return folders;
   }
@@ -928,10 +934,22 @@ export class CollieService {
   }
 
   /** What the command adapters need from this service. */
+  /** `collie state migrate`: what the files beside the database still hold, imported now. */
+  stateMigrate(): Json {
+    return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
+  }
+
+  /** `collie state dump`: every table, as it is kept. */
+  stateDump(): Json {
+    const tables = this.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+    return Object.fromEntries(tables.map(({ name }) => [name, this.db.query(`SELECT * FROM ${name}`).all()]));
+  }
+
   #commands(): commands.CommandContext {
     return {
       run: this.#run(),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      db: this.db,
       ...(this.#options.taskStore ? { taskStore: this.#options.taskStore } : {}),
     };
   }
@@ -1068,7 +1086,7 @@ export class CollieService {
       if (args[0] === "list") {
         const settings = readSettings(settingsPath());
         const ported = await listTasks({
-          root: storeRoot(this.#options.taskStore!.dir),
+          root: storeRoot(this.#options.taskStore!.dir, this.db),
           all: args.includes("--all"), slim: args.includes("--slim"), archived: args.includes("--archived"),
           ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
           run: this.#run(), settings,
@@ -1079,7 +1097,7 @@ export class CollieService {
       if (args[0] === "show" && typeof args[1] === "string") {
         const settings = readSettings(settingsPath());
         const ported = await showTask({
-          root: storeRoot(this.#options.taskStore!.dir),
+          root: storeRoot(this.#options.taskStore!.dir, this.db),
           settings, ref: args[1], folder: argValue(args, "--folder"),
           evidence: args.includes("--evidence"),
           ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
@@ -1610,7 +1628,7 @@ export class CollieService {
   async #showTask(ref: string, folder?: string): Promise<Json> {
     if (this.#options.taskStore) {
       const ported = await showTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder,
         ref,
@@ -1630,7 +1648,7 @@ export class CollieService {
   async #listAllOnce(): Promise<Json> {
     if (this.#options.taskStore) {
       const ported = await listTasks({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         all: true,
         slim: true,
         run: this.#run(),
@@ -1647,7 +1665,7 @@ export class CollieService {
   async sessionNote(terminal: string): Promise<string> {
     if (!this.#options.taskStore) return "";
     return sessionNote({
-      terminal, root: storeRoot(this.#options.taskStore.dir), d: readSettings(settingsPath()),
+      terminal, root: storeRoot(this.#options.taskStore.dir, this.db), d: readSettings(settingsPath()),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
     });
   }
@@ -1656,7 +1674,7 @@ export class CollieService {
    *  every Herdr window, as the herdr.alert label on its own terminal. */
   async alert(input: { title: string; body?: string; task?: string; folder?: string; me?: string }): Promise<Json> {
     return sendAlert({
-      run: this.#run(), root: storeRoot(this.#options.taskStore?.dir),
+      run: this.#run(), root: storeRoot(this.#options.taskStore?.dir, this.db),
       me: input.me ?? process.env.HC_TERMINAL_ID ?? "", title: input.title,
       ...(input.body !== undefined ? { body: input.body } : {}),
       ...(input.task !== undefined ? { task: input.task } : {}),
@@ -1710,7 +1728,7 @@ export class CollieService {
   /** Every live Assistant on every machine reachable from here (`collie assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
-      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
     });
     return rows;
@@ -1720,7 +1738,7 @@ export class CollieService {
    *  (`collie tell-assistant <target> <text>`). */
   async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
-      target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir), run: this.#run(),
+      target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(),
       home: process.env.HOME ?? "", now: this.#options.now ? this.#options.now().getTime() : Date.now(),
       ...(input.sender !== undefined ? { sender: input.sender } : {}),
     });
@@ -1729,7 +1747,7 @@ export class CollieService {
   /** The reach map from here (`collie reach`): what this machine reaches, and through what. */
   async reach(input: { refresh?: boolean } = {}): Promise<Json> {
     return reachView(await reach({
-      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
     }));
   }
@@ -1775,7 +1793,7 @@ export class CollieService {
     if (command === "list" && this.#options.taskStore) {
       const settings = readSettings(settingsPath());
       const ported = await listTasks({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         folder: argValue(rest, "--folder"),
         all: rest.includes("--all"),
         slim: rest.includes("--slim"),
@@ -1793,7 +1811,7 @@ export class CollieService {
     }
     if (command === "show" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
       const ported = await showTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         ref: rest[0],
@@ -1805,7 +1823,7 @@ export class CollieService {
     }
     if (command === "edit" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
       const ported = await editTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         ref: rest[0],
@@ -1817,7 +1835,7 @@ export class CollieService {
     }
     if (command === "start" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
       const ported = await startTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         ref: rest[0],
@@ -1837,7 +1855,7 @@ export class CollieService {
     }
     if (command === "rm" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
       const ported = await rmTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         folder: argValue(rest, "--folder"),
         ref: rest[0],
         run: this.#run(),
@@ -1847,7 +1865,7 @@ export class CollieService {
     if (command === "config" && this.#options.taskStore) {
       const prefix = argValue(rest, "--prefix");
       const ported = await configTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         ...(prefix === undefined ? {} : { prefix }),
@@ -1859,7 +1877,7 @@ export class CollieService {
       const settings = readSettings(settingsPath());
       const home = process.env.HOME ?? "";
       const ported = await switchTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings,
         folder: argValue(rest, "--folder"),
         ref: rest[0],
@@ -1880,7 +1898,7 @@ export class CollieService {
     if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
       const done = argValue(rest, "--done");
       const ported = await statusTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         ref: rest[0],
@@ -1898,7 +1916,7 @@ export class CollieService {
 
     if (command === "add" && this.#options.taskStore && typeof rest[0] === "string") {
       const ported = await addTask({
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         folder: argValue(rest, "--folder"),
         title: rest[0],
@@ -1945,7 +1963,7 @@ export class CollieService {
       } else {
         const ported = this.#options.taskStore
           ? await readyTask({
-            root: storeRoot(this.#options.taskStore.dir),
+            root: storeRoot(this.#options.taskStore.dir, this.db),
             settings: readSettings(settingsPath()),
             folder,
             ref,
@@ -2034,7 +2052,7 @@ export class CollieService {
     const settings = readSettings(settingsPath());
     const home = process.env.HOME ?? "";
     const ported = await tickRunnable({
-      root: storeRoot(this.#options.taskStore.dir),
+      root: storeRoot(this.#options.taskStore.dir, this.db),
       settings,
       now: Date.now(),
       run: this.#run(),
@@ -2056,7 +2074,7 @@ export class CollieService {
     if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
     const settings = readSettings(settingsPath());
     return await watchAgents({
-      root: storeRoot(this.#options.taskStore.dir),
+      root: storeRoot(this.#options.taskStore.dir, this.db),
       settings,
       run: this.#run(),
       now: Date.now(),
@@ -2097,7 +2115,7 @@ export class CollieService {
     const report: Json = { ...queueReport };
     if (this.#options.taskStore) {
       const pass = {
-        root: storeRoot(this.#options.taskStore.dir),
+        root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
         now: Date.now(),
         run: this.#run(),
@@ -2144,7 +2162,7 @@ export class CollieService {
         .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
       await browserPass({
         home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
-        store: this.#options.taskStore.dir,
+        taskRoot: storeRoot(this.#options.taskStore.dir, this.db),
       }).catch((error) => console.error(`collie browser pass failed: ${error instanceof Error ? error.message : error}`));
     }
     // Nothing else in a pass: every step above is the service's own.
@@ -2307,7 +2325,7 @@ export class CollieService {
     try {
       if (command !== "start" && this.#options.taskStore) {
         const ported = await completeTask({
-          root: storeRoot(this.#options.taskStore.dir),
+          root: storeRoot(this.#options.taskStore.dir, this.db),
           folder,
           ref: taskRef,
           kind: command,

@@ -61,17 +61,14 @@ export async function liveProjection(input: {
 export async function listTasks(options: ListOptions): Promise<ListResult> {
   const { root } = options;
   const folders = options.all
-    ? storeFiles(root).map((path) => readList(path)).filter(isTaskList).map((data) => (data as Json).folder as string)
+    ? storeFiles(root).filter(isTaskList).map((data) => (data as Json).folder as string)
     : [locate(root, options.folder ?? process.cwd()).folder];
 
   // Decide before opening anything: opening a list corrects it.
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
-    const path = storePath(root, locate(root, folder).folder).path;
-    // A list that has no file yet is empty: opening it corrects nothing and renames nothing.
-    if (!existsSync(path)) continue;
-    // An unreadable list is not this scan's refusal: opening it below raises what is wrong with it.
-    if (!readList(path)) continue;
+    // A folder this root has no list for is empty: opening it corrects nothing and renames nothing.
+    if (!readList(root, storePath(root, locate(root, folder).folder).slug)) continue;
   }
 
   const now = options.now ?? Date.now();

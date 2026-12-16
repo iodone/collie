@@ -252,7 +252,7 @@ export async function automationsRound(input: AutoOptions & { report: Json }): P
   const seenPath = join(input.root.dir, ".seen.json");
   let seenAll: Json = {};
   try { seenAll = JSON.parse(readFileSync(seenPath, "utf8")); } catch { seenAll = {}; }
-  const lists = storeFiles(input.root).map((path) => readList(path)).filter((data): data is Json => Boolean(data) && Boolean(data!.folder) && existsSync(data!.folder));
+  const lists = storeFiles(input.root).filter((data): data is Json => Boolean(data) && Boolean(data!.folder) && existsSync(data!.folder));
   const feeds = await feedsFor({ lists, root: input.root, run: input.run, now: input.now, home: input.home });
   for (const data of lists) {
     const tasks = data.tasks ?? [];
@@ -302,7 +302,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
   const folder = flag(rest, "folder") ?? process.cwd();
   if (sub === "list") {
     const rows: Json[] = [];
-    const folders = rest.includes("--all") ? storeFiles(input.root).map((path) => readList(path)).filter((d): d is Json => Boolean(d?.automations && d.folder && existsSync(d.folder))) : [locate(input.root, folder)];
+    const folders = rest.includes("--all") ? storeFiles(input.root).filter((d): d is Json => Boolean(d?.automations && d.folder && existsSync(d.folder))) : [locate(input.root, folder)];
     for (const data of folders) {
       const loc = "tasks" in data ? locate(input.root, data.folder) : data;
       const store = openStore(input.root, loc, false);

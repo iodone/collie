@@ -11,6 +11,7 @@ import { syncText } from "../kernel/machines.ts";
 import { sync } from "../plugins/machines/sync.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { readSettings, settingsPath } from "../plugins/state/files.ts";
+import type { Database } from "bun:sqlite";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { artifactRead } from "./flows/artifacts.ts";
@@ -24,9 +25,10 @@ export type CommandContext = {
   run: RuntimeRunner;
   now: number;
   taskStore?: { dir?: string };
+  db: Database;
 };
 
-const rootOf = (ctx: CommandContext) => storeRoot(ctx.taskStore?.dir);
+const rootOf = (ctx: CommandContext) => storeRoot(ctx.taskStore?.dir, ctx.db);
 const homeDir = (): string => process.env.HOME ?? "";
 
 export async function auto(ctx: CommandContext, args: string[]): Promise<Json> {
@@ -105,5 +107,8 @@ export async function artifact(ctx: CommandContext, args: string[], cwd = proces
   ].find((path) => existsSync(path));
   if (!modDir) throw new Error("The artifact mod is not installed");
   // Every command is the service's own now: nothing here spawns the mod's runtime adapter.
-  return artifactRead({ args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run: ctx.run });
+  return artifactRead({
+    args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run: ctx.run,
+    taskRoot: rootOf(ctx),
+  });
 }

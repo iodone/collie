@@ -41,8 +41,7 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
 
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
   // Decide before opening: opening a list corrects it.
-  const path = storePath(options.root, loc.folder).path;
-  const data = existsSync(path) ? readList(path) : null;
+  const data = readList(options.root, storePath(options.root, loc.folder).slug);
 
   const store = openStore(options.root, loc);
   let committed = false;

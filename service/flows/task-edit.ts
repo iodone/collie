@@ -49,8 +49,8 @@ export function editFlagsFromArgv(rest: string[]): EditFlags {
 export async function editTask(options: EditOptions): Promise<EditResult> {
   const { flags } = options;
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
-  const { slug, path } = storePath(options.root, loc.folder);
-  const data = existsSync(path) ? readList(path) : null;
+  const { slug } = storePath(options.root, loc.folder);
+  const data = readList(options.root, slug);
   const now = options.now ?? Date.now();
 
   if (data) {

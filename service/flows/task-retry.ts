@@ -271,7 +271,7 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
   }
 
   for (const folder of Object.values(prefixesInUse(options.root))) {
-    const data = readList(storePath(options.root, folder).path);
+    const data = readList(options.root, storePath(options.root, folder).slug);
     if (!data || !Array.isArray(data.tasks)) continue;
     if (!data.tasks.some((task: Json) => task.state === "running" || task.retry)) continue;
     const store = openStore(options.root, locate(options.root, folder));

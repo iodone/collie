@@ -207,9 +207,7 @@
     "killed": []
   },
   "files": {
-    "settings.json": "3d607306219b2698",
-    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
-    "tasks/$FOLDER.json": "2a5d830def55bc0b"
+    "settings.json": "3d607306219b2698"
   },
   "hc": [
     [

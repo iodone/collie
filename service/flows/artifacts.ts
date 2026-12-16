@@ -21,6 +21,7 @@ import {
   removeArtifact, spawn, storePath, taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
+import type { StoreRoot } from "../../plugins/task/store.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
@@ -37,6 +38,8 @@ export function serviceAnswers(args: string[]): boolean {
 export type ArtifactOptions = {
   args: string[]; cwd: string; home: string; modDir: string;
   env?: Record<string, string | undefined>; run: RuntimeRunner;
+  /** The task store a bound artifact's task is read from. */
+  taskRoot: StoreRoot;
 };
 
 type Parsed = { command: string; words: string[]; flags: Record<string, string | true> };
@@ -238,7 +241,7 @@ async function answer(
     const store = readStore({ store: root.store, loc, home: input.home });
     const art = findArtifact(store, ref);
     const seen = version ?? art.version;
-    const { to, why } = await keeper({ art, folder: loc.folder, root, env: input.env });
+    const { to, why } = await keeper({ art, folder: loc.folder, root, env: input.env, taskRoot: input.taskRoot });
     const body = noteBody({
       id: art.id, title: art.title, version: seen, latest: art.version,
       spot: typeof flags.spot === "string" ? flags.spot : null, text, image,
@@ -376,7 +379,7 @@ async function publish(
   const { src, files } = gather(dir, input.home, input.cwd);
   const custom = !isRecipe(files);
   if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
-  const who = options.asMaker ? { terminal: null, task: null } : await me(input.env ?? {}, taskStore(input.env ?? {}, input.home));
+  const who = options.asMaker ? { terminal: null, task: null } : await me(input.env ?? {}, input.taskRoot);
   const loc = id && typeof flags.folder !== "string"
     ? findAnywhere(root.store, id)
     : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });

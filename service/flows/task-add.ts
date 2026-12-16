@@ -47,8 +47,7 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
   const { flags } = options;
   const loc = locate(options.root, options.folder ?? process.cwd());
   if (flags.worktree && loc.kind !== "repo") throw new Error("Worktrees need a git repo; this folder isn't one.");
-  const path = storePath(options.root, loc.folder).path;
-  const data = existsSync(path) ? readList(path) : null;
+  const data = readList(options.root, storePath(options.root, loc.folder).slug);
 
   const now = options.now ?? Date.now();
   const space = flags.space ? bare(flags.space) : await callerSpace(options.run);

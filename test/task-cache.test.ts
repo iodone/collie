@@ -59,8 +59,8 @@ describe("the Task cache", () => {
     ];
     const { service, store } = serviceListing(() => listed, ["/repo/a", "/repo/b"]);
     expect((await refs(service)).sort()).toEqual(["A-1", "B-1"]);
-    // /repo/b's store file is gone and the list no longer reports it: its Task is gone too.
-    rmSync(join(store, "store-1.json"));
+    // /repo/b's list is gone from the store and the list no longer reports it: its Task is gone too.
+    service.db.run("DELETE FROM task_lists WHERE folder = ?", "/repo/b");
     listed = [{ folder: "/repo/a", tasks: [{ ref: "A-1", state: "running" }] }];
     expect(await refs(service)).toEqual(["A-1"]);
   });

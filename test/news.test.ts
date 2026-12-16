@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { backupNews, minutes, newsEvent, newsLine, stallOf } from "../kernel/news.ts";
 import { activity } from "../plugins/agent/news.ts";
 import { slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { digest, LABEL, rows } from "../kernel/assistant-settings.ts";
 import { autopilotOf } from "../plugins/autopilot/state.ts";
 import { newsPass } from "../service/flows/task-news.ts";
@@ -78,7 +79,7 @@ describe("the news pass", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-news-"));
     mkdirSync(join(dir, "folder"), { recursive: true });
     mkdirSync(join(dir, "tasks"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir };
+    return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
   const coordinator = {
     address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },
@@ -91,9 +92,9 @@ describe("the news pass", () => {
     return "";
   };
   const seed = (root: Json, folder: string, tasks: Json[]): void => {
-    writeFileSync(storePath(root, folder).path, JSON.stringify({
+    seedList(root, folder, {
       version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks,
-    }));
+    })
   };
 
   test("a change is told once, as one message to the Space's Assistant, once it has settled", async () => {

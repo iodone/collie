@@ -55,7 +55,7 @@ export async function dependencyStates(input: {
       }
       const folder = prefixesInUse(input.root)[dep.prefix];
       if (!folder) { states.set(dep.ref, null); continue; }
-      const data = readList(storePath(input.root, folder).path);
+      const data = readList(input.root, storePath(input.root, folder).slug);
       if (!data) throw new Error(`Couldn't read ${dep.ref}'s list.`);
       states.set(dep.ref, data.tasks?.find((item: Json) => item.id === dep.id)?.state ?? null);
       continue;

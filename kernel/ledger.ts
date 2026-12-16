@@ -1,39 +1,48 @@
+// One append-only history of coordination facts. Pure: what keeps it is passed in, so the same
+// rules run against a database, a list in a test, or anything else that can answer these four
+// questions.
+
 import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
-export type Entry = { seq: number; kind: "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery"; payload: Json };
+export type Kind = "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery";
+export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
 
-/** One append-only history; all indexes are derived, never separately written. Pure: what keeps it
- *  is passed in, and it is handed the whole history after every append that stuck. */
+/** The identity a payload is known by: a Request's request_id, else its id. */
+export const identityOf = (payload: Json): string | undefined => payload.request_id ?? payload.id;
+
+/** What a history is kept in. An append is all of a batch or none of it. */
+export type LedgerStore = {
+  /** Every entry of one kind, oldest first, each payload as it was written. */
+  read(kind: Kind): Json[];
+  /** One entry by its identity, or null. */
+  one(kind: Kind, id: string): Json | null;
+  /** The event with this source and key, or null: an event's identity is what it is about. */
+  eventOf(source: string, key: string): Json | null;
+  /** Append a batch. A duplicate identity throws, and the history is left as it was. */
+  append(entries: { kind: Kind; payload: Json }[]): void;
+};
+
+/** The history the service reads and writes. Every answer is read from the store, so a caller
+ *  cannot change what is kept by holding on to one. */
 export class Ledger {
-  #entries: Entry[] = [];
-  #sequences = new Map<string, number>();
-  #persist: (entries: Entry[]) => void;
+  #store: LedgerStore;
   /** Where this history is kept, as a label: a coordinator job is told it, and the kernel never
    *  opens it. */
   readonly ref: string;
 
-  constructor(entries: Entry[] = [], persist: (entries: Entry[]) => void = () => {}, ref = "") {
-    this.#entries = entries;
-    this.#persist = persist;
+  constructor(store: LedgerStore, ref = "") {
+    this.#store = store;
     this.ref = ref;
-    for (const entry of entries) {
-      const identity = entry.payload.request_id ?? entry.payload.id;
-      if (identity) this.#sequences.set(identity, entry.seq);
-    }
   }
 
-  #write(): void {
-    this.#persist(this.#entries);
-  }
-
-  append(kind: Entry["kind"], payload: Json): Json {
+  append(kind: Kind, payload: Json): Json {
     if (kind === "event") {
-      const duplicate = this.events.find((event) => event.source === payload.source && event.key === payload.key);
+      const duplicate = this.#store.eventOf(String(payload.source ?? ""), String(payload.key ?? ""));
       if (duplicate) {
         if (duplicate.data_digest !== payload.data_digest) throw new Error("event key reused with different content");
         return duplicate;
@@ -42,39 +51,24 @@ export class Ledger {
     return this.appendMany([{ kind, payload }])[0];
   }
 
-  appendMany(entries: { kind: Entry["kind"]; payload: Json }[]): Json[] {
+  appendMany(entries: { kind: Kind; payload: Json }[]): Json[] {
     if (!entries.length) return [];
-    const previousLength = this.#entries.length;
-    const previousSequences = new Map(this.#sequences);
-    try {
-      for (const { kind, payload } of entries) {
-        const identity = payload.request_id ?? payload.id;
-        if (identity && this.#sequences.has(identity)) throw new Error(`duplicate ${kind} id: ${identity}`);
-        const entry = { seq: this.#entries.length + 1, kind, payload: structuredClone(payload) };
-        this.#entries.push(entry);
-        if (identity) this.#sequences.set(identity, entry.seq);
-      }
-      this.#write();
-      return entries.map((entry) => structuredClone(entry.payload));
-    } catch (error) {
-      this.#entries.length = previousLength;
-      this.#sequences = previousSequences;
-      throw error;
-    }
+    this.#store.append(entries);
+    return entries.map((entry) => structuredClone(entry.payload));
   }
 
-  latest<T extends Json = Json>(kind: Entry["kind"]): T[] {
-    const facts = new Map<string, T>();
-    for (const entry of this.#entries) {
-      if (entry.kind === kind) {
-        facts.set(entry.payload.request_id ?? entry.payload.id ?? String(entry.seq), structuredClone(entry.payload));
-      }
-    }
-    return [...facts.values()];
+  /** The entries of one kind. A history never holds one identity twice, so this is its history. */
+  latest<T extends Json = Json>(kind: Kind): T[] {
+    return this.#store.read(kind) as T[];
   }
 
-  history<T extends Json = Json>(kind: Entry["kind"]): T[] {
-    return this.#entries.filter((entry) => entry.kind === kind).map((entry) => structuredClone(entry.payload));
+  history<T extends Json = Json>(kind: Kind): T[] {
+    return this.#store.read(kind) as T[];
+  }
+
+  /** One fact by its identity, or null: what a caller asks for when it already knows which. */
+  factOf(kind: Kind, id: string): Json | null {
+    return this.#store.one(kind, id);
   }
 
   get events(): Json[] { return this.latest("event"); }

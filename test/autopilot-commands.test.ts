@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { readSettings } from "../plugins/state/files.ts";
 import { readState } from "../plugins/autopilot/state.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { listCommand, readCommand, switchCommand } from "../service/flows/autopilot.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -27,7 +28,7 @@ afterAll(() => {
 function sandbox(options: { window?: boolean; labels?: Record<string, string>; settings?: Json } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "collie-autopilot-cmd-"));
   dirs.push(dir);
-  const root = storeRoot(join(dir, "tasks"));
+  const root = scratchRoot(dir);
   mkdirSync(root.dir, { recursive: true });
   const settings = join(dir, "settings.json");
   process.env.COLLIE_TASK_SETTINGS = settings;

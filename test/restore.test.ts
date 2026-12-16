@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { restorePlan, restoreSpaces } from "../plugins/backups/state.ts";
 import { machinesPass } from "../plugins/machines/pass.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Sh } from "../plugins/machines/reach.ts";
 
@@ -47,7 +48,7 @@ describe("the machines round", () => {
   test("the reach map is refreshed in the background when it is old, and never twice at once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-machines-"));
     try {
-      const root = storeRoot(join(dir, "tasks"));
+      const root = scratchRoot(dir);
       mkdirSync(root.dir, { recursive: true });
       const run: RuntimeRunner = async (_file, args) => {
         if (args[0] === "server") return JSON.stringify({ core: { id: "c1", name: "here" } });

@@ -4,22 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coordinate } from "../kernel/coordinator.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
+import { openStateDb } from "../plugins/state/db.ts";
 import { humanMessage } from "../kernel/message.ts";
 
 const fixture = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
-const files = new Map<object, string>();
+const dirs = new Map<object, string>();
 const scratch = () => {
   const path = mkdtempSync(join(tmpdir(), "collie-result-"));
   paths.push(path);
-  const file = join(path, "ledger.json");
-  const ledger = openLedger(file);
-  files.set(ledger, file);
+  const ledger = openLedger(openStateDb(path), join(path, "state.db"));
+  dirs.set(ledger, path);
   return ledger;
 };
-/** The same file again: what a restart would see. */
-const reopen = (ledger: object) => openLedger(files.get(ledger)!);
+/** The same database again: what a restart would see. */
+const reopen = (ledger: object) => openLedger(openStateDb(dirs.get(ledger)!), join(dirs.get(ledger)!, "state.db"));
 const at = () => new Date("2026-12-03T10:00:00Z");
 const noop = () => ({
   why: "记录判断，无需行动",

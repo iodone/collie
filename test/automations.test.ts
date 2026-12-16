@@ -6,6 +6,7 @@ import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, matches,
 import { parseEvery } from "../kernel/schedule.ts";
 import { automationsPass, statusOf } from "../service/flows/automations.ts";
 import { locate, openStore, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // Automations: the words, lookups, events and next times are compared with the answers recorded for fixed records (test/goldens/auto.json, captured once), then fired.
@@ -100,7 +101,7 @@ describe("the automations pass", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-auto-"));
     mkdirSync(join(dir, "folder"), { recursive: true });
     mkdirSync(join(dir, "tasks"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir };
+    return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
   const machine = { entry: "collie", browserPath: null, shell: "/bin/sh", platform: "darwin", lowPriority: false, scope: null, memoryCap: null };
   const run: RuntimeRunner = async (_file, args) => {
@@ -110,7 +111,7 @@ describe("the automations pass", () => {
     return "{}";
   };
   const seed = (root: Json, folder: string, data: Json): void => {
-    writeFileSync(storePath(root, folder).path, JSON.stringify({ version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, ...data }));
+    seedList(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, ...data })
   };
 
   test("a time that came fires it once, with a fresh agent; its own tasks never set it off again", async () => {

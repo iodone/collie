@@ -3,10 +3,9 @@
 // every Herdr client sees at once, here or on another machine; Herdr shows each new one once.
 
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LABELS } from "../../kernel/labels.ts";
-import { locate, openStore, type Json, type StoreRoot } from "../task/store.ts";
+import { locate, openStore, readList, type Json, type StoreRoot } from "../task/store.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
 const words = (value: unknown): string => String(value ?? "").split(/\s+/).filter(Boolean).join(" ");
@@ -36,10 +35,7 @@ export async function sendAlert(input: {
     const at = own.lastIndexOf("#");
     const slug = at >= 0 ? own.slice(0, at) : own;
     const n = at >= 0 ? own.slice(at + 1) : "";
-    let prefix: string | null = null;
-    try {
-      prefix = JSON.parse(readFileSync(join(input.root.dir, `${slug}.json`), "utf8")).prefix ?? null;
-    } catch { prefix = null; }
+    const prefix = readList(input.root, slug)?.prefix ?? null;
     ref = prefix ? `${prefix}-${n}` : null;
   }
   // The label holds what a toast shows (the window cuts it again to fit).

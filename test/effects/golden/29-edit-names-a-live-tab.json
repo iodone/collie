@@ -271,8 +271,6 @@
   },
   "files": {
     "settings.json": "44136fa355b3678a",
-    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
-    "tasks/$FOLDER.json": "6cf7ac7a1257e465",
     "templates/roles/worker.md": "af71c4bb19ca3b83"
   },
   "hc": [
