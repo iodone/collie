@@ -16,6 +16,16 @@ const state = join(base, "root", ".local", "state", "collie");
 const folder = join(base, "project");
 let server: Server;
 
+/** What the service asked Herdr for, and what Herdr answered: no real terminal is involved. */
+const hcCalls: string[][] = [];
+const fakeHc = async (file: string, args: string[]): Promise<string> => {
+  if (file !== "hc") return "{}";
+  hcCalls.push([...args]);
+  if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+  if (args[0] === "get") return JSON.stringify({ state: "live", address: args[1], labels: {} });
+  return "{}";
+};
+
 beforeAll(async () => {
   // The service's fallback runs its CLI where an install puts it; here that is this checkout's.
   process.env.COLLIE_CLI = join(REPO, "bin", "collie");
@@ -27,6 +37,7 @@ beforeAll(async () => {
   const service = new CollieService({
     stateDir: state, ruleset, configDir: join(base, "config"), workspaces: {},
     taskStore: { dir: join(base, "tasks") },
+    runtime: { run: fakeHc },
   });
   server = startAnswerServer(service, join(state, "service.sock"));
   await new Promise((ready) => server.once("listening", ready));
@@ -121,6 +132,9 @@ describe("collie, the command line", () => {
     expect(alert.err).toBe("");
     expect(alert.code).toBe(0);
     expect(JSON.parse(alert.out)).toMatchObject({ title: "Deploy is down", body: "checks fail on main" });
+    // The caller's own terminal, not whichever one the service happens to run in.
+    const labelled = hcCalls.filter((call) => call[0] === "label");
+    expect(labelled.at(-1)?.[1]).toBe("t1");
 
     const secret = await cli(["secret", "nonsense"]);
     expect(secret.code).not.toBe(0);

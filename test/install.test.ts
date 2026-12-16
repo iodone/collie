@@ -114,6 +114,7 @@ describe("the installer", () => {
       expect(sha256(join(root, relative))).toBe(expected);
     }
     for (const role of ["coordinator.md", "driver.md"]) {
+      expect(isFile(join(root, ".local/share/collie/templates", role))).toBe(true);
       expect(isFile(join(root, ".config/herdr-core/templates", role))).toBe(true);
     }
     for (const role of ["reviewer.md", "verifier.md"]) {
@@ -132,10 +133,9 @@ describe("the installer", () => {
     expect(isFile(join(root, ".config/herdr-app/bin/collie-secret"))).toBe(true);
     expect(isFile(join(root, ".local/share/collie/service/main.ts"))).toBe(true);
     expect(isFile(join(root, ".local/share/collie/protocol/invariants.mjs"))).toBe(true);
-    expect(existsSync(join(root, ".local/bin/collie-receipts"))).toBe(false);
-    expect(executable(join(root, ".config/herdr-app/bin/collie-receipts"))).toBe(true);
-    expect(existsSync(join(root, ".local/bin/collie-inbox"))).toBe(false);
-    expect(executable(join(root, ".config/herdr-app/bin/collie-inbox"))).toBe(true);
+    // The two query helpers are gone: the UI asks the installed `collie` for its inbox and receipts.
+    expect(existsSync(join(root, ".config/herdr-app/bin/collie-receipts"))).toBe(false);
+    expect(existsSync(join(root, ".config/herdr-app/bin/collie-inbox"))).toBe(false);
     expect(existsSync(join(root, ".config/herdr-app/bin/collie_service.py"))).toBe(false);
     expect(existsSync(join(root, ".local/bin/collie-task"))).toBe(false);
     const entry = join(root, ".config/herdr-app/bin/collie");
@@ -150,11 +150,12 @@ describe("the installer", () => {
     expect(result.out).toContain("doctor: all checks passed");
   }, 30_000);
 
-  test("the installed query helpers resolve the shared transport", async () => {
+  test("the installed collie answers the UI's queries through the shared transport", async () => {
     await install();
     const env = { HOME: root, PATH: sandboxPath() };
-    for (const [name, args] of [["collie-inbox", []], ["collie-receipts", ["list", "--json"]]] as const) {
-      const result = await spawn([BUN, join(root, ".config/herdr-app/bin", name), ...args], { env });
+    const entry = join(root, ".config/herdr-app/bin/collie");
+    for (const args of [["inbox"], ["receipts", "list", "--json"]]) {
+      const result = await spawn([BUN, entry, ...args], { env });
       expect(result.err).not.toContain("ModuleNotFoundError");
       expect(result.err).toMatch(/can't reach collie service|collie service is not running/);
     }

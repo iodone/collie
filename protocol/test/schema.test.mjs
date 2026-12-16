@@ -97,6 +97,19 @@ test("Event 保持指令数据分离", async () => {
   assertInvalid({ ...clone(event), title: "unsafe {id}" }, ids.event, "pattern");
 });
 
+test("Event 与 Message 可声明 revision，形状固定", async () => {
+  const event = await fixture("event");
+  const message = await fixture("message");
+  const revision = { kind: "git", value: "814d388a", ref: "feat/x" };
+  assertValid({ ...clone(event), revision }, ids.event);
+  assertValid({ ...clone(message), revision }, ids.message);
+  // 没有版本概念的来源不带这个字段。
+  assertValid(clone(event), ids.event);
+  assertInvalid({ ...clone(event), revision: { kind: "git" } }, ids.event, "required");
+  assertInvalid({ ...clone(event), revision: { kind: "Git", value: "x" } }, ids.event, "pattern");
+  assertInvalid({ ...clone(event), revision: { kind: "git", value: "x", extra: 1 } }, ids.event, "additionalProperties");
+});
+
 test("Ruleset 保留七条护栏和冻结预算", async () => {
   const ruleset = await fixture("ruleset");
   assertInvalid({ ...clone(ruleset), ask_first: ruleset.ask_first.slice(1) }, ids.ruleset, "minItems");

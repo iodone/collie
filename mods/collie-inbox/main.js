@@ -12,21 +12,24 @@ import {
   ticketGroup, ticketRef, ticketStage, taskTitle, todoReason, originLabel, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { projectWork } from "./core/inbox-projection.js";
+import { replyPayload } from "./core/reply-payload.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/ticket-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
+import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
 import { LABELS } from "./core/labels.js";
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
-const COLLIE_CLI = () => `${appHome()}/bin/collie`;
-const taskExec = (args) => exec(COLLIE_CLI(), ["task", ...args]);
-const RECEIPTS_CLI = () => (globalThis.process?.env?.COLLIE_RECEIPTS_CLI) ?? `${appHome()}/bin/collie-receipts`;
-const INBOX_CLI = () => (globalThis.process?.env?.COLLIE_INBOX_CLI) ?? `${appHome()}/bin/collie-inbox`;
+// One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
+// client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
+// failure was: refused, unreachable, malformed or timed out.
+let api = null;
+const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
 const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
@@ -192,9 +195,7 @@ function openTicket(work, target, receipt, _cx, showReceipt = false) {
 }
 
 async function loadInbox() {
-  const result = await exec(INBOX_CLI(), []);
-  if (result.code !== 0) throw new Error(result.stderr || "Collie service could not load the Inbox");
-  return JSON.parse(result.stdout || "{}");
+  return await apiClient().inbox();
 }
 
 async function navigation(works, groups) {
@@ -204,11 +205,8 @@ async function navigation(works, groups) {
     let target = taskTarget(work, groups);
     if (target && (!target.start || !target.worktree)) {
       try {
-        const shown = await taskExec(["show", target.ref, "--folder", target.folder, "--json"]);
-        if (shown.code === 0) {
-          const detail = JSON.parse(shown.stdout);
-          target = taskTarget(work, groups, detail);
-        }
+        const detail = await apiClient().task(["show", target.ref, "--folder", target.folder, "--json"]);
+        target = taskTarget(work, groups, detail);
       } catch { /* keep the list-only target */ }
     }
     return [work.id, { target, receipt }];
@@ -243,12 +241,16 @@ function stateChip(t, work, target) {
 
 // The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
 // with the current Task, expected action and references; it never sends automatically.
-function coordinatorChat(spaceId = null) {
+function coordinatorChat(spaceId) {
   const all = spaces();
-  const space = all.find((item) => item.id === spaceId)
-    ?? all.find((item) => item.id === focused()?.space)
-    ?? all.find((item) => item.active);
-  return coordinatorChatTarget(space, terminals(), panes(), shared("coordinator.slots") ?? {});
+  // A Space id may carry a machine prefix in the window and none in the service's facts; both
+  // name the same Space, so they are compared by their last segment.
+  const bare = (id) => String(id ?? "").split("/").pop();
+  const wanted = bare(spaceId);
+  // Reply answers the Ticket's own Space. It never falls back to the focused one: that is how a
+  // Ticket with no Space ended up replying through another Space's Coordinator.
+  const space = wanted === "" ? null : all.find((item) => bare(item.id) === wanted) ?? null;
+  return coordinatorChatTarget(space, terminals(), panes());
 }
 
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
@@ -272,30 +274,81 @@ function replyContext(work, target, receipt, message, turnId) {
 
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+/**
+ * Reply: show the Ticket's Space and its Coordinator, and leave the draft there, unsent.
+ *
+ * Nothing here awaits. A click's context stops answering after its first await, so a Reply that
+ * waited for a pane silently stalled: the chat pane is there when the Coordinator is in Chat mode,
+ * and has to be brought back by the pane header's switch when it is in Terminal mode.
+ */
 function replyToCoordinator(work, target, receipt) {
-  const chat = coordinatorChat(work?.space);
-  if (!chat?.pane) {
-    toast({ title: "Coordinator unavailable", body: "Open the Coordinator chat before replying to this Ticket.", level: "error" });
+  if (!work?.space) {
+    // Without a Space there is no Coordinator to answer through, and guessing one is how a reply
+    // reached the wrong Space. Say what is missing instead.
+    toast({
+      title: "这条 Ticket 没有 Space",
+      body: `${work?.task_ref ?? work?.request_id ?? work?.id ?? "它"} 没有 Space 归属，Reply 找不到它的 Coordinator。`,
+      level: "error",
+    });
     return false;
   }
-  const space = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab));
-  if (space && !space.active) run("space.select", { id: space.id });
+  const chat = coordinatorChat(work.space);
+  if (!chat?.tab) {
+    toast({ title: "这个 Space 没有 Coordinator", body: `${work.space} 里没有 Coordinator 终端。`, level: "error" });
+    return false;
+  }
+  const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab)) ?? null;
+  if (owner && !owner.active) run("space.select", { id: owner.id });
   run("tab.select", { id: chat.tab });
-  run("pane.focus", { pane: chat.pane });
+
   const live = liveRoles(target, terminals());
   const turnId = freshTurnId("reply");
-  const message = replySuggestion(work, live);
-  setShared("collie-chat.request", {
-    pane: chat.pane, at: Date.now(), kind: "prefill",
-    text: replyContext(work, target, receipt, message, turnId),
-    reply: {
-      space: work.space, request_id: work.request_id ?? null,
-      task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
-      turn_id: turnId,
-    },
-  });
+  const text = replyContext(work, target, receipt, replySuggestion(work, live), turnId);
+  const reply = {
+    space: work.space, request_id: work.request_id ?? null,
+    task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
+    turn_id: turnId,
+  };
+
+  if (chat.pane) {
+    run("pane.focus", { pane: chat.pane });
+    setShared("collie-chat.request", { pane: chat.pane, at: Date.now(), kind: "prefill", text, reply });
+    closeActionOverlay();
+    return true;
+  }
+
+  // Terminal mode: the Coordinator's chat pane is closed and herdr.chat is cleared. The pane
+  // header's Chat switch puts it back; the pane only exists afterwards, so the draft waits in
+  // shared state and the next refresh hands it over.
+  const own = panes().find((p) => p.terminal === chat.terminal) ?? null;
+  if (!own) {
+    toast({ title: "Coordinator 的终端没有 pane", body: "它的 tab 还没加载；点开那个 tab 再 Reply。", level: "error" });
+    return false;
+  }
+  run("pane.focus", { pane: own.pane });
+  run("collie-pane-chat.toggle");
+  setShared("collie.reply.pending", { at: Date.now(), space: work.space, text, reply });
+  toast({ title: "正在把 Coordinator 切回 Chat", body: "切好后草稿会自动填进去。", level: "info" });
   closeActionOverlay();
   return true;
+}
+
+/** A draft that waited for the Coordinator's chat pane to come back: hand it over, or give up. */
+function finishPendingReply() {
+  const pending = shared("collie.reply.pending");
+  if (!pending) return;
+  const chat = coordinatorChat(pending.space);
+  if (chat?.pane) {
+    run("pane.focus", { pane: chat.pane });
+    setShared("collie-chat.request", { pane: chat.pane, at: Date.now(), kind: "prefill", text: pending.text, reply: pending.reply });
+    setShared("collie.reply.pending", null);
+    toast({ title: "已跳到 Coordinator chat", body: "草稿已填好，回车发送。", level: "success" });
+    return;
+  }
+  if (Date.now() - (pending.at ?? 0) > 12000) {
+    setShared("collie.reply.pending", null);
+    toast({ title: "Coordinator 没有切回 Chat", body: "在它的终端 pane 上点 Chat，再点一次 Reply。", level: "error" });
+  }
 }
 
 function action(id, label, enabled, onClick, t) {
@@ -307,6 +360,7 @@ function action(id, label, enabled, onClick, t) {
 }
 
 export default class Inbox extends View {
+
   init(_props, cx) {
     this.view = _props?.view ?? props()?.view ?? "queue";
     const kept = ["all", "needs", "todo", "working", "settled"];
@@ -330,6 +384,23 @@ export default class Inbox extends View {
       this.consumeNotifications(cx);
       this.refresh(cx);
       cx.timer.every(3000, (cx) => { this.consumeNotifications(cx); this.refresh(cx); });
+      // Herdr has no event a mod can subscribe to, so the Space and the filter are watched: both
+      // are one cheap read, and a change repaints from the projection we already hold.
+      this.seenSpace = currentSpaceId();
+      this.seenFilter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+      // A Reply that had to wait for the Coordinator's chat pane is finished here.
+      cx.timer.every(500, () => finishPendingReply());
+      cx.timer.every(250, (cx) => {
+        const space = currentSpaceId();
+        const filter = shared("inbox.spaceFilter") ?? this.spaceFilter;
+        if (space === this.seenSpace && filter === this.seenFilter) return;
+        this.seenSpace = space;
+        this.seenFilter = filter;
+        this.restage();
+        this.renderSig = null;
+        cx.notify();
+        this.refresh(cx);
+      });
     } else if (this.view === "head") {
       // The header keeps the live terminal and the shown ticket's Receipts current.
       this.receiptsBusy = false;
@@ -369,7 +440,8 @@ export default class Inbox extends View {
   }
 
   refresh(cx) {
-    if (this.loading) return;
+    // A refresh asked for while one is running is not dropped: it runs when that one lands.
+    if (this.loading) { this.dirty = true; return; }
     this.loading = true;
     cx.spawn(async (cx) => {
       let shouldNotify = false;
@@ -379,12 +451,7 @@ export default class Inbox extends View {
         const links = await navigation(this.works, snapshot.task_groups ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
         this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        const visible = filterBySpace(this.works, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
-        this.staged = visible.map((work) => ({
-          ...work, stage: stageOf(work, this.targets.get(work.id)),
-        }));
-        this.rows = this.rowsFor();
-        this.groups = ticketGroup(this.staged);
+        const visible = this.restage();
         this.error = null;
         const signature = JSON.stringify([this.works, [...this.targets], [...this.receipts], visible.map((work) => work.id)]);
         const clock = JSON.stringify(this.staged.map((work) => {
@@ -395,9 +462,6 @@ export default class Inbox extends View {
         shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
         this.clockSig = clock;
-        const waiting = this.groups.needs.length, working = this.groups.working.length;
-        const queue = shared("inbox.queue");
-        if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
         // The open ticket follows its Work and Task only when their data changes.
         const open = ticket();
         if (open?.work?.id) {
@@ -421,8 +485,25 @@ export default class Inbox extends View {
       } finally {
         this.loading = false;
         if (shouldNotify) cx.notify();
+        if (this.dirty) { this.dirty = false; this.refresh(cx); }
       }
     });
+  }
+
+  // The projection holds every Space, so which rows a Space or a filter shows is a re-filter of
+  // what we already have. A Space switch must not wait for the next snapshot: this is instant,
+  // and refresh() follows with the fresh one.
+  restage() {
+    const visible = filterBySpace(this.works, shared("inbox.spaceFilter") ?? this.spaceFilter, currentSpaceId());
+    this.staged = visible.map((work) => ({
+      ...work, stage: stageOf(work, this.targets.get(work.id)),
+    }));
+    this.rows = this.rowsFor();
+    this.groups = ticketGroup(this.staged);
+    const waiting = this.groups.needs.length, working = this.groups.working.length;
+    const queue = shared("inbox.queue");
+    if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
+    return visible;
   }
 
   loadReceiptPanel(cx) {
@@ -486,8 +567,7 @@ export default class Inbox extends View {
     this.receiptsBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const result = await exec(RECEIPTS_CLI(), ["list", "--task", ref, "--json"]);
-        const out = result.code === 0 ? JSON.parse(result.stdout || "{}") : {};
+        const out = await apiClient().receipts(ref).catch(() => ({}));
         const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
         const active = ticket();
@@ -809,7 +889,12 @@ export default class Inbox extends View {
 
   receiptTime(receipt) {
     const at = Date.parse(receipt?.received_at ?? receipt?.task?.ready_at ?? "");
-    return Number.isFinite(at) ? new Date(at).toLocaleString() : "";
+    return Number.isFinite(at)
+      ? new Date(at).toLocaleString("en-US", {
+          month: "2-digit", day: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+        })
+      : "";
   }
 
   openProof(receipt) {
@@ -852,18 +937,9 @@ export default class Inbox extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const args = ["reply", "--turn-id", freshTurnId(option ?? "reply")];
-        if (work.space) args.push("--space", work.space);
-        if (requestId) args.push("--request-id", requestId);
-        if (taskRef) args.push("--task", taskRef);
-        if (receiptRef) args.push("--receipt", receiptRef);
-        if (option) args.push("--option", option);
-        else {
-          if (!message.trim()) throw new Error("Reply message is empty.");
-          args.push("--message", message);
-        }
-        const result = await exec(COLLIE_CLI(), args);
-        if (result.code !== 0) throw new Error(result.stderr?.trim() || result.stdout?.trim() || `Work ${option ?? "reply"} failed`);
+        const payload = { turn_id: freshTurnId(option ?? "reply"), ...replyPayload({ work, target, receipt, option, message }) };
+        if (!option && !message.trim()) throw new Error("Reply message is empty.");
+        await apiClient().reply(payload);
         backToInbox();
         const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
         toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Reply recorded.", level: "success" });
@@ -879,7 +955,7 @@ export default class Inbox extends View {
     });
   }
 
-  openReply(work, target, receipt, _cx) {
+  openReply(work, target, receipt) {
     replyToCoordinator(work, target, receipt);
   }
 
@@ -985,6 +1061,13 @@ export default class Inbox extends View {
     const stage = ticketStage(work, live);
     const created = work.request?.created_at
       ?? (Number.isFinite(work.task?.created_at) ? new Date(work.task.created_at).toISOString() : null);
+    // A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM.
+    const createdLocal = created
+      ? new Date(created).toLocaleString("en-US", {
+          month: "2-digit", day: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
+        })
+      : null;
     const rows = [
       ["request", "Request", work.request_id],
       ["task", "Task", work.task_ref ? ticketRef(work, target) : null],
@@ -993,7 +1076,6 @@ export default class Inbox extends View {
       ["origin", "Origin", this.originDetail(work)],
       ["waiting", "Waiting", stage === "todo" ? todoReason(work) : null],
       ["dependencies", "Depends on", target?.depends_on?.length ? target.depends_on.join(", ") : null],
-      ["project", "Project", work.project ?? target?.project],
       ["space", "SpaceID", work.space],
       ["playbook", "Playbook", target?.playbook ?? work.playbook?.name ?? work.playbook?.id ?? work.playbook],
       ["branch", "Branch", target?.branch],

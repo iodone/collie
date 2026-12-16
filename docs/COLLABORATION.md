@@ -111,7 +111,7 @@ Event 和 human message 共用同一 CoordinatorResult 契约；入口只改变�
 
 ```text
 静态 prompt
-  ~/.config/herdr-core/templates/coordinator.md
+  ~/.local/share/collie/templates/coordinator.md
   → 职责、边界、Decision / Request 输出契约、默认 playbook 映射
 
 动态注入
@@ -122,7 +122,7 @@ Event 和 human message 共用同一 CoordinatorResult 契约；入口只改变�
 
 `active` 是 active Task、orphan Task 和 pending Request 的只读列表，提供相关 decision_id、task_ref、request_id、context_ref、run.kind、目标摘要与详情引用。续接时 Coordinator 输出引用同一 Task 的新 Decision，并可带 `supersedes_ref` 指向被取代的旧 Decision；service 追加新记录并保留 Task，不写同一 Decision 的 revision。续接与 `spawn_task` 互斥，不得重复创建 Task。
 
-程序从 CollaborationRegistry 读取 catalog 并注入 Case；Coordinator 只能从 catalog 选择 playbook。playbook / role 的正文不进入 Coordinator context，选中的 playbook 由 service 渲染进 task brief。
+程序从 CollaborationRegistry 读取 catalog 并注入 Case；Coordinator 只能从 catalog 选择 playbook。playbook / role 的正文不进入 Coordinator context；选中的 playbook 由 service 把 description、name@version 和文件绝对路径写进 task brief，正文不内联。
 
 ### 2.2 Invocation 与正式输出
 
@@ -138,10 +138,11 @@ Event 和 human message 共用同一 CoordinatorResult 契约；入口只改变�
 
 driver 收到：
 
-- task brief
-- playbook prompt
-- role catalog
+- task brief：说明、playbook 的 `description (name@version)` 与 playbook 文件绝对路径（不含正文）、`## Driver`、role catalog、Collie CLI
+- role catalog：`name / description / file / runner`
 - task 命令
+
+playbook 正文和 role 正文都不内联：需要时按 brief / catalog 给出的**路径**自己读。
 
 driver 可以做：
 
@@ -166,17 +167,18 @@ driver 是 task-local 角色，负责当前 task 的执行。
 
 ## 4. Playbook
 
-Playbook 是交给 driver 的编排 prompt。
+Playbook 按 skill 契约分两阶段加载：发现只给元数据，使用时才读正文。
+
+发现阶段：
 
 ```text
-Playbook
-├── name
-├── description
-├── version
-└── body
+Coordinator catalog    name / description / version
+task brief             description (name@version) + 文件绝对路径
 ```
 
-`body` 交给 driver，描述这个 task 如何展开：
+task brief 的 `## Playbook` 段不内联正文；正文留在文件里，driver 需要时按路径读取。Coordinator 永远看不到正文。
+
+正文描述这个 task 如何展开：
 
 - 先做什么
 - 何时启动 reviewer
@@ -209,7 +211,7 @@ system fixed   coordinator / driver      定义只读，runner 可配
 user config    ~/.config/collie/roles    用户自定义，可编辑、可新增
 ```
 
-每个 role 记录 `origin: system | config` 和实际文件路径。
+每个 role 记录 `origin: system | config | defaults`（`defaults` 是安装/开发期的 fallback，不是用户来源）和实际文件路径。
 
 `coordinator` / `driver` 的 role 定义不可覆盖；只允许修改 runner。
 
@@ -218,14 +220,13 @@ user config    ~/.config/collie/roles    用户自定义，可编辑、可新增
 ```ts
 type Role = {
   name: string;
-  description: string;
-  version?: number;
-  duties?: string[];
-  prohibitions?: string[];
-  inputs?: string[];
-  outputs?: string[];
+  description: string;   // 发现阶段的唯一依据：做什么、何时用、关键禁项
+  file: string;          // 正文所在文件
+  origin?: "system" | "config" | "defaults";
 };
 ```
+
+`description` 要能独立支撑「何时选它 / 不选它」；正文只在真正启动 role agent 时读取，不进入 Coordinator context。
 
 内置角色示例：
 
@@ -242,7 +243,7 @@ Playbook 决定何时用 role
 Role prompt 决定这个 role 怎么做
 ```
 
-driver 从 role catalog 取 role name / description / file，再把 role prompt 交给 role agent terminal。
+driver 从 role catalog 取 role name / description / file，读 `file` 的正文，把正文（而不是路径）作为 role prompt 交给 role agent terminal；role agent 不再自己读文件。
 
 ---
 
@@ -273,7 +274,7 @@ CoordinatorResult 中的 dispatch Decision：
 }
 ```
 
-service 创建 task，启动 driver。driver 读 brief 和 playbook body。
+service 创建 task，启动 driver。driver 读 brief；playbook 正文按 `## Playbook` 段给出的路径按需读取。
 
 ### 6.2 role agent 连接
 
@@ -285,11 +286,12 @@ hc run --bg
   --label herdr.task=<task>
   --label herdr.role=reviewer
   --label herdr.agent=<cli>
-  -- <reviewer prompt>
+  -- <cli> [its args] "<reviewer 文件正文 + brief、diff、已有讨论>"
 ```
 
 约束：
 
+- role prompt 是 role 文件去掉 frontmatter 后的**正文**：driver 先读 catalog 里的 `file`，再把正文接上任务上下文作为同一条 prompt；role agent 不按路径再读文件
 - role agent 是 driver 的 `hc` child
 - role agent 共享 `herdr.task`
 - role agent 用 `herdr.role` 标识局部角色

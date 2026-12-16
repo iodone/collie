@@ -79,6 +79,7 @@ Role / Playbook 使用 skill 风格 `name` / `description` / `version`；详细�
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — 双循环、Message/Event/Ingress、Coordinator/policy、状态、流程、Inbox
 - [`docs/COLLABORATION.md`](docs/COLLABORATION.md) — Coordinator / Driver / Role agent 与 playbook 编排边界
+- [`docs/MESSAGE-FLOW.md`](docs/MESSAGE-FLOW.md) — 一条消息从来源到人看见结果：信息流转结构图 + 交互序列图 + 状态落点
 - [`docs/TASK-LIFECYCLE.md`](docs/TASK-LIFECYCLE.md) — Decision / Request / Reply 不可变事实、Task 状态机、receipt、accept / rework / archive
 - [`docs/CLI.md`](docs/CLI.md) — Coordinator、Driver 与运维使用的 `collie` CLI 完整说明
 - [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — 安装、排障、回滚

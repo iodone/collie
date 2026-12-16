@@ -10,7 +10,6 @@
   "done_at": null,
   "done_by": null,
   "space": "collie",
-  "project": "collie",
   "mode": "worktree",
   "worktree": "/home/user/.local/share/collie/worktrees/collie/task-42",
   "branch": "task/42-task-lifecycle",
@@ -27,5 +26,7 @@
     "id": "art-proof-42",
     "title": "schema and lifecycle checks passed"
   },
-  "depends_on": ["COLL-41"]
+  "depends_on": [
+    "COLL-41"
+  ]
 }

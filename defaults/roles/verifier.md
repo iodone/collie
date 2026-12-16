@@ -1,6 +1,6 @@
 ---
 name: "verifier"
-description: "判断改动能不能用"
+description: "独立验证一次交付是否可用：自己复跑检查、在真实表面驱动功能，给出 verdict 与证据。不改产品代码、不做 review、不裁决合并。"
 version: 3
 ---
 

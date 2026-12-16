@@ -17,13 +17,15 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+json() { bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]))' "$1"; }
+
+# The service on its socket under the state directory: this branch keeps the local command routes
+# off TCP, so there is no api.json and no port.
 bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startAnswerServer } from '$PROJECT/service/answer-server.ts'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); startAnswerServer(service, '$COLLIE_STATE_DIR/service.sock'); setInterval(() => {}, 1000);" &
 SERVICE_PID=$!
 for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep 0.1; done
 [ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
-
-fail() { echo "FAIL: $*" >&2; exit 1; }
-json() { bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]))' "$1"; }
 
 # ---- a recipe folder ---------------------------------------------------------------------
 WORK="$TMP/work"

@@ -13,13 +13,12 @@ import time
 
 from .base import ENTRY, Fail, guard, hc_json, now, run, STORE
 from .when import parse_at
-from .settings import bare, settings_for, worker_argv, worktrees_on
+from .settings import bare, reload_task_store, settings_for, worker_argv, worktrees_on
 from .agents import agent_running, fit, live_agents, starting, status_of, task_status
 from .sessions import session_of
 from .launch import default_space
 from .store import locate, open_store, read_list, Store, store_files
 from .queues import queue_reason
-from .archive import archive_pass
 from .output import say
 from .scheduler import ensure_scheduler, script_hash
 from .commands import begin
@@ -354,11 +353,12 @@ def fire(s, a, why, brief=None):
     prompt = a.get("prompt") or ""
     if brief:
         prompt = f"{prompt.rstrip()}\n\n{brief}" if prompt.strip() else brief
+    space = a.get("space")
     t = s.new(a["title"], prompt, a.get("mode") or ("worktree" if worktrees_on(s) else "here"))
+    t["project"] = a.get("project") or None
     t["automation"] = a["id"]
     if a.get("agent"):
         t["agent"] = a["agent"]
-    space = a.get("space")
     run_rec = {"at": now(), "why": why, "task": s.ref(t)}
     if a.get("from") and why.split(":")[0] in EVENTS:
         run_rec["from"] = from_text(a["from"])
@@ -621,6 +621,9 @@ def one_pass(report):
         lock.close()
         return
     try:
+        # The service resolves the task-store settings and leaves them for this process; read
+        # them each round so a change in the window reaches the next tick and automation.
+        reload_task_store()
         seen_all = read_list(SEEN) or {}
         lists = [d for d in map(read_list, store_files()) if d and os.path.isdir(d.get("folder") or "")]
         feeds = feeds_for(lists)
@@ -637,10 +640,6 @@ def one_pass(report):
             retry_pass(report)
         except Exception as e:  # never stops the scheduler
             print(f"{time.strftime('%H:%M:%S')} retries: {e}", flush=True)
-        try:
-            archive_pass(report)
-        except Exception as e:  # never stops the scheduler
-            print(f"{time.strftime('%H:%M:%S')} archive: {e}", flush=True)
         try:
             news_pass(report)
         except Exception as e:  # never stops the scheduler

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -115,25 +115,6 @@ mkdirSync(join(state, "receipts"), { recursive: true });
 writeFileSync(join(state, "receipts", `${reviewReceipt.id}.json`), JSON.stringify(reviewReceipt, null, 2), { mode: 0o600 });
 writeFileSync(join(state, "receipts", `${artifactReceipt.id}.json`), JSON.stringify(artifactReceipt, null, 2), { mode: 0o600 });
 
-// The native UI reads this transport instead of a live service, so its projection cannot
-// discard the synthetic Tasks and Requests while regenerating queue.json from the Ledger.
-const inboxStub = join(state, "collie-inbox-stub");
-writeFileSync(inboxStub, `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
-const queue = JSON.parse(readFileSync(${JSON.stringify(queuePath)}, "utf8"));
-const taskGroup = JSON.parse(readFileSync(${JSON.stringify(taskPath)}, "utf8"));
-const output = {
-  tasks: queue.tasks,
-  decisions: queue.decisions,
-  requests: queue.requests,
-  task_groups: [taskGroup],
-  receipts: ${JSON.stringify([reviewReceipt, artifactReceipt])},
-  deliveries: [],
-  decision_history: queue.decisions,
-  replies: [],
-};
-console.log(JSON.stringify(output));
-`, { mode: 0o600 });
-chmodSync(inboxStub, 0o755);
-console.log(`Preview with: HERDR_APP_HOME=${join(homedir(), ".config", "herdr-app")} COLLIE_INBOX_CLI=${inboxStub} herdr-app`);
 console.log(`Seeded ${tasks.length} UI Tasks and ${requests.length} pending Requests into ${queuePath}`);
+// There is no transport stub any more: the Inbox mod reads the queue through a running service.
+console.log("To preview it, point a service at this state directory and open the Inbox.");

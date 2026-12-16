@@ -37,9 +37,12 @@ const dispatchFor = (n: number, origin: "event" | "human" = "event") => {
   };
   return { kind: "coordinator" as const, laneKey: `lane:${n}`, space: "alpha", message };
 };
-const spawn = (access = "edit") => ({
+const spawn = (access = "edit", object?: { kind: string; id: string }) => ({
   kind: "spawn_task", risk_tags: [],
-  spawn: { title: "Build", brief_ref: "/tmp/brief.md", base: "main", access },
+  spawn: {
+    title: "Build", brief_ref: "/tmp/brief.md", base: "main", access, repodir: null,
+    acceptance: ["改动已提交"], proof_required: ["commit:*"], ...(object ? { object } : {}),
+  },
 });
 const question = (contextRef: string | null = null) => ({
   kind: "question", prompt: "需要选择哪个目标？", context_ref: contextRef,
@@ -224,13 +227,100 @@ describe("public kernel CoordinatorResult", () => {
     expect(active).toEqual([
       {
         decision_id: null, task_ref: "TASK-8", request_id: null, context_ref: null, kind: null,
-        goal: "Build active work", detail_ref: null, task_state: "running",
+        goal: "Build active work", detail_ref: null, task_state: "running", covered_revision: null,
       },
       {
         decision_id: null, task_ref: null, request_id: questioned.request.request_id, context_ref: "ca_context01", kind: null,
-        goal: "需要选择哪个目标？", detail_ref: null, task_state: null,
+        goal: "需要选择哪个目标？", detail_ref: null, task_state: null, covered_revision: null,
       },
     ]);
+  });
+
+  test("a declared revision that an active Task no longer covers marks that Task stale", async () => {
+    const ledger = scratch();
+    let job: any = null;
+    const dispatch = dispatchFor(90);
+    dispatch.message.revision = { kind: "git", value: "814d388a", ref: "feat/x" };
+    await coordinate(dispatch, {
+      ledger, ruleset, now: at,
+      activeTasks: [
+        { ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" },
+        { ref: "MIER-1", space: "alpha", state: "running", title: "Already covered", start: "814d388a" },
+        { ref: "KEEP-1", space: "alpha", state: "running", title: "No revision" },
+      ],
+      decide: (input) => { job = input; return envelope(); },
+    });
+
+    expect(job.message.revision).toEqual({ kind: "git", value: "814d388a", ref: "feat/x" });
+    expect(job.snapshot.active.find((item: any) => item.task_ref === "MATE-1").covered_revision)
+      .toEqual({ kind: "git", value: "95351f8" });
+    expect(job.snapshot.active.find((item: any) => item.task_ref === "KEEP-1").covered_revision).toBeNull();
+    // Only the Task whose covered version differs is stale.
+    expect(job.snapshot.stale).toEqual([
+      { task_ref: "MATE-1", kind: "git", covered: "95351f8", current: "814d388a" },
+    ]);
+  });
+
+  test("nothing is stale without a declared revision, or across different revision kinds", async () => {
+    const ledger = scratch();
+    const jobs: any[] = [];
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+    const withoutRevision = dispatchFor(91);
+    delete withoutRevision.message.revision;
+    await coordinate(withoutRevision, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: (job) => { jobs.push(job); return envelope(); },
+    });
+    const other = dispatchFor(92);
+    other.message.revision = { kind: "etag", value: "W/\"abc\"" };
+    await coordinate(other, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: (job) => { jobs.push(job); return envelope(); },
+    });
+
+    expect(jobs[0].snapshot.stale).toEqual([]);
+    expect(jobs[1].snapshot.stale).toEqual([]);
+  });
+
+  test("a stale Task cannot be closed silently: the kernel asks instead", async () => {
+    const ledger = scratch();
+    const dispatch = dispatchFor(95);
+    dispatch.message.revision = { kind: "git", value: "814d388a" };
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => envelope(),
+    });
+
+    expect(asked.decision).toBeNull();
+    expect(asked.request).toMatchObject({ kind: "question", created_by: "system" });
+    expect(asked.request!.prompt).toContain("MATE-1");
+    expect(ledger.requests).toHaveLength(1);
+    expect(ledger.decisions).toHaveLength(0);
+  });
+
+  test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
+    const ledger = scratch();
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+    const withRevision = (n: number) => {
+      const dispatch = dispatchFor(n);
+      dispatch.message.revision = { kind: "git", value: "814d388a" };
+      return dispatch;
+    };
+
+    const continued = await coordinate(withRevision(96), {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => envelope({ why: "复审新 commit", actions: [], run: { kind: "review", task_ref: "MATE-1" } }),
+    });
+    expect(continued.decision?.run.task_ref).toBe("MATE-1");
+
+    const questioned = await coordinate(withRevision(97), {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => ({ decision: null, request: question(), message: null }),
+    });
+    expect(questioned.request?.created_by).toBe("coordinator");
+    expect(questioned.decision).toBeNull();
   });
 
   test("priority approval rejects multiple priority actions", async () => {
@@ -300,5 +390,64 @@ describe("public kernel CoordinatorResult", () => {
     });
     expect(result.decision).not.toHaveProperty("state");
     expect(ledger.cases).toHaveLength(1);
+  });
+});
+
+describe("a spawn about an object an active Task already covers", () => {
+  const activeTasks = [
+    { ref: "SD-2", space: "alpha", state: "ready", title: "评审 sol-datum!90" },
+    { ref: "SD-9", space: "alpha", state: "done", title: "别的对象" },
+  ];
+  const taskObjects = { "SD-2": { kind: "mr", id: "olap/sol-datum!90" } };
+  const about = (n: number, id = "olap/sol-datum!90") => {
+    const dispatch = dispatchFor(n);
+    dispatch.message.object = { kind: "mr", id };
+    return dispatch;
+  };
+  const review = () => envelope({ why: "复审这条 MR", actions: [spawn()], run: { kind: "review", task_ref: null } });
+
+  test("asks which Task to continue instead of spawning beside it", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(200), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(result.decision).toBeNull();
+    expect(result.request?.prompt).toContain("SD-2");
+    expect(ledger.decisions).toHaveLength(0);
+  });
+
+  test("another object, or a Task that is done, still spawns", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(201, "olap/sol-datum!91"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(result.decision).not.toBeNull();
+    expect(result.request).toBeNull();
+  });
+
+  test("continuing that Task is not a duplicate", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(202), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "续接复审", actions: [], run: { kind: "review", task_ref: "SD-2" } }),
+    });
+    expect(result.decision?.run?.task_ref).toBe("SD-2");
+    expect(result.request).toBeNull();
+  });
+
+  test("a spawn from a Message with no object is gated by the object it declares", async () => {
+    const ledger = scratch();
+    // A human Message names no object; the spawn has to, or a second Task could never be refused.
+    const result = await coordinate(dispatchFor(203, "human"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({
+        why: "复审这条 MR",
+        actions: [spawn("edit", { kind: "mr", id: "olap/sol-datum!90" })],
+        run: { kind: "review", task_ref: null },
+      }),
+    });
+    expect(result.decision).toBeNull();
+    expect(result.request?.prompt).toContain("SD-2");
+    expect(ledger.decisions).toHaveLength(0);
   });
 });

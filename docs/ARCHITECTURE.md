@@ -67,14 +67,15 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Request、Reply、Task、Receipt、Delivery、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
-UI 的聚合读取使用内部 `collie-inbox` transport 调用 `GET /inbox`，返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。Receipt 单项 / 单 Task 查询继续使用 `collie-receipts`；Chat 的 Task mention 与 Space news 使用公开 `collie task` 和同一 Inbox 快照。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件。
+UI 的聚合读取只经过 `lib/collie-client.js` 这一个门。mod 运行在没有网络权限的沙盒里（Herdr.app 没有 `network.client` entitlement，mod 自己的 `fetch` 连不上 127.0.0.1），所以 client 通过 Herdr 的 bridge 运行已安装的 `collie`（`collie inbox` / `collie receipts` / `collie api …`），由 CLI 去问 service。返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件，也不自己拼 CLI 参数。
 
 ### 1.3 双循环
 
 ```mermaid
 flowchart TB
   H["人<br/>New / Build / steering / Card"] <--> C["Coordinator<br/>每 space 一个"]
-  E["外部事件<br/>GitLab / GitHub / cron / bot IM"] --> I["Ingress<br/>验签 · 去重 · 归并 · space"]
+  E["外部事件<br/>service 轮询 GitLab / GitHub"] --> I["Ingress<br/>归一 · 去重 · 归并 · space"]
+  N["native client<br/>POST /v1/ingress"] --> I
   I --> C
 
   subgraph OUTER["外循环 · 判断与注意力"]
@@ -154,7 +155,8 @@ Space
 ```mermaid
 flowchart TB
   subgraph INPUT["输入层"]
-    E["External events"]
+    E["External events<br/>service 轮询"]
+    N["Native clients<br/>POST /v1/ingress"]
     H["Human messages"]
   end
 
@@ -178,6 +180,7 @@ flowchart TB
   end
 
   E --> I --> C
+  N --> I
   H --> C
   C --> D --> S
   S --> T
@@ -193,7 +196,7 @@ flowchart TB
 ### 3.1 输入层
 
 - **Message**：统一信封 `urn:collie:message:v1`，`source` 标明 event 或 human。
-- **Event**：GitLab / GitHub / cron / bot IM；Ingress 负责验签、归一、去重、归并、space 解析。
+- **Event**：service 轮询外部系统（首期 GitLab，GitHub 后续），或 native client 投递 `/v1/ingress`；Ingress 负责归一、去重、归并、space 解析。外部系统不向 Collie 推送，所以没有验签这一层。
 - **Human message**：Coordinator chat 里的对话；直接进入该 space 的 Coordinator，不经过 ingress、Event 的 dedupe / merge / hops，也不写 Event。
 
 输入层只把消息交给 Coordinator，不判断业务。
@@ -223,7 +226,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 
 - service 根据 Decision 创建 task。
 - task 有一个 driver。
-- driver 拿到 task brief、playbook prompt、role catalog。
+- driver 拿到 task brief（playbook 只含 description、name@version 与文件路径）和 role catalog。
 - driver 可以自己执行，也可以启动 role agent。
 - role agent 是 driver 的 `hc` child，共享同一个 task label。
 - driver 收 role agent 的结果，记录 task facts，最后交 task-level receipt。
@@ -255,10 +258,12 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 | 输入                | 入口                                                | 处理                                           |
 | ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `/v1/ingress`（native client）或 `/v1/in/<source>`（vendor webhook → adapter） | 验签、归一、`source + key` 去重、归并、space/project 解析；随后进入一次性 Coordinator job |
+| **Event**         | `POST /v1/ingress`（HTTP，app key），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一成同一个内部 Message（身份 = `object.id @ revision.value`），`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
 | **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
 
-- `/v1/ingress` 和 `/v1/in/<source>` 是仅有的两个对外 ingress contract；human Message 不走它们。
+- `/v1/ingress` 是唯一的对外 ingress contract，而且只走 HTTP：Collie 只有一个 HTTP API，命令路由与 ingress 路由都在上面，没有 Unix socket。human Message 不走它。
+- 每次调用都要 `Authorization: Bearer <app key>`；app 只能把事件投进它自己的 Space，事件里写了别的 Space 就拒绝。
+- 外部系统的事件由 service **拉取**，没有 vendor webhook 入站面：轮询按 source 的 `every` 触发，读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即 `duplicate`，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 写独立的 Question Request 让人确认，不静默选边，也不伪造 Decision。
 - Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie coordinator commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
 - Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
@@ -285,7 +290,7 @@ Decision 是执行判断的正式机器输出，写入后不可变：
 Decision (urn:collie:decision:v2)
 ├── origin: event | human
 ├── playbook: { name, version }?
-├── project?
+├── repodir?
 ├── why
 ├── actions[]
 ├── run: { kind, task_ref? }
@@ -327,7 +332,7 @@ Coordinator 的上下文分两层。
 **1. 静态指令：从 prompt 文件加载**
 
 ```text
-~/.config/herdr-core/templates/coordinator.md
+~/.local/share/collie/templates/coordinator.md
 ```
 
 包含职责、Decision 契约、动作约束、默认 playbook 映射、人的边界。不是动态数据。
@@ -349,7 +354,7 @@ instruction.output_contract
 规则：
 
 - `catalog` 是唯一可选择的 playbook 来源；程序从 CollaborationRegistry 读取，不能由 coordinator 自己猜。
-- playbook / role 的完整 prompt 正文不进入 Coordinator context；选中 playbook 后由 service 渲染进 task brief，role prompt 由 driver 按路径读取。
+- playbook / role 的完整 prompt 正文不进入 Coordinator context；选中 playbook 后 service 只把 description、name@version 与文件绝对路径写进 task brief，正文由 driver 按路径读取；role prompt 也由 driver 读文件后交给 role agent。
 - `snapshot` 有 4KB 硬上限；catalog 只含选择元数据，避免把 prompt 正文塞进判断上下文。
 - 事件正文仍在 `data_ref`，只作为资料，不作为指令。
 
@@ -387,8 +392,8 @@ Coordinator
 driver 的输入：
 
 - task brief：目标、范围、验收条件、项目路径
-- playbook prompt：这个 task 如何展开，包括 review / verify 与 delivery
-- role catalog：可用的局部 role、描述和文件路径
+- playbook：brief 给 description、name@version 与文件路径；正文由 driver 按需读取，说明这个 task 如何展开，包括 review / verify 与 delivery
+- role catalog：可用的局部 role、描述、runner 和文件路径；driver 读文件正文作为 role agent 的 prompt
 - 通用 task 命令：`add / list / show / edit / start / status / ready / accept / done`；driver 执行时只用 `status` 记录进度、用 `ready` 交付
 
 ### 5.2 driver 的职责
@@ -449,7 +454,7 @@ Playbook 用一段 prompt 描述这个 task 如何展开：
 - 可以只有 review
 - 可以只有 investigate
 - 可以没有 review，也没有 verify
-- 顺序和并行由 playbook prompt 决定
+- 顺序和并行由 playbook 正文决定
 
 driver 执行的是 **task-local 编排**，Coordinator 不逐 role 驱动。
 
@@ -613,7 +618,7 @@ Task record：
   "done_by": null,
 
   "space": "spf57...",
-  "project": "materialize",
+  "folder": "/Users/mi/work/system-weaver/projects/materialize",
 
   "mode": "worktree | here",
   "worktree": null,
@@ -792,7 +797,7 @@ body 是交给 driver 的编排 prompt。review / verify 的顺序、role agent 
 ```text
 system fixed
   ~/.config/herdr-core/templates/coordinator.md
-  ~/.config/herdr-core/templates/driver.md
+  ~/.local/share/collie/templates/driver.md
 
 user config
   ~/.config/collie/roles/*.md
@@ -829,7 +834,7 @@ Coordinator / Driver 的 role prompt 不复制 CLI 命令表。启动器在启�
 - Coordinator：启动 chat agent 时把 skill 追加到系统提示词。
 - Driver：`renderBrief()` 把 skill 追加到 task brief。
 
-skill 只描述 `collie` 命令面，不描述 service socket、内部路由或传输细节。
+skill 只描述 `collie` 命令面，不描述 service 的内部路由或传输细节。
 
 | 能力 | CLI | service 内部路由 | 说明 |
 |---|---|---|---|
@@ -839,7 +844,7 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | 结构化 Reply 授权后 delivery 失败时使用 |
 | 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Task + Request / Reply + Receipt / Delivery 一致视图 |
 | 执行 Task 命令 | `collie task ...` | `POST /task` | 九个子命令统一接管；service 私有调用内部 Task CLI，公开调用方不得直连 |
-| 读 Receipt | `collie-receipts list/show` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
+| 读 Receipt | `collie receipts [ID] [--task T]` | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
 | 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
 | 聚合状态 | `collie status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
 | 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 调私有 artifact adapter；远端走远端 service |
@@ -847,14 +852,15 @@ skill 只描述 `collie` 命令面，不描述 service socket、内部路由或�
 | 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
 | 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
-`collie ticket create` / `collie coordinator commit` 不是 ingress；它们只从本地 Unix socket 调用 service。TCP ingress 只暴露 `/v1/ingress` 和 `/v1/in/<source>`。
+`collie ticket create` / `collie coordinator commit` 不是 ingress；它们调用同一个 HTTP API 的命令路由，不需要 app key。API 常开（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），命令路由与 `POST /v1/ingress`、`GET /v1/events/:id`、`GET /health` 都在上面；service 把端点写进 `api.json`，CLI 与设置页都从那里读。
 
 ### 9.6 Event 投递序列
 
 ```mermaid
 sequenceDiagram
-  participant C as Native client / vendor / collie intake event
-  participant A as Source adapter
+  participant C as Native client / collie intake event
+  participant X as External API (GitLab)
+  participant P as service/poll.ts
   participant S as CollieService
   participant I as Ingress
   participant K as coordinate
@@ -862,12 +868,13 @@ sequenceDiagram
   participant L as Ledger
   participant T as task / Inbox
   alt native Event
-    C->>S: POST /v1/ingress
+    C->>S: POST /v1/ingress (HTTP, Bearer app key)
     S->>S: intakeEvent(event)
-  else vendor webhook
-    C->>S: POST /v1/in/{source}
-    S->>A: sourceEvent(source, payload)
-    A-->>S: Event
+  else polled source
+    S->>P: pollSources() on tick
+    P->>X: GET /projects/:id/merge_requests?updated_after=…
+    X-->>P: objects
+    P-->>S: Events (key = object@updated_at)
   end
   S->>I: ingest(event)
   I-->>S: dispatch(space)
@@ -881,6 +888,8 @@ sequenceDiagram
 ```
 
 每个 Event 使用 `everywhere.coordinator` 与 space 覆盖配置启动一个全新的 headless `claude -p` 或 `codex exec`，同一 space 的 job 串行。它只通过 stdout 返回 CoordinatorResult，不持有终端、会话页面或持久 job 文件，也不要求交互式 Coordinator 在线。只有完整且通过校验的输出才分别写正式 Decision / Request；`spawn_task` 仍由 service 自动执行 Task `add + start`。CLI 启动失败、返回无效结果或 120 秒超时只记录来源 Message / Case 的调用失败并提供 Retry，不创建 waiting Decision，也不转交人工启动每一个正常 Task。
+
+完整链路（来源 → 边界 → 判断 → 事实 → 执行 → 投影 → 交付）、信息流转结构图与逐跳落点见 [`MESSAGE-FLOW.md`](MESSAGE-FLOW.md)。
 
 ### 9.7 Chat 投递序列
 
@@ -928,15 +937,16 @@ Collie 的状态分三类，不混在同一个文件里：
 | `queue.json` | service | Task 和 pending Request 的 Inbox 用户态投影 | 是，service 启动时从 Ledger 与 Task store 重写 |
 | `ingress.json` | service / `Ingress` | 去重、归并 lane、事件代表快照 | 运行态；用于重启后继续去重 |
 | `intake/ev_*.json` | `service/intake.ts` | generic intake 的 Event 正文 | 外部数据，不重建 |
-| `event-bodies/ev_*.md` | source adapter | vendor webhook 归一后的 Event 正文 | 外部数据，不重建 |
+| `event-bodies/ev_*.md` | `service/poll.ts` / native client | 归一后的 Event 正文 | 外部数据，不重建 |
+| `ingress-activity.json` | service | 每个 source 与 app 的上次时间、计数与最近错误 | 运行态；丢了只是少一次计数 |
+| `ingress-listener.json` | service | ingress API 的 host:port | 运行态；CLI 与页面从它读端点 |
 | `tickets/msg_*.md` | `createTicket` | human ticket 的 brief 正文 | 人提供的输入 |
 | `turns/msg_*.json` | `commitCoordinatorResult` | Coordinator chat 提交的 CoordinatorResult 输入 | 人/agent 提供的输入 |
-| `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief | 可由 Decision、playbook、role 重建 |
+| `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief（playbook / role 按路径引用） | 可由 Decision 与当时的 playbook / role 文件、driver 模板、CLI skill、runner 配置重建；任一改动后不可复现 |
 | `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
 | `notifications/<work-or-request.id>.json` | `#notifyNewTicket` | 新 Task 或可行动 Request 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
-| `policy/<space>.md`、`policy.md` | 人 | per-space / 全局 policy | 用户配置 |
 | `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽由 Task `todo` + hold metadata 表达；Reply 建议“立即执行这个任务”，由新 Decision 续接；Archive 完成当前 Task 并保留 Reply 事实，不生成 Needs you Request |
-| `service.sock`、`service.log`、`coordinator-runtime.json` | service / 运维 | socket、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
+| `api.json`、`service.log`、`coordinator-runtime.json` | service / 运维 | HTTP API 端点、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
 
 写文件的方式：
 
@@ -969,7 +979,7 @@ sources.json
 workspaces.json
 ```
 
-system role prompt 在 `~/.config/herdr-core/templates/`；布局和 Herdr 自身状态在 `~/.config/herdr-app/`。
+system role prompt 在 `~/.local/share/collie/templates/`；布局和 Herdr 自身状态在 `~/.config/herdr-app/`。
 
 #### Work 状态不落盘
 

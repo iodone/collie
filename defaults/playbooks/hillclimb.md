@@ -1,6 +1,6 @@
 ---
 name: "hillclimb"
-description: "持续小步提升现有实现"
+description: "围绕一个可量化指标持续小步优化，每轮记录前后数据与回退线。仅当一个可测指标能定义成功时使用；没有指标时用 feature。"
 version: 4
 ---
 

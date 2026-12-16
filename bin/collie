@@ -240,14 +240,15 @@ async function ticketCommand(root: string, state: string | undefined, args: stri
   const sub = args[0];
   if (sub === "create") {
     const { flags } = parseArgs(args.slice(1), {
-      value: ["--root", "--state-dir", "--space", "--project", "--playbook", "--title", "--brief", "--kind"],
+      value: ["--root", "--state-dir", "--space", "--repodir", "--playbook", "--title", "--brief", "--kind", "--key"],
     });
     const base = rootOf(flags);
     const source = required(flags, "brief");
     const brief = source === "-" ? await stdinText() : fileOrText(source);
     const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
-    if (text(flags, "project") !== undefined) payload.project = text(flags, "project");
+    if (text(flags, "repodir") !== undefined) payload.repodir = text(flags, "repodir");
     if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
+    if (text(flags, "key") !== undefined) payload.key = text(flags, "key");
     printJson(await post(base, "/ticket", payload, text(flags, "state-dir") ?? state));
     return 0;
   }
@@ -314,7 +315,7 @@ async function decisionCommand(root: string, state: string | undefined, args: st
 async function coordinatorCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
   if (sub === "commit") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--project", "--file", "--turn-id"] });
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--file", "--turn-id"] });
     const base = rootOf(flags);
     const file = text(flags, "file") ?? "-";
     const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
@@ -325,7 +326,7 @@ async function coordinatorCommand(root: string, state: string | undefined, args:
       throw new InstallError(`invalid CoordinatorResult JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
     printJson(await post(base, "/coordinator/result", {
-      space: required(flags, "space"), project: text(flags, "project") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
+      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
     }, text(flags, "state-dir") ?? state));
     return 0;
   }
@@ -438,7 +439,9 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "auto": return { route: "/auto", payload: { argv: rest } };
     case "machines": return { route: "/machines", payload: { argv: rest } };
     case "alert":
-      return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder") } };
+      // The alert goes on the caller's own terminal: the service has no way to know it otherwise.
+      return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder"),
+        ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}) } };
     case "feedback": return { route: "/feedback", payload: { argv: rest } };
     case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
     case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).join(" ") } };

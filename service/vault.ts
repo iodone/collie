@@ -83,7 +83,10 @@ export function vaultSecret(name: string | undefined): string | null {
   if (!name) return null;
   let data: Vault;
   try { data = load(); } catch { return null; }
+  // `collie secret` and chat's ask card keep `{value, why, at}`; a vault written by an older
+  // service may hold the value as a bare string. Both are read; this module only writes the former.
   const entry = data.secrets[name];
+  if (typeof entry === "string") return entry || null;
   return isObject(entry) && typeof entry.value === "string" && entry.value ? entry.value : null;
 }
 
