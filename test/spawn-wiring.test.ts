@@ -38,6 +38,16 @@ afterAll(() => {
   rmSync(base, { recursive: true, force: true });
 });
 
+/** The sandbox's hc: a terminal for a launch, none listed, one that exists when asked. Whether the
+ *  machine has room decides if a start launches or queues, so nothing here may depend on it. */
+async function fakeHc(file: string, args: string[]): Promise<string> {
+  if (file !== "hc") return "";
+  if (args[0] === "run") return JSON.stringify({ address: "t9" });
+  if (args[0] === "get") return JSON.stringify({ address: args[1] ?? "t9", state: "live", labels: {} });
+  if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+  return "";
+}
+
 /** A machine's own service: no agent runner is injected, the task command is the service's own. */
 function machine(name: string, runtime: (file: string, args: string[]) => Promise<string>) {
   const dirs = join(base, name);
@@ -85,7 +95,7 @@ function early(settled: unknown): void {
 
 describe("a spawn on a machine's own service", () => {
   test("runs the service's own task command, with no agent runner injected", async () => {
-    const { service, repo, store } = machine("spawn", async () => JSON.stringify({ terminals: [] }));
+    const { service, repo, store } = machine("spawn", fakeHc);
     const path = storePath(storeRoot(store), repo).path;
 
     let settled: unknown = null;
@@ -113,7 +123,7 @@ describe("a spawn on a machine's own service", () => {
     let armed = true;
     const { service, repo, store } = machine("turn", async (file, args) => {
       if (file === "hc" && args[0] === "ls" && armed) { armed = false; await gate.promise; }
-      return JSON.stringify({ terminals: [] });
+      return fakeHc(file, args);
     });
     const path = storePath(storeRoot(store), repo).path;
 
