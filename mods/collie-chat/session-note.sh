@@ -3,11 +3,11 @@
 # ($HC_TERMINAL_ID), tells the agent how the chat's reactions travel (mods/collie-chat log.js).
 # An Assistant also gets its "Your settings" block; every agent (Assistant, task worker, automation
 # run, agent tab) gets Shepherdr's Reactions for its space: when and how to react, or never
-# (collie-task _session-note, which notes on its terminal what it was told). Outside Herdr it says nothing.
+# (collie _session-note, which notes on its terminal what it was told). Outside Herdr it says nothing.
 [ -n "${HC_TERMINAL_ID:-}" ] || exit 0
 extra=""
-if command -v collie-task >/dev/null 2>&1; then
-  extra=$(collie-task _session-note "$HC_TERMINAL_ID" 2>/dev/null)
+if command -v collie >/dev/null 2>&1; then
+  extra=$(collie _session-note "$HC_TERMINAL_ID" 2>/dev/null)
 fi
 # The note goes straight out, never through $( ): macOS /bin/sh (bash 3.2) scans a here-doc inside $( )
 # for quotes, and an apostrophe in the note breaks it (#731). tr drops the here-doc's own newline.

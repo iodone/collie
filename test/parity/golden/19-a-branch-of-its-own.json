@@ -1,0 +1,269 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--space",
+        "alpha",
+        "--at",
+        "2030-01-02 09:00",
+        "--branch",
+        "ABC-1",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": "ABC-1",
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "worktree",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "queue": {
+          "argv": [
+            "claude",
+            "--settings",
+            "{\"fastMode\": false}"
+          ],
+          "parent": null,
+          "space": "alpha"
+        },
+        "ready_at": null,
+        "reason": "Starts <clock> (in <span>)",
+        "ref": "FOLD-1",
+        "report": null,
+        "scheduled_for": "<ts>",
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Fix the login",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--space",
+        "alpha",
+        "--at",
+        "2030-01-02 09:00",
+        "--branch",
+        "ABC-2",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "Branch ABC-2: FOLD-2 already uses it. Pick another name."
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--space",
+        "alpha",
+        "--at",
+        "2030-01-02 09:00",
+        "--branch",
+        "main",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "Branch main: a branch by that name is already here. Pick another name."
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": "ABC-1",
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "worktree",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "queue": {
+          "argv": [
+            "claude",
+            "--settings",
+            "{\"fastMode\": false}"
+          ],
+          "parent": null,
+          "space": "alpha"
+        },
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "scheduled_for": "<ts>",
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Fix the login",
+        "why": null,
+        "worktree": null
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "repo",
+      "name": "folder",
+      "next": 3,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [],
+          "base": null,
+          "branch": "ABC-1",
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "worktree",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "queue": {
+            "argv": [
+              "claude",
+              "--settings",
+              "{\"fastMode\": false}"
+            ],
+            "parent": null,
+            "space": "alpha"
+          },
+          "ready_at": null,
+          "scheduled_for": "<ts>",
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Fix the login",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": "ABC-2",
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 2,
+          "mode": "worktree",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Other",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "folder/README.md": "a2661bdfa5014005",
+    "settings.json": "95775288ff998611",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "ad7f1fe2b763b806"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ]
+  ]
+}

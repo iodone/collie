@@ -46,7 +46,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 240,
-          "description": "collie-task canonical task ref。"
+          "description": "collie task canonical task ref。"
         },
         "space": {
           "type": "string",

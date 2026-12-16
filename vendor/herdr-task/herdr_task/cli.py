@@ -16,7 +16,7 @@ from .commands import (
 )
 from .tick import cmd_tick
 from .backups import cmd_backup, cmd_restore_spaces
-from .automations import auto_list, cmd_auto, cmd_scheduler, cmd_track, EVENTS, HOW
+from .automations import auto_list, cmd_auto, cmd_scheduler, EVENTS, HOW
 from .machines import cmd_assistants, cmd_machines, cmd_sync_auto, cmd_tell
 from .autopilot import cmd_autopilot, cmd_complete, cmd_progress
 from .home import cmd_home
@@ -276,6 +276,7 @@ def main(argv=None):
     c.add_argument("--space", help="report this space's settings instead of Everywhere's")
     c.add_argument("--project", help="report this project's settings inside that space")
     c = cmd("tick", cmd_tick, "start runnable todo tasks and recover live agents (Herdr runs this)", id=False)
+    c.add_argument("--no-store", action="store_true", help=argparse.SUPPRESS)  # the service runs that pass itself
     c.add_argument("--machine", help=argparse.SUPPRESS)  # this machine's name, from Herdr's window (HERD-40)
     c.add_argument("--hold", help=argparse.SUPPRESS)  # its start limits as JSON, from Settings > Machines
     c = cmd("scheduler", cmd_scheduler, "run automations and the queue (herdr-core keeps one as herdr-automations)", id=False)
@@ -413,11 +414,6 @@ def main(argv=None):
     c.add_argument("to")
     c.add_argument("text")
     c.set_defaults(fn=lambda a: __import__("herdr_task.news", fromlist=["hold"]).hold(a.to, a.text, "news"), json=False)
-    c = sub.add_parser("_track")
-    c.add_argument("id")
-    c.add_argument("address")
-    c.add_argument("--folder")
-    c.set_defaults(fn=cmd_track, json=False)
 
     args = p.parse_args(argv)
     if not getattr(args, "fn", None):

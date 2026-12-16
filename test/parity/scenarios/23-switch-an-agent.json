@@ -1,0 +1,86 @@
+{
+  "name": "switch-an-agent",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 3, \"tasks\": [{\"id\": 1, \"title\": \"Fix the login\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000, \"session\": \"sess-1\"}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 2, \"title\": \"Not started\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "switch",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.tab": "tab-7",
+            "herdr.task.space": "alpha"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.tab": "tab-7",
+            "herdr.task.space": "alpha"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "switch",
+        "2",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.tab": "tab-7",
+            "herdr.task.space": "alpha"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    }
+  ]
+}

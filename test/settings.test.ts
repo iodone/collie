@@ -1,267 +1,224 @@
 import { describe, expect, test } from "bun:test";
-import {
-  isPushedCopy,
-  knownSpaces,
-  layerChain,
-  resolveCoordinator,
-  resolveMachine,
-  resolveNotify,
-  resolveRoleRunner,
-  normalizeCoordinatorRunner,
-  resolveTaskStore,
-  setCoordinatorRunner,
-  setMachineKey,
-  setNotifyKey,
-  setRoleRunner,
-  setTaskStoreKey,
-  taskStoreForProcess,
-  taskStoreValues,
-} from "../service/settings.ts";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { block, digest, LABEL, layers, notice, parseLabel, pickWords, resolveSettings, rows } from "../kernel/assistant-settings.ts";
+import { autopilotLayers, directionOf, resolve, triggerOf } from "../kernel/autopilot.ts";
+import { feedbackOn, feedbackRepo, GUIDE, OFF, reactionsOn, repoOf, scopeOf, told } from "../kernel/reactions.ts";
+import { daysWords, parseDays, parseEvery, parseHhmm, triggerWords } from "../kernel/schedule.ts";
+import { sessionNote, settingsPass } from "../plugins/agent/assistant-settings.ts";
+import { reactionsPass } from "../plugins/agent/reactions.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
+import type { Json } from "../plugins/agent/provider.ts";
 
-describe("exact id resolution", () => {
-  test("two Spaces on one folder keep independent values: no folder fallback", () => {
-    const settings = {
-      everywhere: { tasks: { max_running: 10 } },
-      spaces: {
-        alpha: { folder: "/repo", tasks: { max_running: 2 } },
-        beta: { folder: "/repo", tasks: { max_running: 5 } },
-      },
-    };
-    expect(resolveTaskStore(settings, { space: "alpha" }).max_running)
-      .toEqual({ value: 2, source: "space" });
-    expect(resolveTaskStore(settings, { space: "beta" }).max_running)
-      .toEqual({ value: 5, source: "space" });
+// What an Assistant knows of the person's settings, and what every agent is taught about
+// Reactions: the ported kernel is compared with the vendored command's answers for fixed settings
+// (test/goldens/vendor-settings.json, captured once), then the two passes are driven.
+// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
+const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-settings.json", import.meta.url), "utf8"));
+const NOW = vendor.now as number;
+
+const BASE: Json = { tasks: { worktrees: true, base: "main", start_notes: "Read the README", finish_notes: "" },
+  driver: { agent: "codex", model: "gpt-5", effort: "high" }, agents: { reactions: true, feedback: true } };
+const SETTINGS: Record<string, Json> = {
+  empty: {},
+  everywhere: { everywhere: BASE },
+  machine: { everywhere: BASE, machines: { local: { tasks: { max_running: 3 }, driver: { agent: "claude" } } }, here: "local" },
+  space: { everywhere: BASE, spaces: { alpha: { tasks: { worktrees: false, base: "" },
+    agents: { reactions: false, feedback_repo: "https://github.com/iodone/collie.git" },
+    autopilot: { every: "weekdays 9:00", direction: "Ship the  thing " } } } },
+  old_reactions: { everywhere: { assistant: { reactions: false } } },
+  argv_driver: { everywhere: { driver: { argv: ["/usr/local/bin/codex", "--no-daemon"] } } },
+  notes_both: { everywhere: { tasks: { start_notes: "a", finish_notes: "b" } } },
+};
+const AUTO: Record<string, [boolean, string, string]> = {
+  off: [false, "Every hour", ""], on: [true, "Weekdays at 9:00", "Ship the thing"], on_direction: [true, "Every 30 minutes", "Ship the thing"],
+};
+const STATE: Json = { version: 2, spaces: { alpha: { on: true } },
+  everywhere: { every: { text: "daily 9:00", kind: "at", days: [0, 1, 2, 3, 4, 5, 6], times: ["09:00"] }, events: ["ready"] } };
+const rowsOf = (name: string, space: string | null, auto: string) => rows({ space, d: SETTINGS[name], auto: AUTO[auto] });
+// The probe's keys are Python's: None, and a list as "[0, 1]".
+const pyKey = (value: string | null): string => (value === null ? "None" : value);
+const pyList = (days: number[]): string => `[${days.join(", ")}]`;
+const CASES: [string, string | null, string][] = [
+  ["empty", null, "off"], ["everywhere", "alpha", "off"], ["machine", "alpha", "on"], ["space", "alpha", "on"],
+  ["space", "alpha", "on_direction"], ["old_reactions", null, "off"], ["argv_driver", null, "off"], ["notes_both", null, "off"],
+];
+
+describe("what an Assistant knows of the person's settings", () => {
+  test("the layers, the values that apply and an agent pick are the vendored command's", () => {
+    expect(Object.fromEntries([["empty", null], ["machine", "alpha"], ["space", "alpha"], ["old_reactions", null]]
+      .map(([name, space]) => [`${name}/${pyKey(space as string | null)}`, layers(SETTINGS[name as string], space as string | null)]))).toEqual(vendor.layers);
+    expect(Object.fromEntries(Object.keys(SETTINGS).map((name) => [name, resolveSettings(layers(SETTINGS[name], "alpha"))]))).toEqual(vendor.resolve);
+    expect({
+      pick: pickWords({ agent: "codex", model: "gpt-5", effort: "high" }, "unset"),
+      argv: pickWords({ argv: ["/usr/local/bin/codex", "--no-daemon"] }, "unset"),
+      none: pickWords(null, "unset"),
+      empty: pickWords({}, "unset"),
+    }).toEqual(vendor.pick_words);
   });
 
-  test("an unknown Space id takes Everywhere, never a same-folder Space's value", () => {
-    const settings = {
-      everywhere: { tasks: { max_running: 10 } },
-      spaces: { alpha: { folder: "/repo", tasks: { max_running: 2 } } },
-    };
-    expect(resolveTaskStore(settings, { space: "gamma" }).max_running)
-      .toEqual({ value: 10, source: "everywhere" });
-    expect(resolveTaskStore(settings, {}).max_running)
-      .toEqual({ value: 10, source: "everywhere" });
-  });
-
-  test("a Project is not a layer: its keys are never read", () => {
-    const settings = {
-      spaces: {
-        alpha: { tasks: { max_running: 2 }, projects: { web: { tasks: { max_running: 7 } } } },
-      },
-    };
-    expect(resolveTaskStore(settings, { space: "alpha" }).max_running)
-      .toEqual({ value: 2, source: "space" });
-    expect(resolveRoleRunner(
-      { spaces: { alpha: { roles: { reviewer: { model: "sonnet" } }, projects: { web: { roles: { reviewer: { agent: "codex" } } } } } } },
-      { space: "alpha" }, "reviewer",
-    )).toEqual({ value: { model: "sonnet" }, source: "space" });
+  test("the block's lines, the block, its digest and a notice are the vendored command's", () => {
+    expect(Object.fromEntries(CASES.map(([name, space, auto]) => [`${name}/${pyKey(space)}/${auto}`, rowsOf(name, space, auto)]))).toEqual(vendor.rows);
+    expect(Object.fromEntries([["empty", null, "off"], ["space", "alpha", "on"], ["notes_both", null, "off"]]
+      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, block(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(vendor.block);
+    expect(Object.fromEntries([["empty", null, "off"], ["space", "alpha", "on"]]
+      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, digest(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(vendor.digest);
+    expect({
+      none: parseLabel(null), empty: parseLabel(""), some: parseLabel("agent:abc123,base:def456"), broken: parseLabel("agent"),
+    }).toEqual(vendor.parse);
+    const changed = (keys: string[]) => rowsOf("space", "alpha", "on").filter((row) => keys.includes(row.key));
+    expect({
+      one: notice(changed(["base"])), two: notice(changed(["worktrees", "reactions"])),
+      autopilot: notice(changed(["autopilot"])), feedback: notice(changed(["feedback"])),
+    }).toEqual(vendor.notice);
   });
 });
 
-describe("layer order", () => {
-  const full = {
-    everywhere: { tasks: { max_running: 1, base: "main", start_notes: "install" } },
-    machines: { local: { tasks: { max_running: 2 } } },
-    spaces: { alpha: { tasks: { max_running: 3 } } },
+describe("schedules, Autopilot and Reactions", () => {
+  test("a rule from plain words, and what sets a thing off, are the vendored command's", () => {
+    const texts = ["hourly", "every hour", "every 30 minutes", "every 2 hours on weekdays from 8:00 to 18:00",
+      "weekdays 9:00", "daily 9:00,17:30", "mon,thu 8:15", "at 9:00", "every 5 minutes"];
+    expect(Object.fromEntries(texts.map((text) => [text, parseEvery(text, NOW)]))).toEqual(vendor.schedule.parse_every);
+    expect(Object.fromEntries(["", "daily", "weekdays", "weekends", "mon,thu", "every mon and fri"].map((text) => [text, parseDays(text)])))
+      .toEqual(vendor.schedule.parse_days);
+    expect(Object.fromEntries(["9:00", "18.30", "09:05"].map((text) => [text, parseHhmm(text)]))).toEqual(vendor.schedule.parse_hhmm);
+    const daySets = [[0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4], [5, 6], [0, 3]];
+    expect(Object.fromEntries(daySets.map((days) => [pyList(days), daysWords(days)]))).toEqual(vendor.schedule.days_words);
+    expect({
+      at: triggerWords({ every: parseEvery("weekdays 9:00,17:30", NOW) }),
+      interval: triggerWords({ every: parseEvery("every 2 hours on weekdays from 8:00 to 18:00", NOW) }),
+      hour: triggerWords({ every: parseEvery("hourly", NOW) }),
+      minutes: triggerWords({ every: parseEvery("every 30 minutes", NOW) }),
+      events: triggerWords({ on: ["ready", "stalled"] }),
+      both: triggerWords({ every: parseEvery("daily 9:00", NOW), on: ["ready"] }),
+      none: triggerWords({}),
+    }).toEqual(vendor.schedule.trigger_words);
+    // A one-off rule takes the same words as a task's --at.
+    expect(parseEvery("once 2026-11-05 9:00", NOW)).toEqual({ text: "once 2026-11-05 9:00", kind: "once", at: "2026-11-05 09:00" });
+  });
+
+  test("what applies of Autopilot, and the Reactions words, are the vendored command's", () => {
+    const eff = resolve({ d: STATE, a: STATE.spaces.alpha, space: "alpha", cfg: SETTINGS.space, now: NOW });
+    expect(eff).toEqual(vendor.autopilot.resolve_space);
+    expect(resolve({ d: STATE, a: null, space: null, cfg: SETTINGS.empty, now: NOW })).toEqual(vendor.autopilot.resolve_everywhere);
+    expect(triggerOf(eff)).toBe(vendor.autopilot.trigger_of);
+    expect({ alpha: directionOf("alpha", SETTINGS.space), none: directionOf(null, SETTINGS.empty) }).toEqual(vendor.autopilot.direction_of);
+    expect({ space: autopilotLayers(SETTINGS.space, "alpha"), empty: autopilotLayers(SETTINGS.empty, null) }).toEqual(vendor.autopilot.layers);
+    expect({
+      on: Object.fromEntries([["empty", null], ["everywhere", "alpha"], ["space", "alpha"], ["old_reactions", null]]
+        .map(([name, space]) => [String(space), reactionsOn(space as string | null, SETTINGS[name as string])])),
+      scope: Object.fromEntries([["empty", null], ["everywhere", "alpha"], ["space", "alpha"], ["old_reactions", null]]
+        .map(([name, space]) => [String(space), scopeOf(space as string | null, SETTINGS[name as string])])),
+      feedback_on: { null: feedbackOn(null, SETTINGS.empty), alpha: feedbackOn("alpha", SETTINGS.space) },
+      feedback_repo: Object.fromEntries(Object.keys(SETTINGS).map((name) => [name, feedbackRepo(SETTINGS[name])])),
+      repo_of: Object.fromEntries(["iodone/collie", "https://github.com/iodone/collie.git", "www.github.com/a/b/", "nope", null].map((value) => [String(value), repoOf(value)])),
+      told: { on: told(true), off: told(false), on_space: told(true, "space") },
+      agent_note_words: { on: GUIDE, off: OFF },
+    }).toEqual(vendor.reactions);
+  });
+});
+
+describe("the settings and reactions passes", () => {
+  const sandbox = () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-settings-"));
+    mkdirSync(join(dir, "tasks"), { recursive: true });
+    return { root: storeRoot(join(dir, "tasks")), dir };
   };
-
-  test("everywhere < machines[here] < spaces[spaceId]", () => {
-    expect(layerChain(full, { space: "alpha" }).map((entry) => entry.name))
-      .toEqual(["everywhere", "machine", "space"]);
-    expect(resolveTaskStore(full, { space: "alpha" }).max_running)
-      .toEqual({ value: 3, source: "space" });
-    expect(resolveTaskStore(full, { space: "other" }).max_running)
-      .toEqual({ value: 2, source: "machine" });
-    expect(resolveTaskStore({ everywhere: full.everywhere }).max_running)
-      .toEqual({ value: 1, source: "everywhere" });
+  const assistant = (over: Json = {}): Json => ({
+    address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },
+    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" }, ...over,
+  });
+  const worker = (over: Json = {}): Json => ({
+    address: "t1", state: "live", turn: 3, status: { state: "idle" }, foreground: { name: "claude" },
+    labels: { "herdr.task": "fold#1", "herdr.task.space": "alpha" }, ...over,
   });
 
-  test("a key only an outer layer sets keeps that layer as its source", () => {
-    const resolved = resolveTaskStore(full, { space: "alpha" });
-    expect(resolved.base).toEqual({ value: "main", source: "everywhere" });
-    expect(resolved.start_notes).toEqual({ value: "install", source: "everywhere" });
-    // Nothing sets it anywhere: the adapter's own default, marked as such.
-    expect(resolved.finish_notes).toEqual({ value: "", source: "default" });
+  test("a new session is told its settings block and the Reactions guide, or just the Reactions words", async () => {
+    const { root, dir } = sandbox();
+    try {
+      const calls: string[][] = [];
+      const labels: string[] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant() : worker());
+        if (args[0] === "label") { labels.push(`${args[1]} ${args[2]}`); return ""; }
+        return "";
+      };
+      const d = { everywhere: { agents: { reactions: true, feedback: true } } };
+      const text = await sessionNote({ terminal: "c1", root, d, now: NOW, run });
+      const rs = rows({ space: "alpha", d, auto: [false, "Every hour", ""] });
+      expect(text).toBe(`${block(rs)}\n${GUIDE}`);
+      expect(labels).toEqual([`c1 ${LABEL}=${digest(rs)}`, "c1 herdr.reactions=on"]);
+      // A task worker gets the Reactions words and the feedback note, never the settings block.
+      const workerText = await sessionNote({ terminal: "t1", root, d, now: NOW, run });
+      expect(workerText.startsWith(GUIDE)).toBe(true);
+      expect(workerText).toContain("collie feedback");
+      expect(workerText).not.toContain("Your settings:");
+      // Outside Herdr there is nothing to say.
+      expect(await sessionNote({ terminal: "", root, d, now: NOW, run })).toBe("");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("the task-store keys are the four a Task runs on", () => {
-    expect(Object.keys(resolveTaskStore(full, { space: "alpha" })))
-      .toEqual(["max_running", "base", "start_notes", "finish_notes"]);
+  test("a running Assistant is told once what changed for its space, and never for a save that changed nothing", async () => {
+    const { root, dir } = sandbox();
+    try {
+      const calls: string[][] = [];
+      const d = { everywhere: { tasks: { base: "main" }, agents: { reactions: true } } };
+      const rs = rows({ space: "alpha", d, auto: [false, "Every hour", ""] });
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
+        if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
+        return "";
+      };
+      const options = { report: {} as Json, quiet: {} as Json, now: NOW, run, home: dir, root, d, screen: async () => "" };
+      // Nothing changed: nothing is said, and the look is remembered.
+      expect(await settingsPass(options)).toBeUndefined();
+      expect(options.report.settings).toBeUndefined();
+      expect(calls.some((call) => call[0] === "send")).toBe(false);
+      // A save that changes a line for its space: one message, and the label says what it was told.
+      const changed = { everywhere: { tasks: { base: "release" }, agents: { reactions: true } } };
+      const after = rows({ space: "alpha", d: changed, auto: [false, "Every hour", ""] });
+      const second = { ...options, d: changed, now: NOW + 120_000, report: {} as Json };
+      const sent: string[][] = [];
+      const run2: RuntimeRunner = async (_file, args) => {
+        sent.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
+        if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
+        return "";
+      };
+      await settingsPass({ ...second, run: run2 });
+      expect(second.report.settings).toEqual([{ to: "c1", changed: ["base"] }]);
+      const message = sent.find((call) => call[0] === "send")![2];
+      expect(message).toContain('<herdr-setting name="base" value="release" scope="everywhere">');
+      expect(message).toContain("Base branch is now release (new tasks branch from it)");
+      expect(sent.some((call) => call[0] === "label" && call[2] === `${LABEL}=${digest(after)}`)).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("a machine layer is chosen by here, and by the target's machine when named", () => {
-    const settings = {
-      everywhere: { tasks: { max_running: 1 } },
-      machines: { local: { tasks: { max_running: 2 } }, "vm-b": { tasks: { max_running: 9 } } },
-    };
-    expect(resolveTaskStore(settings).max_running).toEqual({ value: 2, source: "machine" });
-    expect(resolveTaskStore({ ...settings, here: "vm-b" }).max_running).toEqual({ value: 9, source: "machine" });
-    expect(resolveTaskStore(settings, { machine: "vm-b" }).max_running).toEqual({ value: 9, source: "machine" });
-    // A machine that is not in the file contributes nothing.
-    expect(resolveTaskStore(settings, { machine: "vm-z" }).max_running).toEqual({ value: 1, source: "everywhere" });
-  });
-
-  test("clearing an override restores inheritance and drops the empty layer", () => {
-    const cleared = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "max_running", null);
-    expect(resolveTaskStore(cleared, { space: "alpha" }).max_running)
-      .toEqual({ value: 2, source: "machine" });
-    expect(knownSpaces(cleared)).toEqual([]);
-  });
-
-  test("setting an override at a layer writes only that layer", () => {
-    const next = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "max_running", 8);
-    expect(next.spaces.alpha.tasks).toEqual({ max_running: 8 });
-    expect(next.everywhere.tasks).toEqual({ max_running: 1, base: "main", start_notes: "install" });
-    expect(taskStoreValues(next, { space: "alpha" }).max_running).toBe(8);
-  });
-
-  test("a write takes a Project layer out of the file: it is not a layer any more", () => {
-    const stale = { spaces: { alpha: { tasks: { max_running: 3 }, projects: { web: { tasks: { max_running: 4 } } } } } };
-    const next = setTaskStoreKey(stale, { layer: "space", space: "alpha" }, "max_running", 5);
-    expect(next.spaces.alpha).toEqual({ tasks: { max_running: 5 } });
-  });
-
-  test("a setting that is not one of the four is refused", () => {
-    for (const key of ["review_rounds", "worktrees", "branch", "archive_after"]) {
-      expect(() => setTaskStoreKey(full, { layer: "everywhere" }, key as never, 2))
-        .toThrow(`unknown task setting: ${key}`);
-    }
-  });
-
-  test("an empty string clears the override, so the field inherits again", () => {
-    const set = setTaskStoreKey(full, { layer: "space", space: "alpha" }, "base", "release");
-    expect(set.spaces.alpha.tasks).toEqual({ max_running: 3, base: "release" });
-    const cleared = setTaskStoreKey(set, { layer: "space", space: "alpha" }, "base", "");
-    expect(cleared.spaces.alpha.tasks).toEqual({ max_running: 3 });
-    expect(resolveTaskStore(cleared, { space: "alpha" }).base).toEqual({ value: "main", source: "everywhere" });
-  });
-});
-
-describe("a process's store", () => {
-  test("resolving for another machine takes its layer, not this machine's", () => {
-    const settings = {
-      here: "laptop",
-      everywhere: { tasks: { max_running: 1 } },
-      machines: { laptop: { tasks: { max_running: 2 } }, vm: { tasks: { max_running: 9 } } },
-    };
-    const local = taskStoreForProcess(settings, ["alpha"]);
-    expect(local.everywhere.max_running).toBe(2);
-    expect(local.spaces.alpha.max_running).toBe(2);
-    // One entry per Space: a process is handed no project entries.
-    expect(Object.keys(local.spaces)).toEqual(["alpha"]);
-    const remote = taskStoreForProcess(settings, ["alpha"], "vm");
-    expect(remote.everywhere.max_running).toBe(9);
-    expect(remote.spaces.alpha.max_running).toBe(9);
-  });
-});
-
-describe("collaboration settings live in the Space", () => {
-  test("a role runner resolves everywhere to machine to space", () => {
-    const settings = {
-      everywhere: { roles: { reviewer: { agent: "claude", effort: "low" } } },
-      machines: { local: { roles: { reviewer: { effort: "medium" } } } },
-      spaces: { alpha: { roles: { reviewer: { model: "sonnet" } } } },
-    };
-    expect(resolveRoleRunner(settings, { space: "alpha" }, "reviewer"))
-      .toEqual({ value: { agent: "claude", effort: "medium", model: "sonnet" }, source: "space" });
-    expect(resolveRoleRunner(settings, { space: "beta" }, "reviewer"))
-      .toEqual({ value: { agent: "claude", effort: "medium" }, source: "machine" });
-    expect(resolveRoleRunner(settings, { space: "alpha" }, "verifier"))
-      .toEqual({ value: {}, source: "default" });
-  });
-
-  test("clearing a role's fields removes the role, so it inherits again", () => {
-    const settings = { spaces: { alpha: { roles: { reviewer: { model: "sonnet" } } } } };
-    const cleared = setRoleRunner(settings, { layer: "space", space: "alpha" }, "reviewer", { model: null });
-    expect(resolveRoleRunner(cleared, { space: "alpha" }, "reviewer")).toEqual({ value: {}, source: "default" });
-    expect(knownSpaces(cleared)).toEqual([]);
-  });
-
-  test("the Coordinator runner merges everywhere with spaces[space]", () => {
-    const coordinator = {
-      everywhere: { coordinator: { cli: "claude", effort: "high" } },
-      spaces: { alpha: { coordinator: { model: "gpt-5" } } },
-    };
-    expect(resolveCoordinator(coordinator, "alpha"))
-      .toEqual({ value: { cli: "claude", effort: "high", model: "gpt-5" }, source: "space" });
-    expect(resolveCoordinator(coordinator, "beta"))
-      .toEqual({ value: { cli: "claude", effort: "high" }, source: "everywhere" });
-    const cleared = setCoordinatorRunner(coordinator, { layer: "space", space: "alpha" }, { model: null });
-    expect(resolveCoordinator(cleared, "alpha")).toEqual({ value: { cli: "claude", effort: "high" }, source: "everywhere" });
-  });
-
-  test("a pushed copy is recognised so writes are refused there", () => {
-    expect(isPushedCopy({ pushed_from: "vm-b" })).toBe(true);
-    expect(isPushedCopy({ everywhere: { tasks: {} } })).toBe(false);
-  });
-});
-
-describe("notification settings", () => {
-  test("level and alerts resolve everywhere to machine to space", () => {
-    const settings = {
-      everywhere: { notify: { level: "all", alerts: true } },
-      machines: { local: { notify: { alerts: false } } },
-      spaces: { alpha: { notify: { level: "needs_me" } } },
-    };
-    expect(resolveNotify(settings, { space: "alpha" }))
-      .toEqual({ level: { value: "needs_me", source: "space" }, alerts: { value: false, source: "machine" } });
-    expect(resolveNotify(settings, {}))
-      .toEqual({ level: { value: "all", source: "everywhere" }, alerts: { value: false, source: "machine" } });
-    expect(resolveNotify({}))
-      .toEqual({ level: { value: "all", source: "default" }, alerts: { value: true, source: "default" } });
-  });
-
-  test("an unknown notify key is refused, and clearing one restores inheritance", () => {
-    const set = setNotifyKey({}, { layer: "space", space: "alpha" }, "level", "off");
-    expect(set.spaces.alpha.notify).toEqual({ level: "off" });
-    expect(resolveNotify(set, { space: "alpha" }).level).toEqual({ value: "off", source: "space" });
-    const cleared = setNotifyKey(set, { layer: "space", space: "alpha" }, "level", null);
-    expect(knownSpaces(cleared)).toEqual([]);
-    expect(() => setNotifyKey({}, { layer: "everywhere" }, "sound" as never, true))
-      .toThrow("unknown notify setting: sound");
-  });
-});
-
-describe("machine rows", () => {
-  test("Everywhere's machine, then the machine's own; a Space is never a layer", () => {
-    const settings = {
-      everywhere: { machine: { start_memory: 70, low_priority: false } },
-      machines: { local: { machine: { start_memory: 60 } }, vm: { machine: { start_disk: 95 } } },
-      spaces: { alpha: { machine: { start_memory: 10 } } },
-    };
-    expect(resolveMachine(settings)).toEqual({
-      start_memory: { value: 60, source: "machine" },
-      start_load: { value: 1, source: "default" },
-      start_disk: { value: 90, source: "default" },
-      low_priority: { value: false, source: "everywhere" },
-      worker_memory: { value: 0, source: "default" },
-    });
-    expect(resolveMachine(settings, "vm").start_disk).toEqual({ value: 95, source: "machine" });
-    // A Space's `machine` block is not a layer: it is never read.
-    expect(resolveMachine({ ...settings, machines: {} }, "alpha").start_memory)
-      .toEqual({ value: 70, source: "everywhere" });
-  });
-
-  test("a machine row is written Everywhere or per machine, never into a Space", () => {
-    const set = setMachineKey({}, { layer: "machine", machine: "local" }, "worker_memory", 8);
-    expect(set.machines.local.machine).toEqual({ worker_memory: 8 });
-    expect(() => setMachineKey({}, { layer: "space", space: "alpha" }, "start_memory", 50))
-      .toThrow("a machine setting is set Everywhere or per machine");
-    expect(() => setMachineKey({}, { layer: "everywhere" }, "browser_idle_close" as never, 5))
-      .toThrow("unknown machine setting: browser_idle_close");
-  });
-});
-
-describe("the Coordinator runner's fields", () => {
-  test("they are checked and shaped one way, and an empty value stays a delete", () => {
-    expect(normalizeCoordinatorRunner({ cli: "codex", effort: "xhigh" })).toEqual({ cli: "codex", effort: "xhigh" });
-    expect(normalizeCoordinatorRunner({ model: "  sonnet " })).toEqual({ model: "sonnet" });
-    expect(normalizeCoordinatorRunner({ model: "   " })).toEqual({ model: "default" });
-    expect(normalizeCoordinatorRunner({ fast: 1, perm: "full" })).toEqual({ fast: true, perm: "full" });
-    // Clearing a field must stay a clear: the writer deletes a null.
-    expect(normalizeCoordinatorRunner({ model: "", effort: null })).toEqual({ model: null, effort: null });
-    expect(() => normalizeCoordinatorRunner({ cli: "pi" })).toThrow("CLI must be claude or codex");
-    expect(() => normalizeCoordinatorRunner({ effort: "turbo" })).toThrow("invalid effort");
+  test("a running agent its hook taught is told once when Reactions change for its space", async () => {
+    const { root, dir } = sandbox();
+    try {
+      const sent: string[][] = [];
+      const d = { everywhere: { agents: { reactions: true } } };
+      const run: RuntimeRunner = async (_file, args) => {
+        sent.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.reactions=off") ? [worker()] : [] });
+        if (args[0] === "get") return JSON.stringify(worker({ labels: { ...worker().labels, "herdr.reactions": "off" } }));
+        return "";
+      };
+      const report: Json = {};
+      await reactionsPass({ report, quiet: {}, now: NOW, run, home: dir, root, d, screen: async () => "" });
+      expect(report.reactions).toEqual([{ to: "t1", now: "on" }]);
+      expect(sent.find((call) => call[0] === "send")![2]).toBe(told(true, "everywhere"));
+      expect(sent.some((call) => call[0] === "label" && call[2] === "herdr.reactions=on")).toBe(true);
+      // The look is remembered: the next pass within the minute says nothing.
+      const again: Json = {};
+      await reactionsPass({ report: again, quiet: {}, now: NOW + 1000, run, home: dir, root, d, screen: async () => "" });
+      expect(again.reactions).toBeUndefined();
+      expect(JSON.parse(readFileSync(join(root.dir, ".reactions.json"), "utf8")).at).toBe(NOW);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

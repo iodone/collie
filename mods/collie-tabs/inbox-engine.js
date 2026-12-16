@@ -23,6 +23,7 @@ import { exec, appHome, home, focused, shared, setShared, watchFolder, readTextF
 import { terminals, panes, spaces } from "./live.js";
 import { chatPane } from "./core/spaces.js";
 import { readyTaskRows, readyTasks } from "./core/attention.js";
+import { LABELS } from "./core/labels.js";
 
 const CLI = () => `${appHome()}/bin/collie`;
 const taskStore = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
@@ -66,7 +67,7 @@ export function startInbox(cx) {
     }
   });
   cx.spawn(async () => { await readTasks().catch(() => {}); });
-  // Agents' alerts (collie-task alert): labels, so no program to run; a look each second.
+  // Agents' alerts (collie alert): labels, so no program to run; a look each second.
   cx.timer.every(1000, () => agentAlerts());
   cx.timer.every(20000, (cx) => cx.spawn(async () => { await readTasks().catch(() => {}); }));
   // A thread asked for (shared "collie-chat.threadreq") that no coordinator chat took within 1.5 s
@@ -131,13 +132,13 @@ async function alert(a) {
 
 // ---- agents' alerts --------------------------------------------------------------------------
 
-// `collie-task alert "<title>" --body "<why>"` (as Shepherdr's `collie alert`): the agent's own
+// `collie alert "<title>" --body "<why>"` (as Shepherdr's `collie alert`): the agent's own
 // terminal gets the core label herdr.alert = { id, at, title, body, task?, about? }, which every
 // Herdr client sees at once. Each new one: the blocked sound and a toast, a click on it goes to
 // the agent (its chat, or its terminal when it has no pane). A task's agent, or an alert about a task
 // (--task), always reaches the person; an Assistant's follows its space's Notify (notify.js).
 // After a restart, only those from the last 15 seconds still show.
-const ALERT = "herdr.alert";
+const ALERT = LABELS.alert;
 const shownAlert = new Map(); // terminal -> the id of its alert last seen
 let alertsFrom = 0;
 const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text);
@@ -203,7 +204,7 @@ async function readTasksNow() {
   await readRetries();
 }
 
-// Assistants (coordinators) here that their provider kept cutting off (collie-task tick's
+// Assistants (coordinators) here that their provider kept cutting off (collie tick's
 // .retries.json): an item each, and once a toast.
 const told = new Set();
 async function readRetries() {
@@ -254,7 +255,7 @@ export function items() {
 export const count = () => items().length;
 
 // The tab an item is in, for the red counts on tabs and spaces: its agent's (where its chat
-// shows it, else its pane), or its task's. Task agents have no tab (collie-task runs them with no
+// shows it, else its pane), or its task's. Task agents have no tab (collie runs them with no
 // pane, as hc children of the space's coordinator): theirs is their parent's, else their space's
 // coordinator's (labels herdr.task.space, or a task's space).
 export function tabOf(item, depth = 0) {
@@ -263,8 +264,8 @@ export function tabOf(item, depth = 0) {
   const pane = chatOf(item.terminal) ?? panes().find((p) => p.terminal === item.terminal)?.pane;
   const k = terminals().find((x) => x.address === item.terminal);
   const m = String(item.terminal).includes("/") ? item.terminal.split("/")[0] : null;
-  const space = k?.labels?.["herdr.task.space"];
-  return (pane && panes().find((p) => p.pane === pane)?.tab) || k?.labels?.["herdr.tab"]
+  const space = k?.labels?.[LABELS.taskSpace];
+  return (pane && panes().find((p) => p.pane === pane)?.tab) || k?.labels?.[LABELS.tab]
     || up(k?.parent) || up(space && coordinatorOf(m ? `${m}/${space}` : space)?.address) || null;
 }
 
@@ -272,9 +273,9 @@ export function tabOf(item, depth = 0) {
 function coordinatorOf(space) {
   if (!space) return null;
   const s = String(space), m = s.includes("/") ? s.split("/")[0] : null, id = m ? s.slice(m.length + 1) : s;
-  return terminals().find((k) => k.state === "live" && k.labels?.["herdr.role"] === "coordinator"
+  return terminals().find((k) => k.state === "live" && k.labels?.[LABELS.role] === "coordinator"
     && (k.address.includes("/") ? k.address.split("/")[0] : null) === m
-    && [k.labels?.["herdr.space"], k.labels?.["herdr.coordinator.space"]].includes(id)) ?? null;
+    && [k.labels?.[LABELS.space], k.labels?.[LABELS.coordinatorSpace]].includes(id)) ?? null;
 }
 
 // tab id -> how many items are in it.

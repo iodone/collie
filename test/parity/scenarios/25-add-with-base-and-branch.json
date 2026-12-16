@@ -1,0 +1,10 @@
+{
+  "name": "add-with-base-and-branch",
+  "repo": true,
+  "ported": true,
+  "settings": { "tasks": { "worktrees": true } },
+  "steps": [
+    { "argv": ["add", "Ship the release", "--folder", "{{folder}}", "--base", "main", "--branch", "ticket/ABC-1"] },
+    { "argv": ["show", "1", "--folder", "{{folder}}"] }
+  ]
+}

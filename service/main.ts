@@ -1,95 +1,103 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
-import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
+import { openLedger } from "../plugins/state/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { assertRepodir, boundTasks, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { projectMessage, sameObject } from "../kernel/message-shape.ts";
-import { renderBrief } from "../kernel/brief.ts";
-import { spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, defaultHerdrRunner, type HerdrAgentOptions } from "../plugins/agent/herdr.ts";
+import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { renderBrief } from "../plugins/state/brief.ts";
+import { argvFor } from "../core/agents.js";
+import {
+  spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
+} from "../plugins/agent/herdr.ts";
 import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startApiServer } from "./answer-server.ts";
-import { assertBodyInside, intakeEvent } from "./intake.ts";
-import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
-import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
-import { loadObjects, parseObjectFlag, recordObject, type TaskObject } from "./objects.ts";
-import { replyInput } from "./reply-input.ts";
-import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
-import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
-import { herdrSpaces, loadSpaceRegistry, spaceList, writeSpaces, type SpaceRegistry } from "./spaces.ts";
+import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
-import { checkConnection, checkRepo, validateToken, type Check, type ConnectionCheck } from "./verify.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { execFile } from "node:child_process";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
+import { argValue } from "../kernel/args.ts";
+import { isoMs } from "../kernel/time.ts";
+import { originInfo, queueFacts } from "../kernel/projection.ts";
+import { roleProfile } from "../kernel/settings.ts";
+import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { loadObjects, recordObject } from "./objects.ts";
+import { replyInput } from "./reply-input.ts";
+import { projectMessage } from "../kernel/message-shape.ts";
+import { intakeEvent } from "./intake.ts";
+import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
+import { sampleMachine } from "../plugins/machine/sample.ts";
+import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
+import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
+import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
+import { loadSpaceRegistry, spaceList as spaceListOf, type SpaceRegistry } from "./spaces.ts";
+import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
+import { liveTerminals } from "../plugins/herdr/terminals.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { artifactsDir } from "../plugins/task/artifacts.ts";
+import { listTasks } from "./flows/task-list.ts";
+import { showTask } from "./flows/task-show.ts";
+import { editFlagsFromArgv, editTask } from "./flows/task-edit.ts";
+import { addFlagsFromArgv, addTask } from "./flows/task-add.ts";
+import { statusTask } from "./flows/task-status.ts";
+import { readyTask } from "./flows/task-ready.ts";
+import { completeTask, releaseTask } from "./flows/task-complete.ts";
+import { startFlagsFromArgv, startTask } from "./flows/task-start.ts";
+import { rmTask } from "./flows/task-rm.ts";
+import { configTask } from "./flows/task-config.ts";
+import { switchFlagsFromArgv, switchTask } from "./flows/task-switch.ts";
+import { newWatchState, watchAgents } from "./flows/task-watch.ts";
+import { tickRunnable } from "./flows/task-tick.ts";
+import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
+import { browserPass } from "./flows/browser.ts";
+import { automationsRound } from "./flows/automations.ts";
+import * as commands from "./commands.ts";
+import { autopilotPass } from "./flows/autopilot.ts";
+import { homePass } from "./flows/home.ts";
+import { newsPass } from "./flows/task-news.ts";
+import { retryPass } from "./flows/task-retry.ts";
+import { sessionNote } from "../plugins/agent/assistant-settings.ts";
+import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
+import { askedCommand, ownCommand } from "../kernel/allow.ts";
+import { askCard } from "../plugins/herdr/ask.ts";
+import { restartCoordinator } from "../plugins/herdr/restart.ts";
+import { notReal } from "../plugins/runtime/env.ts";
+import { sendAlert } from "../plugins/herdr/alert.ts";
+import { directory, tell } from "../plugins/machines/assistants.ts";
+import { machinesPass } from "../plugins/machines/pass.ts";
+import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
+import { revivePass } from "./flows/task-revive.ts";
+import { machineHold } from "../plugins/machine/sample.ts";
+import { machineOf } from "../plugins/herdr/launch.ts";
+import { LABELS } from "../kernel/labels.ts";
 import {
-  DEFAULT_POLICY,
-  MACHINE_KEYS,
-  NOTIFY_KEYS,
-  POLICY_MAX,
-  TASK_STORE_KEYS,
-  isPushedCopy,
-  layerObject,
-  machineKey,
-  resolveMachine,
-  resolveNotify,
-  resolveCoordinator,
-  resolvePolicy,
-  resolveRoleRunner,
-  resolveTaskStore,
-  normalizeCoordinatorRunner,
-  setCoordinatorRunner,
-  setMachineKey,
-  setNotifyKey,
-  setPolicy,
-  setRoleRunner,
-  setTaskStoreKey,
-  taskStoreForProcess,
-  taskStoreValues,
-  knownSpaces,
-  POLICY_MAX,
-} from "./settings.ts";
+  DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeCoordinatorRunner, NOTIFY_KEYS, POLICY_MAX,
+  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner, taskStoreValues,
+  setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
+} from "../kernel/settings-model.ts";
 
-const execFileAsync = promisify(execFile);
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
-type RuntimeRunner = (file: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }) => Promise<string>;
-const defaultRuntimeRunner: RuntimeRunner = async (file, args, options) => {
-  try {
-    const { stdout } = await execFileAsync(file, args, {
-      maxBuffer: 4 * 1024 * 1024,
-      ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
-    });
-    return stdout;
-  } catch (error) {
-    const stdout = error && typeof error === "object" && "stdout" in error ? error.stdout : null;
-    const stderr = error && typeof error === "object" && "stderr" in error ? error.stderr : null;
-    const detail = [error instanceof Error ? error.message : String(error),
-      typeof stdout === "string" ? stdout.trim() : "", typeof stderr === "string" ? stderr.trim() : ""]
-      .filter(Boolean).join("\n");
-    throw new Error(detail);
-  }
-};
-
 type Json = Record<string, any>;
 
-/** How long one fyi line keeps counting up before a new window starts. */
-const FYI_WINDOW_MS = 60 * 60 * 1000;
-
-/** How long updates of one object coalesce after a judgment, before one re-judgment is owed. */
+// One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
-
-/** How much of a Space folder's own guide reaches the Case, per file, in bytes. */
+// The same FYI is told once per window, then only counted.
+const FYI_WINDOW_MS = 60 * 60 * 1000;
+// The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
 const WORKSPACE_GUIDE_BYTES = 800;
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Whether a directory's origin is the repository a message names. Both sides are reduced to their
@@ -103,7 +111,7 @@ function sameRepository(origin: string, expected: string): boolean {
   return left.length > 0 && left === tail(expected);
 }
 
-export type WorkspaceConfig = { folder: string; name?: string };
+export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
 
 export interface CollieServiceOptions {
   stateDir: string;
@@ -118,69 +126,55 @@ export interface CollieServiceOptions {
   coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
-  /** Where the Settings page's snapshot and write queue live. The window reads the standard
-   * `~/.local/state/collie`, so a service started with another state dir must name that path here
-   * for the Settings window to find them. Defaults to the state dir. */
+  /** Where the page's settings snapshot is written; the state directory unless told otherwise. */
   settingsFilesDir?: string;
   runtime?: { run?: RuntimeRunner };
-  /** How a source is read; tests hand in their own fetch instead of the network. */
+  /** The page's connection checks; a test hands in its own fetch. */
+  check?: { fetch?: FetchLike };
+  /** Polling a source; a test hands in the items instead of reaching the provider. */
   poll?: { fetchItems?: Fetcher };
-  check?: { fetch?: unknown };
+  /** What this machine reports about itself; a test hands it in instead of reading the machine. */
+  machine?: { health?: () => Json | null };
+  /** The task store the ported task layer reads; without it a task command says it has none. */
+  taskStore?: { dir?: string };
 }
-
-const argValue = (args: string[], name: string): string | undefined => {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-};
-
-/** Drop `--name value` pairs: flags the service answers itself never reach the adapter. */
-const withoutFlags = (args: string[], names: string[]): string[] => {
-  const out: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    if (names.includes(args[index])) { index += 1; continue; }
-    out.push(args[index]);
-  }
-  return out;
-};
-
-const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
-
-const isoMs = (value: unknown): string => {
-  const time = typeof value === "number" ? value : Date.parse(String(value));
-  if (!Number.isFinite(time)) throw new Error(`invalid timestamp: ${String(value)}`);
-  return new Date(time).toISOString();
-};
 
 export class CollieService {
   readonly ledger: Ledger;
-  spaces: SpaceRegistry;
-  spacesAt = 0;
   readonly ingress: Ingress;
   readonly stateDir: string;
   readonly configDir: string;
+  readonly collaboration: CollaborationRegistry;
   readonly settingsFilesDir: string;
+  /** What the last settings write did, for the page's snapshot. */
+  #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
+  /** The Spaces Collie may act in; an explicit option stands in for workspaces.json. */
+  spaces: SpaceRegistry;
+  spacesAt = 0;
   /** Where the optional TCP ingress listens, once it has been started; null when it is not. */
   listener: { host: string; port: number } | null = null;
-  #lastWrite: { at: number; ok: boolean; keys: string[]; error?: string } | null = null;
-  #health: { at: number; value: Json | null } | null = null;
-  readonly collaboration: CollaborationRegistry;
+  /** What the last check said about each connection and each repository, kept for the page. */
+  #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
+  #checksAt = 0;
+  #secretsError: { connection?: string; error: string } | null = null;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
+
+  #watch = newWatchState();
 
   constructor(options: CollieServiceOptions) {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
+    this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
     // mirror of Herdr's Spaces, and an explicit option stands in for it.
     this.spaces = loadSpaceRegistry(this.configDir, options.workspaces as Record<string, Json> | undefined);
-    this.spacesAt = 0;
     this.settingsFilesDir = resolve(options.settingsFilesDir ?? options.stateDir);
     mkdirSync(this.settingsFilesDir, { recursive: true });
-    this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
-    this.ledger = Ledger.open(join(this.stateDir, "ledger.json"));
+    this.ledger = openLedger(join(this.stateDir, "ledger.json"));
     // queue.json is a projection, not an independent state file. Restore it on boot so a
     // deleted/stale projection never leaves the Inbox empty while the Ledger still has work.
     this.#projectQueue();
@@ -188,15 +182,29 @@ export class CollieService {
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
     this.#seedPolicy();
-    // The Settings page reads this when the window cannot run the CLI; it is refreshed on every
-    // tick and after every write. At boot it is seeded without the health probe, so starting the
-    // service runs nothing but its own bookkeeping.
+    // The Settings page reads this when the window cannot run the CLI. At boot it is seeded without
+    // the health probe, so starting the service runs nothing but its own bookkeeping.
     void this.refreshSettingsSnapshot(false);
   }
 
+  /** Where the settings file the page reads and writes is; the service's own reader decides. */
+  #settingsPath(): string {
+    return this.#options.settingsPath ?? join(this.configDir, "settings.json");
+  }
+
+  #coordinatorPath(): string {
+    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
+  }
+
+  /** Every Space the page can pick: those with a layer of their own, and those Collie acts in. */
+  #taskStoreTargets(): string[] {
+    return [...new Set([...knownSpaces(this.#taskSettings()), ...Object.keys(this.#options.workspaces ?? {})])].sort();
+  }
+
   /** Everywhere's Coordinator runner and role runners, each with its layer and whether Everywhere
-   * sets it: what the Settings page's Collaboration tab shows. */
+   *  sets it: what the Settings page's Collaboration tab shows. */
   collaborationView(): Json {
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
     const settings = this.#taskSettings();
     const coordinatorFile = this.#coordinatorSettings();
     const ownCoordinator = asMap(asMap(coordinatorFile.everywhere).coordinator);
@@ -215,85 +223,6 @@ export class CollieService {
     };
   }
 
-  /**
-   * A token the page pasted: it lands in a 0700 queue file, the service moves it into the vault
-   * and takes the file away. The value is never logged, returned or kept anywhere else.
-   */
-  #secretsError: { connection?: string; error: string } | null = null;
-
-  /** A token posted to the API: kept in the vault, the connection points at it, checks refresh. */
-  async writeSecret(input: { name?: string; value?: string; connection?: string }): Promise<Json> {
-    const name = String(input.name ?? "");
-    const value = String(input.value ?? "");
-    const connectionName = String(input.connection ?? "");
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error("a secret needs a name of letters, digits, . _ or -");
-    if (!value) throw new Error("a secret needs a value");
-    if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) {
-      throw new Error(`no connection ${connectionName}`);
-    }
-    const home = process.env.COLLIE_SECRETS_HOME?.trim() || join(homedir(), ".local", "share", "collie", "secrets");
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    const vault = join(home, "vault.json");
-    let secrets: Json = {};
-    try { secrets = asMap(JSON.parse(readFileSync(vault, "utf8"))?.secrets); } catch { /* a new vault */ }
-    const temporary = `${vault}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ secrets: { ...secrets, [name]: value } }), { mode: 0o600 });
-    renameSync(temporary, vault);
-    chmodSync(vault, 0o600);
-    this.#secretsError = null;
-    if (connectionName) await this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
-    return { ok: true, name };
-  }
-
-
-  /** What the last check said about each connection and each repository, kept for the page. */
-  #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
-  #checking = false;
-  #polling = false;
-  #checksAt = 0;
-
-  /** One call per connection and per repository, at most every five minutes. */
-  async refreshChecks(force = false): Promise<void> {
-    const now = (this.#options.now ?? (() => new Date()))();
-    if (!force && now.getTime() - this.#checksAt < 300_000) return;
-    this.#checksAt = now.getTime();
-    let config;
-    try { config = loadIngressConfig(this.configDir); } catch { return; }
-    const connections: Record<string, ConnectionCheck> = {};
-    for (const [name, connection] of Object.entries(config.connections)) {
-      connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
-    }
-    const repos: Record<string, Check> = {};
-    for (const [name, source] of Object.entries(config.sources)) {
-      const connection = config.connections[source.connection ?? ""];
-      const repo = (source.repos ?? [])[0];
-      if (!connection || !repo) continue;
-      repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
-    }
-    this.#checks = { connections, repos };
-  }
-
-  /** Connections, sources and clients as the page shows them, with what polling has seen. */
-  ingressView(): Json {
-    try {
-      const config = loadIngressConfig(this.configDir);
-      return {
-        connections: config.connections, sources: config.sources, apps: config.apps,
-        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
-        activity: readActivity(this.stateDir), listener: this.listener,
-      };
-    } catch {
-      return {
-        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
-        activity: { sources: {}, clients: {} }, listener: null,
-      };
-    }
-  }
-
-  /**
-   * Every scope's resolved settings in one file, so a window that cannot run `collie settings`
-   * still shows the values in force. Refreshed at boot, on every tick and after every write.
-   */
   /** The same snapshot the page reads, over the API instead of the file. */
   settingsSnapshot(): Json {
     try {
@@ -301,6 +230,8 @@ export class CollieService {
     } catch { return null; }
   }
 
+  /** What the page shows when it cannot ask: every scope, the machines, the collaboration, the
+   *  ingress and the policy cap, in one file. A snapshot that cannot be written leaves the last. */
   async refreshSettingsSnapshot(withHealth = true): Promise<void> {
     try {
       const workspace: Json = { everywhere: this.workspaceSettings() };
@@ -323,21 +254,64 @@ export class CollieService {
   }
 
   /**
-   * Writes the page left for the service: one request or several, applied in order. What happened
-   * to them is kept as the snapshot's `last_write`, so a refused write is something the page can
-   * show instead of silently keeping the old value.
+   * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
+   * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
+   * machine: the settings file belongs to the machine whose window set it.
    */
-
-
-  /** A role or playbook file's text, by its path: the page never opens it itself. */
-  readDefinition(file: string): Json {
-    const root = this.collaboration.configDir;
-    const resolved = resolve(file);
-    if (!resolved.startsWith(resolve(root) + "/")) throw new Error("a definition lives under the config directory");
-    if (!/\.md$/.test(resolved)) throw new Error("a definition is a markdown file");
+  async writeWorkspaceSetting(input: {
+    file?: string; layer: string; space?: string; machine?: string;
+    kind: string; role?: string; key?: string; value?: unknown;
+    source?: string; client?: string;
+  }): Promise<Json> {
+    // Ingress connections, sources and clients are not layered: they are one file's three maps.
+    if (input.kind === "ingress") return await this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
+    const layer = input.layer as "everywhere" | "machine" | "space";
+    if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
+    const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
+    const readBack = { space: layer === "space" ? where.space ?? undefined : undefined };
+    const settings = this.#taskSettings();
     try {
-      return { file: resolved, text: readFileSync(resolved, "utf8") };
-    } catch { return { file: resolved, text: null }; }
+      if (input.machine && input.machine !== machineKey(settings)) {
+        throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
+      }
+      if (isPushedCopy(settings)) {
+        throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
+      }
+      if (input.file === "coordinator") {
+        if (!input.key) throw new Error("a coordinator setting needs a key");
+        const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
+        this.#writeJson(this.#coordinatorPath(), next);
+        void this.refreshSettingsSnapshot();
+        return this.workspaceSettings(readBack);
+      }
+      if (input.kind === "task") {
+        if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
+      } else if (input.kind === "notify") {
+        if (!input.key || !NOTIFY_KEYS.includes(input.key as never)) throw new Error(`unknown notify setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setNotifyKey(settings, where, input.key as never, input.value ?? null));
+      } else if (input.kind === "machine") {
+        if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
+        this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
+        void this.refreshSettingsSnapshot();
+        return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
+      } else if (input.kind === "role") {
+        if (!input.role) throw new Error("a role setting needs a role");
+        this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+      } else if (input.kind === "policy") {
+        // The Coordinator's standing instructions for this scope; an empty text deletes them.
+        this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
+      } else {
+        throw new Error(`unknown setting kind: ${input.kind}`);
+      }
+    } catch (error) {
+      this.#lastWrite = { at: Date.now(), ok: false, keys: [input.key ?? input.kind], error: error instanceof Error ? error.message : String(error) };
+      void this.refreshSettingsSnapshot();
+      throw error;
+    }
+    this.#lastWrite = { at: Date.now(), ok: true, keys: [input.key ?? input.kind] };
+    void this.refreshSettingsSnapshot();
+    return this.workspaceSettings(readBack);
   }
 
   /** Settings writes role/playbook files, then asks the running service to read them again. */
@@ -347,34 +321,19 @@ export class CollieService {
   }
 
   #projectIngress(): void {
-    const path = join(this.stateDir, "ingress.json");
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.ingress.snapshot()), { mode: 0o600 });
-    renameSync(temporary, path);
+    projectIngress(this.stateDir, this.ingress);
   }
 
   #at(): string {
     return (this.#options.now ?? (() => new Date()))().toISOString();
   }
 
-  #outcomePath(kind: "reply" | "commit" | "ticket", turnId: string): string {
-    return join(this.stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
-  }
-
   #readOutcome(kind: "reply" | "commit" | "ticket", turnId: string): Json | null {
-    try { return JSON.parse(readFileSync(this.#outcomePath(kind, turnId), "utf8")); }
-    catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
-      throw error;
-    }
+    return readOutcome(this.stateDir, kind, turnId);
   }
 
   #writeOutcome(kind: "reply" | "commit" | "ticket", turnId: string, outcome: Json): void {
-    const path = this.#outcomePath(kind, turnId);
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(outcome), { mode: 0o600 });
-    renameSync(temporary, path);
+    writeOutcome(this.stateDir, kind, turnId, outcome);
   }
 
   #bindLane(decision: Json, fallback?: string): void {
@@ -397,16 +356,7 @@ export class CollieService {
   }
 
   #originInfo(fact: Json): Json | null {
-    const sourceCase = this.ledger.cases.find((item) => item.id === fact.case_ref);
-    const message = sourceCase?.message;
-    if (!message) return null;
-    return {
-      kind: sourceCase.origin ?? fact.origin ?? "event",
-      source: sourceCase.origin === "human" ? "chat" : message.source ?? "event",
-      title: message.title ?? null,
-      received_at: message.received_at ?? null,
-      occurrences: message.occurrences ?? 1,
-    };
+    return originInfo(this.ledger, fact);
   }
 
   #rememberTasks(groups: unknown, reconcile = false): void {
@@ -452,7 +402,6 @@ export class CollieService {
     }
   }
 
-  /** Every folder a store file in the task-store directory still declares. */
   #storeFolders(): Set<string> {
     const directory = process.env.COLLIE_TASK_STORE?.trim() || join(homedir(), ".local", "share", "collie", "tasks");
     const folders = new Set<string>();
@@ -470,26 +419,12 @@ export class CollieService {
   }
 
   #queueFacts(): Json {
-    const requests = this.ledger.pendingRequests(this.#at());
-    const superseded = new Set(this.ledger.decisions.map((decision) => decision.supersedes_ref).filter(Boolean));
-    const approvalDecisions = new Set(requests.map((request) => request.action_ref?.split(":")[0]).filter(Boolean));
-    const decisions = this.ledger.decisions
-      .filter((decision) => !superseded.has(decision.id) && (decision.run?.task_ref || approvalDecisions.has(decision.id))
-        && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")))
-      .map((decision) => ({ ...decision, origin_info: this.#originInfo(decision) }));
-    return {
-      tasks: [...this.#tasks.values()].map((task) => structuredClone(task)),
-      decisions,
-      requests: requests.map((request) => ({ ...request, origin_info: this.#originInfo(request) })),
-    };
+    return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
   #projectQueue(groups?: unknown, reconcile = false): void {
     this.#rememberTasks(groups, reconcile);
-    const path = join(this.stateDir, "queue.json");
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.#queueFacts()), { mode: 0o600 });
-    renameSync(temporary, path);
+    projectQueue(this.stateDir, this.#queueFacts());
   }
 
   #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
@@ -507,12 +442,7 @@ export class CollieService {
     renameSync(temporary, path);
   }
 
-  /**
-   * An fyi notification is not a Request: it is aggregated per source + object inside a window, so
-   * a stream of irrelevant objects counts up in one line instead of piling up. `needs you` stays
-   * one notification per Request. The window lives outside `notifications/`, which the Inbox
-   * consumes and deletes, so the count survives being read.
-   */
+  /** Something that needed no judgment, told once per window and then only counted. */
   #notifyFyi(source: string, objectKey: string, title: string, body: string, space: string | null, at: string): void {
     const notify = resolveNotify(this.#taskSettings(), { space });
     if (notify.alerts.value === false) return;
@@ -552,57 +482,18 @@ export class CollieService {
     }
   }
 
-  /** The repository directory a Task runs in: the one the Decision or ticket names, else the
-   * Space's own folder. A Space's folder is taken as configured; a directory someone named has
-   * to exist. */
-  #repoDir(space: string, repodir?: string): string {
-    const entry = this.spaces.get(space);
-    if (!entry?.folder) throw new Error(`no driver workspace configured for space ${space}`);
-    if (repodir === undefined) return entry.folder;
-    assertRepodir(repodir);
-    const target = resolve(repodir.replace(/^~\//, `${homedir()}/`));
-    if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`no repository directory at ${target}`);
-    return target;
+  #projectFolder(space: string, project?: string): string {
+    const workspace = this.#options.workspaces?.[space];
+    if (!workspace?.folder) throw new Error(`no driver workspace configured for space ${space}`);
+    if (!project) return workspace.folder;
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project)) throw new Error("invalid project");
+    const configured = workspace.projects?.[project];
+    const folder = resolve(configured ?? join(workspace.folder, "projects", project));
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`no project folder configured for ${space}/${project}`);
+    return folder;
   }
 
-  /** Every Space Collie knows, so a caller can pick the right id instead of guessing one. */
-  spaceList(): Json[] {
-    return spaceList(this.spaces);
-  }
-
-  /**
-   * Keep Collie's own workspaces.json current from Herdr's core API (`hc connect` +
-   * `doc.get("herdr-app")`). Collie reads its own config and no Herdr file; when the API cannot
-   * be reached the file stands as it is, and an empty one makes every lookup say so.
-   */
-  async refreshSpaces(): Promise<boolean> {
-    const list = await herdrSpaces();
-    if (!list) return false;
-    const changed = writeSpaces(this.configDir, list);
-    if (changed) this.spaces = loadSpaceRegistry(this.configDir, this.#options.workspaces as Record<string, Json> | undefined);
-    return changed;
-  }
-
-  /** The generic intake. A Space is required: an event that names none is refused, and the
-   * person is told which event it was, because nothing may be filed under a Space by default. */
-  intake(input: Json): Json {
-    try {
-      return intakeEvent(input, this.stateDir);
-    } catch (error) {
-      if (String(error instanceof Error ? error.message : error).includes("requires space")) this.#notifyUnattributed(input);
-      throw error;
-    }
-  }
-
-  #notifyUnattributed(input: Json): void {
-    const source = String(input.source ?? "external");
-    const key = String(input.native_id ?? input.key ?? input.subject ?? "unknown");
-    const id = `unattributed-${createHash("sha256").update(`${source}:${key}`).digest("hex").slice(0, 16)}`;
-    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
-  }
-
-  /** The rules a source declares in sources.json, by the name its Messages carry. One owner: a
-   * fresh Message and an owed re-judgment are refused by the same rules. */
+  /** What a source declared it wants and refuses; nothing here is inferred. */
   #rulesFor(source: string): RelevanceRules | undefined {
     const declared = loadIngressConfig(this.configDir).sources[source];
     if (!declared) return undefined;
@@ -612,17 +503,14 @@ export class CollieService {
     };
   }
 
-  /** A source's own rules refused this Message: no Case, the lane closes with a cooldown so the
-   * object's later updates coalesce into one re-judgment, and the person is told once, counted
-   * up, never asked. `opened` is false when the lane was already open for a judgment in flight. */
+  /** A Message a rule refuses never becomes a Case: the lane closes and the person is told once. */
   #dismiss(message: Json, reason: string, laneKey: string, space: string | null, at: string, opened: boolean): void {
     const source = String(message.source ?? "event");
     if (opened) this.ingress.completeLane(laneKey, at, LANE_COOLDOWN_MS);
     this.#notifyFyi(source, String(message.merge?.object_key ?? laneKey), "不处理这条消息", `${source} · ${reason}`, space, at);
   }
 
-  /** The one event boundary: the pipeline judges the Message, the service records and executes.
-   * `rules` is what a caller already resolved; by default the source's own declaration applies. */
+  /** The one event boundary: the pipeline judges the Message, the service records and executes. */
   async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
     const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
@@ -664,157 +552,16 @@ export class CollieService {
       decision_id: decision.id, space: decision.space,
       ticket_ref: taskRef, task_ref: taskRef,
       task_state: this.#tasks.get(taskRef)?.state ?? receipt?.task?.state ?? null,
-      repodir: decision.repodir ?? null, playbook: decision.playbook?.name ?? null,
+      project: decision.project ?? null, playbook: decision.playbook?.name ?? null,
       kind: decision.run?.kind ?? "build", why: decision.why,
       decided_by: decision.decided_by, decided_at: decision.decided_at,
     };
   }
 
-  async inboxSnapshot(): Promise<Json> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    // A queued Task's reason is its store's max_running, so the Inbox read is handed every
-    // store's resolved values too.
-    const groups = await run(["list", "--all", "--json", "--slim", "--task-store",
-      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))]);
-    // The only full list: every store this machine has. It is the one view allowed to remove.
-    this.#projectQueue(groups, true);
-    const queue = this.#queueFacts();
-    return {
-      ...queue,
-      task_groups: groups,
-      receipts: this.receiptList(),
-      deliveries: this.ledger.deliveries,
-      decision_history: this.ledger.history("decision"),
-      replies: this.ledger.messages.filter((message) => message.type === "human.reply"),
-    };
-  }
-
-  receiptList(task?: string): Json[] {
-    const ref = task?.toUpperCase();
-    return this.ledger.receipts
-      .map((receipt, index) => ({ ...receipt, number: index + 1 }))
-      .filter((receipt) => !ref || String(receipt.task?.id ?? "").toUpperCase() === ref)
-      .sort((a, b) => Date.parse(b.received_at) - Date.parse(a.received_at));
-  }
-
-  receiptShow(id: string): Json {
-    const index = this.ledger.receipts.findIndex((item) => item.id === id);
-    if (index < 0) throw new Error(`unknown receipt: ${id}`);
-    return { ...this.ledger.receipts[index], number: index + 1 };
-  }
-
-  async #runtimeJson(file: string, args: string[]): Promise<Json> {
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
-    return JSON.parse(await run(file, args) || "{}");
-  }
-
-  async status(): Promise<Json> {
-    const [core, app, listed] = await Promise.all([
-      this.#runtimeJson("hc", ["server", "status"]).catch(() => null),
-      this.#runtimeJson("herdr-app", ["status"]).catch(() => null),
-      this.#runtimeJson("hc", ["ls", "--json"]).catch(() => ({ terminals: [] })),
-    ]);
-    const coordinators = (listed?.terminals ?? []).filter((terminal: Json) => {
-      const labels = terminal.labels ?? {};
-      return labels["herdr.role"] === "coordinator" || labels["herdr.inbox"] === "true";
-    }).map((terminal: Json) => {
-      const labels = terminal.labels ?? {};
-      return { address: terminal.address, state: terminal.state, space: labels["herdr.coordinator.space"] ?? labels["herdr.space"] };
-    });
-    return {
-      root: this.stateDir,
-      service: { running: true, pid: process.pid, state_dir: this.stateDir },
-      core, app, coordinators,
-    };
-  }
-
-
-  /** Event status for ingress clients: the durable Event and every Decision it produced. */
-  eventStatus(eventId: string): Json | null {
-    const event = this.ledger.events.find((item) => item.id === eventId);
-    if (!event) return null;
-    const key = `${event.source}:${event.key}`;
-    const decisions = this.ledger.decisions.filter((item) => item.event_ref === event.id || item.key === key);
-    return { event, decisions };
-  }
-
-  /**
-   * The first start fills Everywhere with Collie's own policy, so a fresh install has standing
-   * instructions in force. It happens once: after that an emptied Everywhere stays empty, and
-   * Reset is how Collie's own comes back.
-   */
-  #seedPolicy(): void {
-    const marker = join(this.stateDir, "policy-initialized");
-    if (existsSync(marker)) return;
-    const settings = this.#taskSettings();
-    const own = (settings.everywhere as Json | undefined)?.policy;
-    if (typeof own !== "string" || own === "") {
-      this.#writeJson(this.#settingsPath(), setPolicy(settings, { layer: "everywhere", space: null, machine: null }, DEFAULT_POLICY));
-    }
-    writeFileSync(marker, new Date().toISOString());
-  }
-
-  #policy(space: string): string {
-    // What this Space runs on: its own policy, else Everywhere's — which may be nothing at all.
-    return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
-  }
-
-  /**
-   * The Space folder's own instructions, read from its root and nowhere else: this is how a Space
-   * that holds several repositories says where each one lives. A repository a message names, and
-   * anything an attachment points at, stays data and is never read as instruction.
-   */
-  #workspaceGuide(space: string): { path: string; text: string }[] {
-    const folder = this.spaces.get(space)?.folder;
-    if (!folder) return [];
-    const guide: { path: string; text: string }[] = [];
-    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-      const path = join(folder, name);
-      try {
-        // Budgeted in bytes, not characters: a CJK guide at 1200 characters is ~3.6 KB and would
-        // push the queue, the active Tasks and the policy out of the 4 KB Case. A character cut in
-        // half decodes to U+FFFD at the very end, which is a fair price for a bound.
-        const cut = readFileSync(path).subarray(0, WORKSPACE_GUIDE_BYTES);
-        guide.push({ path, text: new TextDecoder().decode(cut) });
-      } catch {}
-    }
-    return guide;
-  }
-
-  #coordinatorSettings(): Json {
-    if (this.#options.coordinator?.settingsPath && existsSync(this.#options.coordinator.settingsPath)) {
-      return JSON.parse(readFileSync(this.#options.coordinator.settingsPath, "utf8"));
-    }
-    return this.#options.coordinator?.settings ?? {};
-  }
-
-  #taskSettings(): Json {
-    const path = this.#options.settingsPath ?? join(this.configDir, "settings.json");
-    try {
-      const settings = JSON.parse(readFileSync(path, "utf8"));
-      return settings && typeof settings === "object" ? settings : {};
-    } catch { return {}; }
-  }
-
-  #settingsPath(): string {
-    return this.#options.settingsPath ?? join(this.configDir, "settings.json");
-  }
-
-  #coordinatorPath(): string {
-    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
-  }
-
-  #writeJson(path: string, value: Json): void {
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
-  }
-
   /**
    * What one scope runs on, read through the one resolver: every task-store key with the value in
    * force, the layer it came from, and whether the picked scope sets it itself. No space names
-   * Everywhere. The page never reads settings.json itself.
+   * beyond the one asked for; the page never reads settings.json itself.
    */
   workspaceSettings(input: { space?: string; machine?: string } = {}): Json {
     const space = input.space ?? null;
@@ -825,7 +572,7 @@ export class CollieService {
     const layer = layerObject(settings, { layer: space ? "space" : "everywhere", space, machine: input.machine ?? null });
     const ownTasks = layer.tasks && typeof layer.tasks === "object" ? layer.tasks as Json : {};
     const ownNotify = layer.notify && typeof layer.notify === "object" ? layer.notify as Json : {};
-    const withOwn = (resolved: Json, own: Json, keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, {
+    const withOwn = (resolved: Json, own: Json, keys: readonly string[]): Json => Object.fromEntries(keys.map((key) => [key, {
       ...resolved[key],
       own: own[key] !== undefined && own[key] !== null,
     }]));
@@ -847,6 +594,8 @@ export class CollieService {
       },
     };
   }
+
+  #health: { at: number; value: Json | null } | null = null;
 
   /**
    * One machine's rows: Everywhere's `machine`, then that machine's own, plus what the machine
@@ -870,89 +619,53 @@ export class CollieService {
     };
   }
 
-  /** The vendored machine module reads this machine's CPU, memory and disks and prints them as
-   * JSON; nothing here is stored. */
+  /** This machine's CPU, memory and disks, read here and kept for half a minute; nothing is stored,
+   *  and nothing is run outside the process. */
   async #machineHealth(): Promise<Json | null> {
     const now = Date.now();
     if (this.#health && now - this.#health.at < 30_000) return this.#health.value;
-    const script = [
-      resolve(new URL("../vendor/herdr-task/herdr_task/machine.py", import.meta.url).pathname),
-      join(homedir(), ".local", "share", "collie", "vendor", "herdr-task", "herdr_task", "machine.py"),
-    ].find((path) => existsSync(path));
-    if (!script) return null;
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
-    try {
-      // The module reads memory with sysctl, which lives in /usr/sbin: a service PATH that stops
-      // at /usr/bin would report 0 bytes.
-      const parsed = JSON.parse((await run("python3", [script], {
-        env: { PATH: `${process.env.PATH ?? ""}:/usr/sbin:/sbin` },
-      })) || "{}");
-      this.#health = { at: now, value: parsed.health ?? null };
-      return this.#health.value;
-    } catch {
-      this.#health = { at: now, value: null };
-      return null;
-    }
-  }
-
-  /** Ingress sources and clients live in sources.json: the page sends one named entry it changed
-   * (null removes it) and the service merges just that entry, so a change made meanwhile is not
-   * overwritten by a map the page read earlier. */
-  async writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Promise<Json> {
-    const path = join(this.configDir, "sources.json");
-    let current: Json = {};
-    try {
-      current = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      // No file yet, or one that is not JSON: it starts empty.
-    }
-    const next: Json = {
-      ...current,
-      connections: { ...asMap(current.connections) },
-      sources: { ...asMap(current.sources) },
-      apps: { ...asMap(current.apps) },
-    };
-    this.#checksAt = 0;
-    if (typeof input.every === "string") {
-      // The pace every source is read at: one value, above the sources.
-      next.poll = { ...asMap(current.poll), every: input.every };
-    }
-    if (input.app !== undefined) {
-      // An app's key is hashed on the way in: the file keeps a hash and a prefix, never the key.
-      const name = input.app;
-      if (input.value === null || input.value === undefined) delete next.apps[name];
-      else {
-        const { key, ...rest } = input.value as Json;
-        const value: Json = { ...(next.apps[name] ?? {}), ...rest };
-        if (typeof key === "string" && key) {
-          if (!APP_KEY_PATTERN.test(key)) throw new Error("invalid app key");
-          value.key_sha256 = keyHash(key);
-          value.key_prefix = key.slice(0, 16);
-        }
-        next.apps[name] = value;
-      }
-    } else {
-      const group = input.connection !== undefined ? next.connections : input.source !== undefined ? next.sources : null;
-      const name = input.connection ?? input.source;
-      if (group && name) {
-        if (input.value === null || input.value === undefined) delete group[name];
-        // A partial update keeps what it does not name: writing a connection must not drop its
-        // token_ref, and writing a source must not drop its repositories.
-        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
-      }
-    }
-    this.#writeJson(path, next);
-    // The person who just saved is waiting: check and refresh before this answers, so the page's
-    // next read is current. Nothing waits for a tick.
-    await this.refreshChecks(true);
-    await this.refreshSettingsSnapshot();
-    return next;
+    let value: Json | null = null;
+    try { value = this.#options.machine?.health ? this.#options.machine.health() : sampleMachine(homedir()) as unknown as Json; }
+    catch { value = null; }
+    this.#health = { at: now, value };
+    return value;
   }
 
   /**
-   * Read every source that is due, or the one named. Nothing is remembered between polls except
-   * the counts the page shows: a repeated object is dropped by Ingress on `source + key`, so a
-   * missed poll heals itself on the next one.
+   * Keep a secret in this machine's vault by name: the file `collie secret` and chat's ask card
+   * use. Nothing here ever returns a value.
+   */
+  async writeSecret(input: { name?: string; value?: string; why?: string; connection?: string }): Promise<Json> {
+    const name = String(input.name ?? "");
+    const value = String(input.value ?? "");
+    if (!SECRET_NAME.test(name)) throw new Error("a secret needs a name like an environment variable: letters, digits and _");
+    if (!value) throw new Error("a secret needs a value");
+    const connectionName = String(input.connection ?? "");
+    if (connectionName && !loadIngressConfig(this.configDir).connections[connectionName]) throw new Error(`no connection ${connectionName}`);
+    keepSecret(name, value, typeof input.why === "string" ? input.why : undefined);
+    this.#secretsError = null;
+    if (connectionName) await this.writeIngressConfig({ connection: connectionName, value: { token_ref: name } });
+    return { ok: true, name };
+  }
+
+  #writeJson(path: string, value: Json): void {
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  }
+
+  /** An event no Space owns: told once per source and subject, so a poll's refusals are visible. */
+  #notifyUnattributed(input: Json): void {
+    const source = String(input.source ?? "external");
+    const key = String(input.native_id ?? input.key ?? input.subject ?? "unknown");
+    const id = `unattributed-${createHash("sha256").update(`${source}:${key}`).digest("hex").slice(0, 16)}`;
+    this.#notify(id, "事件没有 space 归属", `${source} · ${String(input.event ?? input.type ?? "event")} · ${String(input.subject ?? key)}`, null, "task");
+  }
+
+  /**
+   * Read every source that is due, once. What a poll saw is remembered only once the pipeline has
+   * taken the Message, so a judgment that threw does not make the next poll call it unchanged.
    */
   async pollSources(force?: string): Promise<Json> {
     const config = loadIngressConfig(this.configDir);
@@ -991,8 +704,6 @@ export class CollieService {
           const outcome = await this.handleEvent(event);
           countActivity(record, outcome.status);
           record.last_event_at = event.received_at;
-          // Remembered only once the pipeline has taken the Message: a judgment that threw must
-          // not make the next poll report this object as unchanged.
           const sighting = seen.get(event.object.id);
           if (sighting) accepted.push(sighting);
         } catch (error) {
@@ -1013,45 +724,52 @@ export class CollieService {
     return { polled };
   }
 
-  /** What one native client did, for the Push page: counts, the last event and the last refusal. */
-  recordAppActivity(name: string, status: string, error: string | null = null): void {
-    const activity = readActivity(this.stateDir);
-    const record = activity.clients[name] ?? emptyClientActivity();
-    countActivity(record, status);
-    record.last_event_at = this.#at();
-    record.last_error = error;
-    activity.clients[name] = record;
-    writeActivity(this.stateDir, activity);
+  /** The Spaces Collie may act in, sorted: what the page's Space picker lists. */
+  spaceList(): Json[] {
+    return spaceListOf(this.spaces);
   }
 
-  /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
-  async createApp(input: { name?: string; space?: string; key?: string }): Json {
-    const name = String(input.name ?? "").trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
-    const space = String(input.space ?? "").trim();
-    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
-    if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
-    const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
-    await this.writeIngressConfig({ app: name, value: { key, space } });
-    return { app: name, space, key, key_prefix: key.slice(0, 16) };
+  /** Whether the vault holds each connection's token and whether the API takes it, and whether
+   *  each source's first repository can be read. Nothing here ever returns a token. */
+  async refreshChecks(force = false): Promise<void> {
+    const now = (this.#options.now ?? (() => new Date()))();
+    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    this.#checksAt = now.getTime();
+    let config;
+    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    const connections: Record<string, ConnectionCheck> = {};
+    for (const [name, connection] of Object.entries(config.connections)) {
+      connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
+    }
+    const repos: Record<string, Check> = {};
+    for (const [name, source] of Object.entries(config.sources)) {
+      const connection = config.connections[source.connection ?? ""];
+      const repo = (source.repos ?? [])[0];
+      if (!connection || !repo) continue;
+      repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
+    }
+    this.#checks = { connections, repos };
   }
 
-  async rotateApp(name: unknown): Json {
-    const app = String(name ?? "").trim();
-    const config = loadIngressConfig(this.configDir);
-    if (!config.apps[app]) throw new Error(`unknown app ${app}`);
-    const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
-    await this.writeIngressConfig({ app, value: { key } });
-    return { app, key, key_prefix: key.slice(0, 16) };
+  /** Everything the page shows about ingress: the three maps of the file, the pace, the last
+   *  checks, what polling has seen, and where the TCP listener is. */
+  ingressView(): Json {
+    try {
+      const config = loadIngressConfig(this.configDir);
+      return {
+        connections: config.connections, sources: config.sources, apps: config.apps,
+        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
+        activity: readActivity(this.stateDir), listener: this.listener,
+      };
+    } catch {
+      return {
+        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
+        activity: { sources: {}, clients: {} }, listener: null,
+      };
+    }
   }
 
-  async removeApp(name: unknown): Json {
-    const app = String(name ?? "").trim();
-    if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
-    await this.writeIngressConfig({ app, value: null });
-    return { app, removed: true };
-  }
-
+  /** Every app: the key's prefix, never the key, the Space it may file into, and what it has sent. */
   appList(): Json {
     const config = loadIngressConfig(this.configDir);
     const activity = readActivity(this.stateDir).clients;
@@ -1064,58 +782,258 @@ export class CollieService {
     };
   }
 
+  /** What one app did, for the Push page: counts, the last event and the last refusal. */
+  recordAppActivity(name: string, status: string, error: string | null = null): void {
+    const activity = readActivity(this.stateDir);
+    const record = activity.clients[name] ?? emptyClientActivity();
+    countActivity(record, status);
+    record.last_event_at = this.#at();
+    record.last_error = error;
+    activity.clients[name] = record;
+    writeActivity(this.stateDir, activity);
+  }
+
+  /** Mint an app key. The plaintext is returned once; only its hash and prefix are kept. */
+  async createApp(input: { name?: string; space?: string; key?: string }): Promise<Json> {
+    const name = String(input.name ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw new Error("invalid app name");
+    const space = String(input.space ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("an app names the Space it may file into");
+    if (loadIngressConfig(this.configDir).apps[name]) throw new Error(`app ${name} already exists`);
+    const key = input.key ?? `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app: name, value: { key, space } });
+    return { app: name, space, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async rotateApp(name: unknown): Promise<Json> {
+    const app = String(name ?? "").trim();
+    const config = loadIngressConfig(this.configDir);
+    if (!config.apps[app]) throw new Error(`unknown app ${app}`);
+    const key = `collie_sk_${randomBytes(24).toString("base64url")}`;
+    await this.writeIngressConfig({ app, value: { key } });
+    return { app, key, key_prefix: key.slice(0, 16) };
+  }
+
+  async removeApp(name: unknown): Promise<Json> {
+    const app = String(name ?? "").trim();
+    if (!loadIngressConfig(this.configDir).apps[app]) throw new Error(`unknown app ${app}`);
+    await this.writeIngressConfig({ app, value: null });
+    return { app, removed: true };
+  }
+
   /**
-   * Set or clear one setting at one layer. A null value deletes the key, so the field inherits
-   * again. Writes are refused on a copy pushed from another machine and for a Space on a remote
-   * machine: the settings file belongs to the machine whose window set it.
+   * Ingress connections, sources and clients are not layered: they are one file's three maps.
+   * An app's key is hashed on the way in — the file keeps a hash and a prefix, never the key.
    */
-  async writeWorkspaceSetting(input: {
-    file?: string; layer: string; space?: string; machine?: string;
-    kind: string; role?: string; key?: string; value?: unknown;
-    source?: string; client?: string;
-  }): Json {
-    // Ingress connections, sources and clients are not layered: they are one file's three maps.
-    if (input.kind === "ingress") return await this.writeIngressConfig(input as { connection?: string; source?: string; app?: string; value?: Json | null; every?: string });
-    const layer = input.layer as "everywhere" | "machine" | "space";
-    if (!["everywhere", "machine", "space"].includes(layer)) throw new Error(`unknown layer: ${input.layer}`);
-    const where = { layer, space: input.space ?? null, machine: input.machine ?? null };
-    const readBack = { space: layer === "space" ? where.space ?? undefined : undefined };
-    if (input.machine && input.machine !== machineKey(this.#taskSettings())) {
-      throw new Error(`${input.machine} is another machine: its settings are changed where its window is.`);
+  async writeIngressConfig(input: { connection?: string; source?: string; app?: string; value?: Json | null; every?: string }): Promise<Json> {
+    const path = join(this.configDir, "sources.json");
+    let current: Json = {};
+    try {
+      current = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      // No file yet, or one that is not JSON: it starts empty.
     }
-    const settings = this.#taskSettings();
-    if (isPushedCopy(settings)) {
-      throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
+    const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
+    const next: Json = {
+      ...current,
+      connections: { ...asMap(current.connections) },
+      sources: { ...asMap(current.sources) },
+      apps: { ...asMap(current.apps) },
+    };
+    this.#checksAt = 0;
+    if (typeof input.every === "string") {
+      // The pace every source is read at: one value, above the sources.
+      next.poll = { ...asMap(current.poll), every: input.every };
     }
-    if (input.file === "coordinator") {
-      if (!input.key) throw new Error("a coordinator setting needs a key");
-      const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
-      this.#writeJson(this.#coordinatorPath(), next);
-      void this.refreshSettingsSnapshot();
-      return this.workspaceSettings(readBack);
-    }
-    if (input.kind === "task") {
-      if (!input.key || !TASK_STORE_KEYS.includes(input.key as never)) throw new Error(`unknown task setting: ${input.key}`);
-      this.#writeJson(this.#settingsPath(), setTaskStoreKey(settings, where, input.key as never, input.value ?? null));
-    } else if (input.kind === "notify") {
-      if (!input.key || !NOTIFY_KEYS.includes(input.key as never)) throw new Error(`unknown notify setting: ${input.key}`);
-      this.#writeJson(this.#settingsPath(), setNotifyKey(settings, where, input.key as never, input.value ?? null));
-    } else if (input.kind === "machine") {
-      if (!input.key || !MACHINE_KEYS.includes(input.key as never)) throw new Error(`unknown machine setting: ${input.key}`);
-      this.#writeJson(this.#settingsPath(), setMachineKey(settings, where, input.key as never, input.value ?? null));
-      void this.refreshSettingsSnapshot();
-      return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
-    } else if (input.kind === "role") {
-      if (!input.role) throw new Error("a role setting needs a role");
-      this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
-    } else if (input.kind === "policy") {
-      // The Coordinator's standing instructions for this scope; an empty text deletes them.
-      this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
+    if (input.app !== undefined) {
+      const name = input.app;
+      if (input.value === null || input.value === undefined) delete next.apps[name];
+      else {
+        const { key, ...rest } = input.value as Json;
+        const value: Json = { ...(next.apps[name] ?? {}), ...rest };
+        if (typeof key === "string" && key) {
+          if (!APP_KEY_PATTERN.test(key)) throw new Error("invalid app key");
+          value.key_sha256 = keyHash(key);
+          value.key_prefix = key.slice(0, 16);
+        }
+        next.apps[name] = value;
+      }
     } else {
-      throw new Error(`unknown setting kind: ${input.kind}`);
+      const group = input.connection !== undefined ? next.connections : input.source !== undefined ? next.sources : null;
+      const name = input.connection ?? input.source;
+      if (group && name) {
+        if (input.value === null || input.value === undefined) delete group[name];
+        // A partial update keeps what it does not name: writing a connection must not drop its
+        // token_ref, and writing a source must not drop its repositories.
+        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
+      }
     }
+    this.#writeJson(path, next);
+    // The person who just saved is waiting: check before this answers, so the page's next read is
+    // current. Nothing waits for a tick.
+    await this.refreshChecks(true);
     void this.refreshSettingsSnapshot();
-    return this.workspaceSettings(readBack);
+    return next;
+  }
+
+  async inboxSnapshot(): Promise<Json> {
+    const run = this.#runner();
+    const groups = await this.#listAll();
+    // The only full list: every store this machine has. It is the one view allowed to remove.
+    this.#projectQueue(groups, true);
+    const queue = this.#queueFacts();
+    return {
+      ...queue,
+      task_groups: groups,
+      receipts: this.receiptList(),
+      deliveries: this.ledger.deliveries,
+      decision_history: this.ledger.history("decision"),
+      replies: this.ledger.messages.filter((message) => message.type === "human.reply"),
+    };
+  }
+
+  receiptList(task?: string): Json[] {
+    const ref = task?.toUpperCase();
+    return this.ledger.receipts
+      .map((receipt, index) => ({ ...receipt, number: index + 1 }))
+      .filter((receipt) => !ref || String(receipt.task?.id ?? "").toUpperCase() === ref)
+      .sort((a, b) => Date.parse(b.received_at) - Date.parse(a.received_at));
+  }
+
+  receiptShow(id: string): Json {
+    const index = this.ledger.receipts.findIndex((item) => item.id === id);
+    if (index < 0) throw new Error(`unknown receipt: ${id}`);
+    return { ...this.ledger.receipts[index], number: index + 1 };
+  }
+
+  #run(): RuntimeRunner {
+    return this.#options.runtime?.run ?? defaultRuntimeRunner;
+  }
+
+  /** What the command adapters need from this service. */
+  #commands(): commands.CommandContext {
+    return {
+      run: this.#run(),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      ...(this.#options.taskStore ? { taskStore: this.#options.taskStore } : {}),
+    };
+  }
+
+  async #runtimeJson(file: string, args: string[]): Promise<Json> {
+    return runtimeJson(this.#run(), file, args);
+  }
+
+  async status(): Promise<Json> {
+    const [core, app, listed] = await Promise.all([
+      this.#runtimeJson("hc", ["server", "status"]).catch(() => null),
+      this.#runtimeJson("herdr-app", ["status"]).catch(() => null),
+      this.#runtimeJson("hc", ["ls", "--json"]).catch(() => ({ terminals: [] })),
+    ]);
+    const coordinators = (listed?.terminals ?? []).filter((terminal: Json) => {
+      const labels = terminal.labels ?? {};
+      return labels[LABELS.role] === "coordinator" || labels[LABELS.inbox] === "true";
+    }).map((terminal: Json) => {
+      const labels = terminal.labels ?? {};
+      return { address: terminal.address, state: terminal.state, space: labels[LABELS.coordinatorSpace] ?? labels[LABELS.space] };
+    });
+    return {
+      root: this.stateDir,
+      service: { running: true, pid: process.pid, state_dir: this.stateDir },
+      core, app, coordinators,
+    };
+  }
+
+  async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
+    if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
+      throw new Error("local coordinator restart requires a local terminal address");
+    }
+    const args: string[] = [];
+    let argv = input.argv;
+    if (!argv) {
+      const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
+      const labels = current.labels ?? {};
+      const space = labels[LABELS.coordinatorSpace] ?? labels[LABELS.space];
+      if (typeof space !== "string" || !space) throw new Error("coordinator terminal has no Space");
+      const config = coordinatorConfig(this.#coordinatorSettings(), space);
+      const built = argvFor({
+        agent: config.cli,
+        model: config.model && config.model !== "default" ? config.model : null,
+        effort: config.effort ?? null,
+        fast: Boolean(config.fast), perm: config.perm ?? "auto",
+      }, { agent: config.cli, argv: [], session: null });
+      argv = built.argv;
+    }
+    const home = process.env.HOME ?? "";
+    const terminal = await restartCoordinator({
+      terminal: input.terminal, argv: argv ?? [],
+      ...(input.chat ? { chat: input.chat } : {}), ...(input.resume ? { resume: true } : {}),
+      run: this.#run(), home, appHome: process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+    });
+    return { terminal };
+  }
+
+  /** Event status for ingress clients: the durable Event and every Decision it produced. */
+  eventStatus(eventId: string): Json | null {
+    const event = this.ledger.events.find((item) => item.id === eventId);
+    if (!event) return null;
+    const key = `${event.source}:${event.key}`;
+    const decisions = this.ledger.decisions.filter((item) => item.event_ref === event.id || item.key === key);
+    return { event, decisions };
+  }
+
+  #policy(space: string): string {
+    // What this Space runs on: its own policy, else Everywhere's — which may be nothing at all.
+    return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
+  }
+
+  /** The first start fills Everywhere with Collie's own standing instructions, once. */
+  #seedPolicy(): void {
+    const marker = join(this.stateDir, "policy-initialized");
+    if (existsSync(marker)) return;
+    const settings = this.#taskSettings();
+    const own = (settings.everywhere as Json | undefined)?.policy;
+    if (typeof own !== "string" || own === "") {
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, { layer: "everywhere", space: null, machine: null }, DEFAULT_POLICY));
+    }
+    writeFileSync(marker, new Date().toISOString());
+  }
+
+  /** The Space folder's own AGENTS.md / CLAUDE.md, truncated, with their paths. */
+  #workspaceGuide(space: string): { path: string; text: string }[] {
+    const folder = this.spaces.get(space)?.folder;
+    if (!folder) return [];
+    const guide: { path: string; text: string }[] = [];
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(folder, name);
+      try {
+        // Budgeted in bytes, not characters: a CJK guide at 1200 characters is ~3.6 KB and would
+        // push the queue, the active Tasks and the policy out of the 4 KB Case. A character cut in
+        // half decodes to U+FFFD at the very end, which is a fair price for a bound.
+        const cut = readFileSync(path).subarray(0, WORKSPACE_GUIDE_BYTES);
+        guide.push({ path, text: new TextDecoder().decode(cut) });
+      } catch {}
+    }
+    return guide;
+  }
+
+  #coordinatorSettings(): Json {
+    if (this.#options.coordinator?.settingsPath && existsSync(this.#options.coordinator.settingsPath)) {
+      return JSON.parse(readFileSync(this.#options.coordinator.settingsPath, "utf8"));
+    }
+    return this.#options.coordinator?.settings ?? {};
+  }
+
+  #taskSettings(): Json {
+    const path = this.#options.settingsPath ?? join(this.configDir, "settings.json");
+    try {
+      const settings = JSON.parse(readFileSync(path, "utf8"));
+      return settings && typeof settings === "object" ? settings : {};
+    } catch { return {}; }
+  }
+
+  #roleProfile(role: string, settings = this.#taskSettings()): Json {
+    return roleProfile(role, settings);
   }
 
   #coordinatorPrompt(): string {
@@ -1124,9 +1042,51 @@ export class CollieService {
     return prompt;
   }
 
+  /** The runner a task snapshot reads through: `list` is this service's own, everything else is the
+   *  task layer's own `taskCommand` (or the layer a test injects). */
+  #snapshotRunner(): TaskRunner {
+    const fallback = this.#runner();
+    if (!this.#options.taskStore) return fallback;
+    return async (args: string[]) => {
+      if (args[0] === "list") {
+        const settings = readSettings(settingsPath());
+        const ported = await listTasks({
+          root: storeRoot(this.#options.taskStore!.dir),
+          all: args.includes("--all"), slim: args.includes("--slim"), archived: args.includes("--archived"),
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(), settings,
+          machineHold: () => machineHold({ settings, home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
+        });
+        if (ported.ok) return ported.groups as Json;
+      }
+      if (args[0] === "show" && typeof args[1] === "string") {
+        const settings = readSettings(settingsPath());
+        const ported = await showTask({
+          root: storeRoot(this.#options.taskStore!.dir),
+          settings, ref: args[1], folder: argValue(args, "--folder"),
+          evidence: args.includes("--evidence"),
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(),
+        });
+        if (ported.ok) return ported.view;
+      }
+      return fallback(args);
+    };
+  }
+
+  /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
+  /** The task layer this service asks: the one a test injects, else its own. */
+  #runner(): TaskRunner {
+    return this.#options.agent?.run ?? ((args: string[]) => this.taskCommand(args));
+  }
+
+  #agentOptions(): HerdrAgentOptions {
+    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
+  }
+
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
-    const tasks = await herdrTaskSnapshot(dispatch.space ?? "", {
-      ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+    const tasks = await herdrTaskSnapshot(dispatch.space, {
+      run: this.#snapshotRunner(),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
     this.#rememberTasks([{ tasks: tasks.active }]);
@@ -1147,15 +1107,14 @@ export class CollieService {
       const completed = await this.acceptReceipt(decision.id, persistedReceipt, folder);
       return completed.decision ?? decision;
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const current = await run(["show", taskRef, "--folder", folder, "--json"]);
+    const current = await this.#showTask(taskRef, folder);
     const stopped = current.state === "running"
       && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
-      previousState: "running",
-    }, decision, this.#options.agent);
+      ...(decision.project ? { project: decision.project } : {}), previousState: "running",
+    }, decision, this.#agentOptions());
     const completed = await this.acceptReceipt(decision.id, receipt, folder);
     return completed.decision ?? decision;
   }
@@ -1169,7 +1128,7 @@ export class CollieService {
       this.#bindLane(existing);
       return this.#recoverTaskDecision(existing);
     }
-    const workspace = this.spaces.get(decision.space);
+    const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
@@ -1198,6 +1157,7 @@ export class CollieService {
     const rule = {
       to: {
         kind: "herdr_task", space: decision.space,
+        ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
         // Resolved here, by exact space id: the adapter reads none of these itself.
@@ -1216,9 +1176,8 @@ export class CollieService {
       ...this.#options.agent,
       onSpawn: async (task) => {
         // What this Task is about, in the Message object's own words: a later round about the
-        // same object has to find it instead of spawning beside it.
-        // The spawn's own declaration first: a human Message names no object, so a Task spawned
-        // from chat reaches this anchor only by declaring what it is about.
+        // same object has to find it instead of spawning beside it. The spawn's own declaration
+        // first: a human Message names no object.
         const declared = decision.actions.find((action: Json) => action.kind === "spawn_task")?.spawn?.object;
         const object = declared ?? dispatch.message?.object;
         if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
@@ -1246,66 +1205,9 @@ export class CollieService {
     });
     if (!bound) throw new Error("spawn completed without a Task binding");
     this.#tasks.set(spawned.ref, { ref: spawned.ref, space: spawned.space, folder: spawned.folder, state: "running" });
-    const receipt = await waitForHerdrReceipt(spawned, bound, this.#options.agent);
+    const receipt = await waitForHerdrReceipt(spawned, bound, this.#agentOptions());
     const completed = await this.acceptReceipt(bound.id, receipt, spawned.folder);
     return completed.decision ?? bound;
-  }
-
-  /**
-   * Where a message-driven Task runs. One resolver owns the answer: the directory the Decision
-   * names has to exist, be a git repository, and — when the message names a repository — be that
-   * repository, checked against its own `origin`. Anything else is asked about, never guessed and
-   * never silently replaced by the Space folder.
-   */
-  async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
-    const workspace = this.spaces.get(decision.space);
-    if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
-    const message = dispatch.message ?? {};
-    const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
-      : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
-    if (typeof decision.repodir !== "string") {
-      if (!named) return { ok: true, folder: workspace.folder };
-      return {
-        ok: false,
-        prompt: `这条消息指向仓库 ${named}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
-      };
-    }
-    const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
-    if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
-    if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
-    // The directory has to be the repository the message is about, not merely some repository.
-    if (named) {
-      const origin = await this.#gitOrigin(target);
-      if (origin === null) return { ok: false, prompt: `${target} 没有 origin remote，无法确认它就是 ${named}` };
-      const expected = typeof message.repo?.url === "string" && message.repo.url ? message.repo.url : named;
-      if (!sameRepository(origin, expected)) {
-        return { ok: false, prompt: `${target} 的 origin 是 ${origin}，不是这条消息指向的 ${expected}` };
-      }
-    }
-    return { ok: true, folder: target };
-  }
-
-  /** What the Decision that spawned this Task said its proof has to contain. The Decision that
-   * names the Task is the bound one, which carries no spawn of its own: the spawn it superseded
-   * does. */
-  #proofRequiredFor(taskRef: string): string[] {
-    const spawn = this.ledger.decisions
-      .filter((decision) => decision.run?.task_ref === taskRef)
-      .map((decision) => this.ledger.decisions.find((item) => item.id === decision.supersedes_ref))
-      .flatMap((decision) => decision?.actions ?? [])
-      .find((action: Json) => action.kind === "spawn_task")?.spawn;
-    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
-  }
-
-  /** The origin remote of a directory, or null when it has none. */
-  async #gitOrigin(folder: string): Promise<string | null> {
-    try {
-      const { stdout } = await execFileAsync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 10_000 });
-      const value = String(stdout).trim();
-      return value || null;
-    } catch {
-      return null;
-    }
   }
 
   async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
@@ -1351,7 +1253,7 @@ export class CollieService {
       const receipt = await waitForHerdrReceipt({
         ref: decision.run.task_ref, folder, space: decision.space,
         previousState: "ready",
-      }, decision, this.#options.agent);
+      }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       decision = completed.decision ?? decision;
     }
@@ -1426,7 +1328,7 @@ export class CollieService {
           }],
           run: { kind },
           playbook: { name: playbook.name, version: playbook.version },
-            },
+        },
         request: null,
         message: null,
       }),
@@ -1480,7 +1382,8 @@ export class CollieService {
         id, space, key: turnKey, type: "human.turn",
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        });
+        ...(repodir ? { repodir } : {}),
+      });
       writeFileSync(dataRef, body, { mode: 0o600 });
       this.ledger.append("message", message);
     }
@@ -1500,10 +1403,7 @@ export class CollieService {
         spaceNote: `Coordinator chat：${message.title}`,
         decide: () => ({
           ...output,
-          ...(proposal ? { decision: {
-            ...proposal,
-            playbook: { name: playbook!.name, version: playbook!.version },
-                } } : {}),
+          ...(proposal ? { decision: { ...proposal, playbook: { name: playbook!.name, version: playbook!.version } } } : {}),
         }),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -1516,11 +1416,11 @@ export class CollieService {
   }
 
   /**
-   * Repair entry: a `collie-task` exists but has no Decision (the coordinator used the task
+   * Repair entry: a task entry exists but has no Decision (the coordinator used the task
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: TaskObject }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: { kind: string; id: string } }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const taskRef = input.task_ref;
@@ -1532,9 +1432,7 @@ export class CollieService {
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     // What the adopted Task is about, when the caller knows it: the same anchor a spawn writes,
     // so the "one active Task per object" gate sees this Task from now on.
-    if (input.object && input.object.kind !== "none" && input.object.id) {
-      recordObject(this.stateDir, taskRef, input.object);
-    }
+    if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.stateDir, taskRef, input.object);
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
@@ -1562,8 +1460,7 @@ export class CollieService {
           why: `接入已有 task：${title}`.slice(0, 140),
           actions: [],
           run: { task_ref: taskRef, kind },
-          // The Task's own Project, so a human start resolves the Project layer it belongs to.
-            },
+        },
         request: null,
         message: null,
       }),
@@ -1574,7 +1471,7 @@ export class CollieService {
     return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
   }
 
-  /** Each ingress job gets a fresh headless Coordinator, serialized per space, run in the Space's own folder. */
+  /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
   async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
     const folder = this.spaces.get(space)?.folder;
@@ -1593,6 +1490,16 @@ export class CollieService {
       message: result.message ?? null,
       dismissed: result.dismissed ?? null,
     };
+  }
+
+  /** An external envelope becomes a Message here; one with no Space is told about before it is refused. */
+  intake(input: Json): Json {
+    try {
+      return intakeEvent(input, this.stateDir);
+    } catch (error) {
+      if (String(error instanceof Error ? error.message : error).includes("requires space")) this.#notifyUnattributed(input);
+      throw error;
+    }
   }
 
   async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
@@ -1641,6 +1548,31 @@ export class CollieService {
     throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
   }
 
+  /** Every lane whose cooldown has passed is judged again, under the source's own rules. */
+  async #flushDueLanes(): Promise<number> {
+    const due = this.ingress.dueLanes(this.#at());
+    for (const lane of due) {
+      // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
+      // Message: an object a rule refuses never becomes a Case, however it got here.
+      const refusal = relevanceRefusal(lane.event, this.#rulesFor(String(lane.event.source ?? "")));
+      if (refusal) {
+        this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
+        continue;
+      }
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event };
+      try {
+        await this.#dispatch(dispatch);
+      } catch (error) {
+        // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
+        // of leaving the object silent forever.
+        console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
+        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
+      }
+    }
+    if (due.length) { this.#projectIngress(); this.#projectQueue(); }
+    return due.length;
+  }
+
   #recordOnly(dispatch: Dispatch): CoordinatorResult {
     const request = this.ledger.append("request", recordOnlyRequest(dispatch, this.#at()));
     const result = { decision: null, request, message: null };
@@ -1649,7 +1581,7 @@ export class CollieService {
     return result;
   }
 
-  async #taskDecision(task: Json, object?: TaskObject): Promise<Json> {
+  async #taskDecision(task: Json): Promise<Json> {
     const ref = String(task.ref);
     this.#tasks.set(ref, structuredClone(task));
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === ref);
@@ -1657,90 +1589,313 @@ export class CollieService {
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
-      ...(object ? { object } : {}),
     });
     return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
   }
 
-  /** Active Tasks (running / ready) that are about this object, by ref: the adapter's own list,
-   * judged by the same rule the spawn gate uses. */
-  async #boundTasks(object: TaskObject): Promise<string[]> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const groups = await run(["list", "--all", "--slim", "--json"]);
-    const tasks = (Array.isArray(groups) ? groups : [groups])
-      .flatMap((group: Json) => group?.tasks ?? [])
-      .map((task: Json) => ({ ref: typeof task?.ref === "string" ? task.ref : "", state: String(task?.state ?? "") }));
-    return boundTasks(tasks, object, loadObjects(this.stateDir));
+  async #showTask(ref: string, folder?: string): Promise<Json> {
+    if (this.#options.taskStore) {
+      const ported = await showTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder,
+        ref,
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    const run = this.#runner();
+    return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
   }
 
-  async #showTask(ref: string, folder?: string): Promise<Json> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    return run(["show", ref, ...(folder ? ["--folder", folder] : []), "--json"]);
+  /** Every list, slim, as the Inbox reads them. */
+  async #listAll(): Promise<Json> {
+    if (this.#options.taskStore) {
+      const ported = await listTasks({
+        root: storeRoot(this.#options.taskStore.dir),
+        all: true,
+        slim: true,
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.groups as Json;
+    }
+    const run = this.#runner();
+    return run(["list", "--all", "--json", "--slim"]);
+  }
+
+  /** What an agent's new session is told (collie-chat's SessionStart hook asks
+   *  `collie _session-note <terminal>`): an Assistant's settings block and the Reactions
+   *  guide, any other agent's Reactions words; "" outside Herdr. */
+  async sessionNote(terminal: string): Promise<string> {
+    if (!this.#options.taskStore) return "";
+    return sessionNote({
+      terminal, root: storeRoot(this.#options.taskStore.dir), d: readSettings(settingsPath()),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), run: this.#run(),
+    });
+  }
+
+  /** An agent tells the person something that can't wait (`collie alert`): a toast and a sound in
+   *  every Herdr window, as the herdr.alert label on its own terminal. */
+  async alert(input: { title: string; body?: string; task?: string; folder?: string; me?: string }): Promise<Json> {
+    return sendAlert({
+      run: this.#run(), root: storeRoot(this.#options.taskStore?.dir),
+      me: input.me ?? process.env.HC_TERMINAL_ID ?? "", title: input.title,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.task !== undefined ? { task: input.task } : {}),
+      ...(input.folder !== undefined ? { folder: input.folder } : {}),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+    });
+  }
+
+  /** Codex's PermissionRequest hook (`collie _allow --command <entry>`): this launch's own
+   *  commands are allowed at once; anything else goes to the chat's card, and without one's
+   *  answer Codex asks the person as usual. `out` is what the hook prints. */
+  async allow(input: { raw: string; command: string }): Promise<{ out: string }> {
+    let data: Json = {};
+    try { data = JSON.parse(input.raw || "{}"); } catch { return { out: "" }; }
+    if (process.env.HERDR_TASK_HOOK_LOG) {
+      try { appendFileSync(process.env.HERDR_TASK_HOOK_LOG, `${JSON.stringify(data)}\n`); } catch { /* not writable */ }
+    }
+    const home = process.env.HOME ?? "";
+    const appHome = process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app");
+    if (ownCommand(askedCommand(data), Bun.which("herdr-browser"))) {
+      return { out: JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }) };
+    }
+    return { out: await askCard(input.raw, { appHome }) };
+  }
+
+  /** `restore-spaces [backup|latest]`: what a backup would recreate; a dry run, nothing changed. */
+  async restoreSpaces(backup?: string): Promise<Json> {
+    const home = process.env.HOME ?? "";
+    const { plan, text } = restoreSpaces({ appHome: join(home, ".config", "herdr-app"), ...(backup ? { backup } : {}) });
+    return { ...plan, text };
+  }
+
+  /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
+   *  its Coordinator offers it to the person and files it only on yes. */
+  async feedbackCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.feedback(this.#commands(), args, ...rest); }
+
+  /** `home show|report|pass`: what the home Assistant asks, and one round now. */
+  async homeCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.home(this.#commands(), args, ...rest); }
+
+  /** `autopilot progress|complete|check`: what an Assistant on Autopilot saves, and a schedule
+   *  checked without saving. (Switching it on or off, and its settings, stay the vendored
+   *  command's until their slice.) */
+  async autopilotCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.autopilot(this.#commands(), args, ...rest); }
+
+  /** `auto ...`: a folder's saved task that a time or an event adds again. */
+  async autoCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.auto(this.#commands(), args, ...rest); }
+
+  /** `machines sync [machine…] [--check] [--force]`: the same Collie on every machine herdr-core
+   *  links to. */
+  async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
+
+  /** Every live Assistant on every machine reachable from here (`collie assistants`). */
+  async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
+    const { rows } = await directory({
+      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
+    });
+    return rows;
+  }
+
+  /** A message to another Assistant, here or on a machine reachable from here
+   *  (`collie tell-assistant <target> <text>`). */
+  async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
+    return tell({
+      target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir), run: this.#run(),
+      home: process.env.HOME ?? "", now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      ...(input.sender !== undefined ? { sender: input.sender } : {}),
+    });
+  }
+
+  /** The reach map from here (`collie reach`): what this machine reaches, and through what. */
+  async reach(input: { refresh?: boolean } = {}): Promise<Json> {
+    return reachView(await reach({
+      root: storeRoot(this.#options.taskStore?.dir), run: this.#run(), home: process.env.HOME ?? "",
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
+    }));
+  }
+
+  /** This machine's own node of the reach map, checked now (`collie _probe`): what another
+   *  machine's probe asks for through a link. */
+  async reachProbe(input: { depth?: number; seen?: string[]; timeout?: number } = {}): Promise<Json> {
+    return probeNode({
+      run: this.#run(), home: process.env.HOME ?? "", ...(input.depth !== undefined ? { depth: input.depth } : {}),
+      ...(input.seen ? { seen: input.seen } : {}), ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
+    });
   }
 
   async taskCommand(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
+    // The hook's own command: the words a new session starts with, as JSON string content
+    // (escaped, without the quotes) so the hook can put them in its own JSON as they are.
+    if (command === "_session-note") {
+      const text = await this.sessionNote(rest[0] ?? "").catch(() => "");
+      return text ? JSON.stringify(` ${text}`).slice(1, -1) : "";
+    }
     if (!publicTaskCommands.includes(command)) {
       throw new Error("collie task supports only " + publicTaskCommands.join("/"));
     }
     // Every adapter call is parsed as JSON, and the adapter prints text without --json:
     // ask for JSON once, whatever the command, instead of keeping a list of the ones that need it.
     const forwarded = args.includes("--json") ? args : [...args, "--json"];
+    // What a ported flow cannot answer is asked of the layer a test injected, when it injected one;
+    // there is no other task layer, so without one the command says so.
+    const other = this.#options.agent?.run;
+    const noStore = (verb: string): string => `collie task ${verb} needs this service's task store, and it has none`;
     const machine = argValue(args, "--on");
     if (machine) {
       const remoteArgs = forwarded.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
-      const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
+      const run = this.#run();
       return JSON.parse(await run("hc", ["exec", "--on", machine, "--", "collie", "task", ...remoteArgs]) || "{}");
     }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    if (["list", "show", "status", "edit"].includes(command)) {
-      // These answer from the stores too (a queued Task's reason is its store's max_running),
-      // so they get every store's resolved values, picked by the Task's own ids.
-      const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
-        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
-      if (command !== "list") return run(line);
-      // `list` is how the Coordinator asks what already exists, so the service filters and
-      // annotates here; the adapter never sees a flag it does not know.
-      const states = argValue(args, "--state")?.split(",").map((state) => state.trim()).filter(Boolean) ?? null;
-      const object = parseObjectFlag(argValue(args, "--object"));
-      const groups = await run(withoutFlags(line, ["--state", "--object"]));
-      const objects = loadObjects(this.stateDir);
-      return (Array.isArray(groups) ? groups : [groups]).map((group: Json) => ({
-        ...group,
-        tasks: (group?.tasks ?? [])
-          .map((task: Json) => ({ ...task, object: objects[String(task.ref)] ?? null }))
-          .filter((task: Json) => (!states || states.includes(String(task.state)))
-            && (!object || sameObject(task.object, object))),
-      }));
+    const run = this.#runner();
+    if (command === "list" && this.#options.taskStore) {
+      const settings = readSettings(settingsPath());
+      const ported = await listTasks({
+        root: storeRoot(this.#options.taskStore.dir),
+        folder: argValue(rest, "--folder"),
+        all: rest.includes("--all"),
+        slim: rest.includes("--slim"),
+        archived: rest.includes("--archived"),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+        settings,
+        machineHold: () => machineHold({ settings, home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
+      });
+      // An empty group list is the vendored command's error to raise, not this one's.
+      if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
+        return (rest.includes("--all") ? ported.groups : ported.groups[0]) as Json;
+      }
+    }
+    if (command === "show" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await showTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        evidence: rest.includes("--evidence"),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "edit" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await editTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: editFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "start" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await startTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: startFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+        machine: machineOf(readSettings(settingsPath()), process.env),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+        machineHold: () => machineHold({ settings: readSettings(settingsPath()), home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
+      });
+      if (!ported.ok) return other ? await other(forwarded) : { error: ported.reason };
+      return {
+        ...ported.view, ...(ported.reason ? { reason: ported.reason } : {}),
+        ...(ported.started ? { terminal: ported.started.terminal, space: ported.started.space, parent: ported.started.parent, resumed: ported.started.resumed } : {}),
+      } as Json;
+    }
+    if (command === "rm" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const ported = await rmTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "config" && this.#options.taskStore) {
+      const prefix = argValue(rest, "--prefix");
+      const ported = await configTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ...(prefix === undefined ? {} : { prefix }),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (command === "switch" && this.#options.taskStore && typeof rest[0] === "string" && rest[0]) {
+      const settings = readSettings(settingsPath());
+      const home = process.env.HOME ?? "";
+      const ported = await switchTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings,
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        run: this.#run(),
+        machine: machineOf(settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+        home,
+        ...switchFlagsFromArgv(rest),
+      });
+      if (ported.ok) {
+        return {
+          ...ported.view, terminal: ported.started.terminal, space: ported.started.space,
+          parent: ported.started.parent, resumed: ported.started.resumed, ended: ported.ended,
+        } as Json;
+      }
+    }
+    if (command === "status" && this.#options.taskStore && typeof rest[0] === "string") {
+      const done = argValue(rest, "--done");
+      const ported = await statusTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        ref: rest[0],
+        flags: {
+          text: typeof rest[1] === "string" && !rest[1].startsWith("--") ? rest[1] : "",
+          ...(done === undefined ? {} : { done: Number(done) }),
+          ...(argValue(rest, "--left") === undefined ? {} : { left: argValue(rest, "--left") }),
+        },
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) return ported.view as Json;
+    }
+    if (["list", "show", "status", "edit"].includes(command)) return other ? await other(forwarded) : { error: noStore(command) };
+
+    if (command === "add" && this.#options.taskStore && typeof rest[0] === "string") {
+      const ported = await addTask({
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        folder: argValue(rest, "--folder"),
+        title: rest[0],
+        flags: addFlagsFromArgv(rest),
+        ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+        run: this.#run(),
+      });
+      if (ported.ok) {
+        const task = ported.view as Json;
+        const decision = await this.#taskDecision(task);
+        this.#notifyNewTask(decision);
+        return { ...task, decision_id: decision.id };
+      }
     }
 
     if (command === "add") {
-      // A human's add gets the same resolved values a spawn gets. The long form names each
-      // Space/Project, so a Task the adapter places in a Space it chose itself still takes that
-      // Space's layer. The adapter resolves none of these keys itself.
-      // A Task is about an object, and the object is declared here: without the declaration a
-      // second Task for the same object could never be refused. `none` is the explicit no-object.
-      const declared = argValue(args, "--object");
-      if (declared === undefined) {
-        throw new Error("collie task add 需要 --object <kind>:<id>；确实不属于任何对象就写 --object none");
-      }
-      const object = declared === "none" ? { kind: "none", id: "none" } : parseObjectFlag(declared);
-      if (!object) throw new Error("collie task add 需要 --object <kind>:<id>");
-      if (object.kind !== "none") {
-        const hits = await this.#boundTasks(object);
-        if (hits.length) {
-          throw new Error(`这个对象已有活跃 Task：${hits.join("、")}；`
-            + (hits.length > 1
-              ? "先发 Question Request 让人选要续接哪一个，不要新建第二个 Task。"
-              : "续接请用 collie task start <task>，不要新建第二个 Task。"));
-        }
-      }
-      const line = args.includes("--task-store") ? forwarded : [...forwarded, "--task-store",
-        JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
-      const task = await run(withoutFlags(line, ["--object"]));
-      const ref = typeof task?.ref === "string" ? task.ref : null;
-      if (object.kind !== "none" && ref) recordObject(this.stateDir, ref, object);
-      const decision = await this.#taskDecision(task, object);
+      if (!other) return { error: noStore(command) };
+      const task = await other(forwarded);
+      const decision = await this.#taskDecision(task);
       this.#notifyNewTask(decision);
       return { ...task, decision_id: decision.id };
     }
@@ -1766,13 +1921,37 @@ export class CollieService {
       } else if (task.state !== "running") {
         throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
       } else {
-        await run(forwarded);
+        const ported = this.#options.taskStore
+          ? await readyTask({
+            root: storeRoot(this.#options.taskStore.dir),
+            settings: readSettings(settingsPath()),
+            folder,
+            ref,
+            flags: {
+              summary: argValue(rest, "--summary"), details: argValue(rest, "--details"),
+              proof: argValue(rest, "--proof"), agentsMd: argValue(rest, "--agents-md"),
+            },
+            artifactsDir: artifactsDir(),
+            ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+            run: this.#run(),
+          })
+          : null;
+        if (!ported?.ok) {
+          if (!other) return { error: ported?.reason ?? noStore(command) };
+          await other(forwarded);
+        }
       }
       const receipt = await waitForHerdrReceipt({
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
-      }, decision, this.#options.agent);
+      }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       return { receipt, decision: completed.decision ?? decision, result: completed };
+    }
+
+    // Only accepting and dropping are Decisions; any other command is answered above, or by the
+    // vendored command, and must never fall into the archive reply.
+    if (command !== "accept" && command !== "done") {
+      return other ? await other(forwarded) : { error: `collie task ${command} is not a command this service answers` };
     }
 
     const receipt = this.ledger.receipts.findLast((item) => item.task?.id === ref);
@@ -1785,53 +1964,16 @@ export class CollieService {
     return { ...outcome, decision_id: decision.id };
   }
 
-  async artifactCommand(args: string[], cwd = process.cwd(), env: Record<string, string> = {}): Promise<Json> {
-    const machine = argValue(args, "--on");
-    const run = this.#options.runtime?.run ?? defaultRuntimeRunner;
-    if (machine) {
-      const remoteArgs = args.filter((_, index) => index !== args.indexOf("--on") && index !== args.indexOf("--on") + 1);
-      const environment = Object.entries(env).map(([key, value]) => `${key}=${value}`);
-      const text = await run("hc", ["exec", "--on", machine, "--", ...(environment.length ? ["env", ...environment] : []), "collie", "artifact", ...remoteArgs]);
-      return { text };
-    }
-    const script = [
-      resolve(new URL("../mods/collie-artifacts/runtime/artifact_adapter.py", import.meta.url).pathname),
-      join(homedir(), ".config", "herdr-app", "mods", "collie-artifacts", "runtime", "artifact_adapter.py"),
-    ].find((path) => existsSync(path));
-    if (!script) throw new Error("Artifact runtime adapter is not installed");
-    return { text: await run("python3", [script, ...args], { cwd, env }) };
-  }
+  async artifactCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.artifact(this.#commands(), args, ...rest); }
 
   async switchTask(input: { task?: string; argv?: string[] }): Promise<Json> {
     if (typeof input.task !== "string" || !input.task) throw new Error("switch requires a canonical Task ref");
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    // switch re-arms the agent from the Task's store (notes, branch pattern): hand it every
-    // store's resolved values, picked by the Task's own ids.
-    const args = ["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])];
-    const line = args.includes("--task-store") ? args : [...args, "--task-store",
-      JSON.stringify(taskStoreForProcess(this.#taskSettings(), this.#taskStoreTargets()))];
-    return run(line.includes("--json") ? line : [...line, "--json"]);
+    // The window asks with the command line's own flags; the service answers the command.
+    return this.taskCommand(["switch", input.task, ...(Array.isArray(input.argv) ? input.argv : [])]);
   }
 
-  /** Every Space this machine may touch: the ones the settings file knows and the ones the
-   * workspaces file configures. A process that spans several stores gets one entry each. */
-  #taskStoreTargets(): string[] {
-    const settings = this.#taskSettings();
-    return [...new Set([...knownSpaces(settings), ...Object.keys(this.#options.workspaces ?? {})])].sort();
-  }
-
-  // Live terminals with their labels: `hc ls` carries none, so each one is read.
   async #liveTerminals(): Promise<Json[]> {
-    const listed = await this.#runtimeJson("hc", ["ls", "--json"]);
-    const out: Json[] = [];
-    for (const terminal of listed?.terminals ?? []) {
-      const address = terminal?.address;
-      if (terminal?.state !== "live" || typeof address !== "string" || !address) continue;
-      // A terminal that ends between the list and the read is not ours to judge.
-      const full = await this.#runtimeJson("hc", ["get", address, "--json"]).catch(() => null);
-      if (full) out.push({ ...terminal, ...full });
-    }
-    return out;
+    return liveTerminals(this.#run());
   }
 
   // A live terminal whose Task no longer exists is a leak: a store deleted outside the service,
@@ -1840,22 +1982,23 @@ export class CollieService {
   async reapOrphanTerminals(live?: Json[]): Promise<string[]> {
     const terminals = live ?? await this.#liveTerminals();
     // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
-    if (!terminals.some((terminal) => typeof terminal.labels?.["herdr.task"] === "string")) return [];
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    const runtime = this.#options.runtime?.run ?? defaultRuntimeRunner;
+    if (!terminals.some((terminal) => typeof terminal.labels?.[LABELS.task] === "string")) return [];
+    const run = this.#runner();
+    const runtime = this.#run();
     const known = new Set<string>();
-    // One list is the whole truth: the adapter returns every Task in every state, done included,
-    // so a terminal whose Task is done is never mistaken for an orphan.
-    const groups = await run(["list", "--all", "--slim", "--json"]);
-    for (const group of Array.isArray(groups) ? groups : [groups]) {
-      for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
+    // An archived Task is hidden from the default list and still owns its terminals.
+    for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {
+      const groups = await run(args);
+      for (const group of Array.isArray(groups) ? groups : [groups]) {
+        for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
+      }
     }
     const reaped: string[] = [];
     for (const terminal of terminals) {
       const address = String(terminal.address ?? "");
       // Another machine's service owns its terminals.
       if (!address || address.includes("/")) continue;
-      const key = terminal.labels?.["herdr.task"];
+      const key = terminal.labels?.[LABELS.task];
       if (typeof key !== "string" || known.has(key)) continue;
       await runtime("hc", ["kill", address]);
       reaped.push(address);
@@ -1863,68 +2006,120 @@ export class CollieService {
     return reaped;
   }
 
-  /** One re-judgment per object whose updates coalesced while its lane was cooling down. */
-  async #flushDueLanes(): Promise<number> {
-    const due = this.ingress.dueLanes(this.#at());
-    for (const lane of due) {
-      // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
-      // Message: an object a rule refuses never becomes a Case, however it got here.
-      const refusal = relevanceRefusal(lane.event, this.#rulesFor(String(lane.event.source ?? "")));
-      if (refusal) {
-        this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
-        continue;
-      }
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event };
-      try {
-        await this.#dispatch(dispatch);
-      } catch (error) {
-        // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
-        // of leaving the object silent forever.
-        console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
-        this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
-      }
-    }
-    if (due.length) { this.#projectIngress(); this.#projectQueue(); }
-    return due.length;
+  /** The queue pass's own report, when the service ran it. */
+  async #queueReport(): Promise<{ owned: boolean; report: Json }> {
+    if (!this.#options.taskStore) return { owned: false, report: {} };
+    const settings = readSettings(settingsPath());
+    const home = process.env.HOME ?? "";
+    const ported = await tickRunnable({
+      root: storeRoot(this.#options.taskStore.dir),
+      settings,
+      now: Date.now(),
+      run: this.#run(),
+      home,
+      machine: machineOf(settings, process.env),
+      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(home, ".config", "herdr-core", "templates"),
+      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
+      machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
+    }).catch(() => ({ ok: false as const, reason: "declined" }));
+    // The queue is the service's own whenever this port answers, whatever it had to start: an
+    // empty report is an answer, not a reason to hand the store back to the vendored tick.
+    return { owned: ported.ok, report: ported.ok ? ported.report : {} };
+  }
+
+  /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
+  async watchTasks(): Promise<Json> {
+    if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
+    const settings = readSettings(settingsPath());
+    return await watchAgents({
+      root: storeRoot(this.#options.taskStore.dir),
+      settings,
+      run: this.#run(),
+      now: Date.now(),
+      home: process.env.HOME ?? "",
+      machine: machineOf(settings, process.env),
+      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+      state: this.#watch,
+    });
   }
 
   async tickTasks(): Promise<Json> {
-    // The checks and the poll are network work: they must not hold up an API request, so they
-    // run in the background and the tick returns at once.
-    if (!this.#checking) {
-      this.#checking = true;
-      void this.refreshChecks().catch(() => {}).finally(() => { this.#checking = false; });
+    // The queue is the service's own: a due task joins it and a queued one starts while there is
+    // room, and the machine's own answer says whether it has room.
+    const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
+    // Every pass over finished work is the service's own too.
+    const report: Json = { ...queueReport };
+    if (this.#options.taskStore) {
+      const pass = {
+        root: storeRoot(this.#options.taskStore.dir),
+        settings: readSettings(settingsPath()),
+        now: Date.now(),
+        run: this.#run(),
+        home: process.env.HOME ?? "",
+        report,
+      };
+      await revivePass({
+        root: pass.root, now: pass.now, run: pass.run, home: pass.home, report,
+        machine: machineOf(pass.settings, process.env),
+      }).catch((error) => console.error(`collie revive failed: ${error instanceof Error ? error.message : error}`));
+      await retryPass({
+        ...pass, machine: machineOf(pass.settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+      }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
+      await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
+        .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
+      await autopilotPass({
+        root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+      }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
+      // The reach map, refreshed in the background: the round never waits on another machine.
+      machinesPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report });
+      await homePass({
+        root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+        appHome: join(pass.home, ".config", "herdr-app"),
+        worktrees: process.env.COLLIE_WORKTREES ?? join(pass.home, ".local", "share", "collie", "worktrees"),
+      }).catch((error) => console.error(`collie home failed: ${error instanceof Error ? error.message : error}`));
+      await automationsRound({
+        root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+        machine: machineOf(pass.settings, process.env),
+        templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+        worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+      }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
+      await backupPass({
+        appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
+        notReal: notReal(),
+      }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
+      for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
+        await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
+      }
+      await stopSchedulerPass({ run: pass.run, report })
+        .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
+      await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
+        .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
+      await browserPass({
+        home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
+        store: this.#options.taskStore.dir,
+      }).catch((error) => console.error(`collie browser pass failed: ${error instanceof Error ? error.message : error}`));
     }
-    // Herdr's Spaces change while Collie runs: refresh from the core API at most once a minute.
-    if (Date.now() - this.spacesAt > 60_000) { this.spacesAt = Date.now(); await this.refreshSpaces(); }
-    // External events are read, never pushed: a source that is due is polled here.
-    if (!this.#polling) {
-      this.#polling = true;
-      void this.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`))
-        .finally(() => { this.#polling = false; });
-    }
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
-    // A tick touches every store on this machine: it gets each space's
-    // already-resolved task-store settings, picked by exact id, instead of reading a file.
-    const settings = this.#taskSettings();
-    const targets = this.#taskStoreTargets();
-    const store = taskStoreForProcess(settings, targets);
-    const result = await run(["tick", "--json", "--task-store", JSON.stringify(store)]);
+    // Every pass the vendored tick ran is this service's own now; nothing is left for it to do.
+    const result: Json = {};
     const live = await this.#liveTerminals().catch(() => []);
     // A machine to tick is one whose Coordinator or resumable agent is live here.
     const machines = new Set<string>();
     for (const terminal of live) {
       const labels = terminal.labels ?? {};
       const address = String(terminal.address ?? "");
-      if (address.includes("/") && (labels["herdr.role"] === "coordinator" || labels["herdr.resume"])) {
+      if (address.includes("/") && (labels[LABELS.role] === "coordinator" || labels[LABELS.resume])) {
         machines.add(address.split("/")[0]);
       }
     }
+    // Another machine's own service ticks itself: asked through herdr, never through this service's
+    // task layer. One machine that cannot answer does not stop the pass.
     for (const machine of machines) {
-      // The other machine answers to its own layer (machines[machine]) in this file, not to
-      // machines[here]: it is handed values resolved for it, and reads no file itself.
-      const remoteStore = taskStoreForProcess(settings, targets, machine);
-      await run(["--on", machine, "tick", "--json", "--task-store", JSON.stringify(remoteStore)]);
+      await this.#run()("hc", ["exec", "--on", machine, "--", "collie", "service", "tick"]).catch((error) => {
+        console.error(`collie remote tick failed on ${machine}: ${error instanceof Error ? error.message : error}`);
+      });
     }
     // Reaping must never keep receipts from being reconciled.
     const reaped = await this.reapOrphanTerminals(live).catch((error) => {
@@ -1933,15 +2128,14 @@ export class CollieService {
     });
     await this.reconcileReadyReceipts();
     const rejudged = await this.#flushDueLanes();
-    await this.refreshSettingsSnapshot();
-    return { ...result, reaped, rejudged };
+    return { ...result, ...report, reaped, rejudged };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
     const recovered: Json[] = [];
     for (const space of Object.keys(this.#options.workspaces ?? {})) {
       const { active } = await herdrTaskSnapshot(space, {
-        ...(this.#options.agent?.run ? { run: this.#options.agent.run } : {}),
+        run: this.#snapshotRunner(),
         ...(this.#options.now ? { now: this.#options.now } : {}),
       });
       for (const task of active.filter((item) => item.state === "ready")) {
@@ -1951,7 +2145,7 @@ export class CollieService {
         const decision = await this.#taskDecision(task);
         const receipt = await waitForHerdrReceipt({
           ref: task.ref, folder: task.folder, space: decision.space, previousState: "running",
-        }, decision, this.#options.agent);
+        }, decision, this.#agentOptions());
         recovered.push(await this.acceptReceipt(decision.id, receipt, task.folder));
       }
     }
@@ -1971,7 +2165,7 @@ export class CollieService {
       direct = this.#repoDir(decision.space, decision.repodir);
     } catch (error) {
       if (!hasRef) throw error;
-      const view = await (this.#options.agent?.run ?? defaultHerdrRunner)(["show", taskRef as string, "--json"]);
+      const view = await this.#runner()(["show", taskRef as string, "--json"]);
       if (typeof view.folder !== "string" || !view.folder) throw error;
       return view.folder;
     }
@@ -1981,23 +2175,30 @@ export class CollieService {
     return await this.#folderOwning(taskRef as string, [direct, ...this.#spaceFolders(decision.space)]) ?? direct;
   }
 
-  /** This Space's folder, plus the folders Collie already knows its own Tasks run in. */
+  #repoDir(space: string, repodir?: string): string {
+    const folder = this.spaces.get(space)?.folder ?? this.#options.workspaces?.[space]?.folder;
+    if (!folder) throw new Error(`no driver workspace configured for space ${space}`);
+    if (repodir === undefined) return folder;
+    assertRepodir(repodir);
+    const target = resolve(repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`no repository directory at ${target}`);
+    return target;
+  }
+
   #spaceFolders(space: string): string[] {
-    const entry = this.spaces.get(space);
-    if (!entry) return [];
+    const folder = this.spaces.get(space)?.folder ?? this.#options.workspaces?.[space]?.folder;
+    if (!folder) return [];
     // A Task may live in a folder a Decision named. What Collie already knows about its own Tasks
     // is evidence; nobody's directory layout is a guess Collie may make.
-    const found: string[] = [entry.folder];
+    const found: string[] = [folder];
     for (const task of this.#tasks.values()) {
       if (task?.space === space && typeof task.folder === "string" && task.folder) found.push(task.folder);
     }
     return [...new Set(found)];
   }
 
-  /** Which of these folders owns the ref, or null when none of them does. A `show` that does not
-   * find the Task changes nothing: the adapter writes no store for a ref it refuses. */
   async #folderOwning(taskRef: string, candidates: string[]): Promise<string | null> {
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     for (const folder of [...new Set(candidates)]) {
       const view = await run(["show", taskRef, "--folder", folder, "--json"]).catch(() => null);
       if (view && typeof view === "object" && typeof view.folder === "string" && view.folder) return view.folder;
@@ -2005,26 +2206,77 @@ export class CollieService {
     return null;
   }
 
+  async #gitOrigin(folder: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 10_000 });
+      const value = String(stdout).trim();
+      return value || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Which directory a spawn runs in — or the question to ask instead. A Decision that names a
+   * repodir has to point at a git repository whose origin is the repository the message is about;
+   * a message that names a repository nobody gave a directory for is asked about, never guessed
+   * into the Space folder.
+   */
+  async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
+    const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
+    if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
+    const message = dispatch.message ?? {};
+    const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
+      : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
+    if (typeof decision.repodir !== "string") {
+      if (!named) return { ok: true, folder: workspace.folder };
+      return {
+        ok: false,
+        prompt: `这条消息指向仓库 ${named}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
+      };
+    }
+    const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
+    if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
+    // The directory has to be the repository the message is about, not merely some repository.
+    if (named) {
+      const origin = await this.#gitOrigin(target);
+      if (origin === null) return { ok: false, prompt: `${target} 没有 origin remote，无法确认它就是 ${named}` };
+      const expected = typeof message.repo?.url === "string" && message.repo.url ? message.repo.url : named;
+      if (!sameRepository(origin, expected)) {
+        return { ok: false, prompt: `${target} 的 origin 是 ${origin}，不是这条消息指向的 ${expected}` };
+      }
+    }
+    return { ok: true, folder: target };
+  }
+
   async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human", folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
-      ...(command === "start" ? ["--space", decision.space] : []), "--json",
-      // start is a second adapter process: it resolves nothing itself, so the public start
-      // path hands it the same resolved values a spawn does.
-      ...(command === "start" ? ["--task-store", JSON.stringify(taskStoreValues(this.#taskSettings(), {
-        space: decision.space,
-      }))] : [])];
+      ...(command === "start" ? ["--space", decision.space] : []), "--json"];
     if (doneBy) args.push("--done-by", doneBy);
-    const run = this.#options.agent?.run ?? defaultHerdrRunner;
+    const run = this.#runner();
     try {
+      if (command !== "start" && this.#options.taskStore) {
+        const ported = await completeTask({
+          root: storeRoot(this.#options.taskStore.dir),
+          folder,
+          ref: taskRef,
+          kind: command,
+          doneBy: doneBy ?? "human",
+          ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
+          run: this.#run(),
+        });
+        if (ported.ok) return ported.view as Json;
+      }
       return await run(args);
     } catch (error) {
       if (command === "start") throw error;
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
-        const task = await run(["show", taskRef, "--folder", folder, "--json"]);
+        const task = await this.#showTask(taskRef, folder);
         if (task?.state === "done") return task;
         if (typeof task?.error === "string" && task.error.includes(`No task ${taskRef}`)) {
           return { ref: taskRef, state: "done", missing: true };
@@ -2033,11 +2285,7 @@ export class CollieService {
         const message = String(showError instanceof Error ? showError.message : showError);
         if (message.includes(`No task ${taskRef}`)) return { ref: taskRef, state: "done", missing: true };
       }
-      // The folder came from the Space, but the Task lives in the store that owns its ref. When
-      // this folder does not own it, finalize it in the Project folder that does.
-      const owner = await this.#folderOwning(taskRef, this.#spaceFolders(decision.space).filter((candidate) => candidate !== folder));
-      if (!owner) throw error;
-      return run(args.map((arg, index) => (index === args.indexOf("--folder") + 1 ? owner : arg)));
+      throw error;
     }
   }
 
@@ -2245,6 +2493,16 @@ export class CollieService {
     return saved;
   }
 
+  /** The anchors the Decision that spawned a Task asked its delivery to carry. */
+  #proofRequiredFor(taskRef: string): string[] {
+    const spawn = this.ledger.decisions
+      .filter((decision) => decision.run?.task_ref === taskRef)
+      .map((decision) => this.ledger.decisions.find((item) => item.id === decision.supersedes_ref))
+      .flatMap((decision) => decision?.actions ?? [])
+      .find((action: Json) => action.kind === "spawn_task")?.spawn;
+    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
+  }
+
   async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
@@ -2276,7 +2534,8 @@ export class CollieService {
       const receiptPath = join(receiptDir, `${receipt.id}.json`);
       writeFileSync(receiptPath, body, { mode: 0o600 });
       message = {
-        id: ledgerId("msg"), source: "herdr-task", key: receipt.id, type: "task.ready",
+        // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
+        id: ledgerId("msg"), source: "collie", key: receipt.id, type: "task.ready",
         object: { kind: "task", id: receipt.task.id },
         title: receipt.summary, data_ref: receiptPath,
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
@@ -2286,12 +2545,13 @@ export class CollieService {
           first_seen_at: receipt.received_at, occurrences: 1,
         },
         space_candidates: [decision.space],
+        ...(decision.project ? { project: decision.project } : {}),
       };
       this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "message", payload: message }]);
       if (receipt.task?.id) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);
-          await (this.#options.agent?.run ?? defaultHerdrRunner)(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
+          await this.#runner()(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
         }
@@ -2368,10 +2628,7 @@ export class CollieService {
     const decisions = [];
     for (const name of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, name);
-      const event = JSON.parse(readFileSync(path, "utf8"));
-      // A file dropped here is an outside party: its body must be a file Collie itself wrote.
-      assertBodyInside(this.stateDir, event);
-      decisions.push(...await this.process(event));
+      decisions.push(...await this.process(JSON.parse(readFileSync(path, "utf8"))));
       renameSync(path, `${path}.done`);
     }
     return decisions;
@@ -2388,27 +2645,18 @@ if (import.meta.main) {
     stateDir,
     configDir,
     ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
+    ...(existsSync(workspacesPath) ? { workspaces: JSON.parse(readFileSync(workspacesPath, "utf8")) } : {}),
     coordinator: { settingsPath: coordinatorPath },
+    taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
-  // Collie reads its own workspaces.json; keep it current from Herdr's core API before serving.
-  await service.refreshSpaces();
-  // A socket from an older build is not an API any more: drop it so nothing keeps looking for one.
-  rmSync(join(stateDir, "service.sock"), { force: true });
-  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
-  // writes where it listens, so the CLI and the Settings page can find it.
-  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
-  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
-  const api = startApiServer(service, apiPort, apiHost);
-  api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
-  service.listener = { host: apiHost, port: apiPort };
-  // `code_mtime` is the code this process loaded: a service started before an install is stale.
-  let codeMtime = 0;
-  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
-  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
-  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
-    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
+  const socketPath = join(stateDir, "service.sock");
+  if (existsSync(socketPath)) unlinkSync(socketPath);
+  startAnswerServer(service, socketPath);
+  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
+  if (Number.isInteger(ingressPort) && ingressPort > 0) {
+    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
+    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
   }
-  console.error(`collie API listening on http://${apiHost}:${apiPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {
@@ -2421,9 +2669,7 @@ if (import.meta.main) {
   await drain();
   await service.tickTasks();
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
-  // A pasted token is validated as soon as it lands, not on the next task tick.
-  setInterval(() => {
-  }, 2_000);
+  setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }

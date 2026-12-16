@@ -1,0 +1,125 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "add",
+        "Ship the release",
+        "--prompt",
+        "Ship it",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Ship it",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "space": null,
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Ship the release",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "Which space? Pass --space <space id>."
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 2,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Ship it",
+          "proof": null,
+          "ready_at": null,
+          "space": null,
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Ship the release",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "44136fa355b3678a",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "f794b04dfbd1eb1e"
+  },
+  "hc": [
+    [
+      "get",
+      "t146",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ]
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "name": "a-start-that-waits",
+  "ported": true,
+  "settings": {
+    "everywhere": {
+      "tasks": {
+        "worktrees": false,
+        "max_running": 1
+      }
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 5, \"tasks\": [{\"id\": 1, \"title\": \"Waits for two\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": [\"FOLD-2\", \"FOLD-3\"]}, {\"id\": 2, \"title\": \"Running\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000}], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 3, \"title\": \"Done\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"done\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": 1700000002000, \"done_by\": \"human\", \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 4, \"title\": \"Waits for room\", \"prompt\": \"Make it work\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": [\"FOLD-3\"]}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        },
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#2"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "4",
+        "--folder",
+        "{{folder}}",
+        "--space",
+        "alpha"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        },
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#2"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ],
+      "given": {
+        "t9": {
+          "state": "live",
+          "template": "coordinator",
+          "labels": {
+            "herdr.role": "coordinator",
+            "herdr.space": "alpha",
+            "herdr.tab": "tab-1"
+          }
+        },
+        "t1": {
+          "state": "live",
+          "labels": {
+            "herdr.task": "{{slug}}#2"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "status": {
+            "state": "working"
+          }
+        }
+      }
+    }
+  ]
+}

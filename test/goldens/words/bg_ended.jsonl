@@ -1,0 +1,2 @@
+{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "content": "Command running in background with ID: abc123"}]}}
+{"type": "queue-operation", "timestamp": "2023-11-14T22:13:20.000Z", "message": {"content": "<task-notification><task-id>abc123</task-id><status>completed</status></task-notification>"}}

@@ -1,0 +1,348 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "$FOLDER",
+        "--slim",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "archived": 0,
+        "folder": "$FOLDER",
+        "kind": "folder",
+        "name": "folder",
+        "tasks": [
+          {
+            "agents": [
+              {
+                "address": "t1",
+                "agent": "claude",
+                "argv": [
+                  "claude"
+                ],
+                "at": "<ts>"
+              }
+            ],
+            "base": null,
+            "branch": null,
+            "created_at": "<ts>",
+            "depends_on": [],
+            "details": null,
+            "done_at": null,
+            "done_by": null,
+            "id": 1,
+            "key": "$FOLDER#1",
+            "live": [],
+            "needs": "stopped",
+            "progress": null,
+            "project": null,
+            "proof": null,
+            "ready_at": null,
+            "ref": "FOLD-1",
+            "space": "alpha",
+            "start": null,
+            "started_at": "<ts>",
+            "state": "running",
+            "status": "needs",
+            "summary": null,
+            "title": "Working",
+            "why": "Agent stopped",
+            "worktree": null
+          },
+          {
+            "agents": [
+              {
+                "address": "t9",
+                "agent": "claude",
+                "argv": [
+                  "claude"
+                ],
+                "at": 1,
+                "ended": "<ts>"
+              }
+            ],
+            "base": null,
+            "branch": null,
+            "created_at": "<ts>",
+            "depends_on": [],
+            "details": null,
+            "done_at": null,
+            "done_by": null,
+            "id": 2,
+            "key": "$FOLDER#2",
+            "live": [],
+            "needs": "stopped",
+            "progress": null,
+            "project": null,
+            "proof": null,
+            "ready_at": null,
+            "ref": "FOLD-2",
+            "space": "alpha",
+            "start": null,
+            "started_at": 1,
+            "state": "running",
+            "status": "needs",
+            "summary": null,
+            "title": "Stopped",
+            "why": "Agent stopped",
+            "worktree": null
+          }
+        ]
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "2",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t9",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": 1,
+            "ended": "<ts>"
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 2,
+        "key": "$FOLDER#2",
+        "live": [],
+        "mode": "here",
+        "needs": "stopped",
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-2",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": 1,
+        "state": "running",
+        "status": "needs",
+        "status_text": "Needs you",
+        "subagents": [],
+        "summary": null,
+        "title": "Stopped",
+        "why": "Agent stopped",
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "status",
+        "2",
+        "Nobody is here",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [
+          {
+            "address": "t9",
+            "agent": "claude",
+            "argv": [
+              "claude"
+            ],
+            "at": 1,
+            "ended": "<ts>"
+          }
+        ],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "cut": false,
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 2,
+        "key": "$FOLDER#2",
+        "live": [],
+        "mode": "here",
+        "needs": "stopped",
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": {
+          "at": "<ts>",
+          "paused_at": "<ts>",
+          "set": "<ts>",
+          "text": "Nobody is here"
+        },
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-2",
+        "report": {
+          "done": null,
+          "left": null,
+          "paused": true,
+          "text": "Nobody is here"
+        },
+        "space": "alpha",
+        "start": null,
+        "started_at": 1,
+        "state": "running",
+        "status": "needs",
+        "status_text": "Needs you",
+        "subagents": [],
+        "summary": null,
+        "title": "Stopped",
+        "why": "Agent stopped",
+        "worktree": null
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 3,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [
+            {
+              "address": "t1",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": "<ts>"
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "running",
+          "summary": null,
+          "title": "Working",
+          "worktree": null
+        },
+        {
+          "agents": [
+            {
+              "address": "t9",
+              "agent": "claude",
+              "argv": [
+                "claude"
+              ],
+              "at": 1,
+              "ended": "<ts>"
+            }
+          ],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 2,
+          "mode": "here",
+          "progress": {
+            "at": "<ts>",
+            "paused_at": "<ts>",
+            "set": "<ts>",
+            "text": "Nobody is here"
+          },
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": 1,
+          "state": "running",
+          "summary": null,
+          "title": "Stopped",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "96f231968cf1f68c"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#2",
+      "--json"
+    ]
+  ]
+}

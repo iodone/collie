@@ -16,19 +16,20 @@ import { terminals, panes, spaces as allSpaces } from "./live.js";
 import { chatPane, chatLabel } from "./core/spaces.js";
 import { logSpace } from "./spacelog.js";
 import { toast, plainError } from "./lib/ui.js";
+import { LABELS } from "./core/labels.js";
 
 // "vm/tb12" -> ["vm", "tb12"]; this machine's ids have no prefix.
 const split = (id) => (id?.includes("/") ? [id.split("/")[0], id.split("/").slice(1).join("/")] : ["", id]);
 
 // Collie Coordinators are identified by their explicit role; legacy Shepherdr assistant
 // templates are not adopted into a Collie space.
-export const isCoordinator = (k) => k?.state === "live" && k.labels?.["herdr.role"] === "coordinator";
+export const isCoordinator = (k) => k?.state === "live" && k.labels?.[LABELS.role] === "coordinator";
 
 // The live coordinator terminal in a tab, or null. `ps`: panes(), passed in by a caller that
 // asks for many tabs (each panes() call copies every pane).
 export function coordinatorIn(tabId, all = terminals(), ps = null) {
   const [machine, tab] = split(tabId);
-  const direct = all.find((k) => isCoordinator(k) && k.labels?.["herdr.tab"] === tab && split(k.address)[0] === machine);
+  const direct = all.find((k) => isCoordinator(k) && k.labels?.[LABELS.tab] === tab && split(k.address)[0] === machine);
   if (direct) return direct;
   // In Chat mode the agent has no pane and no tab label: its chat pane (herdr.chat) says where it is.
   const chats = new Set((ps ?? panes()).filter((p) => p.mod === "collie-chat" && p.tab === tabId).map((p) => p.pane));
@@ -62,7 +63,7 @@ export const autoCoordinator = () => shared("coordinator.auto") !== false;
 
 // Whose worker a terminal is: its coordinator's address, or its parent's.
 export function parentOf(k, all = terminals()) {
-  const tab = k.labels?.["herdr.coordinator"];
+  const tab = k.labels?.[LABELS.coordinator];
   if (tab) {
     const [machine] = split(k.address);
     const c = coordinatorIn(machine ? `${machine}/${tab}` : tab, all);
@@ -87,7 +88,7 @@ export function agentIn(tabId, all = terminals()) {
 export function entryFor(k, known) {
   if (!k) return null;
   const base = (s) => (s ?? "").split(/[\\/]/).pop();
-  const chosen = k.labels?.["herdr.agent"];
+  const chosen = k.labels?.[LABELS.agent];
   if (chosen) return known.find((a) => base(a.run?.[0]) === chosen) ?? null;
   return known.find((a) => a.key === k.program?.key) ?? known.find((a) => base(a.run?.[0]) === base(k.foreground?.argv?.[0] ?? k.argv?.[0])) ?? null;
 }
@@ -131,7 +132,7 @@ function runningAssistant(space, ps = panes()) {
   const id = String(space.id).split("/").pop(), machine = space.machine ?? "";
   const shown = (k) => ps.some((p) => p.terminal === k.address || (p.mod === "collie-chat" && p.pane === chatPane(k)));
   return terminals().find((k) => isCoordinator(k) && split(k.address)[0] === machine && !shown(k)
-    && [k.labels?.["herdr.coordinator.space"], k.labels?.["herdr.space"]].includes(id)) ?? null;
+    && [k.labels?.[LABELS.coordinatorSpace], k.labels?.[LABELS.space]].includes(id)) ?? null;
 }
 
 // Opens a space's coordinator tab, first in the space: a chat with no agent yet, which starts
@@ -291,7 +292,7 @@ export async function createSpace(folder, settings, machine = null, icon = null)
 }
 
 // A machine's home space (HERD-51): the space at its home folder, whose Assistant also looks after
-// the machine (collie-task's home round). Made when missing, with its Assistant tab, and the view
+// the machine (collie's home round). Made when missing, with its Assistant tab, and the view
 // goes back to where the person was: Herdr's space.new shows the new space.
 export async function makeHomeSpace(machine = null) {
   const at = await homeOf(machine);
@@ -459,10 +460,10 @@ function watchRemoteSpaces(spaces) {
   return fresh;
 }
 
-// The task (collie-task) an agent works on: its key, or null.
-export const taskOf = (k) => k?.labels?.["herdr.task"] ?? null;
+// The task (collie) an agent works on: its key, or null.
+export const taskOf = (k) => k?.labels?.[LABELS.task] ?? null;
 
-// Restarts a task's agent in its tab through collie-task, as `agentKey` or as it was.
+// Restarts a task's agent in its tab through collie, as `agentKey` or as it was.
 export const switchTask = (k, agentKey) =>
   script("task", [taskOf(k), k.foreground?.cwd ?? k.cwd, parentOf(k) ?? "", ...(agentKey ? [agentKey] : [])]);
 

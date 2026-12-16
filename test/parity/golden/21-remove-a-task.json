@@ -1,0 +1,178 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "rm",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "id": 1,
+        "removed": true
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "2",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [
+          "FOLD-3"
+        ],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 2,
+        "key": "$FOLDER#2",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "Make it work",
+        "proof": null,
+        "ready_at": null,
+        "ref": "FOLD-2",
+        "report": null,
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Waits",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "rm",
+        "9",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "No task FOLD-9 in $FOLDER."
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 3,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [
+            "FOLD-3"
+          ],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 2,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Waits",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 3,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "Make it work",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Other",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "5f6307631aba6e07"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#2",
+      "--json"
+    ]
+  ]
+}

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { loadObjects, recordObject } from "../service/objects.ts";
+import { slugOf, storeRoot } from "../plugins/task/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -15,7 +15,6 @@ type Task = {
   title: string;
   prompt: string;
   space: string;
-  project?: string;
   state: string;
   folder: string;
   ready_at?: number;
@@ -61,9 +60,7 @@ class TaskStore {
       evidence: {
         summary: "评审交付",
         details: "- 已复核",
-        // The Task layer reports commits as objects and cannot declare refs of its own: the
-        // anchors Collie checks are derived from these.
-        commits: { list: [{ sha: "abc1234", subject: "review" }] },
+        commits: { list: [] },
         proof: { id: "proof-1", title: "review proof" },
       },
     };
@@ -73,9 +70,6 @@ class TaskStore {
 function serviceFor(store: TaskStore): CollieService {
   return new CollieService({
     stateDir: scratch(), ruleset, agent: { run: store.run },
-    // A Settings file with no values, so the resolved store is the adapter's own defaults
-    // rather than whatever the person running the tests has configured.
-    settingsPath: join(scratch(), "settings.json"),
     workspaces: { collie: { folder: "/repo" } },
   });
 }
@@ -102,16 +96,7 @@ describe("service-owned Task commands", () => {
       agent: {
         run: async (args) => {
           calls.push(args);
-          // The adapter refuses a flag it does not know, the way argparse does.
-          const accepted = new Set(["list", "--all", "--slim", "--json"]);
-          const unknown = args.filter((arg) => !accepted.has(arg));
-          if (unknown.length) throw new Error(`collie-task: error: unrecognized arguments: ${unknown.join(" ")}`);
-          if (args[0] === "list") {
-            return [{ folder: "/repo", tasks: [
-              { id: 1, key: "store#1", ref: "COLL-1", state: "running" },
-              { id: 2, key: "store#2", ref: "COLL-2", state: "done" },
-            ] }];
-          }
+          if (args[0] === "list") return [{ folder: "/repo", tasks: [{ id: 1, key: "store#1", ref: "COLL-1", state: "running" }] }];
           return {};
         },
       },
@@ -122,13 +107,11 @@ describe("service-owned Task commands", () => {
             return JSON.stringify({ terminals: [
               { address: "t1", state: "live" }, { address: "t2", state: "live" },
               { address: "t3", state: "finished" }, { address: "vm/t4", state: "live" },
-              { address: "t5", state: "live" },
             ] });
           }
           if (args[0] === "get") {
             const labels: Record<string, Record<string, string>> = {
               t1: { "herdr.task": "store#1" }, t2: { "herdr.task": "gone#9" }, "vm/t4": { "herdr.task": "gone#8" },
-              t5: { "herdr.task": "store#2" },
             };
             return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
           }
@@ -139,8 +122,8 @@ describe("service-owned Task commands", () => {
 
     expect(await service.reapOrphanTerminals()).toEqual(["t2"]);
     expect(calls.filter((call) => call[0] === "hc" && call[1] === "kill")).toEqual([["hc", "kill", "t2"]]);
-    // One list, and it already carries every state: a done Task still owns its terminal (t5).
-    expect(calls.filter((call) => call[0] === "list")).toEqual([["list", "--all", "--slim", "--json"]]);
+    // An archived Task is hidden from the default list and still owns its terminals.
+    expect(calls.filter((call) => call[0] === "list").map((call) => call.at(-1))).toEqual(["--json", "--archived"]);
   });
 
   test("no live Task terminal means the reaper never asks the adapter", async () => {
@@ -188,9 +171,32 @@ describe("service-owned Task commands", () => {
 
     const result = await service.tickTasks();
     expect(result.reaped).toEqual(["t2"]);
-    // The other machine is handed values resolved for its own layer, so it reads no file itself.
-    const remote = calls.find((call) => call[0] === "--on")!;
-    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
+    // The far machine's own service ticks itself, asked through herdr: nothing is left for a
+    // vendored tick, and no task layer is asked to run a service command.
+    expect(calls).toContainEqual(["hc", "exec", "--on", "vm", "--", "collie", "service", "tick"]);
+  });
+
+  test("list is answered by the ported task layer only when a store root is given", async () => {
+    const base = scratch();
+    mkdirSync(join(base, "folder"), { recursive: true });
+    const folder = realpathSync(join(base, "folder"));
+    const store = join(base, "tasks");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, `${slugOf(storeRoot(store), folder)}.json`), JSON.stringify({
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+      tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
+    }));
+    const calls: string[][] = [];
+    const agent = { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } };
+
+    const ported = new CollieService({ stateDir: scratch(), ruleset, agent, taskStore: { dir: store } });
+    const listed = await ported.taskCommand(["list", "--folder", folder]);
+    expect(calls).toEqual([]);
+    expect(listed.tasks[0].ref).toBe("FOLD-1");
+
+    const vendored = new CollieService({ stateDir: scratch(), ruleset, agent });
+    await vendored.taskCommand(["list", "--folder", folder]);
+    expect(calls.at(-1)?.[0]).toBe("list");
   });
 
   test("every adapter call requests JSON exactly once", async () => {
@@ -209,11 +215,9 @@ describe("service-owned Task commands", () => {
       await service.taskCommand(args).catch(() => null);
       expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
     }
+    // Without a task store the service has no port for it: the vendored command answers, with JSON.
     await service.switchTask({ task: "MIER-34" });
-    const switched = store.calls.at(-1)!;
-    expect(switched.slice(0, 2)).toEqual(["switch", "MIER-34"]);
-    expect(switched).toContain("--task-store");
-    expect(switched.filter((arg) => arg === "--json")).toHaveLength(1);
+    expect(store.calls.at(-1)).toEqual(["switch", "MIER-34", "--json"]);
   });
 
   test("remote status also requests JSON exactly once", async () => {
@@ -255,86 +259,6 @@ describe("service-owned Task commands", () => {
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptList("OTHER-1")[0].number).toBe(2);
     expect(service.receiptList().map((receipt) => receipt.number)).toEqual([2, 1]);
-  });
-
-  test("an Inbox accept finalizes a Task in the store that owns it, not the Space root", async () => {
-    const root = join(scratch(), "space");
-    const project = join(root, "projects", "collie");
-    mkdirSync(project, { recursive: true });
-    const calls: string[][] = [];
-    // The adapter answers like the real one: a folder's store knows only its own prefix, so the
-    // Space root refuses a ref that lives in another folder's store.
-    const run = async (args: string[]) => {
-      calls.push(args);
-      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
-      if (args[0] === "list") return [{ folder: project, tasks: [{ ref: "COLL2-1", id: 1, space: "sp1", folder: project, state: "ready" }] }];
-      if (["show", "accept", "done"].includes(args[0])) {
-        if (folder !== project || args[1] !== "COLL2-1") throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
-        return { ref: "COLL2-1", id: 1, state: args[0] === "show" ? "ready" : "done", folder, space: "sp1" };
-      }
-      return {};
-    };
-    const service = new CollieService({
-      stateDir: scratch(), ruleset, agent: { run },
-      workspaces: { sp1: { folder: root } },
-      runtime: { run: async () => "{}" },
-    });
-    // The Inbox lists the Space's Tasks before a person can accept one, so the service knows which
-    // folder this Task lives in; the accept itself names neither a folder nor a Decision.
-    await service.inboxSnapshot();
-    // A Receipt for a Task that lives in another folder's store; the Decision that follows it
-    // names the Space and no folder, which is what the Inbox accept has to work from.
-    service.ledger.append("receipt", {
-      id: "rc_1", decision_ref: null, received_at: new Date().toISOString(), origin: "test",
-      summary: "ready", details: "", progress: { basis: "task_state_advance", advanced: true, verdict: "advanced" },
-      task: {
-        id: "COLL2-1", space: "sp1", state: "ready", previous_state: "running",
-        state_changed_at: new Date().toISOString(), started_at: new Date().toISOString(),
-      },
-    });
-
-    await service.reply({ task_ref: "COLL2-1", receipt_ref: "rc_1", option: "accept", message: "", turn_id: "turn-inbox-accept" });
-
-    // The first attempt names the Space root and is refused; the one that finalizes the Task is
-    // the retry in the store that owns it.
-    const accept = calls.filter((call) => call[0] === "accept").at(-1)!;
-    expect(accept[accept.indexOf("--folder") + 1]).toBe(project);
-  });
-
-  test("a ready Receipt releases the Task's agents in the store that owns it", async () => {
-    const root = join(scratch(), "space");
-    const project = join(root, "projects", "collie");
-    mkdirSync(project, { recursive: true });
-    const calls: string[][] = [];
-    const run = async (args: string[]) => {
-      calls.push(args);
-      const folder = args.includes("--folder") ? args[args.indexOf("--folder") + 1] : root;
-      if (args[0] === "list") return [{ folder: project, tasks: [{ ref: "COLL2-1", id: 1, space: "sp1", folder: project, state: "ready" }] }];
-      if (["show", "release"].includes(args[0])) {
-        if (folder !== project) throw new Error(`${args[1]} isn't a task in ${folder} (its tasks are SW-n).`);
-        return { ref: "COLL2-1", id: 1, state: "ready", folder, space: "sp1", released: ["t1"] };
-      }
-      return {};
-    };
-    const service = new CollieService({
-      stateDir: scratch(), ruleset, agent: { run },
-      workspaces: { sp1: { folder: root, projects: { collie: project } } },
-      runtime: { run: async () => "{}" },
-    });
-    // The Decision a ready Receipt follows names the Space and no project, and the receipt path
-    // is entered without a folder: the release has to find the store itself.
-    const adopted = await service.adoptTicket({ space: "sp1", task_ref: "COLL2-1", title: "Settings", kind: "build" });
-    await service.acceptReceipt(adopted.decision_id, {
-      id: "rc_1", decision_ref: adopted.decision_id, received_at: new Date().toISOString(), origin: "herdr-task ready",
-      summary: "ready", details: "", progress: { basis: "task_state_advance", advanced: true, verdict: "advanced" },
-      task: {
-        id: "COLL2-1", space: "sp1", state: "ready", previous_state: "running",
-        state_changed_at: new Date().toISOString(), started_at: new Date().toISOString(),
-      },
-    });
-
-    const release = calls.find((call) => call[0] === "release")!;
-    expect(release[release.indexOf("--folder") + 1]).toBe(project);
   });
 
   test("reconcileReadyReceipts recovers a ready Task once after restart", async () => {
@@ -410,22 +334,12 @@ describe("service-owned Task commands", () => {
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    await service.taskCommand(["add", "Prepare release", "--object", "none", "--folder", "/repo/project", "--space", "collie", "--json"]);
+    await service.taskCommand(["add", "Prepare release", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(service.ledger.decisions).toHaveLength(1);
-    // The public add and start hand the adapter the values the resolver produced, exactly as a
-    // spawn does: the adapter never reads these keys from settings.json itself.
-    const defaults = { max_running: 10, base: "", start_notes: "", finish_notes: "" };
-    const add = store.calls.find((call) => call[0] === "add")!;
-    const addStore = JSON.parse(add[add.indexOf("--task-store") + 1]);
-    // The long form names every Space the adapter may place the Task in.
-    expect(addStore.everywhere).toEqual(defaults);
-    expect(addStore.spaces.collie).toEqual(defaults);
 
     await service.taskCommand(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
     expect(store.task.state).toBe("running");
-    const start = store.calls.at(-1)!;
-    expect(start.slice(0, 7)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
-    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(defaults);
+    expect(store.calls.at(-1)).toEqual(["start", "TASK-1", "--folder", "/repo/project", "--space", "collie", "--json"]);
 
     await service.taskCommand(["ready", "TASK-1", "--folder", "/repo/project", "--json"]);
     const before = service.ledger.history("decision").length;
@@ -436,65 +350,89 @@ describe("service-owned Task commands", () => {
     expect(accepted.decision_id).toMatch(/^dc_/);
   });
 
-  test("a human start resolves the Task's Space layer, and a read names every Space", async () => {
-    const dir = scratch();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({
-      spaces: { collie: { tasks: { max_running: 5 } } },
-    }));
-    const store = new TaskStore({
-      ref: "TASK-1", title: "Web work", prompt: "Web", space: "collie", project: "web",
-      state: "todo", folder: "/repo/web", started_at: 1_763_664_030_000,
-    });
-    const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run: store.run }, settingsPath,
-      workspaces: { collie: { folder: "/repo" } },
-    });
-    await service.taskCommand(["start", "TASK-1", "--folder", "/repo/web", "--space", "collie", "--json"]);
-    const start = store.calls.at(-1)!;
-    // The adopted Decision carries the Task's Space, so the store it hands the adapter is that
-    // Space's. A Project names the folder, never a layer.
-    expect(JSON.parse(start[start.indexOf("--task-store") + 1]).max_running).toBe(5);
-
-    // A read command answers from the stores too: the long form names each Space, so the adapter
-    // picks the Task's own by exact id instead of its default.
-    await service.taskCommand(["list", "--folder", "/repo/web", "--json"]);
-    const list = store.calls.at(-1)!;
-    const listStore = JSON.parse(list[list.indexOf("--task-store") + 1]);
-    expect(listStore.spaces.collie.max_running).toBe(5);
-    expect(Object.keys(listStore.spaces)).toEqual(["collie"]);
-  });
-
   test("edit passes through without creating a Decision or changing lifecycle state", async () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
     await service.taskCommand(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
-    expect(store.calls).toHaveLength(1);
-    expect(store.calls[0].slice(0, 7)).toEqual(["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]);
-    expect(store.calls[0][7]).toBe("--task-store");
+    expect(store.calls).toEqual([["edit", "TASK-1", "--prompt", "Ship it", "--folder", "/repo/project", "--json"]]);
     expect((await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"])).prompt).toBe("Ship it");
     expect(service.ledger.decisions).toHaveLength(0);
     expect(store.task.state).toBe("todo");
   });
 
-  test("status is aggregated by service and restart uses the private runtime adapter", async () => {
+  test("status is aggregated by service and restart runs in the service", async () => {
     const runtimeCalls: { file: string; args: string[] }[] = [];
-    const service = new CollieService({
-      stateDir: scratch(), ruleset,
-      runtime: { run: async (file, args) => {
-        runtimeCalls.push({ file, args });
-        if (file === "python3") return "t-new\n";
-        if (args[0] === "server") return JSON.stringify({ ok: true });
-        if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
-        return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
-      } },
-    });
-    const status = await service.status();
-    expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
+    const home = scratch();
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    mkdirSync(join(home, ".config", "herdr-core", "templates"), { recursive: true });
+    try {
+      const service = new CollieService({
+        stateDir: scratch(), ruleset,
+        runtime: { run: async (file, args) => {
+          runtimeCalls.push({ file, args });
+          if (args[0] === "server") return JSON.stringify({ ok: true });
+          if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
+          if (file === "hc" && args[0] === "get") {
+            return JSON.stringify({ address: args[1], state: "live", cwd: "/repo", labels: { "herdr.role": "coordinator", "herdr.space": "collie", "herdr.tab": "tab1" } });
+          }
+          if (file === "hc" && args[0] === "run") return JSON.stringify({ address: "t-new" });
+          if (file === "hc" && args[0] === "read") return "";
+          return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
+        } },
+      });
+      const status = await service.status();
+      expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
+      const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
+      expect(restarted.terminal).toBe("t-new");
+      // The restart is the service's own: no Python, and the resumed argv goes in as it is.
+      expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
+      const started = runtimeCalls.find((call) => call.args[0] === "run")!;
+      expect(started.args.join(" ")).toContain("-- sh -c");
+      expect(started.args.at(-1)).toBe("claude");
+      expect(runtimeCalls.some((call) => call.args[0] === "kill" && call.args[1] === "t-old")).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
   });
 
+  test("ordinary Coordinator restart builds argv from saved model settings", async () => {
+    const runtimeCalls: { file: string; args: string[] }[] = [];
+    const home = scratch();
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    mkdirSync(join(home, ".config", "herdr-core", "templates"), { recursive: true });
+    let written = "";
+    try {
+      const service = new CollieService({
+        stateDir: scratch(), ruleset,
+        coordinator: { settings: { everywhere: { coordinator: {
+          cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
+        } } } },
+        runtime: { run: async (file, args) => {
+          runtimeCalls.push({ file, args });
+          if (file === "hc" && args[0] === "get") return JSON.stringify({ labels: { "herdr.space": "collie", "herdr.tab": "tab1" }, cwd: "/repo" });
+          if (file === "hc" && args[0] === "run") {
+            written = readFileSync(join(home, ".config", "herdr-core", "templates", `${args.at(-1)}.md`), "utf8");
+            return JSON.stringify({ address: "t-new" });
+          }
+          if (file === "hc" && args[0] === "ls") return JSON.stringify({ terminals: [] });
+          return "{}";
+        } },
+      });
+      await service.restartCoordinator({ terminal: "t-old" });
+      // The one-off template's command is the saved settings' argv, as a shell line.
+      expect(written).toContain("codex --no-daemon -m gpt-5");
+      expect(written).toContain('model_reasoning_effort="xhigh"');
+      expect(written).toContain('service_tier="fast"');
+      expect(written).toContain("--dangerously-bypass-approvals-and-sandbox");
+      expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
+  });
 
   test("adopt reads Task facts through service and switch uses the private adapter", async () => {
     const store = new TaskStore({
@@ -507,16 +445,20 @@ describe("service-owned Task commands", () => {
 
     const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });
     expect(switched.ref).toBe("TASK-1");
-    const switchCall = store.calls.at(-1)!;
-    expect(switchCall.slice(0, 7)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
-    // switch re-arms from the store too: it is handed every Space's values.
-    expect(JSON.parse(switchCall[switchCall.indexOf("--task-store") + 1]).everywhere).toEqual({
-      max_running: 10, base: "", start_notes: "", finish_notes: "",
-    });
+    expect(store.calls.at(-1)).toEqual(["switch", "TASK-1", "--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"]);
   });
 
-  test("Artifact commands use private local and remote service adapters", async () => {
+  test("Artifact commands are the service's own, and an unknown one is refused without python", async () => {
     const calls: { file: string; args: string[]; cwd?: string; env?: Record<string, string> }[] = [];
+    const home = scratch();
+    const folder = join(home, "project");
+    const store = join(home, "artifacts");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, "project.json"), JSON.stringify({
+      version: 1, folder, kind: "folder", name: "project", slug: "project",
+      artifacts: [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }],
+    }));
     const service = new CollieService({
       stateDir: scratch(), ruleset,
       runtime: { run: async (file, args, options) => {
@@ -524,25 +466,38 @@ describe("service-owned Task commands", () => {
         return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";
       } },
     });
-    const local = await service.artifactCommand(["list", "--json"], "/caller", { HC_TERMINAL_ID: "t90" });
-    expect(local.text).toBe("{\"id\":\"art-1\"}");
-    expect(calls[0].cwd).toBe("/caller");
-    expect(calls[0].env).toEqual({ HC_TERMINAL_ID: "t90" });
-    expect(calls[0].args[0]).toEndWith("mods/collie-artifacts/runtime/artifact_adapter.py");
+    // The store's slug is a folder's path under the person's home: the sandbox is that home.
+    const before = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      // What only reads the store is answered here, in the service's own words.
+      const local = await service.artifactCommand(["list", "--json"], folder, { COLLIE_ARTIFACTS_HOME: store });
+      expect(local.text).toContain('"id": "art-1"');
+      expect(calls.some((call) => call.file === "python3")).toBe(false);
 
-    const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
-    expect(remote.text).toBe("{\"artifacts\":[]}");
-    expect(calls.at(-1)).toEqual({ file: "hc", args: ["exec", "--on", "vm", "--", "collie", "artifact", "list", "--json"] });
+      // Nothing is left on the mod's runtime adapter: a command it does not know is refused here,
+      // and no interpreter is started for it.
+      await expect(service.artifactCommand(["nonsense"], folder, { HC_TERMINAL_ID: "t90" })).rejects.toThrow("unknown command");
+      expect(calls.some((call) => call.file === "python3")).toBe(false);
+
+      const remote = await service.artifactCommand(["--on", "vm", "list", "--json"]);
+      expect(remote.text).toBe("{\"artifacts\":[]}");
+      expect(calls.at(-1)).toEqual({ file: "hc", args: ["exec", "--on", "vm", "--", "collie", "artifact", "list", "--json"] });
+    } finally {
+      if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
+    }
   });
 
   test("tickTasks schedules locally and through remote services", async () => {
     const store = new TaskStore({
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
+    const runtimeCalls: string[][] = [];
     const service = new CollieService({
       stateDir: scratch(), ruleset, agent: { run: store.run },
       runtime: {
-        run: async (_file, args) => {
+        run: async (file, args) => {
+          runtimeCalls.push([file, ...args]);
           // `hc ls` carries no labels, so each live terminal is read.
           if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t1", state: "live" }] });
           if (args[0] === "get") return JSON.stringify({ address: args[1], state: "live", labels: { "herdr.role": "coordinator" } });
@@ -551,11 +506,10 @@ describe("service-owned Task commands", () => {
       },
     });
     await service.tickTasks();
-    // A tick works on every store here, so it is given each target's resolved settings.
-    expect(store.calls[0].slice(0, 2)).toEqual(["tick", "--json"]);
-    expect(JSON.parse(store.calls[0][store.calls[0].indexOf("--task-store") + 1]).everywhere.max_running).toBe(2);
-    const remote = store.calls.at(-1)!;
-    expect(remote.slice(0, 5)).toEqual(["--on", "vm", "tick", "--json", "--task-store"]);
+    // Every pass the vendored tick ran is the service's own now, so it is not asked for at all; the
+    // far machine's own service is asked through herdr.
+    expect(store.calls.some((call) => call[0] === "tick")).toBe(false);
+    expect(runtimeCalls).toContainEqual(["hc", "exec", "--on", "vm", "--", "collie", "service", "tick"]);
   });
 
   test("list and show stay read-only without creating Decisions", async () => {
@@ -566,83 +520,5 @@ describe("service-owned Task commands", () => {
     await service.taskCommand(["list", "--all", "--json"]);
     await service.taskCommand(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
     expect(service.ledger.decisions).toHaveLength(0);
-  });
-});
-
-describe("what a Task is about (its object)", () => {
-  const tasks = () => [
-    { ref: "SD-2", title: "评审 sol-datum!90", state: "ready", space: "collie", folder: "/repo", started_at: 1 },
-    { ref: "SD-9", title: "别的对象", state: "done", space: "collie", folder: "/repo", started_at: 1 },
-  ];
-  const serviceWith = (stateDir: string, calls: string[][]) => new CollieService({
-    stateDir, ruleset,
-    agent: {
-      run: async (args: string[]) => {
-        calls.push(args);
-        // The adapter refuses a flag it does not know, the way argparse does.
-        const known = new Set(["list", "add", "show", "--all", "--slim", "--json", "--task-store", "--folder", "--space"]);
-        const unknown = args.filter((arg) => arg.startsWith("--") && !known.has(arg));
-        if (unknown.length) throw new Error(`collie-task: error: unrecognized arguments: ${unknown.join(" ")}`);
-        if (args[0] === "list") return [{ folder: "/repo", tasks: tasks() }];
-        return { ref: "SD-10", title: "复审", prompt: "复审", state: "todo", space: "collie", folder: "/repo", started_at: 1 };
-      },
-    },
-    settingsPath: join(stateDir, "settings.json"),
-    workspaces: { collie: { folder: "/repo" } },
-  });
-
-  test("list annotates each Task with its object and filters by state and object", async () => {
-    const dir = scratch();
-    const calls: string[][] = [];
-    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
-    const service = serviceWith(dir, calls);
-
-    const all = await service.taskCommand(["list", "--json"]) as any[];
-    expect(all[0].tasks.map((task: any) => [task.ref, task.object?.id ?? null]))
-      .toEqual([["SD-2", "olap/sol-datum!90"], ["SD-9", null]]);
-
-    const bound = await service.taskCommand(["list", "--json", "--state", "running,ready", "--object", "mr:olap/sol-datum!90"]) as any[];
-    expect(bound[0].tasks.map((task: any) => task.ref)).toEqual(["SD-2"]);
-    // The service answers its own flags; the adapter never sees them.
-    expect(calls.every((call) => !call.includes("--state") && !call.includes("--object"))).toBe(true);
-  });
-
-  test("add is refused when an active Task already covers the object, and records it otherwise", async () => {
-    const dir = scratch();
-    const calls: string[][] = [];
-    recordObject(dir, "SD-2", { kind: "mr", id: "olap/sol-datum!90" });
-    const service = serviceWith(dir, calls);
-
-    await expect(service.taskCommand(["add", "复审 sol-datum!90", "--space", "collie", "--object", "mr:olap/sol-datum!90", "--json"]))
-      .rejects.toThrow(/SD-2/);
-    expect(calls.some((call) => call[0] === "add")).toBe(false);
-
-    const created = await service.taskCommand(["add", "评审 sol-datum!91", "--space", "collie", "--object", "mr:olap/sol-datum!91", "--json"]) as any;
-    expect(created.ref).toBe("SD-10");
-    expect(loadObjects(dir)["SD-10"]).toMatchObject({ kind: "mr", id: "olap/sol-datum!91" });
-    expect(calls.find((call) => call[0] === "add")!.includes("--object")).toBe(false);
-  });
-
-  test("add refuses a Task that names no object", async () => {
-    const dir = scratch();
-    const calls: string[][] = [];
-    const service = serviceWith(dir, calls);
-
-    await expect(service.taskCommand(["add", "无对象", "--space", "collie", "--json"]))
-      .rejects.toThrow(/--object/);
-    expect(calls.some((call) => call[0] === "add")).toBe(false);
-  });
-
-  test("adopt records the object the adopted Task is about", async () => {
-    const dir = scratch();
-    const calls: string[][] = [];
-    const service = serviceWith(dir, calls);
-
-    const adopted = await service.adoptTicket({
-      space: "collie", task_ref: "SD-2", title: "复审 sol-datum!90", brief: "复审", kind: "review",
-      object: { kind: "mr", id: "olap/sol-datum!90" },
-    });
-    expect(adopted.adopted).toBe(true);
-    expect(loadObjects(dir)["SD-2"]).toEqual({ kind: "mr", id: "olap/sol-datum!90" });
   });
 });

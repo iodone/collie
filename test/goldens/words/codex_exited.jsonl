@@ -1,0 +1,2 @@
+{"type": "response_item", "timestamp": "2023-11-14T22:13:20.000Z", "payload": {"type": "function_call", "call_id": "c1", "arguments": "{\"session_id\": 42}"}}
+{"type": "response_item", "timestamp": "2023-11-14T22:13:21.000Z", "payload": {"type": "function_call_output", "call_id": "c1", "output": "{\"session_id\": 42, \"exit_code\": 0}"}}

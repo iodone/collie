@@ -1,0 +1,395 @@
+{
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--at",
+        "2030-01-02 09:00",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "queue": {
+          "argv": [
+            "claude",
+            "--settings",
+            "{\"fastMode\": false}"
+          ],
+          "parent": null,
+          "space": "alpha"
+        },
+        "ready_at": null,
+        "reason": "Starts <clock> (in <span>)",
+        "ref": "FOLD-1",
+        "report": null,
+        "scheduled_for": "<ts>",
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Schedule me",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "4",
+        "--folder",
+        "$FOLDER",
+        "--in",
+        "6h",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agent": "codex",
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 4,
+        "key": "$FOLDER#4",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "queue": {
+          "argv": [
+            "codex",
+            "--no-daemon",
+            "-c",
+            "service_tier=\"default\""
+          ],
+          "parent": null,
+          "space": "alpha"
+        },
+        "ready_at": null,
+        "reason": "Starts <clock> (in <span>)",
+        "ref": "FOLD-4",
+        "report": null,
+        "scheduled_for": "<ts>",
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Own agent",
+        "why": null,
+        "worktree": null
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "2",
+        "--folder",
+        "$FOLDER",
+        "--at",
+        "2030-01-02 09:00",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-2 is done; only todo, running or ready tasks can start."
+      }
+    },
+    {
+      "argv": [
+        "start",
+        "3",
+        "--folder",
+        "$FOLDER",
+        "--at",
+        "2030-01-02 09:00",
+        "--json"
+      ],
+      "exit": 1,
+      "json": {
+        "error": "FOLD-3 has already started; only a todo task can be scheduled."
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "$FOLDER",
+        "--json"
+      ],
+      "exit": 0,
+      "json": {
+        "agents": [],
+        "base": null,
+        "branch": null,
+        "created_at": "<ts>",
+        "depends_on": [],
+        "details": null,
+        "done_at": null,
+        "done_by": null,
+        "folder": "$FOLDER",
+        "id": 1,
+        "key": "$FOLDER#1",
+        "live": [],
+        "mode": "here",
+        "needs": null,
+        "own_work": false,
+        "prefix": "FOLD",
+        "progress": null,
+        "project": null,
+        "prompt": "",
+        "proof": null,
+        "queue": {
+          "argv": [
+            "claude",
+            "--settings",
+            "{\"fastMode\": false}"
+          ],
+          "parent": null,
+          "space": "alpha"
+        },
+        "ready_at": null,
+        "ref": "FOLD-1",
+        "report": null,
+        "scheduled_for": "<ts>",
+        "settings": [
+          {
+            "by": null,
+            "label": "Agent",
+            "text": "claude",
+            "value": {
+              "agent": "claude",
+              "effort": null,
+              "model": null
+            }
+          },
+          {
+            "by": null,
+            "label": "Proof",
+            "text": "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, plus a \"Not proven\" list; then say ready with --proof <its id>",
+            "value": true
+          }
+        ],
+        "space": "alpha",
+        "start": null,
+        "started_at": null,
+        "state": "todo",
+        "status": "todo",
+        "status_text": "To do",
+        "subagents": [],
+        "summary": null,
+        "title": "Schedule me",
+        "why": null,
+        "worktree": null
+      }
+    }
+  ],
+  "store": {
+    "$FOLDER.json": {
+      "folder": "$FOLDER",
+      "kind": "folder",
+      "name": "folder",
+      "next": 5,
+      "prefix": "FOLD",
+      "slug": "$FOLDER",
+      "tasks": [
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 1,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "queue": {
+            "argv": [
+              "claude",
+              "--settings",
+              "{\"fastMode\": false}"
+            ],
+            "parent": null,
+            "space": "alpha"
+          },
+          "ready_at": null,
+          "scheduled_for": "<ts>",
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Schedule me",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": "<ts>",
+          "done_by": "human",
+          "id": 2,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "done",
+          "summary": null,
+          "title": "Already done",
+          "worktree": null
+        },
+        {
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 3,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "ready_at": null,
+          "space": "alpha",
+          "start": null,
+          "started_at": "<ts>",
+          "state": "running",
+          "summary": null,
+          "title": "Already running",
+          "worktree": null
+        },
+        {
+          "agent": "codex",
+          "agents": [],
+          "base": null,
+          "branch": null,
+          "created_at": "<ts>",
+          "depends_on": [],
+          "details": null,
+          "done_at": null,
+          "done_by": null,
+          "id": 4,
+          "mode": "here",
+          "progress": null,
+          "project": null,
+          "prompt": "",
+          "proof": null,
+          "queue": {
+            "argv": [
+              "codex",
+              "--no-daemon",
+              "-c",
+              "service_tier=\"default\""
+            ],
+            "parent": null,
+            "space": "alpha"
+          },
+          "ready_at": null,
+          "scheduled_for": "<ts>",
+          "space": "alpha",
+          "start": null,
+          "started_at": null,
+          "state": "todo",
+          "summary": null,
+          "title": "Own agent",
+          "worktree": null
+        }
+      ],
+      "version": 1
+    }
+  },
+  "labels": {},
+  "terminals": {
+    "started": [],
+    "killed": []
+  },
+  "files": {
+    "settings.json": "3d607306219b2698",
+    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
+    "tasks/$FOLDER.json": "1010b56edf5c5985"
+  },
+  "hc": [
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#1",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#4",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#2",
+      "--json"
+    ],
+    [
+      "ls",
+      "--label",
+      "herdr.task=$FOLDER#3",
+      "--json"
+    ]
+  ]
+}

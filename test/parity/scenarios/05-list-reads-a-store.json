@@ -1,0 +1,43 @@
+{
+  "name": "list-reads-a-store",
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\":1,\"folder\":\"{{folder}}\",\"kind\":\"folder\",\"name\":\"folder\",\"prefix\":\"FOLD\",\"next\":3,\"tasks\":[{\"id\":1,\"title\":\"First\",\"prompt\":\"\",\"mode\":\"here\",\"state\":\"todo\",\"created_at\":1700000000000,\"started_at\":null,\"ready_at\":null,\"done_at\":null,\"done_by\":null,\"space\":\"alpha\",\"project\":null,\"worktree\":null,\"branch\":null,\"base\":null,\"start\":null,\"agents\":[],\"progress\":null,\"summary\":null,\"details\":null,\"proof\":null,\"depends_on\":[]},{\"id\":2,\"title\":\"Second\",\"prompt\":\"\",\"mode\":\"here\",\"state\":\"done\",\"created_at\":1700000001000,\"started_at\":1700000002000,\"ready_at\":1700000003000,\"done_at\":1700000004000,\"done_by\":\"human\",\"space\":\"alpha\",\"project\":null,\"worktree\":null,\"branch\":null,\"base\":null,\"start\":null,\"agents\":[],\"progress\":null,\"summary\":\"Delivered\",\"details\":\"- checked\",\"proof\":{\"id\":\"p1\",\"title\":\"Proof\"},\"depends_on\":[]}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "{{folder}}",
+        "--slim"
+      ]
+    },
+    {
+      "argv": [
+        "list",
+        "--all"
+      ]
+    },
+    {
+      "argv": [
+        "list",
+        "--folder",
+        "{{folder}}",
+        "--archived"
+      ]
+    }
+  ],
+  "ported": true
+}

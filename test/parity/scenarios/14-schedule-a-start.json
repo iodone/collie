@@ -1,0 +1,66 @@
+{
+  "name": "schedule-a-start",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 5, \"tasks\": [{\"id\": 1, \"title\": \"Schedule me\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 2, \"title\": \"Already done\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"done\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": 1700000002000, \"done_by\": \"human\", \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 3, \"title\": \"Already running\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}, {\"id\": 4, \"title\": \"Own agent\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": [], \"agent\": \"codex\"}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "start",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--at",
+        "2030-01-02 09:00"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "start",
+        "4",
+        "--folder",
+        "{{folder}}",
+        "--in",
+        "6h"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "start",
+        "2",
+        "--folder",
+        "{{folder}}",
+        "--at",
+        "2030-01-02 09:00"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "start",
+        "3",
+        "--folder",
+        "{{folder}}",
+        "--at",
+        "2030-01-02 09:00"
+      ],
+      "given": {}
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}

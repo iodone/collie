@@ -8,6 +8,7 @@ ticket-dot.js: collie-inbox
 artview.js: collie-inbox collie-artifacts
 definition-files.js: collie-settings
 agent.js: collie-chat collie-settings
+model-discovery.js: collie-chat collie-settings
 settings.js: collie-chat collie-settings
 core/agents.js: collie-chat collie-settings collie-chat-models
 core/settings.js: collie-chat collie-settings
@@ -28,3 +29,4 @@ worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu 
 core/worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs collie-changes collie-space-menu
 worktree-tabs.js: collie-files collie-changes
 core/terminal-status.js: collie-agents collie-chat collie-pane-chat
+core/labels.js: collie-agents collie-artifacts collie-chat collie-chat-image collie-chrome collie-close-space collie-inbox collie-pane-chat collie-settings collie-space collie-tabs collie-worktree

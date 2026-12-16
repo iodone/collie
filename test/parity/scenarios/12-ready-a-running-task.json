@@ -1,0 +1,112 @@
+{
+  "name": "ready-a-running-task",
+  "ported": true,
+  "settings": {
+    "tasks": {
+      "worktrees": false
+    }
+  },
+  "files": {
+    "tasks/{{store}}": "{\"version\": 1, \"folder\": \"{{folder}}\", \"kind\": \"folder\", \"name\": \"folder\", \"prefix\": \"FOLD\", \"next\": 3, \"tasks\": [{\"id\": 1, \"title\": \"Deliver\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"running\", \"created_at\": 1700000000000, \"started_at\": 1700000000000, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [{\"address\": \"t1\", \"agent\": \"claude\", \"argv\": [\"claude\"], \"at\": 1700000000000}], \"progress\": {\"text\": \"Working\", \"at\": 1700000000000, \"set\": 1700000000000, \"done\": 40, \"left\": 300000}, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": [], \"attention\": \"Something to look at\"}, {\"id\": 2, \"title\": \"Not running\", \"prompt\": \"\", \"mode\": \"here\", \"state\": \"todo\", \"created_at\": 1700000000000, \"started_at\": null, \"ready_at\": null, \"done_at\": null, \"done_by\": null, \"space\": \"alpha\", \"project\": null, \"worktree\": null, \"branch\": null, \"base\": null, \"start\": null, \"agents\": [], \"progress\": null, \"summary\": null, \"details\": null, \"proof\": null, \"depends_on\": []}]}",
+    "artifacts/{{store}}": "{\"folder\": \"{{folder}}\", \"artifacts\": [{\"id\": \"unbound\", \"title\": \"Unbound · Proof\", \"task\": null, \"files\": [\"recipe.json\"], \"at\": 9999999999999}, {\"id\": \"proof-1\", \"title\": \"FOLD-1: delivery · Proof\", \"task\": \"FOLD-1\", \"files\": [\"recipe.json\"], \"at\": 1700000000000}, {\"id\": \"panel\", \"title\": \"FOLD-1: panel · Proof\", \"task\": \"FOLD-1\", \"files\": [\"main.js\"], \"at\": 1700000000001}]}"
+  },
+  "steps": [
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "The harness records what a command does",
+        "--details",
+        "- Recorded the six effects\n- Checked them"
+      ],
+      "given": {
+        "t1": {
+          "state": "live",
+          "status": {
+            "app": "claude",
+            "state": "working"
+          },
+          "foreground": {
+            "name": "claude"
+          },
+          "turn": 3,
+          "labels": {
+            "herdr.task": "{{slug}}#1",
+            "herdr.role": "driver"
+          }
+        }
+      }
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "2",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "Not yet",
+        "--details",
+        "- no"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "Again",
+        "--details",
+        "- no"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "",
+        "--details",
+        "- no"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "No details"
+      ]
+    },
+    {
+      "argv": [
+        "ready",
+        "1",
+        "--folder",
+        "{{folder}}",
+        "--summary",
+        "Wrong proof",
+        "--details",
+        "- no",
+        "--proof",
+        "panel"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,862 @@
+#!/usr/bin/env bun
+// Offline, manifest-driven installer for the collie add-on.
+//
+// Installed on its own beside the entry (bin/collie), which runs it for install, update, doctor,
+// uninstall and the service's own install/uninstall/start/stop.
+
+import { createHash } from "node:crypto";
+import {
+  accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeSync,
+} from "node:fs";
+import { homedir, platform } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+const NAME = "collie";
+const APP = ".config/herdr-app";
+const CORE = ".config/herdr-core";
+const STATE = ".local/state/collie";
+const CONFIG = ".config/collie";
+const RUNTIME = ".local/share/collie";
+const HELPERS = ".local/bin";
+const SOURCE = resolve(import.meta.dir, "..");
+/** Herdr ships these; collie's layout may name them but must not install or doctor them. */
+const HERDR_MODS = new Set(["pane", "spaces", "workspace-chrome", "workspace-status"]);
+
+class InstallError extends Error {}
+
+const out = (text: string): void => { process.stdout.write(`${text}\n`); };
+const err = (text: string): void => { process.stderr.write(`${text}\n`); };
+
+// ---- paths and files --------------------------------------------------------------------------
+
+const isFile = (path: string): boolean => {
+  try { return statSync(path).isFile(); } catch { return false; }
+};
+const isDir = (path: string): boolean => {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+};
+
+function sha256(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function readJson(path: string): any {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new InstallError(`cannot read JSON ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+const appRoot = (root: string): string => join(root, APP);
+
+/** A destination under the installation root; never through a symlink, never outside it. */
+function targetPath(root: string, rel: string): string {
+  if (!rel || isAbsolute(rel) || rel.split("/").includes("..")) throw new InstallError(`unsafe installation path: ${rel}`);
+  let path = root;
+  for (const part of rel.split("/")) {
+    path = join(path, part);
+    try {
+      if (lstatSync(path).isSymbolicLink()) throw new InstallError(`refusing to follow symlink in installation root: ${path}`);
+    } catch (error) {
+      if (error instanceof InstallError) throw error;
+    }
+  }
+  return path;
+}
+
+function validateRoot(root: string): void {
+  for (const rel of [APP, CORE, STATE, RUNTIME, HELPERS]) targetPath(root, rel);
+}
+
+const manifestPath = (root: string): string => targetPath(root, `${APP}/installed.collie.json`);
+
+function loadManifest(root: string, required = false): any {
+  const path = manifestPath(root);
+  if (!existsSync(path)) {
+    if (required) throw new InstallError(`not installed at ${root}; missing ${path}`);
+    return { schema: 1, name: NAME, files: {}, modes: {}, owned_keys: {} };
+  }
+  const data = readJson(path);
+  if (data?.name !== NAME || !data.files || typeof data.files !== "object") {
+    throw new InstallError(`${path} is not a ${NAME} manifest; refusing to modify it`);
+  }
+  return data;
+}
+
+/** Home-relative destinations, without enumerating individual mods. */
+function sourceFiles(source: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const addTree = (directory: string, destination: string): void => {
+    const base = join(source, directory);
+    if (!isDir(base)) return;
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        const path = join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          if (entry.name === "__pycache__" || entry.name === ".last") continue;
+          walk(path);
+          continue;
+        }
+        // Nothing Collie runs is Python: the baselines the tests compare against (the vendored task
+        // layer is not installed at all, and the artifact adapter stays in the checkout) are not shipped.
+        if (!entry.isFile() || entry.name.endsWith(".py") || entry.name.endsWith(".pyc")) continue;
+        files.set(`${destination}/${relative(base, path).split(sep).join("/")}`, path);
+      }
+    };
+    walk(base);
+  };
+  for (const directory of ["layouts", "mods", "lib", "core", "design"]) addTree(directory, `${APP}/${directory}`);
+  for (const directory of ["kernel", "plugins", "service", "protocol", "core"]) addTree(directory, `${RUNTIME}/${directory}`);
+  // The system role prompts ship with the runtime: the service reads them from there. The same two
+  // files are also what the Coordinator handoff parses, and that reads Herdr's own templates folder.
+  for (const name of ["coordinator.md", "driver.md"]) {
+    const path = join(source, "templates", name);
+    if (isFile(path)) {
+      files.set(`${RUNTIME}/templates/${name}`, path);
+      files.set(`${CORE}/templates/${name}`, path);
+    }
+  }
+  for (const name of ["reviewer.md", "verifier.md"]) {
+    const path = join(source, "defaults/roles", name);
+    if (isFile(path)) files.set(`${CONFIG}/roles/${name}`, path);
+  }
+  const playbooks = join(source, "defaults/playbooks");
+  if (isDir(playbooks)) {
+    for (const name of readdirSync(playbooks).filter((entry) => entry.endsWith(".md")).sort()) {
+      files.set(`${CONFIG}/playbooks/${name}`, join(playbooks, name));
+    }
+  }
+  const skill = join(source, "skills/cli/SKILL.md");
+  if (isFile(skill)) files.set(`${CONFIG}/skills/cli/SKILL.md`, skill);
+  const ruleset = join(source, "protocol/fixtures/ruleset.json");
+  if (isFile(ruleset)) files.set(`${STATE}/ruleset.json`, ruleset);
+  for (const name of ["collie", "collie-install", "collie-sync", "collie-receipts", "collie-inbox", "collie-secret"]) {
+    const path = join(source, "bin", name);
+    if (isFile(path)) files.set(`${APP}/bin/${name}`, path);
+  }
+  for (const name of ["collie", "collie-install", "collie-sync", "collie-secret"]) {
+    const helper = join(source, "bin", name);
+    if (isFile(helper)) files.set(`${HELPERS}/${name}`, helper);
+  }
+  const addon = join(source, "addons.json");
+  if (!isFile(addon)) throw new InstallError(`addons.json is missing from ${source}`);
+  files.set(`${APP}/lib/addons/${NAME}.json`, addon);
+  return files;
+}
+
+function atomicWrite(path: string, data: Buffer | string, mode = 0o644): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}`);
+  const handle = openSync(temporary, "wx", mode);
+  try {
+    writeSync(handle, typeof data === "string" ? Buffer.from(data) : data);
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
+  chmodSync(temporary, mode);
+  renameSync(temporary, path);
+}
+
+/** The manifest's JSON, as Python wrote it: sorted keys, two spaces, a newline. */
+function pyJsonSorted(value: unknown): string {
+  const sort = (part: any): any => {
+    if (Array.isArray(part)) return part.map(sort);
+    if (part && typeof part === "object") {
+      return Object.fromEntries(Object.keys(part).sort().map((key) => [key, sort(part[key])]));
+    }
+    return part;
+  };
+  return `${JSON.stringify(sort(value), null, 2)}\n`;
+}
+
+const writeJson = (path: string, data: unknown, mode = 0o644): void => atomicWrite(path, pyJsonSorted(data), mode);
+
+function backupName(rel: string): string {
+  return rel.startsWith(`${APP}/`) ? rel.slice(APP.length + 1) : `external/${rel}`;
+}
+
+class Backups {
+  directory: string;
+  constructor(root: string, readonly dryRun: boolean) {
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    this.directory = join(appRoot(root), ".collie-backup", stamp);
+  }
+
+  save(root: string, rel: string): void {
+    const source = join(root, rel);
+    if (!isFile(source)) return;
+    const destination = join(this.directory, backupName(rel));
+    targetPath(root, relative(root, destination));
+    out(`backup ${source} -> ${destination}`);
+    if (!this.dryRun) {
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(source, destination);
+    }
+  }
+}
+
+// ---- what has to be there first ----------------------------------------------------------------
+
+function dependencyErrors(root: string, source: string): string[] {
+  const errors: string[] = [];
+  for (const command of ["bun", "git"]) {
+    if (!Bun.which(command)) errors.push(`missing dependency \`${command}\`; install bun and git first`);
+  }
+  if (!isFile(join(source, "bin/collie"))) errors.push(`missing dependency \`collie\`; no entry at ${join(source, "bin/collie")}`);
+  const addons = readJson(join(source, "addons.json"));
+  let needs = addons.needs ?? {};
+  if (Array.isArray(needs)) needs = Object.fromEntries(needs.map((name: string) => [name, ""]));
+  if (!needs || typeof needs !== "object") throw new InstallError("addons.json `needs` must be an object or list");
+  for (const mod of Object.keys(needs)) {
+    if (!isDir(join(appRoot(root), "mods", mod))) errors.push(`missing required mod \`${mod}\` at ${join(appRoot(root), "mods", mod)}`);
+  }
+  return errors;
+}
+
+let stdinLines: string[] | null = null;
+let stdinAt = 0;
+/** One line of stdin, as input() read it: the rest waits for the next prompt. */
+async function readLine(): Promise<string> {
+  if (stdinLines === null) stdinLines = (await Bun.stdin.text()).split("\n");
+  return stdinLines[stdinAt++] ?? "";
+}
+
+async function confirm(message: string, yes: boolean): Promise<void> {
+  if (yes) return;
+  process.stdout.write(`${message} [y/N] `);
+  const answer = (await readLine()).trim().toLowerCase();
+  if (answer !== "y" && answer !== "yes") throw new InstallError("cancelled");
+}
+
+// ---- the plan ---------------------------------------------------------------------------------
+
+async function keyPlan(root: string, source: string, policy: string, yes: boolean): Promise<{ merged: any; owned: any; changed: boolean }> {
+  const path = targetPath(root, `${APP}/keys.json`);
+  const existing = isFile(path) ? readJson(path) : {};
+  const desired = readJson(join(source, "addons.json")).keys ?? {};
+  if (!existing || typeof existing !== "object" || Array.isArray(existing) || !desired || typeof desired !== "object") {
+    throw new InstallError("keys.json and addons.json `keys` must be objects");
+  }
+  const merged = { ...existing };
+  const owned: any = {};
+  let changed = false;
+  for (const [key, value] of Object.entries(desired)) {
+    if (!(key in existing)) {
+      merged[key] = value;
+      owned[key] = value;
+      changed = true;
+    } else if (JSON.stringify(existing[key]) === JSON.stringify(value)) {
+      owned[key] = value;
+    } else {
+      let choice = policy;
+      if (choice === "ask") {
+        if (yes) throw new InstallError(`key \`${key}\` conflicts; choose --keys keep or --keys ours`);
+        process.stdout.write(`key \`${key}\` exists; [k]eep or [o]urs? `);
+        const answer = (await readLine()).trim().toLowerCase();
+        choice = answer === "k" ? "keep" : answer === "o" ? "ours" : "";
+        if (!choice) throw new InstallError("key conflict needs `k` or `o`");
+      }
+      if (choice === "ours") {
+        merged[key] = value;
+        owned[key] = value;
+        changed = true;
+      }
+    }
+  }
+  return { merged, owned, changed };
+}
+
+type Plan = { rel: string; source: string | null; sha256: string; action: string };
+
+function buildPlan(root: string, source: string, adopt: boolean): { old: any; plans: Plan[] } {
+  const old = loadManifest(root);
+  const files = sourceFiles(source);
+  const oldFiles: Record<string, string> = old.files ?? {};
+  const plans: Plan[] = [];
+  for (const rel of [...files.keys()].sort()) {
+    const origin = files.get(rel) as string;
+    const target = targetPath(root, rel);
+    const incoming = sha256(origin);
+    const previous = oldFiles[rel];
+    let action: string;
+    if (!existsSync(target)) {
+      action = "install";
+    } else {
+      if (!isFile(target)) throw new InstallError(`target is not a regular file: ${target}`);
+      const current = sha256(target);
+      if (current === incoming) action = "unchanged";
+      else if (previous && current === previous) action = "replace";
+      else if (previous) action = "modified";
+      else if (adopt) action = "adopt";
+      else throw new InstallError(`unmanaged file differs: ${target}; use --adopt to take ownership`);
+    }
+    plans.push({ rel, source: origin, sha256: incoming, action });
+  }
+  for (const rel of Object.keys(oldFiles).sort()) {
+    if (files.has(rel)) continue;
+    const target = targetPath(root, rel);
+    let action = "remove";
+    if (existsSync(target) && (!isFile(target) || sha256(target) !== oldFiles[rel])) action = "stale-modified";
+    plans.push({ rel, source: null, sha256: oldFiles[rel], action });
+  }
+  return { old, plans };
+}
+
+function printPlan(root: string, plans: Plan[]): void {
+  for (const item of plans) {
+    const suffix = item.action === "modified" ? " (kept; incoming is .new)" : "";
+    out(`${item.action.padEnd(15)} ${targetPath(root, item.rel)}${suffix}`);
+  }
+}
+
+// ---- collie-chat's hooks ------------------------------------------------------------------------
+
+const HOOK_FILES = [".claude/settings.json", ".codex/hooks.json"];
+/** The permission card (a permission, question or plan answered on the agent's chat), and the note a session starts with. */
+const CHAT_HOOKS: [string, string, number][] = [["PermissionRequest", "ask-hook.sh", 1800], ["SessionStart", "session-note.sh", 10]];
+
+function addHooks(root: string): string[][] {
+  const done: string[][] = [];
+  for (const relative of HOOK_FILES) {
+    const path = targetPath(root, relative);
+    if (!isDir(dirname(path))) continue;
+    let data: any;
+    try {
+      data = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+    } catch {
+      err(`hooks: ${path} is not valid JSON; left alone`);
+      continue;
+    }
+    let changed = false;
+    for (const [event, script, timeout] of CHAT_HOOKS) {
+      const command = `sh '${appRoot(root)}/mods/collie-chat/${script}'`;
+      data.hooks ??= {};
+      const entries: any[] = (data.hooks[event] ??= []);
+      done.push([relative, event, command]);
+      // Drop the same hook written by an older Shepherdr install (mods/chat/<script>).
+      const kept: any[] = [];
+      for (const entry of entries) {
+        const hooks: any[] = entry.hooks ?? [];
+        const live = hooks.filter((hook) => !String(hook.command ?? "").includes(`/mods/chat/${script}`));
+        if (live.length !== hooks.length) {
+          changed = true;
+          if (live.length) {
+            entry.hooks = live;
+            kept.push(entry);
+          }
+        } else {
+          kept.push(entry);
+        }
+      }
+      entries.length = 0;
+      entries.push(...kept);
+      if (entries.some((entry) => (entry.hooks ?? []).some((hook: any) => String(hook.command ?? "").includes(script)))) continue;
+      entries.push({ hooks: [{ type: "command", command, timeout }] });
+      changed = true;
+    }
+    if (changed) {
+      if (existsSync(path)) new Backups(root, false).save(root, relative);
+      mkdirSync(dirname(path), { recursive: true });
+      atomicWrite(path, `${JSON.stringify(data, null, 2)}\n`);
+      if (relative.startsWith(".codex")) out("hooks: Codex asks once to trust its new hook; approve it in its Hooks screen");
+    }
+  }
+  return done;
+}
+
+function removeHooks(root: string, dryRun: boolean): void {
+  const scripts = CHAT_HOOKS.map(([, script]) => script);
+  for (const relative of HOOK_FILES) {
+    const path = targetPath(root, relative);
+    if (!existsSync(path)) continue;
+    let data: any;
+    try {
+      data = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      continue;
+    }
+    let changed = false;
+    for (const [event, entries] of Object.entries((data.hooks ?? {}) as Record<string, any[]>)) {
+      const kept = entries.filter((entry) => !scripts.some((script) =>
+        (entry.hooks ?? []).some((hook: any) => String(hook.command ?? "").includes(`/mods/collie-chat/${script}`))));
+      if (kept.length !== entries.length) {
+        changed = true;
+        if (kept.length) data.hooks[event] = kept;
+        else delete data.hooks[event];
+      }
+    }
+    if (changed) {
+      out(`remove hook     ${path}`);
+      if (!dryRun) {
+        new Backups(root, false).save(root, relative);
+        if (data.hooks && Object.keys(data.hooks).length) atomicWrite(path, `${JSON.stringify(data, null, 2)}\n`);
+        else unlinkSync(path);
+      }
+    }
+  }
+}
+
+// ---- the layout a doctor reads ------------------------------------------------------------------
+
+function layoutMods(value: any): Set<string> {
+  const found = new Set<string>();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "mod" && typeof child === "string") found.add(child);
+      else for (const mod of layoutMods(child)) found.add(mod);
+    }
+  } else if (Array.isArray(value)) {
+    for (const child of value) for (const mod of layoutMods(child)) found.add(mod);
+  }
+  return found;
+}
+
+/** A layout's runtime terminal blocks (ticket/helper) are added by mods, not source. */
+function withoutDynamicTerminals(value: any): any {
+  if (Array.isArray(value)) return value.map(withoutDynamicTerminals);
+  if (!value || typeof value !== "object") return value;
+  const content = value.content;
+  if (content && typeof content === "object" && !Array.isArray(content)
+    && ("terminal" in content || content.agent === "focused")) return null;
+  const result: any = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "children" && Array.isArray(item)) {
+      result[key] = item.map(withoutDynamicTerminals).filter((clean: any) => clean !== null);
+    } else {
+      result[key] = withoutDynamicTerminals(item);
+    }
+  }
+  return result;
+}
+
+function removeEmptyParents(path: string, stop: string, preserve: string): void {
+  let current = path;
+  while (current !== stop && current !== preserve && isDir(current)) {
+    try {
+      rmdirSync(current);
+    } catch {
+      break;
+    }
+    current = dirname(current);
+  }
+}
+
+// ---- the service's own unit ----------------------------------------------------------------------
+
+function serviceUnit(root: string, bun: string, main: string): { path: string; text: string } {
+  const state = targetPath(root, STATE);
+  const log = join(state, "service.log");
+  const envPath = `${root}/.local/bin:${root}/.config/herdr-app/bin:${dirname(bun)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`;
+  if (platform() === "darwin") {
+    const label = "dev.collie.service";
+    return {
+      path: join("Library/LaunchAgents", `${label}.plist`),
+      text: `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>${label}</string>
+  <key>ProgramArguments</key><array><string>${bun}</string><string>${main}</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>${root}</string>
+    <key>HERDR_INBOX_STATE</key><string>${state}</string>
+    <key>PATH</key><string>${envPath}</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${log}</string>
+  <key>StandardErrorPath</key><string>${log}</string>
+</dict></plist>
+`,
+    };
+  }
+  return {
+    path: ".config/systemd/user/collie.service",
+    text: `[Unit]
+Description=Collie background service
+After=network-online.target
+
+[Service]
+ExecStart=${bun} ${main}
+Environment=HOME=${root}
+Environment=HERDR_INBOX_STATE=${state}
+Environment=PATH=${envPath}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`,
+  };
+}
+
+/** launchctl / systemctl for the unit; nothing to do for a root that is not this machine's. */
+async function serviceControl(root: string, action: "start" | "stop"): Promise<number> {
+  if (root !== homedir()) {
+    err(`collie service unit belongs to ${root}; run ${action} in that HOME`);
+    return 0;
+  }
+  const command = platform() === "darwin"
+    ? (action === "start"
+      ? ["launchctl", "kickstart", "-k", `gui/${process.getuid?.() ?? 0}/dev.collie.service`]
+      : ["launchctl", "bootout", `gui/${process.getuid?.() ?? 0}/dev.collie.service`])
+    : ["systemctl", "--user", action, "collie.service"];
+  const child = Bun.spawnSync(command, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  return child.exitCode ?? 1;
+}
+
+async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }> {
+  const socketPath = targetPath(root, `${STATE}/service.sock`);
+  if (!existsSync(socketPath)) return { ok: false, result: { error: `collie service is not running (no socket at ${socketPath})` } };
+  let response: Response;
+  try {
+    response = await fetch("http://localhost/health", { headers: { connection: "close" }, unix: socketPath, signal: AbortSignal.timeout(3000) });
+  } catch (error) {
+    return { ok: false, result: { error: `collie service did not answer: ${error instanceof Error ? error.message : String(error)}` } };
+  }
+  if (response.status !== 200) return { ok: false, result: { error: `collie service health failed: ${response.status}` } };
+  try {
+    return { ok: true, result: await response.json() };
+  } catch {
+    return { ok: false, result: { error: "collie service returned invalid JSON" } };
+  }
+}
+
+// ---- the commands --------------------------------------------------------------------------------
+
+type Args = { root: string; dryRun: boolean; yes: boolean; adopt: boolean; keys: string };
+
+const realRoot = (root: string): string => {
+  const asked = root.startsWith("~") ? join(homedir(), root.slice(1)) : root;
+  try { return resolve(asked); } catch { return resolve(asked); }
+};
+
+async function install(args: Args, sourceOverride?: string): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const source = resolve(sourceOverride ?? SOURCE);
+  const errors = dependencyErrors(root, source);
+  if (errors.length) throw new InstallError(`dependency check failed:\n  ${errors.join("\n  ")}`);
+  const { old, plans } = buildPlan(root, source, args.adopt);
+  const keys = await keyPlan(root, source, args.keys, args.yes);
+  out(`source: ${source}\nroot:   ${root}`);
+  printPlan(root, plans);
+  if (keys.changed) out(`update keys     ${join(appRoot(root), "keys.json")}`);
+  if (args.dryRun) {
+    out("dry-run: no files changed");
+    return 0;
+  }
+  await confirm(`Install ${plans.filter((plan) => plan.action !== "unchanged").length} planned file changes?`, args.yes);
+  const backups = new Backups(root, false);
+  const manifest: any = {
+    schema: 1, name: NAME, version: readJson(join(source, "addons.json")).version ?? "0.0.0",
+    source, files: {}, modes: {}, owned_keys: keys.owned,
+  };
+  for (const item of plans) {
+    const rel = item.rel;
+    const target = targetPath(root, rel);
+    if (item.action === "stale-modified") {
+      manifest.files[rel] = item.sha256;
+      if (rel in (old.modes ?? {})) manifest.modes[rel] = old.modes[rel];
+      continue;
+    }
+    if (item.action === "remove") {
+      backups.save(root, rel);
+      if (existsSync(target)) unlinkSync(target);
+      continue;
+    }
+    const origin = item.source as string;
+    const mode = statSync(origin).mode & 0o777;
+    manifest.files[rel] = item.sha256;
+    manifest.modes[rel] = mode;
+    if (["replace", "adopt", "remove"].includes(item.action)) backups.save(root, rel);
+    if (item.action === "modified") atomicWrite(`${target}.new`, readFileSync(origin), mode);
+    else if (item.action !== "unchanged") atomicWrite(target, readFileSync(origin), mode);
+    else if ((statSync(target).mode & 0o777) !== mode) chmodSync(target, mode);
+  }
+  if (keys.changed) {
+    backups.save(root, `${APP}/keys.json`);
+    writeJson(join(appRoot(root), "keys.json"), keys.merged);
+  }
+  manifest.hooks = addHooks(root);
+  if (existsSync(manifestPath(root))) backups.save(root, relative(root, manifestPath(root)));
+  mkdirSync(targetPath(root, STATE), { recursive: true, mode: 0o700 });
+  writeJson(manifestPath(root), manifest);
+  out(`manifest: ${manifestPath(root)}`);
+  return doctor(args);
+}
+
+async function update(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const installed = loadManifest(root, true);
+  const source = installed.source;
+  if (!source || !isDir(source)) throw new InstallError(`original source checkout is unavailable: ${JSON.stringify(source)}`);
+  return install(args, source);
+}
+
+async function doctor(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const failures: string[] = [];
+  const check = (ok: boolean, message: string): void => {
+    out(`${ok ? "OK  " : "FAIL"} ${message}`);
+    if (!ok) failures.push(message);
+  };
+  let manifest: any;
+  try {
+    manifest = loadManifest(root, true);
+    check(true, "manifest is readable");
+  } catch (error) {
+    check(false, error instanceof Error ? error.message : String(error));
+    out("doctor: 1 check failed");
+    return 1;
+  }
+  let dependencyFailures: string[];
+  try {
+    dependencyFailures = dependencyErrors(root, manifest.source ?? SOURCE);
+  } catch (error) {
+    dependencyFailures = [error instanceof Error ? error.message : String(error)];
+  }
+  for (const failure of dependencyFailures) check(false, failure);
+  if (!dependencyFailures.length) check(true, "bundled task package, bun and git");
+  const source: string = manifest.source ?? "";
+  check(isDir(source), `source checkout exists: ${source}`);
+  check(isDir(join(root, STATE)), `state directory exists: ${join(root, STATE)}`);
+  check(isFile(targetPath(root, `${RUNTIME}/service/main.ts`)), "background service entry is installed");
+  try {
+    readJson(targetPath(root, `${STATE}/ruleset.json`));
+    check(true, "initial ruleset is valid JSON");
+  } catch (error) {
+    check(false, error instanceof Error ? error.message : String(error));
+  }
+  for (const rel of Object.keys(manifest.files ?? {}).sort()) {
+    const expected = manifest.files[rel];
+    const path = targetPath(root, rel);
+    const pending = `${path}.new`;
+    if (!isFile(path)) {
+      check(false, `missing ${path}`);
+    } else if (rel.startsWith(".config/herdr-app/layouts/")) {
+      // Mods add terminal blocks to a layout at runtime: compare the authored layout, not those.
+      const current = readJson(path);
+      const authoredPath = join(source, rel.replace(".config/herdr-app/", ""));
+      const authored = isFile(authoredPath) ? readJson(authoredPath) : null;
+      const layoutOk = JSON.stringify(withoutDynamicTerminals(current)) === JSON.stringify(withoutDynamicTerminals(authored));
+      check(layoutOk, `layout structure ${rel}`);
+      if (existsSync(pending) && !layoutOk) check(false, `pending update requires review: ${pending}`);
+      continue;
+    } else if (sha256(path) !== expected) {
+      check(false, `modified ${path}`);
+    } else {
+      check(true, rel);
+    }
+    if (existsSync(pending)) check(false, `pending update requires review: ${pending}`);
+  }
+  for (const [rel, mode] of Object.entries((manifest.modes ?? {}) as Record<string, number>)) {
+    const path = targetPath(root, rel);
+    if ((mode & 0o100) && isFile(path)) {
+      let executable = true;
+      try { accessSync(path, constants.X_OK); } catch { executable = false; }
+      check(executable, `executable ${path}`);
+    }
+  }
+  const addonsPath = join(appRoot(root), "lib/addons", `${NAME}.json`);
+  try {
+    readJson(addonsPath);
+    check(true, "add-on metadata is valid JSON");
+    const layout = readJson(join(appRoot(root), "layouts/collie.json"));
+    for (const mod of [...layoutMods(layout)].filter((name) => !HERDR_MODS.has(name)).sort()) {
+      check(isDir(join(appRoot(root), "mods", mod)), `layout mod \`${mod}\` is installed`);
+    }
+  } catch (error) {
+    check(false, error instanceof Error ? error.message : String(error));
+  }
+  if (failures.length) {
+    out(`doctor: ${failures.length} check(s) failed`);
+    return 1;
+  }
+  out("doctor: all checks passed");
+  return 0;
+}
+
+async function uninstall(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const manifest = loadManifest(root, true);
+  if (!args.dryRun) await confirm("Uninstall collie?", args.yes);
+  const remaining: Record<string, string> = {};
+  for (const rel of Object.keys(manifest.files ?? {}).sort()) {
+    const expected = manifest.files[rel];
+    const path = targetPath(root, rel);
+    if (existsSync(path) && (!isFile(path) || sha256(path) !== expected)) {
+      out(`keep modified   ${path}`);
+      remaining[rel] = expected;
+      continue;
+    }
+    out(`remove          ${path}`);
+    if (!args.dryRun && existsSync(path)) {
+      unlinkSync(path);
+      removeEmptyParents(dirname(path), root, targetPath(root, STATE));
+    }
+    const pending = `${path}.new`;
+    if (existsSync(pending)) {
+      out(`remove pending  ${pending}`);
+      if (!args.dryRun) unlinkSync(pending);
+    }
+  }
+  const keysPath = targetPath(root, `${APP}/keys.json`);
+  const keys: any = isFile(keysPath) ? readJson(keysPath) : {};
+  let keysChanged = false;
+  for (const [key, value] of Object.entries((manifest.owned_keys ?? {}) as Record<string, unknown>)) {
+    if (JSON.stringify(keys[key]) === JSON.stringify(value)) {
+      out(`remove key      ${key}`);
+      if (!args.dryRun) {
+        delete keys[key];
+        keysChanged = true;
+      }
+    }
+  }
+  removeHooks(root, args.dryRun);
+  if (args.dryRun) {
+    out("dry-run: no files changed");
+    return 0;
+  }
+  if (keysChanged) writeJson(keysPath, keys);
+  if (Object.keys(remaining).length) {
+    manifest.files = remaining;
+    manifest.modes = Object.fromEntries(Object.entries(manifest.modes ?? {}).filter(([key]) => key in remaining));
+    manifest.owned_keys = {};
+    writeJson(manifestPath(root), manifest);
+    out("modified files remain; backups and state were not removed");
+  } else {
+    rmSync(manifestPath(root), { force: true });
+    out("uninstalled; backups and state were not removed");
+  }
+  return 0;
+}
+
+async function serviceInstall(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const bun = Bun.which("bun");
+  if (!bun) throw new InstallError("bun is required for collie service");
+  const main = targetPath(root, `${RUNTIME}/service/main.ts`);
+  if (!isFile(main)) throw new InstallError(`missing service entry: ${main}`);
+  const unit = serviceUnit(root, bun, main);
+  const path = targetPath(root, unit.path);
+  if (args.dryRun) {
+    out(`would write ${path}`);
+    return 0;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  atomicWrite(path, unit.text, 0o644);
+  out(path);
+  if (root !== homedir()) return 0;
+  if (platform() === "darwin") {
+    const target = `gui/${process.getuid?.() ?? 0}`;
+    Bun.spawnSync(["launchctl", "bootout", `${target}/dev.collie.service`], { stdout: "ignore", stderr: "ignore" });
+    return Bun.spawnSync(["launchctl", "bootstrap", target, path], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
+  }
+  Bun.spawnSync(["systemctl", "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore" });
+  return Bun.spawnSync(["systemctl", "--user", "enable", "--now", "collie.service"], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
+}
+
+async function serviceUninstall(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const bun = Bun.which("bun") ?? "bun";
+  const main = targetPath(root, `${RUNTIME}/service/main.ts`);
+  const path = targetPath(root, serviceUnit(root, bun, main).path);
+  if (root === homedir()) await serviceControl(root, "stop");
+  if (existsSync(path) && !args.dryRun) unlinkSync(path);
+  out(path);
+  return 0;
+}
+
+async function serviceStart(args: Args): Promise<number> {
+  const root = realRoot(args.root);
+  const result = await serviceControl(root, "start");
+  if (result) return result;
+  if (root !== homedir()) return 0;
+  const deadline = Date.now() + 10_000;
+  let health = await serviceHealth(root);
+  while (!health.ok && Date.now() < deadline) {
+    await Bun.sleep(200);
+    health = await serviceHealth(root);
+  }
+  if (!health.ok) throw new InstallError(`service did not become ready: ${health.result?.error}`);
+  const entry = targetPath(root, `${HELPERS}/collie`);
+  const completed = Bun.spawnSync([entry, "task", "--root", root, "list", "--json"], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  if (completed.exitCode) {
+    throw new InstallError(`installed collie task list --json failed: ${completed.stderr.toString().trim() || completed.stdout.toString().trim()}`);
+  }
+  try {
+    JSON.parse(completed.stdout.toString());
+  } catch {
+    throw new InstallError("installed collie task list --json returned invalid JSON");
+  }
+  return 0;
+}
+
+/** Everything this file does not own is the entry's: it answers from the service. */
+function delegate(argv: string[]): number {
+  const entry = [join(SOURCE, "bin", "collie"), join(homedir(), APP, "bin", "collie")].find((path) => isFile(path));
+  if (!entry) throw new InstallError("collie is not installed; expected bin/collie");
+  const child = Bun.spawnSync([process.execPath, entry, ...argv], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  return child.exitCode ?? 1;
+}
+
+// ---- the command line ----------------------------------------------------------------------------
+
+const USAGE = `usage: collie-install [-h] {install,update,doctor,status,uninstall,service} ...`;
+
+function parse(argv: string[]): { command: string; rest: string[]; flags: Record<string, string | true> } {
+  const flags: Record<string, string | true> = {};
+  const words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith("--")) { words.push(arg); continue; }
+    if (["--root", "--keys"].includes(arg)) flags[arg.slice(2)] = argv[++i] ?? "";
+    else flags[arg.slice(2)] = true;
+  }
+  return { command: words[0] ?? "", rest: words.slice(1), flags };
+}
+
+async function main(argv: string[]): Promise<number> {
+  const { command, rest, flags } = parse(argv);
+  const args: Args = {
+    root: typeof flags.root === "string" ? flags.root : homedir(),
+    dryRun: flags["dry-run"] === true,
+    yes: flags.yes === true,
+    adopt: flags.adopt === true,
+    keys: typeof flags.keys === "string" ? flags.keys : "ask",
+  };
+  switch (command) {
+    case "install": return install(args);
+    case "update": return update(args);
+    case "doctor": return doctor(args);
+    case "uninstall": return uninstall(args);
+    case "service":
+      if (rest[0] === "install") return serviceInstall(args);
+      if (rest[0] === "uninstall") return serviceUninstall(args);
+      if (rest[0] === "start") return serviceStart(args);
+      if (rest[0] === "stop") return serviceControl(realRoot(args.root), "stop");
+      return delegate(["service", ...rest]);
+    case "": err(USAGE); return 2;
+    default: return delegate(argv);
+  }
+}
+
+try {
+  process.exit(await main(process.argv.slice(2)));
+} catch (error) {
+  if (error instanceof InstallError) {
+    err(`error: ${error.message}`);
+    process.exit(2);
+  }
+  throw error;
+}

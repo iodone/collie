@@ -166,7 +166,7 @@ describe("plugins/agent/herdr", () => {
     const bad = structuredClone(decision);
     bad.actions[0].spawn.title = "--force";
     const fake = fakeRunner([]);
-    await expect(spawnHerdrTask(bad, rule, { run: fake.run })).rejects.toThrow("safe collie-task title");
+    await expect(spawnHerdrTask(bad, rule, { run: fake.run })).rejects.toThrow("safe task title");
     expect(fake.calls).toEqual([]);
   });
 

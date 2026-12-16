@@ -1,0 +1,1 @@
+{"machine": "vm-b", "doc": {"spaces": [{"id": "sp9", "name": "Remote", "folder": "/srv/app", "tabs": []}]}, "terminals": [{"address": "t9", "agent": "bash", "cwd": "/srv/app"}]}
