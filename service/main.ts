@@ -747,13 +747,14 @@ export class CollieService {
   }
 
   /** Whether the vault holds each connection's token and whether the API takes it, and whether
-   *  each source's first repository can be read. Nothing here ever returns a token. */
-  async refreshChecks(force = false): Promise<void> {
+   *  each source's first repository can be read. Nothing here ever returns a token. Whether a
+   *  round ran: a caller that has to rewrite what the page reads does it only then. */
+  async refreshChecks(force = false): Promise<boolean> {
     const now = (this.#options.now ?? (() => new Date()))();
-    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    if (!force && now.getTime() - this.#checksAt < 300_000) return false;
     this.#checksAt = now.getTime();
     let config;
-    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    try { config = loadIngressConfig(this.configDir); } catch { return false; }
     const connections: Record<string, ConnectionCheck> = {};
     for (const [name, connection] of Object.entries(config.connections)) {
       connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
@@ -766,6 +767,7 @@ export class CollieService {
       repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
     }
     this.#checks = { connections, repos };
+    return true;
   }
 
   /** Everything the page shows about ingress: the three maps of the file, the pace, the last
@@ -889,7 +891,7 @@ export class CollieService {
     // The person who just saved is waiting: check before this answers, so the page's next read is
     // current. Nothing waits for a tick.
     await this.refreshChecks(true);
-    void this.refreshSettingsSnapshot();
+    await this.refreshSettingsSnapshot();
     return next;
   }
 
@@ -2077,6 +2079,10 @@ export class CollieService {
   }
 
   async #tickOnce(): Promise<Json> {
+    // What the Settings page says about a connection and a repository is the checks: the tick keeps
+    // them current (one round per five minutes) and rewrites the snapshot the page reads when one
+    // ran. In the background: a provider that answers slowly must not hold the tick.
+    void this.refreshChecks().then((ran) => { if (ran) void this.refreshSettingsSnapshot(); });
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room, and the machine's own answer says whether it has room.
     const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
