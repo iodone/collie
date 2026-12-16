@@ -174,4 +174,3 @@ Use the returned Artifact id as the `proof` value for `collie task ready`. The A
 
 - Report stdout, stderr, and the exit code accurately.
 - On failure, return the original error and stop; do not claim success.
-- Old Decision / Card lifecycles, Decision-embedded Ask / Request formats, and old Decision lifecycle commands are unsupported. There is no migration, dual-read, dual-write, fallback, or compatibility layer.

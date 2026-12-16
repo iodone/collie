@@ -2,7 +2,7 @@
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
-`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter, which callers never invoke directly. A state-changing command fails when the service is unavailable and never falls back to a direct adapter write. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
+`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter, which callers never invoke directly. A state-changing command fails when the service is unavailable. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
 service 的本地 HTTP 路由（`/ticket`、`/deliver`、`/v1/collaboration`）是实现细节，不给 Coordinator 或外部客户端直接使用。
 
 ## 1. 安装位置
@@ -25,7 +25,7 @@ service 的本地 HTTP 路由（`/ticket`、`/deliver`、`/v1/collaboration`）�
 
 ## 2. 命令总览
 
-除安装、升级、doctor、service 进程控制，以及 secret 的本地安全操作外，所有运行期命令都经过 service（alert / feedback 走 `/alert`、`/feedback`）。没有内部 Task adapter 可以直连；service 不可用时状态变更命令失败，不回退直连。
+除安装、升级、doctor、service 进程控制，以及 secret 的本地安全操作外，所有运行期命令都经过 service（alert / feedback 走 `/alert`、`/feedback`）。状态变更命令只经过 service；service 不可用时命令失败。
 
 | 命令 | 用途 |
 |---|---|
@@ -308,7 +308,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 ## 5. Artifact 与 Secret 边界
 
-`collie artifact` 的每个命令（publish / update / list / where / show / export / guide / new / link / open / rm / pack / pull / note / picture / convert / --version）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；Python adapter 只作参考留在仓库里。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §8「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
+`collie artifact` 的每个命令（publish / update / list / where / show / export / guide / new / link / open / rm / pack / pull / note / picture / convert / --version）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；Python adapter 是仓库里的参考实现。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「vendor 与跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
 Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert`，产品问题反馈使用 `collie feedback`。
 
@@ -337,7 +337,7 @@ CLI 会把 payload POST 到 service 的 `/v1/ingress`。
 
 - payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
 - payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
-- `native_id` / `key` 不再是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
+- `native_id` / `key` 不是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
 - 同一身份带不同正文也是 `duplicate`：正文按自己的 digest 落盘，第一次的正文不会被覆盖，drift 记成一条 fyi 通知。
 - `change` 说明这一次变了什么：声明 `change: {action, fields}`，或给 webhook 的 `action` / `changes`；都没有就写 `unknown`（来源知道但没说）。
 - 对象事实 `state` / `author` / `draft` / `milestone` / `merge_status` 声明了就带，没声明就是 `null`（这个来源不知道）；`labels` 没声明就是空数组；`assignees` / `reviewers` 没声明是 `null`（来源不知道），确认为空时才是 `[]`。
@@ -377,7 +377,7 @@ collie coordinator restart <terminal>
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。
 - `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 拉取，没有定时轮询：一次拉取由 `POST /source/poll` 触发（设置页的 Poll now，或 `collie api POST /source/poll`）。
-- 当前格式只支持不可变 Decision / Request / Reply 和四态 Task。旧 Decision `open / waiting / settled`、`Decision.settled`、Decision 内嵌 ask / Request / Card、持久化 Card answer 及旧 Decision 生命周期命令格式均不受支持；没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是启用当前版本前的运维操作，不属于本命令面。
+- 当前格式是不可变 Decision / Request / Reply 与四态 Task。
 
 ## 9. 相关文档
 
