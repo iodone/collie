@@ -15,7 +15,7 @@ import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pa
 import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
-import { sectionIcon, channelFile, SNAPSHOT, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
+import { sectionIcon, EFFORTS, AGENTS, TASK_ROWS, NOTIFY_ROWS, MACHINE_ROWS, SOURCE_WORD } from "./pages/data.js";
 import { isWorktreePath } from "./core/paths.js";
 import { choiceFor } from "./lib/model-choice.js";
 

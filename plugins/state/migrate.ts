@@ -2,7 +2,7 @@
 // elsewhere.
 
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Entry, Kind } from "../../kernel/ledger.ts";
@@ -33,6 +33,12 @@ function moveNamespace(entries: Entry[]): boolean {
   return moved;
 }
 
+/** The file an import read is kept beside itself as `<name>.pre-sqlite`: nothing reads it again,
+ *  and a file that is still there is one this import has not taken in. */
+function supersede(path: string): void {
+  try { renameSync(path, `${path}.pre-sqlite`); } catch { /* a read-only directory keeps the file */ }
+}
+
 /** Imports a `ledger.json` into the database's facts table, oldest entry first, moving a history
  *  written under the old namespace on the way. Returns how many entries came in. */
 export function migrateLedger(db: Database, file: string): number {
@@ -43,6 +49,7 @@ export function migrateLedger(db: Database, file: string): number {
   const entries = saved.entries as Entry[];
   moveNamespace(entries);
   openLedger(db, file).appendMany(entries.map(({ kind, payload }) => ({ kind: kind as Kind, payload: payload as Json })));
+  supersede(file);
   return entries.length;
 }
 
@@ -68,6 +75,7 @@ export function migrateTaskLists(db: Database, dir?: string): { moved: number; s
       Object.assign(store.data, data, { folder: store.loc.folder, kind: store.loc.kind, name: store.loc.name });
       store.dirty = true;
       store.close(true);
+      supersede(join(root.dir, name));
       moved++;
     } catch { skipped.push(name); }
   }
@@ -97,6 +105,7 @@ export function migrateArtifacts(db: Database, dir?: string): { moved: number; s
         writeArtifacts(db, root, folder, artifactSlug(db, root, folder, home).slug, Array.isArray(data.artifacts) ? data.artifacts : []);
         db.run("INSERT INTO imported (kind, store, key, at) VALUES ('artifacts', ?, ?, ?)", root, folder, new Date().toISOString());
       })();
+      supersede(join(root, name));
       moved++;
     } catch { skipped.push(join(root, name)); }
   }
@@ -115,6 +124,7 @@ export function migrateLanes(db: Database, stateDir: string): number {
     saveLanes(db, lanes);
     db.run("INSERT INTO imported (kind, store, key, at) VALUES ('lanes', ?, 'ingress.json', ?)", stateDir, new Date().toISOString());
   })();
+  supersede(file);
   return lanes.length;
 }
 
@@ -152,6 +162,7 @@ export function migratePassState(db: Database, dir: string, files: Record<string
       writePassState(db, pass, state);
       db.run("INSERT INTO imported (kind, store, key, at) VALUES ('pass', ?, ?, ?)", dir, pass, new Date().toISOString());
     })();
+    supersede(path);
     moved++;
   }
   return moved;
@@ -171,4 +182,27 @@ export function migrateState(db: Database, stateDir: string, taskStoreDir?: stri
     + migratePassState(db, join(storeDir.replace(/\/+$/, ""), ".."), { "cli-check.json": "cli-check" })
     + migratePassState(db, join(home, ".config", "herdr-app", "data", "backups"), { ".last.json": "backups" });
   return { history, lists: lists.moved, artifacts: artifacts.moved, lanes, passes, skipped: [...lists.skipped, ...artifacts.skipped] };
+}
+
+/** Replaces what the database holds with a dump: `collie state dump`, or the `collie-state.json` a
+ *  backup holds. Every table in one transaction, so a restore is whole or not at all. */
+export function importState(db: Database, tables: Json): number {
+  if (!tables || typeof tables !== "object" || Array.isArray(tables)) throw new Error("a state dump is a table per key");
+  const known = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
+  for (const name of Object.keys(tables)) {
+    if (!known.includes(name)) throw new Error(`this dump holds a table this Collie does not have: ${name}`);
+  }
+  let rows = 0;
+  db.transaction(() => {
+    for (const name of known) db.run(`DELETE FROM ${name}`);
+    for (const name of known) {
+      for (const row of (tables[name] ?? []) as Json[]) {
+        const columns = Object.keys(row);
+        db.run(`INSERT INTO ${name} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+          ...columns.map((column) => row[column] as string | number | null));
+        rows++;
+      }
+    }
+  })();
+  return rows;
 }

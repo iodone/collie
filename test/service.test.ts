@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { openStateDb } from "../plugins/state/db.ts";
+import { readPassState } from "../plugins/state/pass-state.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,9 +84,10 @@ function receiptFor(decision: Record<string, any>, id = "rc_ready0000001", advan
   };
 }
 
+/** What is waiting to be told, by id: the rows the Inbox takes. */
 function notifications(dir: string): string[] {
-  const path = join(dir, "notifications");
-  return existsSync(path) ? readdirSync(path).sort() : [];
+  const db = openStateDb(dir);
+  try { return Object.keys(readPassState(db, "notifications")).sort(); } finally { db.close(); }
 }
 
 function expectImmutableDecisions(service: CollieService): void {
@@ -110,7 +113,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(await service.inboxSnapshot()).toMatchObject({
       tasks: [], decisions: [], requests: [{ request_id: result.request!.request_id }],
     });
-    expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
+    expect(notifications(dir)).toEqual([result.request!.request_id]);
   });
 
   test("Chat-only CoordinatorResult stays Chat-only and commit is idempotent by turn_id", async () => {
@@ -193,7 +196,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(result.decision?.run.task_ref).toBe("HAT-42");
     expect(new Set(service.ledger.decisions.map((decision) => decision.id)).size).toBe(service.ledger.decisions.length);
     expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
-    expect(notifications(dir)).toEqual([`${binding.id}.json`]);
+    expect(notifications(dir)).toEqual([binding.id]);
     expectImmutableDecisions(service);
   });
 
@@ -220,9 +223,10 @@ describe("CoordinatorResult service cutover", () => {
       native_id: "evt-77", event: "note.created", source: "gitlab", subject: "olap/materialize!113", payload: {},
     })).toThrow("generic intake requires space or space_candidates");
 
-    const files = notifications(dir);
-    expect(files).toHaveLength(1);
-    const note = JSON.parse(readFileSync(join(dir, "notifications", files[0]), "utf8"));
+    expect(notifications(dir)).toHaveLength(1);
+    const db = openStateDb(dir);
+    const note = Object.values(readPassState(db, "notifications"))[0] as { title: string; body: string };
+    db.close();
     expect(note.title).toBe("事件没有 space 归属");
     expect(note.body).toContain("olap/materialize!113");
 
@@ -255,7 +259,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(pending.decision?.risk.requires_approval).toBe(true);
     expect(agent.calls).toEqual([]);
     expect(service.ledger.decisions).toHaveLength(1);
-    expect(notifications(dir)).toEqual([`${pending.request!.request_id}.json`]);
+    expect(notifications(dir)).toEqual([pending.request!.request_id]);
 
     const approved = await service.reply({
       request_id: pending.request!.request_id, option: "accept", message: "", turn_id: "turn-spawn-approval",
