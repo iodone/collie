@@ -20,7 +20,6 @@ import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -101,11 +100,8 @@ const LANE_COOLDOWN_MS = 5 * 60 * 1000;
  * the watcher and a read never hold one list at the same time.
  */
 let storeTurn: Promise<unknown> = Promise.resolve();
-const inTurn = new AsyncLocalStorage<true>();
 function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
-  // Already inside a turn (a pass asks the service's own task command): it holds the turn.
-  if (inTurn.getStore()) return body();
-  const run = storeTurn.then(() => inTurn.run(true, body), () => inTurn.run(true, body));
+  const run = storeTurn.then(body, body);
   storeTurn = run.then(() => {}, () => {});
   return run;
 }
@@ -1094,7 +1090,7 @@ export class CollieService {
   /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
   /** The task layer this service asks: the one a test injects, else its own. */
   #runner(): TaskRunner {
-    return this.#options.agent?.run ?? ((args: string[]) => this.taskCommand(args));
+    return this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
   }
 
   #agentOptions(): HerdrAgentOptions {
