@@ -67,8 +67,8 @@ User config
 ```
 
 - 层序（由宽到窄）：`everywhere` → `machines[here]` → `spaces[spaceId]`。
-- Settings 页只按 id 精确匹配，没有 folder 回落；运行时（queue / archive / worktree）用 `kernel/settings.ts`，第三层取 folder 里那个 Space。
-- **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。`spaces[space].projects` 里的旧键不再被读取，下一次写入会把它从文件里去掉。
+- Settings 页只按 id 精确匹配；运行时（queue / archive / worktree）用 `kernel/settings.ts`，第三层取 folder 里那个 Space。
+- **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。页面把 `spaces[space].projects` 写成裁剪后的值；解析器丢弃它不认识的键。
 - Settings 页只编辑 `tasks` 的四个键：`max_running`（同时在跑的 Task 上限）、`base`（新 Task 从哪个分支拉出）、`start_notes`（driver 开工前要做的）、`finish_notes`（driver 报 ready 前要做的）；`tasks.worktrees`、`branch`、`archive_after` 仍由运行时读取，页面不编辑。
 - 通知设置（`notify.level`、`notify.alerts`）走同样三层。`level` 是 `all` / `needs_me` / `off`，只管 Coordinator 推给你的东西（Needs your reply）；**Task 永远推**。`alerts: false` 表示这台设备什么都不弹。
 - 机器设置（`machine.*`）只有两层：`everywhere.machine` → `machines[<name>].machine`，Space 不是它的层。五个键：`start_memory`、`start_disk`（百分比）、`start_load`（核数的倍数，1 = 100%）、`low_priority`（布尔）、`worker_memory`（GB，0 关）。页面只写 `everywhere.machine`（这些行对每个 Space、每台机器都一样）；`machines[<name>].machine` 仍被解析器读取（手写），生效值来自那一层时页面显示 `Inherited from This machine`。
@@ -77,17 +77,7 @@ User config
 - `base` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。配置的分支在这里或 origin 上找不到时，新建 Task 直接失败并提示改设置或传 `--base`。
 - Task 在 worktree 里跑，除非 folder 不是 repo 或 `tasks.worktrees: false`；分支名按 `tasks.branch` 模式生成，缺省 `task/{n}-{slug}`。
 - Done 的 Task 在 `tasks.archive_after`（默认 7 天）后自动归档；人的 Archive Reply 只是同一件事的立即版本。
-- 根层的 `reviewer` / `verifier` profile 和 `tasks.review_rounds` 已删除；`driver` / `worker` / `coordinator` 仍留在任务层默认值里（`roleProfile` 仍读），只是没有活的调用方。
-
-以下旧路径已废弃：
-
-```text
-~/.config/herdr-core/templates/roles/
-~/.config/herdr-core/templates/playbooks/
-<project>/.collie/roles/
-<project>/.collie/playbooks/
-<project>/.agents/skills/collie/
-```
+- 任务层默认值里带 `driver` / `worker` / `coordinator` profile，`roleProfile` 读取它们。
 
 固定角色：
 
@@ -191,7 +181,7 @@ Machines
 
 - **读**：页面 `GET /settings/snapshot`（service 把同一份内容写成 `$HOME/.local/state/collie/settings-snapshot.json`）。service 在启动与每次写入之后重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（connections / sources / apps / legacy_clients / poll / checks / activity / listener），以及上一次写入的回执 `last_write`。页面自己不打开任何配置文件。
 - **写**：页面逐条 `POST /settings/workspace/write`，service 当场应用并刷新快照后返回，页面随后重读。CLI 走 `collie api POST /settings/workspace/write --body …`。
-- **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（连接、source 与 client）。窗口不再直接读写这三个文件；原来的 `lib/inbox-settings.js`（路径拼装 + 按层合并）已整体删除。
+- **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（连接、source 与 client）。
 - **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接写文件，保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie roles reload`（`POST /v1/collaboration/reload`）。
 
 ---
@@ -216,7 +206,7 @@ version: 5
 
 ## 7. 保存与校验
 
-- 整个文件原样写回，不再由 Settings 重新拼 frontmatter。
+- 整个文件原样写回。
 - 新建时自动选择不冲突的文件名，不覆盖已有文件。
 - 文件名必须留在当前目录，不能包含路径分隔符或 `..`。
 - 保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie roles reload`（`POST /v1/collaboration/reload`）。
@@ -268,7 +258,7 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 
 运行时消费：service 用 `kernel/settings-model.ts` 按 Space 解析一次（运行时 passes 用 `kernel/settings.ts`，按 folder 里那个 Space），把 task-store 键作为显式参数（`--task-store`）传给 `collie task add` / `collie task start`，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段；driver 读 catalog 里 `file` 的正文，把正文（不是路径）作为 role agent 的 prompt。没有适配器再自己解析这些键。配置按 spawn 读取，不需要重启 service。
 
-已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省与恢复 fallback，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
+已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
 
 ---
 
@@ -284,8 +274,7 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 - **How to send an event**：两个 tab（`CLI` / `HTTP`），内容随选中的 app 填好：
   - CLI：`export COLLIE_INGRESS_KEY=<key>` → `collie intake event --file event.json --token-env COLLIE_INGRESS_KEY`
   - HTTP：`curl -X POST http://<host>:<port>/v1/ingress -H "Authorization: Bearer $COLLIE_INGRESS_KEY" -H 'content-type: application/json' --data @event.json`
-  - 两个 tab 都给出最小 envelope `{"source","event","subject","revision","space"}`；`revision` 必填（身份 = 对象 + 版本），`native_id` 不再是身份也不进正文；正文由 Collie 落成 `data_ref`，发送方不用写文件。
-- 旧配置里的 `clients` 段不再校验，页面会列出它们并要求用 app 重建。
+  - 两个 tab 都给出最小 envelope `{"source","event","subject","revision","space"}`；`revision` 必填（身份 = 对象 + 版本），`native_id` 不是身份，也不进正文；正文由 Collie 落成 `data_ref`，发送方不用写文件。
 
 ### GitLab / GitHub（每个 provider 一项）
 

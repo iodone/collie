@@ -5,7 +5,7 @@
 >
 > **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 role agent。
 >
-> **干净切换。** Decision、Request、Reply、Receipt 和 Delivery 是不可变事实，Task 是唯一执行状态机，Card 只是渲染。旧 Decision / Card 生命周期、旧 Task 逻辑和旧恢复路径不在新模型中兼容。
+> **不可变事实。** Decision、Request、Reply、Receipt 和 Delivery 是不可变事实，Task 是唯一执行状态机，Card 只是渲染。
 
 ---
 
@@ -212,7 +212,7 @@ Coordinator 读：
 
 Coordinator 输出可以是：
 
-- 新的不可变 Decision：决定投递、续接、delivery 或 noop；续接时引用同一个 Task，可选 `supersedes_ref` 指向旧 Decision，不修改旧 Decision
+- 新的不可变 Decision：决定投递、续接、delivery 或 noop；续接时引用同一个 Task，可选 `supersedes_ref` 指向被替代的 Decision，不修改它
 - 独立的 Question Request：缺少信息或需要人作业务判断，不属于 Decision
 - 自然语言回复：仅解释或回答，不产生 Decision
 
@@ -242,7 +242,7 @@ Coordinator 不执行 task，也不管理 task 内部的 role 转换。
 - Reviewer / verifier / custom role 复用 Ticket Detail 内的 Role / Agent body；非 driver role 不能抢占 driver Terminal，也不自动创建主页面 Herdr tab。
 - Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；不从 agent / chat 日志、publisher 或时间窗口推断交付。
 - Proof 证据详情复用 shepherdr viewer；Artifact 只作为底层存储和 viewer 实现，不提供独立用户导航页面。
-- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，旧 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行；旧 Shepherdr `assistant` template 不被接管。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。推荐项来自最近 terminal / pane 的 git 根目录，排除 Herdr 与 Collie task worktrees。Create 请求由 tab bar 定时消费，不依赖 render；短弹窗可滚动，底部按钮不会被裁切。
+- Coordinator chat 是人的对话面。Files `+` 重开已结束的 Coordinator 时，该 tab 按新 space 的同一启动链重建：使用当前 Coordinator template、注入 Collie CLI skill，并以 terminal keep 模式运行。New space 的所有入口统一先打开目录选择器，初始为空，不继承当前 terminal cwd；只有显式选择的已有 work dir 才传给 space 和 Coordinator，不自动创建目录。推荐项来自最近 terminal / pane 的 git 根目录，排除 Herdr 与 Collie task worktrees。Create 请求由 tab bar 定时消费，不依赖 render；短弹窗可滚动，底部按钮不会被裁切。
 
 Work 是四态只读投影；Task 是唯一执行状态机，Decision、Request、Reply、Receipt 和 Delivery 是不可变事实，role agent 的 live 状态记录在 Herdr 中。Inbox 面向 Task 和 pending Request，不面向某一种消息，也不展示 Coordinator 控制面。`origin_info` 固定来自首个 Case.message：机器 Event 显示原始 source，人工操作显示 Chat，后续 Receipt 或新 Decision 不改写来源。
 
@@ -488,7 +488,7 @@ Coordinator（task-level）
 
 ### 6.1 第一性原理：一套执行状态机、不可变事实、一个只读投影
 
-Decision、Task、Agent 和 Inbox 回答不同问题，但不再各自维护一套生命周期：
+Decision、Task、Agent 和 Inbox 回答不同问题，生命周期只有一套：
 
 | 概念 | 回答的问题 | 持久内容 | 谁写入 |
 |---|---|---|---|
@@ -562,7 +562,7 @@ todo / running / ready → done
 2. service 自己执行 accept：停止 driver / role agent，检查并删除 linked worktree，然后 Task `ready → done`。
 3. 没有当前 pending Request 时，Inbox 根据 Task done 和 Accept Reply 显示 `Settled · Accepted`；否则显示 `Needs you · Decision`。
 
-清理不是 Accept 的第四个状态，也不存在 `resumed` 字段或旧 Decision 续接。清理失败时不写 Task done，保留错误供人处理；`DONE_GRACE_MS` 不再用于这条同步资源清理路径：
+清理是 Accept 的一部分，没有独立状态。清理失败时不写 Task done，保留错误供人处理；这条同步资源清理路径不使用 `DONE_GRACE_MS`：
 
 - service 在停止 agent 前检查 dirty worktree，停止后再检查一次，避免预检后的写入被删除。
 - `Agent.finished` 不改变已经写入的 Reply / Task，也不会把 Settled 拉回 Working。
@@ -576,7 +576,7 @@ todo / running / ready → done
 | 人执行 Accept | Accept Reply 引用 Task + Receipt | `done` | 清理完成后结束 | `Settled` |
 | 清理失败 | Reply 不变，记录清理错误 | 不变 | 已停止（需要恢复策略） | 保持原状态并显示错误 |
 
-旧实现曾由后台 tick 延迟清理；当前 service 在 accept 内同步释放资源。第二次 dirty 检查失败后的 driver 恢复策略仍需产品决定，不能假装清理或验收成功。
+service 在 accept 内同步释放资源。第二次 dirty 检查失败后的 driver 恢复策略需要产品决定，不能假装清理或验收成功。
 
 ### 6.6 标准 Task schema
 
@@ -643,7 +643,7 @@ Task record：
 | `depends_on` | 是 | 队列依赖 |
 | `progress` | 是 | driver 自报进度 |
 | `agents` | 是 | 历史 agent 记录 |
-| `ref` | 是 | canonical Task ref（如 `COLL-42`）；spawn / adopt / Receipt / Artifact 全链路使用，不做 key / id 回退 |
+| `ref` | 是 | canonical Task ref（如 `COLL-42`）；spawn / adopt / Receipt / Artifact 记录的都是这个 ref |
 | `status` / `needs` / `why` | 否 | Work 投影派生 |
 | `live` / `subagents` | 否 | Herdr labels 派生 |
 | `summary` / `details` / `proof` | 是 | `ready` 的通用 receipt 字段；proof 是可核验引用 |
@@ -670,7 +670,7 @@ done:    done_at!=null, done_by=coordinator|human
 
 表中 Settled 均以“没有当前 pending Request”为前提；否则 Work 保持 Needs you · Decision，即使 Task 已 done。
 
-Archive 与 drop 的语义来自不同 Reply：Archive 保留全部交付证据，drop 表示明确不做。两者都不删除历史，也不写入 Decision `settled`。
+Archive 与 drop 的语义来自不同 Reply：Archive 保留全部交付证据，drop 表示明确不做。两者都不删除历史。
 
 ### 6.8 phase、role tab 与 agent 历史
 
@@ -811,16 +811,15 @@ user config
 - `coordinator` / `driver` 的系统定义不可覆盖，只允许改 runner 配置。
 - 所有用户级 role / playbook 都存放在 `~/.config/collie/`。
 - 每个定义记录 `origin: system | config` 和实际文件路径。
-- 旧路径 `~/.config/herdr-core/templates/roles/`、`~/.config/herdr-core/templates/playbooks/`、`<project>/.collie/`、`<project>/.agents/skills/collie/` 不再读取。
 - Task 记录实际使用的 playbook / role 来源。
 
 ### 9.4 命令边界
 
 完整命令、参数和状态迁移以 [`CLI.md`](CLI.md) 为准；注入 Coordinator / Driver 的 `skills/cli/SKILL.md` 保持自包含，不依赖本文表格。
 
-运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task` 的十二个子命令全部由 service 自己执行（`service/flows/task-*`），调用方不得绕过 service 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令有十二个（上面九个 + `rm` / `config` / `switch`）；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
+运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task` 的十二个子命令全部由 service 自己执行（`service/flows/task-*`），调用方不得绕过 service 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令是 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch` 十二个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
-运行期没有私有 runtime adapter：task、tick / revive / scheduler、artifact、browser 都由 service 自己回答，tick / revive / scheduler 等内部能力不进入公开契约。`vendor/herdr-task/**` 与 `mods/collie-artifacts/runtime/artifact_adapter.py` 作为参考留在仓库里：Collie 不安装、不启动它们，也没有任何命令转发给它们（`collie vendored` 仍在，只回一句「the vendored task layer is gone」，不转发任何东西），没有任何测试运行它们。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
+运行期只有 service 自己回答：task、tick / revive / scheduler、artifact、browser 都是 `service/flows/*` 与 `plugins/*` 的实现，tick / revive / scheduler 不进入公开契约。`vendor/herdr-task/**` 与 `mods/collie-artifacts/runtime/artifact_adapter.py` 是仓库里的参考实现：安装器不安装它们，运行期不启动它们，没有命令转发给它们，也没有测试运行它们；`collie vendored` 回一句「the vendored task layer is gone」。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
 
 ### 9.5 Coordinator 的 CLI 能力面
 

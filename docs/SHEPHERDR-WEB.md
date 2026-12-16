@@ -18,7 +18,7 @@ shepherdr 在这台机器上有两半：一半是常驻 service，一半是它�
 | 本机 token | `~/.local/state/shepherdr/service/token` |
 | 数据 / 状态 | `~/.local/share/shepherdr` / `~/.local/state/shepherdr` |
 
-`bin/shepherdr where` 会把上面这些路径连同「旧路径已搬走、留了软链」一起列出来，是最准的现场答案。
+`bin/shepherdr where` 会把上面这些路径连同指向它们的软链一起列出来，是最准的现场答案。
 
 页面靠一条 WebSocket 拿状态：`/api/ws`（`service/main.ts` 里 `live.join(ws)`）。其余是普通 HTTP：`/api/me`、`/api/state`、`/api/health` 等。
 
@@ -35,7 +35,7 @@ service 的入口只有两条路，别的都拒绝（`service/auth.ts`）：
 
 浏览器正好两条都不满足：页面导航没法带 `Authorization`，而 fetch / POST / WebSocket 一律会带 `Origin`。所以 `http://127.0.0.1:7788/` 在浏览器里只会得到 `no token` 或 `no browser pages on 127.0.0.1`。
 
-这台机器没装 tailscale（`tailscale: command not found`），第一条路也走不通。3.2.33 的规则没变（它的 `service/auth.ts:63` 还是同一句），所以升级之后仍然没有官方链接。
+这台机器没装 tailscale（`tailscale: command not found`），第一条路也走不通；`service/auth.ts:63` 同样是这一句拒绝语，所以没有官方链接。
 
 ## 3. 代理：让浏览器看起来像本机调用方
 
@@ -73,24 +73,19 @@ git clone --depth 1 --branch <tag> https://github.com/eliasstravik/shepherdr.git
 python3 tmp/shepherdr-src/bin/shepherdr update --source "$PWD/tmp/shepherdr-src" --web --yes --dry-run
 ```
 
-`--dry-run` 什么都不写，但会先说「the web app isn't built: would build it (bun install, bun run build)」——真升的时候它会在 clone 里构建。**dry-run 的输出必须读完再动手**，下一节就是本机读到的结果。
+`--dry-run` 什么都不写，但会先说「the web app isn't built: would build it (bun install, bun run build)」——真升的时候它会在 clone 里构建。**dry-run 的输出必须读完再动手**，下一节说明本机为什么不升。
 
 只想看新版界面而不动本机：直接读 clone 里的 `web/`（源码）和 `core/settings.js`（行、词、默认值、UI 文案的唯一真源）。没有 service 和数据，单独构建出来的 `web/dist` 打不开，所以「看源码」是最省事的方式。
 
 ### 4.1 本机现在为什么不升
 
-2026-12-05 的 dry-run（3.1.33 → 3.2.33）里有一行：
+`shepherdr update` 会把 Herdr 窗口安装的那套从 `~/.config/herdr-app` 里拿掉：mods、artifact mods、layout、其他文件、keys 和 hooks。
 
-```text
-switching from Shepherdr 3.1.33 (the Herdr-window install): would take out its 0 mods,
-138 artifact mods, its layout and 72 other files in .config/herdr-app, its keys and its hooks
-```
+`~/.config/herdr-app` 里的 `art-*` mods 是 **collie 的 artifacts**：collie 按 `art-<id>` 把每个 artifact 发布成一个 mod（`service/flows/artifacts.ts` 的 publish 调 `writeMod`，`mod: art-<id>`；`mods/collie-artifacts/lib/artview.js` 只按这个名字找 mod），其中就包括 COLL2-1 proof（`art-coll2-1-settings-by-spac-bbee`）。她还会：
 
-这 138 个 `art-*` mods 是 **collie 的 artifacts**：collie 按 `art-<id>` 把每个 artifact 发布成一个 mod（`service/flows/artifacts.ts` 的 publish 调 `writeMod`，`mod: art-<id>`；`mods/collie-artifacts/lib/artview.js` 只按这个名字找 mod），其中就包括当时正在测的 COLL2-1 proof（`art-coll2-1-settings-by-spac-bbee`）。她还会：
-
-- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`（「old names rewritten」）——`coordinator.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie doctor 会报 modified；
+- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`——`coordinator.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie doctor 会报 modified；
 - 往 `~/.config/herdr-app/keys.json` 加 `ctrl-shift-o`，删 `~/.local/bin/herdr-browser`；
-- 迁移 analytics、把 session 里的 documents 和 machines 带过来。
+- 把 analytics、session 里的 documents 和 machines 带过来。
 
 collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只是发布出来的副本，所以删掉还能重新发布；但 `driver.md` 被改写、hooks 和 keys 被拿掉这几件，恢复起来要人工核对。因此这台机器上先不升。
 
@@ -108,7 +103,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 ## 5. herdr-app、shepherdr、collie 三者
 
 - **herdr**：窗口应用（`/Applications/Herdr.app`）加 `herdr-core`。`~/.config/herdr-app` 是它的插件目录——layout、mods、CLI、manifest 都装在这里。
-- **shepherdr**：一个 add-on 加一个常驻 service。3.1.33 还是「Herdr-window 安装」——它的 mods、artifacts add-on、layout、hooks 都在 `~/.config/herdr-app` 里；3.2.33 改成只留 service 和 web app，窗口里那些视图换成一个「Shepherdr lives in the web app」的提示。
+- **shepherdr**：一个 add-on 加一个常驻 service，只留 service 和 web app；窗口里那些视图是一个「Shepherdr lives in the web app」的提示。
 - **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（一个 HTTP API，端点在 `~/.local/state/collie/api.json`）和自己的 task / artifact 实现（都由 service 回答）。
 
 只有 shepherdr 装了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task`。collie 的 `vendor/herdr-task/**` 只作参考留在仓库里，不安装、不启动（`bin/collie-install` 跳过所有 `.py` 与 `vendor/`），所以两边没有可冲突的副本。会冲突的是 `~/.config/herdr-app` 这一块：collie 的角色提示词装在 `~/.local/share/collie/templates/`，`coordinator.md` 与 `driver.md` 同一份也写到 `~/.config/herdr-core/templates/`（Coordinator handoff 读 Herdr 的模板目录）。
@@ -117,7 +112,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 ## 6. herdr 能不能完全 web 化
 
-**shepherdr 已经是了。** 它的界面是一个独立的 React 应用，状态走 WebSocket，执行走 herdr-core。3.2.33 把窗口里的视图整个撤掉，只留一个跳转提示——这就是「web 化完成」的样子。多端打开靠 tailscale serve：tailnet 里的手机、平板、别的电脑都能开；`service/local-pages.ts` 甚至能把 agent 机器上的 `127.0.0.1:<port>` 页面也搬到 tailnet 上。这台机器没装 tailscale，所以这条路现在是断的。
+**shepherdr 已经是了。** 它的界面是一个独立的 React 应用，状态走 WebSocket，执行走 herdr-core，窗口里只留一个跳转提示——这就是「web 化完成」的样子。多端打开靠 tailscale serve：tailnet 里的手机、平板、别的电脑都能开；`service/local-pages.ts` 甚至能把 agent 机器上的 `127.0.0.1:<port>` 页面也搬到 tailnet 上。这台机器没装 tailscale，所以这条路现在是断的。
 
 **collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-inbox/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
 

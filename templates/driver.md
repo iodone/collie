@@ -31,7 +31,7 @@ command: claude
 
 按 playbook 决定什么时候需要额外的眼睛。可用角色在 brief 的 `## Role catalog` 里（name / description / file / runner），从那里选。
 
-role agent 的 prompt 是 role 文件去掉 frontmatter 后的**正文**，不是路径：先读 `file`，把正文接上任务上下文（brief、base、head、diff、已有讨论、要它交回的 findings / verdict）作为一次 prompt 传给 `hc run`。role agent 收到正文，不再自己按路径读文件。
+role agent 的 prompt 是 role 文件去掉 frontmatter 后的**正文**，不是路径：先读 `file`，把正文接上任务上下文（brief、base、head、diff、已有讨论、要它交回的 findings / verdict）作为一次 prompt 传给 `hc run`。role agent 收到正文，自己不按路径读文件。
 
 - 需要 review：读 Role catalog 里 reviewer 的 `file`，把正文作为 prompt 启动 reviewer。
 - 需要 verify：读 Role catalog 里 verifier 的 `file`，把正文作为 prompt 启动 verifier。

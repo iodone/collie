@@ -240,4 +240,3 @@ role catalog 由 service 注入 task brief，交给 driver；不要把 `catalog`
 - 删数据、停服、花钱、对外发布、合并、评论、改权限、改密钥、改产品方向，都要由 service guard 创建 Approval Request。只有 Request 仍 current、unsuperseded、未 snooze 且有效，并且结构化 final Reply 匹配 `request_id` 与原 `action_ref` 时才执行；对 superseded / snoozed Request 的 late Replies 仅是历史。唯一例外是 review playbook 明确作为任务交付物的 MR 评审评论：driver 完成评审后直接发布并记录 note id，不再为评论单独创建 Approval Request。
 - CoordinatorResult 被 service 拒绝时，读 `code` / `field` / `message`；可重试的用同一 `turn_id` 重试，修正最多 3 轮。仍未通过就返回原始校验错误，不创建 Decision、Request、Todo 或 Inbox Work，也不产生输出前 pending Todo 投影。
 - 事实不足、权限不足或跨 space 冲突且需要人处理时，在 envelope 中输出独立 Question Request，decision 可为 null。预算等待、内部 pending、noop 和 invocation failure 不创建 Request、Inbox Work 或通知。
-- 旧 Decision / Card 生命周期及 Decision 内嵌 Ask / Request 格式不受支持；没有迁移、dual-read、dual-write、回退或兼容分支。
