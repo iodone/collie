@@ -8,6 +8,7 @@ import { startsWords } from "../kernel/when.ts";
 import { parseLeft, fit, taskStatus, type StatusReader } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
+import { storePath as artifactSlug, writeArtifacts } from "../plugins/artifacts/store.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
@@ -481,8 +482,9 @@ describe("ported ready", () => {
     ...over,
   });
   const artifacts = (dir: string, folder: string, root: StoreRoot, items: Json[]): void => {
-    mkdirSync(join(dir, "artifacts"), { recursive: true });
-    writeFileSync(join(dir, "artifacts", `${slugOf(root, folder)}.json`), JSON.stringify({ folder, artifacts: items }));
+    const store = join(dir, "artifacts");
+    mkdirSync(store, { recursive: true });
+    writeArtifacts(root.db, store, folder, artifactSlug(root.db, store, folder, root.home).slug, items);
   };
   const proof = { id: "proof-1", title: "FOLD-1: delivery · Proof", task: "FOLD-1", files: ["recipe.json"], at: 1_700_000_000_000 };
   const options = (root: StoreRoot, folder: string, dir: string, flags: Json = {}) => ({

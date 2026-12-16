@@ -4,20 +4,28 @@
 // (mods/collie-artifacts/tests/artifact-cli.test.sh) covers the service end to end.
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { artifactRead } from "../service/flows/artifacts.ts";
 import { defaultRuntimeRunner } from "../plugins/runtime/runner.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { storeRoot } from "../plugins/task/store.ts";
 import { CASES, runCase, sandbox, tarEntries, type Answer, type Exec, type Recorded } from "./artifacts-fixtures.ts";
 
 const MOD = join(import.meta.dir, "..", "mods", "collie-artifacts");
-const golden = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "artifacts.json"), "utf8")) as { cases: Recorded[] };
+const GOLDEN = join(import.meta.dir, "goldens", "artifacts.json");
+// ARTIFACTS_UPDATE=1 records the answers again; a recorded answer is a contract, so re-record only
+// when what a command says changed on purpose, and read the diff.
+const UPDATE = process.env.ARTIFACTS_UPDATE === "1";
+const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as { cases: Recorded[] };
 
 /** The flow as a command: its words, or the error it would have printed. */
 const exec: Exec = async (args, box): Promise<Answer> => {
+  const db = openStateDb(join(box.base, "state"));
   try {
     const answer = await artifactRead({
       args, cwd: box.folder, home: box.home, modDir: MOD, env: box.env, run: defaultRuntimeRunner,
+      db, taskRoot: storeRoot(join(box.base, "tasks"), db),
     });
     // `pack` answers with a tar: compared by what it holds, not by its bytes.
     return { out: answer.tar === undefined ? answer.text ?? "" : tarEntries(Buffer.from(answer.tar, "base64")), err: "", code: 0 };
@@ -26,13 +34,22 @@ const exec: Exec = async (args, box): Promise<Answer> => {
     return args.includes("--json")
       ? { out: `${message}\n`, err: "", code: 1 }
       : { out: "", err: `${message}\n`, code: 1 };
+  } finally {
+    db.close();
   }
 };
 
 describe("collie artifact", () => {
   for (const item of CASES) {
     test(item.name, async () => {
-      expect(await runCase(item, exec, sandbox())).toEqual(golden.cases.find((recorded) => recorded.name === item.name));
+      const recorded = await runCase(item, exec, sandbox());
+      if (UPDATE) {
+        const at = golden.cases.findIndex((entry) => entry.name === item.name);
+        if (at >= 0) golden.cases[at] = recorded; else golden.cases.push(recorded);
+        writeFileSync(GOLDEN, `${JSON.stringify(golden, null, 1)}\n`);
+        return;
+      }
+      expect(recorded).toEqual(golden.cases.find((entry) => entry.name === item.name));
     });
   }
 
@@ -57,9 +74,10 @@ describe("the commands the golden suite does not cover", () => {
       calls.push({ file, args, ...(options?.env ? { env: options.env } : {}) });
       return "{}";
     };
+    const db = openStateDb(join(box.base, "state"));
     const answer = await artifactRead({
       args: ["open", id, "--json"], cwd: box.folder, home: box.home, modDir: MOD, run,
-      env: { ...box.env, HC_TERMINAL_ID: "t9" },
+      env: { ...box.env, HC_TERMINAL_ID: "t9" }, db, taskRoot: storeRoot(join(box.base, "tasks"), db),
     });
     // The caller's terminal is labelled, and herdr-app is run as the caller would run it.
     expect(JSON.parse(answer.text ?? "{}").screen).toBe(true);
@@ -71,7 +89,7 @@ describe("the commands the golden suite does not cover", () => {
     // Without a terminal of the caller's, nothing is asked.
     const quiet = await artifactRead({
       args: ["open", id, "--json"], cwd: box.folder, home: box.home, modDir: MOD, run,
-      env: { ...box.env, HC_TERMINAL_ID: "" },
+      env: { ...box.env, HC_TERMINAL_ID: "" }, db, taskRoot: storeRoot(join(box.base, "tasks"), db),
     });
     expect(JSON.parse(quiet.text ?? "{}").screen).toBe(false);
   });

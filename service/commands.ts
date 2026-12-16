@@ -109,6 +109,6 @@ export async function artifact(ctx: CommandContext, args: string[], cwd = proces
   // Every command is the service's own now: nothing here spawns the mod's runtime adapter.
   return artifactRead({
     args, cwd, home: process.env.HOME ?? homedir(), modDir, env: { ...process.env, ...env }, run: ctx.run,
-    taskRoot: rootOf(ctx),
+    db: ctx.db, taskRoot: rootOf(ctx),
   });
 }

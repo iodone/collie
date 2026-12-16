@@ -1,10 +1,10 @@
 // Collie's artifact store on disk: where a folder's artifacts are listed, where a version's files
 // are kept, and what a read of them returns. IO only; the words are the kernel's.
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { dlopen, FFIType } from "bun:ffi";
+import type { Database } from "bun:sqlite";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, publicOf,
@@ -14,6 +14,7 @@ import { jsonText, quoted } from "../../kernel/format.ts";
 import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 import { readList, storeFiles, type StoreRoot } from "../task/store.ts";
+import { acquireSpan } from "../state/span.ts";
 
 export type ArtifactsHome = {
   home: string;
@@ -24,13 +25,20 @@ export type ArtifactsHome = {
   app: string;
   /** The mod folder's own files (its guide, its Mark up, its recipe view). */
   modDir: string;
+  /** The database the lists live in. */
+  db: Database;
 };
 
-export function artifactsHome(input: { env: Record<string, string | undefined>; home: string; modDir: string }): ArtifactsHome {
-  const env = input.env.COLLIE_ARTIFACTS_HOME;
-  const store = env ? resolve(expandUser(env, input.home)) : join(input.home, ".local", "share", "collie", "artifacts");
+/** Where a machine's artifact store is: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
+export function artifactsStore(env: Record<string, string | undefined>, home: string): string {
+  const asked = env.COLLIE_ARTIFACTS_HOME;
+  return asked ? resolve(expandUser(asked, home)) : join(home, ".local", "share", "collie", "artifacts");
+}
+
+export function artifactsHome(input: { env: Record<string, string | undefined>; home: string; modDir: string; db: Database }): ArtifactsHome {
+  const store = artifactsStore(input.env, input.home);
   const app = input.env.HERDR_APP_HOME || join(input.home, ".config", "herdr-app");
-  return { home: input.home, store, files: join(store, "files"), app, modDir: input.modDir };
+  return { home: input.home, store, files: join(store, "files"), app, modDir: input.modDir, db: input.db };
 }
 
 export function expandUser(path: string, home: string): string {
@@ -72,47 +80,62 @@ const real = (path: string): string => {
   try { return realpathSync(path); } catch { return resolve(path); }
 };
 
-/** The folder-list files in a store (~/.…/artifacts/<slug>.json). */
-export function listFiles(store: string): string[] {
-  try { return readdirSync(store).filter((name) => name.endsWith(".json")).sort(); } catch { return []; }
+const ARTIFACT_COLUMNS = ["title", "task", "created", "version", "at", "publisher"] as const;
+const ARTIFACT_VALUES = ["versions", "files"] as const;
+const parse = (value: unknown): Json | null => (typeof value === "string" ? JSON.parse(value) : null);
+
+function artifactOf(row: Record<string, any>): Json {
+  const art: Json = { id: row.id, folder: row.folder };
+  for (const name of ARTIFACT_COLUMNS) if (row[name] !== null && row[name] !== undefined) art[name] = row[name];
+  for (const name of ARTIFACT_VALUES) if (row[name] !== null && row[name] !== undefined) art[name] = parse(row[name]);
+  return Object.assign(art, parse(row.rest) ?? {});
 }
 
-/** The slug and list path for a folder in Collie's store: a slug already taken by another folder gets a short hash. */
-export function storePath(store: string, folder: string, home: string): { slug: string; path: string } {
+function rowOf(art: Json): (string | number | null)[] {
+  const rest: Json = {};
+  for (const [key, value] of Object.entries(art)) {
+    if (key === "id" || key === "folder" || (ARTIFACT_COLUMNS as readonly string[]).includes(key) || (ARTIFACT_VALUES as readonly string[]).includes(key)) continue;
+    rest[key] = value;
+  }
+  return [
+    ...ARTIFACT_COLUMNS.map((name) => (art[name] === undefined ? null : art[name])),
+    ...ARTIFACT_VALUES.map((name) => (art[name] === undefined ? null : JSON.stringify(art[name]))),
+    JSON.stringify(rest),
+  ];
+}
+
+/** A folder's slug in one artifact store: a slug another folder in that store already holds gets a
+ *  short hash. */
+export function storePath(db: Database, store: string, folder: string, home: string): { slug: string } {
   let slug = slugOf(folder, home);
-  let path = join(store, `${slug}.json`);
-  if (existsSync(path)) {
-    try {
-      const held = JSON.parse(readFileSync(path, "utf8")).folder;
-      if (held !== null && held !== undefined && held !== folder) {
-        slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
-      }
-    } catch { /* an unreadable list keeps the plain slug */ }
-  }
-  return { slug, path: join(store, `${slug}.json`) };
+  const held = db.query("SELECT folder FROM artifacts WHERE store = ? AND slug = ? LIMIT 1").get(store, slug) as { folder: string } | null;
+  if (held && held.folder !== folder) slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
+  return { slug };
 }
 
-export type OpenStore = { path: string; slug: string; data: Json };
+export type OpenStore = { slug: string; data: Json };
 
-/** One folder's artifacts as the store holds them. Read-only: a list is replaced whole when it is
- *  written, so a reader never sees half of one and needs no lock. */
-export function readStore(input: { store: string; loc: Located; home: string }): OpenStore {
-  const { slug } = input.loc.slug ? { slug: input.loc.slug } : storePath(input.store, input.loc.folder, input.home);
-  const path = join(input.store, `${slug}.json`);
-  let data: Json;
-  try {
-    data = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") data = {};
-    else throw new ArtifactError(`${path} isn't valid JSON. Fix it first.`);
-  }
-  data.version = 1;
-  data.folder = input.loc.folder;
-  data.kind = input.loc.kind;
-  data.name = input.loc.name;
-  data.slug = slug;
-  if (!("artifacts" in data)) data.artifacts = [];
-  return { path, slug, data };
+/** One folder's artifacts as the store holds them, in the order its list has them. */
+export function readStore(input: { db: Database; store: string; loc: Located; home: string }): OpenStore {
+  const slug = input.loc.slug ?? storePath(input.db, input.store, input.loc.folder, input.home).slug;
+  return {
+    slug,
+    data: {
+      version: 1, folder: input.loc.folder, kind: input.loc.kind, name: input.loc.name, slug,
+      artifacts: folderArtifacts(input.db, input.store, input.loc.folder),
+    },
+  };
+}
+
+/** One folder's artifacts in one store, in the order its list has them (newest first). */
+export function folderArtifacts(db: Database, store: string, folder: string): Json[] {
+  const rows = db.query("SELECT * FROM artifacts WHERE store = ? AND folder = ? ORDER BY position").all(store, folder) as Record<string, any>[];
+  return rows.map(artifactOf);
+}
+
+/** Every artifact in one store, list by list (a list by its slug), in the order each list has them. */
+export function everyArtifact(db: Database, store: string): Json[] {
+  return (db.query("SELECT * FROM artifacts WHERE store = ? ORDER BY slug, position").all(store) as Record<string, any>[]).map(artifactOf);
 }
 
 /** An artifact in its list, or the words that say it isn't there. */
@@ -123,20 +146,10 @@ export function findArtifact(store: OpenStore, ref: string): Json {
 }
 
 /** The folder list that holds an artifact id in Collie's store. */
-export function findAnywhere(store: string, ref: string): Located {
-  for (const file of listFiles(store)) {
-    let data: Json;
-    try { data = JSON.parse(readFileSync(join(store, file), "utf8")); } catch { continue; }
-    if ((data.artifacts ?? []).some((art: Json) => art.id === ref)) {
-      return {
-        folder: data.folder || file.slice(0, -5),
-        kind: data.kind ?? "folder",
-        name: data.name ?? "",
-        slug: data.slug || file.slice(0, -5),
-      };
-    }
-  }
-  throw new ArtifactError(`No artifact ${quoted(ref)} on this machine. \`collie artifact list --all\` shows them.`);
+export function findAnywhere(db: Database, store: string, ref: string): Located {
+  const row = db.query("SELECT folder, slug FROM artifacts WHERE store = ? AND id = ? ORDER BY folder LIMIT 1").get(store, ref) as { folder: string; slug: string } | null;
+  if (!row) throw new ArtifactError(`No artifact ${quoted(ref)} on this machine. \`collie artifact list --all\` shows them.`);
+  return { folder: row.folder, kind: "folder", name: basename(row.folder) || "/", slug: row.slug };
 }
 
 /** A kept version's folder in Collie's store; null when it's gone. */
@@ -187,53 +200,31 @@ export async function spawn(file: string, args: string[], options: {
 
 // ---- writing the store ------------------------------------------------------------------------
 
-// The store is flocked while a list is read and written: without it two writers could each read a
-// list and the second save would drop the first one's artifact.
-const LOCK_EX = 2;
-const LOCK_UN = 8;
-let flock: ((fd: number, operation: number) => number) | null = null;
-try {
-  flock = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-  }).symbols.flock;
-} catch {
-  flock = null;
+/** One folder's list in one store, replaced whole in one transaction. */
+export function writeArtifacts(db: Database, store: string, folder: string, slug: string, artifacts: Json[]): void {
+  db.transaction(() => {
+    db.run("DELETE FROM artifacts WHERE store = ? AND folder = ?", store, folder);
+    const insert = db.query(`INSERT INTO artifacts (store, folder, id, slug, position, ${ARTIFACT_COLUMNS.join(", ")}, ${ARTIFACT_VALUES.join(", ")}, rest)
+      VALUES (?, ?, ?, ?, ?, ${ARTIFACT_COLUMNS.map(() => "?").join(", ")}, ${ARTIFACT_VALUES.map(() => "?").join(", ")}, ?)`);
+    artifacts.forEach((art, position) => insert.run(store, folder, art.id, slug, position, ...rowOf(art)));
+  })();
 }
 
-/** One folder's artifacts under their lock; `body` marks the list dirty by calling `touch()`. */
+/** One folder's artifacts for a read-modify-write; `body` marks the list dirty by calling `touch()`.
+ *  A second writer is refused while one holds the list: the save writes what the span read. */
 export async function writeStore<T>(
-  input: { store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T | Promise<T>,
+  input: { db: Database; store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T | Promise<T>,
 ): Promise<T> {
-  mkdirSync(input.store, { recursive: true });
-  const slug = input.loc.slug ?? storePath(input.store, input.loc.folder, input.home).slug;
-  const path = join(input.store, `${slug}.json`);
-  const handle = openSync(join(input.store, `.${slug}.lock`), "a");
-  flock?.(handle, LOCK_EX);
+  const slug = input.loc.slug ?? storePath(input.db, input.store, input.loc.folder, input.home).slug;
+  const release = acquireSpan(`the artifact list ${slug}`, true);
   try {
-    let data: Json;
-    try {
-      data = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") data = {};
-      else throw new ArtifactError(`${path} isn't valid JSON. Fix it first.`);
-    }
-    data.version = 1;
-    data.folder = input.loc.folder;
-    data.kind = input.loc.kind;
-    data.name = input.loc.name;
-    data.slug = slug;
-    if (!("artifacts" in data)) data.artifacts = [];
+    const store = readStore({ ...input, loc: { ...input.loc, slug } });
     let dirty = false;
-    const result = await body({ path, slug, data }, () => { dirty = true; });
-    if (dirty) {
-      const temporary = join(input.store, `.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
-      writeFileSync(temporary, `${JSON.stringify(data, null, 1)}\n`);
-      renameSync(temporary, path);
-    }
+    const result = await body(store, () => { dirty = true; });
+    if (dirty) writeArtifacts(input.db, input.store, input.loc.folder, slug, (store.data.artifacts ?? []) as Json[]);
     return result;
   } finally {
-    flock?.(handle, LOCK_UN);
-    closeSync(handle);
+    release();
   }
 }
 
@@ -381,8 +372,8 @@ export function writeMod(input: {
 /** This machine's artifact as this app's mod art-<id> (an older version as art-<id>--v<n>),
  *  written if it isn't there yet (or was installed before this app's Mark up). */
 export function localMod(input: { root: ArtifactsHome; id: string; version?: number | null }): string {
-  const loc = findAnywhere(input.root.store, input.id);
-  const store = readStore({ store: input.root.store, loc, home: input.root.home });
+  const loc = findAnywhere(input.root.db, input.root.store, input.id);
+  const store = readStore({ db: input.root.db, store: input.root.store, loc, home: input.root.home });
   const art = asVersion(findArtifact(store, input.id), input.version ?? null, versionKept(input.root.files));
   const mod = art.version === art.latest ? `art-${input.id}` : versionMod(`art-${input.id}`, art.version);
   if (!current({ app: input.root.app, modDir: input.root.modDir, mod, version: art.version })) {
@@ -503,12 +494,6 @@ export async function checkArtifact(input: {
 }
 
 // ---- who is publishing ------------------------------------------------------------------------
-
-/** Collie's task store, for turning a task key into its canonical ref. */
-export function taskStore(env: Record<string, string | undefined>, home: string): string {
-  const moved = env.COLLIE_TASK_STORE;
-  return moved ? resolve(expandUser(moved, home)) : join(home, ".local", "share", "collie", "tasks");
-}
 
 /** A task key ("dev-shop#4") as its canonical ref ("SHOP-4"), using Collie's current store. */
 export function taskRef(key: string | null | undefined, root: StoreRoot): string | null {

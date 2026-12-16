@@ -205,8 +205,8 @@ export class CollieService {
     // does not hold yet.
     this.db = openStateDb(this.stateDir);
     const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists) {
-      console.error(`collie: imported ${imported.history} history entries and ${imported.lists} task lists into ${join(this.stateDir, "state.db")}`);
+    if (imported.history || imported.lists || imported.artifacts) {
+      console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists and ${imported.artifacts} artifact lists into ${join(this.stateDir, "state.db")}`);
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));

@@ -17,11 +17,13 @@ import { liveParts, NARROW, NOT_RECIPE, PROOF, recipeFromSpec } from "../../kern
 import {
   artifactsHome, checkArtifact, copyFiles, cropShot, drawSpec, expandUser, exportVersion, findAnywhere, findArtifact, gather,
   guide, keeper,
-  listFiles, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
-  removeArtifact, spawn, storePath, taskStore, versionDir, versionKept, versionKind, writeMod, writeStore,
+  everyArtifact, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
+  removeArtifact, spawn, storePath, versionDir, versionKept, versionKind, writeMod, writeStore,
 } from "../../plugins/artifacts/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import type { StoreRoot } from "../../plugins/task/store.ts";
+import type { Database } from "bun:sqlite";
+import { migrateArtifacts } from "../../plugins/state/migrate.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
@@ -37,6 +39,8 @@ export function serviceAnswers(args: string[]): boolean {
 
 export type ArtifactOptions = {
   args: string[]; cwd: string; home: string; modDir: string;
+  /** The database the artifact lists live in. */
+  db: Database;
   env?: Record<string, string | undefined>; run: RuntimeRunner;
   /** The task store a bound artifact's task is read from. */
   taskRoot: StoreRoot;
@@ -78,28 +82,24 @@ export async function artifactRead(input: ArtifactOptions): Promise<{ text?: str
 async function answer(
   command: string, words: string[], flags: Record<string, string | true>, json: boolean, input: ArtifactOptions,
 ): Promise<string | { tar: Buffer }> {
-  const root = artifactsHome({ env: input.env ?? {}, home: input.home, modDir: input.modDir });
+  const root = artifactsHome({ env: input.env ?? {}, home: input.home, modDir: input.modDir, db: input.db });
+  // A store this machine has not read before may still hold an older Collie's lists.
+  migrateArtifacts(input.db, root.store);
 
   if (command === "--version") return out("1");
   if (command === "guide") return guide(root.modDir);
 
   if (command === "list") {
     if (flags.all === true) {
-      const all: Json[] = [];
-      for (const file of listFiles(root.store)) {
-        let data: Json;
-        try { data = JSON.parse(readFileSync(join(root.store, file), "utf8")); } catch { continue; }
-        all.push(...(data.artifacts ?? []));
-      }
-      all.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+      const all = everyArtifact(input.db, root.store).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
       const payload = { artifacts: all.map(publicOf) };
       if (json) return out(jsonText(payload));
       return listText(payload.artifacts);
     }
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const payload = {
-      folder: loc.folder, name: loc.name, store: store.path, slug: store.slug,
+      folder: loc.folder, name: loc.name, store: input.db.filename, slug: store.slug,
       artifacts: (store.data.artifacts ?? []).map(publicOf),
     };
     if (json) return out(jsonText(payload));
@@ -108,15 +108,16 @@ async function answer(
 
   if (command === "where") {
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
-    const { slug, path } = storePath(root.store, loc.folder, input.home);
-    return out(jsonText({ folder: loc.folder, kind: loc.kind, name: loc.name, store: path, slug, files: root.files, read: path }));
+    const { slug } = storePath(input.db, root.store, loc.folder, input.home);
+    // The list is in the database now: that file is what `store` and `read` name.
+    return out(jsonText({ folder: loc.folder, kind: loc.kind, name: loc.name, store: input.db.filename, slug, files: root.files, read: input.db.filename }));
   }
 
   if (command === "show") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(root.store, ref);
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const loc = findAnywhere(input.db, root.store, ref);
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const art = findArtifact(store, ref);
     if (json) return out(jsonText(publicOf(art)));
     const lines = [`${fieldText(art.title)}  (${fieldText(art.id)}, v${fieldText(art.version)})`];
@@ -129,8 +130,8 @@ async function answer(
   if (command === "export") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(root.store, ref);
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const loc = findAnywhere(input.db, root.store, ref);
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const asked = typeof flags.version === "string" && flags.version !== "" ? Number(flags.version) : null;
     const art = asVersion(findArtifact(store, ref), Number.isFinite(asked as number) ? asked : null, versionKept(root.files));
     const path = exportVersion({
@@ -144,8 +145,8 @@ async function answer(
   if (command === "rm") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(root.store, ref);
-    writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+    const loc = findAnywhere(input.db, root.store, ref);
+    writeStore({ db: input.db, store: root.store, loc, home: input.home }, (store, touch) => {
       const art = findArtifact(store, ref);
       store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
       touch();
@@ -164,7 +165,7 @@ async function answer(
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     // Known here, unless --from says the artifact is on another machine (that machine decides).
-    if (typeof flags.from !== "string") findAnywhere(root.store, ref);
+    if (typeof flags.from !== "string") findAnywhere(input.db, root.store, ref);
     // Collie has no web app of its own: there is never a link to give, and that is not a failure.
     if (json) return out(jsonText({ id: ref, link: null, note: NO_LINK }));
     return out(NO_LINK);
@@ -173,8 +174,8 @@ async function answer(
   if (command === "pack") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(root.store, ref);
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const loc = findAnywhere(input.db, root.store, ref);
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const art = asVersion(findArtifact(store, ref), versionFlag(flags), versionKept(root.files));
     return { tar: await packVersion({ root, art }) };
   }
@@ -237,8 +238,8 @@ async function answer(
       out.to = `${machine}/${out.to}`;
       return json ? out(jsonText(out)) : out(`Sent to ${out.to}.`);
     }
-    const loc = findAnywhere(root.store, ref);
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const loc = findAnywhere(input.db, root.store, ref);
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const art = findArtifact(store, ref);
     const seen = version ?? art.version;
     const { to, why } = await keeper({ art, folder: loc.folder, root, env: input.env, taskRoot: input.taskRoot });
@@ -298,8 +299,8 @@ async function answer(
         if (far.error) throw new ArtifactError(String(far.error));
         return json ? out(jsonText(far)) : out(`Kept on ${machine}.`);
       }
-      const loc = findAnywhere(root.store, ref);
-      const kept = await writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
+      const loc = findAnywhere(input.db, root.store, ref);
+      const kept = await writeStore({ db: input.db, store: root.store, loc, home: input.home }, (store, touch) => {
         const art = findArtifact(store, ref);
         const entry = (art.versions ?? []).find((version_: Json) => version_.v === version) ?? null;
         const dir = versionDir(root.files, art.id, version);
@@ -335,7 +336,7 @@ async function answer(
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     // Known here, unless --from says it is on another machine (that machine decides).
-    if (typeof flags.from !== "string") findAnywhere(root.store, ref);
+    if (typeof flags.from !== "string") findAnywhere(input.db, root.store, ref);
     const screen = await askScreen(ref, input);
     let window: string | null = null;
     let why: string | null = null;
@@ -381,10 +382,10 @@ async function publish(
   if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
   const who = options.asMaker ? { terminal: null, task: null } : await me(input.env ?? {}, input.taskRoot);
   const loc = id && typeof flags.folder !== "string"
-    ? findAnywhere(root.store, id)
+    ? findAnywhere(input.db, root.store, id)
     : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
 
-  const outcome = await writeStore({ store: root.store, loc, home: input.home }, async (store, touch) => {
+  const outcome = await writeStore({ db: input.db, store: root.store, loc, home: input.home }, async (store, touch) => {
     let art: Json;
     let title: string;
     if (id) {
@@ -532,8 +533,8 @@ async function convert(
   if (typeof flags.recipe === "string") {
     const ref = typeof flags.id === "string" ? flags.id : null;
     if (!ref) throw new ArtifactError("--recipe needs --id: the artifact it's for.");
-    const loc = findAnywhere(root.store, ref);
-    const store = readStore({ store: root.store, loc, home: input.home });
+    const loc = findAnywhere(input.db, root.store, ref);
+    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
     const art = findArtifact(store, ref);
     const { files } = gather(flags.recipe, input.home, input.cwd);
     if (!isRecipe(files)) throw new ArtifactError(`${flags.recipe} has no recipe.json (or has a main.js).`);
@@ -548,13 +549,7 @@ async function convert(
   const skipped: string[] = [];
   const hand: [string, string][] = [];
   const failed: [string, string][] = [];
-  const lists: Json[] = [];
-  for (const file of listFiles(root.store)) {
-    let data: Json;
-    try { data = JSON.parse(readFileSync(join(root.store, file), "utf8")); } catch { continue; }
-    lists.push(...(data.artifacts ?? []));
-  }
-  for (const art of lists) {
+  for (const art of everyArtifact(input.db, root.store)) {
     if (typeof flags.id === "string" && art.id !== flags.id) continue;
     const files: string[] = art.files ?? [];
     if (files.includes("recipe.json") && !files.includes("main.js")) {

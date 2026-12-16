@@ -11,6 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { slugOf, storeFiles, storeRoot, type StoreRoot } from "../../plugins/task/store.ts";
+import { storePath as artifactSlug, writeArtifacts } from "../../plugins/artifacts/store.ts";
 import { openStateDb } from "../../plugins/state/db.ts";
 import { seedList } from "../support/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
@@ -80,12 +81,18 @@ function sandbox(scenario: Scenario): Sandbox {
   for (const dir of ["tasks", "templates", "artifacts", "worktrees", "bin"]) mkdirSync(join(root, dir), { recursive: true });
   const taskRoot = storeRoot(join(root, "tasks"), openStateDb(root));
   writeFileSync(join(root, "settings.json"), JSON.stringify(scenario.settings ?? {}, null, 2));
-  // Files a scenario starts from; {{store}} is this folder's list, {{folder}} its path. A list is
-  // seeded into the store; any other file under that name is written as it stands.
+  // Files a scenario starts from; {{store}} is this folder's list, {{folder}} its path. A task list
+  // and an artifact list are seeded into the stores; any other file under that name is written as
+  // it stands.
   const store = `${slugOf(taskRoot, folder)}.json`;
   for (const [name, text] of Object.entries(scenario.files ?? {})) {
     const body = text.split("{{folder}}").join(folder);
     if (name === "tasks/{{store}}") { seedList(taskRoot, folder, JSON.parse(body)); continue; }
+    if (name === "artifacts/{{store}}") {
+      const artifacts = join(root, "artifacts");
+      writeArtifacts(taskRoot.db, artifacts, folder, artifactSlug(taskRoot.db, artifacts, folder, taskRoot.home).slug, JSON.parse(body).artifacts ?? []);
+      continue;
+    }
     const path = join(root, name.split("{{store}}").join(store));
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, body);
@@ -154,11 +161,12 @@ function mutate(sandbox: Sandbox, mutation: Record<string, Json> | undefined): v
   writeFileSync(sandbox.statePath, JSON.stringify(state, null, 2));
 }
 
-// `ready` wants a proof artifact: the store's artifacts file, written before the step that needs it.
+// `ready` wants a proof artifact: the store's artifact list, written before the step that needs it.
 function seedArtifacts(box: Sandbox, artifacts: Json[]): void {
   const lists = storeFiles(box.taskRoot);
   if (lists.length !== 1) throw new Error(`artifacts need exactly one store, found ${lists.length}`);
-  writeFileSync(join(box.root, "artifacts", `${lists[0].slug}.json`), JSON.stringify({ folder: box.folder, artifacts }, null, 2));
+  const store = join(box.root, "artifacts");
+  writeArtifacts(box.taskRoot.db, store, box.folder, artifactSlug(box.taskRoot.db, store, box.folder, box.taskRoot.home).slug, artifacts);
 }
 
 // A started task leaves a tracker polling its terminal; once that terminal is killed the tracker

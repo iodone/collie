@@ -5,7 +5,7 @@
 // (`facts.body`, `tasks.agents`, `artifacts.versions`, `lanes.decision_ids`, `pass_state.value`).
 
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 export const SCHEMA_VERSION = 1;
@@ -84,18 +84,25 @@ const SCHEMA: string[] = [
   `CREATE INDEX facts_object ON facts(kind, object_key)`,
   `CREATE INDEX facts_space  ON facts(kind, space, at)`,
   `CREATE TABLE artifacts (
-     id        TEXT PRIMARY KEY,
+     store     TEXT NOT NULL,
      folder    TEXT NOT NULL,
+     id        TEXT NOT NULL,
+     slug      TEXT NOT NULL,
+     position  INTEGER NOT NULL,
      title     TEXT,
      task      TEXT,
-     created   INTEGER NOT NULL,
-     version   INTEGER NOT NULL,
-     at        INTEGER NOT NULL,
+     created   INTEGER,
+     version   INTEGER,
+     at        INTEGER,
      publisher TEXT,
-     versions  TEXT
+     versions  TEXT,
+     files     TEXT,
+     rest      TEXT,
+     PRIMARY KEY (store, folder, id)
    )`,
-  `CREATE INDEX artifacts_folder ON artifacts(folder)`,
-  `CREATE INDEX artifacts_task   ON artifacts(task)`,
+  `CREATE INDEX artifacts_id     ON artifacts(store, id)`,
+  `CREATE INDEX artifacts_slug   ON artifacts(store, slug)`,
+  `CREATE INDEX artifacts_task   ON artifacts(store, task)`,
   `CREATE TABLE lanes (
      lane_key       TEXT PRIMARY KEY,
      event_id       TEXT,
@@ -104,6 +111,13 @@ const SCHEMA: string[] = [
      cooldown_until INTEGER,
      owed           TEXT,
      decision_ids   TEXT
+   )`,
+  `CREATE TABLE imported (
+     kind  TEXT NOT NULL,
+     store TEXT NOT NULL,
+     key   TEXT NOT NULL,
+     at    TEXT,
+     PRIMARY KEY (kind, store, key)
    )`,
   `CREATE TABLE pass_state (
      pass  TEXT NOT NULL,
@@ -121,6 +135,7 @@ const SCHEMA: string[] = [
  *  newer Collie wrote it. */
 export function openStateDb(stateDir: string): Database {
   const path = join(stateDir, "state.db");
+  mkdirSync(stateDir, { recursive: true });
   const db = new Database(path, { create: true });
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");

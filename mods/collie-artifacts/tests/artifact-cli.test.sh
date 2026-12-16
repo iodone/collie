@@ -52,7 +52,8 @@ test -n "$ID" || fail "publish returned no id"
 LIST=$($CLI list --json)
 test "$(printf '%s' "$LIST" | json 'd["artifacts"].length')" = "1" || fail "list: $LIST"
 test "$(printf '%s' "$LIST" | json 'd["artifacts"][0]["id"]')" = "$ID" || fail "list id"
-case "$LIST" in *'"store": "'"$HOME"'/.local/share/collie/artifacts/'*) ;; *) fail "list store: $LIST" ;; esac
+# The list lives in the state database now; that file is what a list names as its store.
+case "$LIST" in *'"store": "'"$COLLIE_STATE_DIR"'/state.db"'*) ;; *) fail "list store: $LIST" ;; esac
 
 # ---- show ---------------------------------------------------------------------------------
 SHOW=$($CLI show "$ID" --json)
@@ -144,9 +145,11 @@ JS
 
 # ---- $COLLIE_ARTIFACTS_HOME picks the store --------------------------------------------------
 cd "$WORK"
-COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI publish ./report --title "Elsewhere" --json >/dev/null
+ELSEWHERE=$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI publish ./report --title "Elsewhere" --json | json 'd["id"]')
 test -d "$TMP/custom-store/files" || fail "COLLIE_ARTIFACTS_HOME store missing"
-test -n "$(ls "$TMP/custom-store"/*.json 2>/dev/null)" || fail "COLLIE_ARTIFACTS_HOME list missing"
+# Its files are in that store; its list is in the state database, and the store picks it up again.
+test -n "$(ls "$TMP/custom-store/files/$ELSEWHERE" 2>/dev/null)" || fail "COLLIE_ARTIFACTS_HOME files missing"
+test "$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI list --json | json 'd["artifacts"].length')" = "1" || fail "COLLIE_ARTIFACTS_HOME list missing"
 
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
