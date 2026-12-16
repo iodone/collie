@@ -10,11 +10,11 @@ import { autopilotOf } from "../plugins/autopilot/state.ts";
 import { newsPass } from "../service/flows/task-news.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// What Herdr tells a space's Assistant: the ported words, events and stalls are compared with the
-// vendored command's answers for fixed tasks and views (test/goldens/vendor-news.json, captured once).
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-news.json", import.meta.url), "utf8"));
-const NOW = vendor.now as number;
+// What Herdr tells a space's Assistant: the words, events and stalls are compared with the
+// answers recorded for fixed tasks and views (test/goldens/news.json, captured once).
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/news.json", import.meta.url), "utf8"));
+const NOW = recorded.now as number;
 
 const task = (over: Json = {}): Json => ({
   id: 1, title: "  Ship   the  thing ", state: "running", prompt: "", space: "alpha",
@@ -36,8 +36,8 @@ const REF = "FOLD-1";
 const line = (t: Json, view: Json, event: string, words?: string) => newsLine({ ref: REF, task: t, view, event, words });
 
 describe("what Herdr tells a space's Assistant", () => {
-  test("the line, the event and a backup's words are the vendored command's", () => {
-    expect(Object.fromEntries([0, 0.5, 1, 5, 59, 60, 90, 120, 200].map((n) => [String(n), minutes(n)]))).toEqual(vendor.minutes);
+  test("the line, the event and a backup's words are the recorded ones", () => {
+    expect(Object.fromEntries([0, 0.5, 1, 5, 59, 60, 90, 120, 200].map((n) => [String(n), minutes(n)]))).toEqual(recorded.minutes);
     const backup = task({ backup: { from: "claude", to: "codex", why: "Out of allowance" } });
     expect({
       ready: line(task({ summary: "It works", agents_md: "Use pnpm" }), VIEWS.ready, "ready"),
@@ -51,15 +51,15 @@ describe("what Herdr tells a space's Assistant", () => {
       backup: line(backup, VIEWS.working, "backup", backupNews(backup)),
       done: line(task(), VIEWS.done, "done"),
       escaped: line(task({ title: 'Fix <b> & "quotes"' }), VIEWS.ready, "ready"),
-    }).toEqual(vendor.news_line);
-    expect(Object.fromEntries(Object.entries(VIEWS).map(([name, view]) => [name, newsEvent(view)]))).toEqual(vendor.event);
+    }).toEqual(recorded.news_line);
+    expect(Object.fromEntries(Object.entries(VIEWS).map(([name, view]) => [name, newsEvent(view)]))).toEqual(recorded.event);
     expect({
       codex: backupNews(task({ backup: { from: "claude", to: "codex", why: "Out of allowance" } })),
       other: backupNews(task({ backup: { from: "claude", to: "gemini", why: "Signed out" } })),
-    }).toEqual(vendor.backup_news);
+    }).toEqual(recorded.backup_news);
   });
 
-  test("a Working task that went quiet, or is far past its own time, is the vendored command's", () => {
+  test("a Working task that went quiet, or is far past its own time, is the recorded answer", () => {
     const live = [{ status_ms: NOW - 1000 }];
     const stall = (t: Json, view: Json, agents: Json[] = []) => stallOf({ task: t, view, last: activity(t, agents, NOW), now: NOW });
     expect({
@@ -69,7 +69,7 @@ describe("what Herdr tells a space's Assistant", () => {
       late: stall(task({ progress: { left: 30 * 60_000, at: NOW - 120 * 60_000 } }), VIEWS.working, live),
       on_time: stall(task({ progress: { left: 30 * 60_000, at: NOW - 40 * 60_000 } }), VIEWS.working, live),
       just_started: stall(task({ started_at: NOW - 1000, agents: [{ at: NOW - 1000 }] }), VIEWS.working),
-    }).toEqual(vendor.stall);
+    }).toEqual(recorded.stall);
   });
 });
 

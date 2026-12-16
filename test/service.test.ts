@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { settingsFor, settingsLayers } from "../kernel/settings.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -886,20 +887,15 @@ describe("service review regressions", () => {
     }
   });
 
-  test("the Task adapter receives explicit task-store settings for one Space", async () => {
+  test("a spawn runs its task in the folder and Space the Decision named", async () => {
     const dir = scratch();
     const web = join(dir, "web");
     mkdirSync(web, { recursive: true });
     // Collie checks the directory it is told to spawn in: a Task runs in a git repository.
     mkdirSync(join(web, ".git"), { recursive: true });
     const agent = worker();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({
-      everywhere: { tasks: { max_running: 1, start_notes: "install" } },
-      spaces: { collie: { tasks: { max_running: 2, base: "release" } } },
-    }));
     const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
+      stateDir: dir, ruleset, agent: { run: agent.run },
       workspaces: { collie: { folder: dir } },
       decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
     });
@@ -915,66 +911,32 @@ describe("service review regressions", () => {
       },
     });
     const add = agent.calls.find((call) => call[0] === "add")!;
-    expect(add).toContain("--task-store");
     // The folder the Decision named is where the Task runs; it is not a settings layer.
     expect(add[add.indexOf("--folder") + 1]).toBe(web);
-    const passed = JSON.parse(add[add.indexOf("--task-store") + 1]);
-    // The Space's own values, with Everywhere's where it sets none, and the adapter's defaults.
-    expect(passed).toEqual({ max_running: 2, base: "release", start_notes: "install", finish_notes: "" });
-    // start is a second adapter process: it resolves nothing itself, so it is told the same values.
-    const start = agent.calls.find((call) => call[0] === "start")!;
-    expect(JSON.parse(start[start.indexOf("--task-store") + 1])).toEqual(passed);
+    expect(add[add.indexOf("--space") + 1]).toBe("collie");
+    expect(add[1]).toBe("Web work");
+    // What the person's settings say is resolved by the task layer itself, from the folder and the
+    // Space: a spawn carries neither.
+    expect(add).not.toContain("--task-store");
   });
 
-  test("one Space's max_running never reaches another Space's store", async () => {
-    const dir = scratch();
-    const agent = worker();
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({
+  test("one Space's max_running never reaches another Space's store", () => {
+    // The rule the task layer applies: a Space's layer is the one that names the task's folder.
+    const settings = {
       everywhere: { tasks: { max_running: 1 } },
-      spaces: { collie: { tasks: { max_running: 5 } }, philip: { tasks: { max_running: 3 } } },
-    }));
-    const service = new CollieService({
-      stateDir: dir, ruleset, agent: { run: agent.run }, settingsPath,
-      workspaces: { collie: { folder: join(dir, "collie") }, philip: { folder: join(dir, "philip") } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
-    });
-    for (const space of ["collie", "philip"] as const) {
-      await service.commitCoordinatorResult({
-        space, turn_id: `turn-${space}`,
-        result: {
-          decision: {
-            why: `Build ${space}`,
-            actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: `${space} work`, brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
-            run: { kind: "build", task_ref: null },
-          },
-          request: null, message: null,
-        },
-      });
-    }
-    const values = agent.calls.filter((call) => call[0] === "add").map((call) => JSON.parse(call[call.indexOf("--task-store") + 1]));
-    expect(values.map((value) => value.max_running)).toEqual([5, 3]);
-
-    // A Space with no override at all still gets Everywhere's value.
-    writeFileSync(settingsPath, JSON.stringify({ everywhere: { tasks: { max_running: 1 } } }));
-    const plain = new CollieService({
-      stateDir: scratch(), ruleset, agent: { run: agent.run }, settingsPath,
-      workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
-    });
-    await plain.commitCoordinatorResult({
-      space: "collie", turn_id: "turn-everywhere",
-      result: {
-        decision: {
-          why: "Build the space",
-          actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: "Space work", brief_ref: "/tmp/brief.md", base: "current", access: "edit", repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"] } }],
-          run: { kind: "build", task_ref: null },
-        },
-        request: null, message: null,
+      spaces: {
+        collie: { folder: "/repo/collie", tasks: { max_running: 5 } },
+        philip: { folder: "/repo/philip", tasks: { max_running: 3 } },
       },
-    });
-    const last = agent.calls.filter((call) => call[0] === "add").at(-1)!;
-    expect(JSON.parse(last[last.indexOf("--task-store") + 1]).max_running).toBe(1);
+    };
+    const of = (folder: string, space: string) => Number(settingsFor(settingsLayers({ settings, folder, space })).tasks?.max_running);
+    expect(of("/repo/collie", "collie")).toBe(5);
+    expect(of("/repo/philip", "philip")).toBe(3);
+    // A Space's values never reach another Space's folder: the folder's own Space is the one that applies.
+    expect(of("/repo/philip", "collie")).toBe(3);
+    expect(of("/repo/collie", "philip")).toBe(5);
+    // A folder no Space names gets Everywhere's.
+    expect(of("/repo/other", "collie")).toBe(1);
   });
 
   test("a per-Space driver and Role runner override reach the adapter, not a root profile", async () => {
@@ -1249,7 +1211,6 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
       connections: {},
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       apps: {},
-      legacy_clients: ["native"],
       activity: { sources: {}, clients: {} },
       listener: null,
     });

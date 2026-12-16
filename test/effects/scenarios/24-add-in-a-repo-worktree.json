@@ -1,0 +1,29 @@
+{
+  "name": "add-in-a-repo-worktree",
+  "repo": true,
+  "settings": {
+    "tasks": {
+      "worktrees": true
+    }
+  },
+  "steps": [
+    {
+      "argv": [
+        "add",
+        "Ship the release",
+        "--prompt",
+        "Ship it",
+        "--folder",
+        "{{folder}}"
+      ]
+    },
+    {
+      "argv": [
+        "show",
+        "1",
+        "--folder",
+        "{{folder}}"
+      ]
+    }
+  ]
+}

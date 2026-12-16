@@ -29,11 +29,6 @@ export type ListOptions = {
 };
 export type ListResult = { ok: true; groups: Json[] } | { ok: false; reason: string };
 
-/** What this port cannot answer about a task before it looks at herdr, or null when it can. */
-function notPortedYet(_task: Task): string | null {
-  return null;
-}
-
 /** A task's live agents, the ones running, and its helpers' rows; `reason` when it cannot be projected. */
 export async function liveProjection(input: {
   task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean;
@@ -75,13 +70,8 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
     const path = storePath(root, locate(root, folder).folder).path;
     // A list that has no file yet is empty: opening it corrects nothing and renames nothing.
     if (!existsSync(path)) continue;
-    const data = readList(path);
-    // An unreadable list is the vendored command's error to raise, not a reason to step aside.
-    if (!data) continue;
-    for (const task of data.tasks ?? []) {
-      const reason = notPortedYet(task);
-      if (reason) return { ok: false, reason };
-    }
+    // An unreadable list is not this scan's refusal: opening it below raises what is wrong with it.
+    if (!readList(path)) continue;
   }
 
   const now = options.now ?? Date.now();

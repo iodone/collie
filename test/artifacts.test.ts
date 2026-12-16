@@ -1,8 +1,7 @@
 // `collie artifact`: every command the service answers, against a sandbox store. The answers in
-// test/goldens/artifacts.json are what the adapter printed for these same steps and this same
-// sandbox (recorded once, while it was still the baseline); the ported flow has to print the same
-// words. The mod's own CLI test (mods/collie-artifacts/tests/artifact-cli.test.sh) covers the
-// service end to end.
+// test/goldens/artifacts.json are what these same steps leave in this same sandbox, recorded once;
+// the flow has to print the same words. The mod's own CLI test
+// (mods/collie-artifacts/tests/artifact-cli.test.sh) covers the service end to end.
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -14,7 +13,7 @@ import { CASES, runCase, sandbox, tarEntries, type Answer, type Exec, type Recor
 const MOD = join(import.meta.dir, "..", "mods", "collie-artifacts");
 const golden = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "artifacts.json"), "utf8")) as { cases: Recorded[] };
 
-/** The ported flow as a command: its words, or the error it would have printed. */
+/** The flow as a command: its words, or the error it would have printed. */
 const exec: Exec = async (args, box): Promise<Answer> => {
   try {
     const answer = await artifactRead({

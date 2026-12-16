@@ -1,16 +1,16 @@
 // `collie artifact <command>`: every command the CLI asks for, answered here — what only reads the
 // store (a folder's artifacts, where they are listed, one artifact and its versions, a version's
 // files copied out, the guide) and what writes (publish, update, rm, convert, note, picture, pull,
-// link, open, new, pack). The words are the ones the vendored command printed, byte for byte.
+// link, open, new, pack). The words are the artifact CLI's own: the mod parses the --json answer,
+// and a person reads the rest.
 
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { pyJson } from "../../kernel/launch-argv.ts";
+import { fieldText, jsonText } from "../../kernel/format.ts";
 import {
-  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, PICTURE, publicOf, pyText, rectOf, SHOW, stamp,
+  ArtifactError, asVersion, isRecipe, KEEP, NO_LINK, noteBody, pad, PICTURE, publicOf, rectOf, SHOW, stamp,
   type Json,
 } from "../../kernel/artifacts.ts";
 import { liveParts, NARROW, NOT_RECIPE, PROOF, recipeFromSpec } from "../../kernel/artifact-spec.ts";
@@ -58,8 +58,8 @@ export function parseArtifactArgs(args: string[]): Parsed {
   return { command, words, flags };
 }
 
-/** The vendored command's answer: its stdout (or, for pack, the tar it wrote), or the error it
- *  would have printed. */
+/** What a read command answers: its stdout (or, for pack, the tar it wrote), or the error it
+ *  would print. */
 export async function artifactRead(input: ArtifactOptions): Promise<{ text?: string; tar?: string }> {
   const { command, words, flags } = parseArtifactArgs(input.args);
   const json = flags.json === true;
@@ -68,7 +68,7 @@ export async function artifactRead(input: ArtifactOptions): Promise<{ text?: str
     return typeof answered === "string" ? { text: answered } : { tar: answered.tar.toString("base64") };
   } catch (error) {
     if (!(error instanceof ArtifactError)) throw error;
-    throw new Error(json ? pyJson({ error: error.message }) : `collie-artifact: ${error.message}`);
+    throw new Error(json ? jsonText({ error: error.message }) : `collie-artifact: ${error.message}`);
   }
 }
 
@@ -90,7 +90,7 @@ async function answer(
       }
       all.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
       const payload = { artifacts: all.map(publicOf) };
-      if (json) return out(pyJson(payload));
+      if (json) return out(jsonText(payload));
       return listText(payload.artifacts);
     }
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
@@ -99,14 +99,14 @@ async function answer(
       folder: loc.folder, name: loc.name, store: store.path, slug: store.slug,
       artifacts: (store.data.artifacts ?? []).map(publicOf),
     };
-    if (json) return out(pyJson(payload));
+    if (json) return out(jsonText(payload));
     return listText(payload.artifacts);
   }
 
   if (command === "where") {
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
     const { slug, path } = storePath(root.store, loc.folder, input.home);
-    return out(pyJson({ folder: loc.folder, kind: loc.kind, name: loc.name, store: path, slug, files: root.files, read: path }));
+    return out(jsonText({ folder: loc.folder, kind: loc.kind, name: loc.name, store: path, slug, files: root.files, read: path }));
   }
 
   if (command === "show") {
@@ -115,10 +115,10 @@ async function answer(
     const loc = findAnywhere(root.store, ref);
     const store = readStore({ store: root.store, loc, home: input.home });
     const art = findArtifact(store, ref);
-    if (json) return out(pyJson(publicOf(art)));
-    const lines = [`${pyText(art.title)}  (${pyText(art.id)}, v${pyText(art.version)})`];
+    if (json) return out(jsonText(publicOf(art)));
+    const lines = [`${fieldText(art.title)}  (${fieldText(art.id)}, v${fieldText(art.version)})`];
     for (const version of [...(art.versions ?? [])].reverse()) {
-      lines.push(`  v${pyText(version.v)}  ${stamp(version.at)}  ${version.note ?? ""}`);
+      lines.push(`  v${fieldText(version.v)}  ${stamp(version.at)}  ${version.note ?? ""}`);
     }
     return `${lines.join("\n")}\n`;
   }
@@ -134,7 +134,7 @@ async function answer(
       files: root.files, art, cwd: input.cwd, home: input.home,
       out: typeof flags.out === "string" ? flags.out : null,
     });
-    if (json) return out(pyJson({ id: art.id, version: art.version, path }));
+    if (json) return out(jsonText({ id: art.id, version: art.version, path }));
     return out(path);
   }
 
@@ -148,7 +148,7 @@ async function answer(
       touch();
     });
     removeArtifact({ files: root.files, app: root.app, id: ref });
-    return json ? out(pyJson({ removed: ref })) : out(`Removed ${ref}.`);
+    return json ? out(jsonText({ removed: ref })) : out(`Removed ${ref}.`);
   }
 
   if (command === "new") {
@@ -163,7 +163,7 @@ async function answer(
     // Known here, unless --from says the artifact is on another machine (that machine decides).
     if (typeof flags.from !== "string") findAnywhere(root.store, ref);
     // Collie has no web app of its own: there is never a link to give, and that is not a failure.
-    if (json) return out(pyJson({ id: ref, link: null, note: NO_LINK }));
+    if (json) return out(jsonText({ id: ref, link: null, note: NO_LINK }));
     return out(NO_LINK);
   }
 
@@ -184,7 +184,7 @@ async function answer(
     const mod = machine
       ? await pullFrom({ root, id: ref, machine, version, env: input.env })
       : localMod({ root, id: ref, version });
-    return json ? out(pyJson({ mod })) : out(mod);
+    return json ? out(jsonText({ mod })) : out(mod);
   }
 
   if (command === "note") {
@@ -232,7 +232,7 @@ async function answer(
       }
       if (out.error) throw new ArtifactError(String(out.error));
       out.to = `${machine}/${out.to}`;
-      return json ? out(pyJson(out)) : out(`Sent to ${out.to}.`);
+      return json ? out(jsonText(out)) : out(`Sent to ${out.to}.`);
     }
     const loc = findAnywhere(root.store, ref);
     const store = readStore({ store: root.store, loc, home: input.home });
@@ -248,7 +248,7 @@ async function answer(
       throw new ArtifactError(sent.stderr.toString().trim() || sent.stdout.toString().trim() || `Couldn't send it to ${to}.`);
     }
     const answer = { to, why, version: seen, image };
-    return json ? out(pyJson(answer)) : out(`Sent to ${to} (${why}).`);
+    return json ? out(jsonText(answer)) : out(`Sent to ${to} (${why}).`);
   }
 
   if (command === "picture") {
@@ -293,7 +293,7 @@ async function answer(
           throw new ArtifactError(answered.stderr.toString().trim() || `Couldn't reach ${machine}.`);
         }
         if (far.error) throw new ArtifactError(String(far.error));
-        return json ? out(pyJson(far)) : out(`Kept on ${machine}.`);
+        return json ? out(jsonText(far)) : out(`Kept on ${machine}.`);
       }
       const loc = findAnywhere(root.store, ref);
       const kept = await writeStore({ store: root.store, loc, home: input.home }, (store, touch) => {
@@ -310,7 +310,7 @@ async function answer(
         touch();
         return { id: art.id, version, picture: entry.picture as number };
       });
-      return json ? out(pyJson(kept)) : out(`Kept the picture of ${kept.id} v${kept.version}.`);
+      return json ? out(jsonText(kept)) : out(`Kept the picture of ${kept.id} v${kept.version}.`);
     } finally {
       // a picture sent here from another machine (notes/), or cut here
       const inNotes = (file: string | null): boolean => {
@@ -342,7 +342,7 @@ async function answer(
       why = error instanceof Error ? error.message : String(error);
     }
     if (json) {
-      return out(pyJson({ id: ref, link: null, screen, window, ...(why ? { error: why } : {}) }));
+      return out(jsonText({ id: ref, link: null, screen, window, ...(why ? { error: why } : {}) }));
     }
     const lines: string[] = [];
     if (screen) lines.push("Asked the person's screen to show it: the web app opens it on the page they use, if one is open.");
@@ -448,7 +448,7 @@ async function publish(
 
   const { art, version, title, isCustom, installed, warnings } = outcome;
   if (json) {
-    return `${pyJson({ ...publicOf(art), mod: `art-${art.id}`, installed: Boolean(installed), warnings })}\n`;
+    return `${jsonText({ ...publicOf(art), mod: `art-${art.id}`, installed: Boolean(installed), warnings })}\n`;
   }
   const lines = [`Published ${art.id} v${version}: ${title}`,
     `Kept in ${root.files}; \`collie artifact export ${art.id} --out DIR\` copies its files out.`];
@@ -476,7 +476,7 @@ async function askScreen(id: string, input: ArtifactOptions): Promise<boolean> {
   if (!me || !Bun.which("hc", env.PATH ? { PATH: env.PATH } : undefined)) return false;
   const ask = { id: randomBytes(4).toString("hex"), at: Date.now(), artifact: id };
   try {
-    await input.run("hc", ["label", me, `${SHOW}=${pyJson(ask, { compact: true })}`], { env });
+    await input.run("hc", ["label", me, `${SHOW}=${jsonText(ask, { compact: true })}`], { env });
     return true;
   } catch {
     return false;
@@ -504,7 +504,7 @@ async function openWindow(
   return mod;
 }
 
-/** A line on stdout, as the vendored command's print wrote it. */
+/** A line on stdout. */
 const out = (line: string): string => `${line}\n`;
 
 const versionFlag = (flags: Record<string, string | true>): number | null => {
@@ -514,7 +514,7 @@ const versionFlag = (flags: Record<string, string | true>): number | null => {
 
 const listText = (artifacts: Json[]): string => {
   const lines = artifacts.length ? [] : ["No artifacts."];
-  for (const art of artifacts) lines.push(`${pad(pyText(art.id), 32)} v${pad(pyText(art.version), 3)} ${pyText(art.title)}`);
+  for (const art of artifacts) lines.push(`${pad(fieldText(art.id), 32)} v${pad(fieldText(art.version), 3)} ${fieldText(art.title)}`);
   return `${lines.join("\n")}\n`;
 };
 
@@ -536,7 +536,7 @@ async function convert(
     if (!isRecipe(files)) throw new ArtifactError(`${flags.recipe} has no recipe.json (or has a main.js).`);
     await publish("publish", [], {}, true, root, input, { asMaker: true, noInstall: true, dir: flags.recipe, id: art.id, note });
     const res = { converted: [{ id: art.id, by: "hand" }], already: [], by_hand: [], failed: [] };
-    return json ? out(pyJson(res)) : out(`Converted ${art.id} (by hand).`);
+    return json ? out(jsonText(res)) : out(`Converted ${art.id} (by hand).`);
   }
   if (!Bun.which("herdr-app", { PATH: input.env?.PATH })) {
     throw new ArtifactError("herdr-app isn't here: it draws each artifact once to read what it shows.");
@@ -596,7 +596,7 @@ async function convert(
     by_hand: hand.map(([id, why]) => ({ id, why })),
     failed: failed.map(([id, why]) => ({ id, why })),
   };
-  if (json) return out(pyJson(res));
+  if (json) return out(jsonText(res));
   const lines = [
     `Converted ${done.length}, already recipes ${skipped.length}, by hand ${hand.length}, failed ${failed.length}.`,
     ...[...hand, ...failed].map(([id, why]) => `  ${id}: ${why}`),

@@ -7,10 +7,10 @@ import { storePath, storeRoot, type Json } from "../plugins/task/store.ts";
 import { feedbackCommand } from "../service/flows/feedback.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Feedback for Shepherdr: the ported kernel is compared with the vendored command's answers for fixed
-// words (test/goldens/vendor-feedback.json, captured once), then the command's paths are driven.
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-feedback.json", import.meta.url), "utf8"));
+// Feedback for Shepherdr: the kernel is compared with the answers recorded for fixed
+// words (test/goldens/feedback.json, captured once), then the command's paths are driven.
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/feedback.json", import.meta.url), "utf8"));
 const NOW = 1_700_000_000_000;
 const HOME = "/home/me";
 const PRIVATE = ["Ada Lovelace", "Ada", "laptop"];
@@ -23,27 +23,27 @@ const FIELDS: Json = { goal: "Prove the thing", happened: "It refused", tried: "
 const ENV: Json = { collie: "1.2.3", os: "macOS 15.0 (arm64)", agent: "Claude Code 2.0", surface: "the Herdr window" };
 
 describe("feedback's words", () => {
-  test("its one line, key, trimming and redaction are the vendored command's", () => {
-    expect(Object.fromEntries(["  a   b  ", "", "x".repeat(200), "y".repeat(40)].map((text) => [text, oneLine(text)]))).toEqual(vendor.one_line);
-    expect({ "60": oneLine("z".repeat(100), 60) }).toEqual(vendor.one_line_n);
-    expect({ line: wordsOf(LINE), stop: wordsOf("the a of it") }).toEqual(vendor.words_of);
-    expect({ line: keyOf(LINE), other: keyOf("Ready refused my proof again!") }).toEqual(vendor.key_of);
+  test("its one line, key, trimming and redaction are the recorded ones", () => {
+    expect(Object.fromEntries(["  a   b  ", "", "x".repeat(200), "y".repeat(40)].map((text) => [text, oneLine(text)]))).toEqual(recorded.one_line);
+    expect({ "60": oneLine("z".repeat(100), 60) }).toEqual(recorded.one_line_n);
+    expect({ line: wordsOf(LINE), stop: wordsOf("the a of it") }).toEqual(recorded.words_of);
+    expect({ line: keyOf(LINE), other: keyOf("Ready refused my proof again!") }).toEqual(recorded.key_of);
     expect({
       short: trim("  hi  "), none: trim(null),
       long: trim(Array.from({ length: 30 }, (_, n) => `line ${n}`).join("\n")),
       wide: trim("w".repeat(2000)),
-    }).toEqual(vendor.trim);
-    expect({ text: redact(TEXT, PRIVATE, HOME), plain: redact("nothing to hide", PRIVATE, HOME) }).toEqual(vendor.redact);
-    expect({ line: searchTerms(LINE, PRIVATE, HOME), redacted: searchTerms("Ada on laptop", PRIVATE, HOME) }).toEqual(vendor.search_terms);
+    }).toEqual(recorded.trim);
+    expect({ text: redact(TEXT, PRIVATE, HOME), plain: redact("nothing to hide", PRIVATE, HOME) }).toEqual(recorded.redact);
+    expect({ line: searchTerms(LINE, PRIVATE, HOME), redacted: searchTerms("Ada on laptop", PRIVATE, HOME) }).toEqual(recorded.search_terms);
   });
 
-  test("the news line, the offer's words and the issue's body are the vendored command's", () => {
+  test("the news line, the offer's words and the issue's body are the recorded ones", () => {
     expect({
       full: newsLine({ ref: "FOLD-1", title: "Ship it", line: LINE, details: "what happened", key: "abc123" }),
       bare: newsLine({ ref: "t1", title: null, line: LINE, details: null, key: "abc123" }),
-    }).toEqual(vendor.news_line);
-    expect(offerWords(LINE, "abc123")).toBe(vendor.offer_words);
-    expect(issueBody({ line: LINE, fields: FIELDS, env: ENV, privateWords: PRIVATE, home: HOME })).toBe(vendor.issue_body);
+    }).toEqual(recorded.news_line);
+    expect(offerWords(LINE, "abc123")).toBe(recorded.offer_words);
+    expect(issueBody({ line: LINE, fields: FIELDS, env: ENV, privateWords: PRIVATE, home: HOME })).toBe(recorded.issue_body);
   });
 });
 

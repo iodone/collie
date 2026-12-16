@@ -133,12 +133,6 @@ async function answer(argv) {
   if (route === "/v1/collaboration") {
     return { code: 0, stdout: JSON.stringify({ roles: [], playbooks: [] }), stderr: "" };
   }
-  if (route === "/v1/collaboration/definition") {
-    const file = new URL(url).searchParams.get("file") ?? "";
-    let text = null;
-    try { text = readFileSync(file, "utf8"); } catch { /* not there */ }
-    return { code: 0, stdout: JSON.stringify({ text }), stderr: "" };
-  }
   if (route === "/settings/snapshot") {
     return { code: 0, stdout: readFileSync(join(stateDir, "settings-snapshot.json"), "utf8"), stderr: "" };
   }

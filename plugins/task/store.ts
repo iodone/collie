@@ -1,8 +1,8 @@
 // Where a folder's tasks live (<root.dir>/<slug>.json) and the shape one list has.
 // IO only: what a task means is decided in kernel/.
 //
-// The format is the vendored collie's, so a list written here is read there and the other
-// way round. That stays true until the store moves behind the service for good.
+// A list is one JSON document per folder: the shape `collie task list` answers from and the
+// shape every command that writes a task keeps.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -21,8 +21,8 @@ export type StoreRoot = { dir: string; home: string };
 
 const STATES = new Set(["todo", "running", "ready", "done"]);
 
-// The vendored store flocks its lock file. So does this, through libc: without it two writers
-// could each read a list and the second save would drop the first one's task.
+// A list is flocked while it is read and written, through libc: without it two writers could each
+// read a list and the second save would drop the first one's task.
 const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_UN = 8;
@@ -64,8 +64,8 @@ function acquire(lockPath: string, write: boolean): () => void {
   };
 }
 
-/** A read-modify-write of a file under its own lock (the scheduler and an agent may both write
- *  one): the lock is a `<path>.lock` file flocked exclusively, as the vendored store does. */
+/** A read-modify-write of a file under its own lock (a pass and an agent may both write one):
+ *  the lock is a `<path>.lock` file flocked exclusively. */
 /** The lock without waiting: the function that lets it go, or null while another holds it. */
 export function tryLock(path: string): (() => void) | null {
   mkdirSync(dirname(path), { recursive: true });
@@ -187,19 +187,19 @@ export type Store = {
   find: (ref: string) => Task;
   /**
    * Writes the list when something changed and the command completed, and lets go of the lock.
-   * A command that failed or stepped aside passes false: the vendored store saves only on a clean
-   * exit, so a failed command leaves the list as it was.
+   * A command that failed or stepped aside passes false: a list is saved only on a clean exit, so
+   * a failed command leaves it as it was.
    */
   close: (commit?: boolean) => void;
 };
 
 /**
- * Opens a folder's list, taking the same lock file and making the same corrections the vendored
- * store does: the folder's own fields, the slug, the id counter and an id prefix unique in this
- * root. Nothing is written until close().
+ * Opens a folder's list under its lock, and makes the corrections a list always needs: the
+ * folder's own fields, the slug, the id counter and an id prefix unique in this root. Nothing is
+ * written until close().
  *
- * The lock is the file the vendored store flocks, taken the same way (LOCK_EX to write, LOCK_SH to
- * read), so a list is never read by one writer while another is saving it.
+ * The lock is the `<path>.lock` file, taken LOCK_EX to write and LOCK_SH to read, so a list is
+ * never read by one writer while another is saving it.
  */
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const { slug, path } = storePath(root, loc.folder);

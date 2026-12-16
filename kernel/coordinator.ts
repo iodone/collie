@@ -77,7 +77,7 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
 }
 
 /** Active Tasks (running / ready) that already cover this object, by ref. One owner for the rule:
- * the spawn gate and `collie task add --object` both ask it, over their own list of Tasks. */
+ * the spawn gate asks it, over the list of Tasks it was given. */
 export function boundTasks(
   tasks: { ref: string; state: string }[],
   object: { kind?: string; id?: string } | null | undefined,

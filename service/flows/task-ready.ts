@@ -12,7 +12,6 @@ import { refreshSessions } from "../../plugins/herdr/sessions.ts";
 import { findProof } from "../../kernel/task-proof.ts";
 import { readyTurns, SUMMARY_MAX } from "../../kernel/task-status.ts";
 import { artifactsOf } from "../../plugins/task/artifacts.ts";
-import { liveOfTask } from "../../plugins/herdr/agents.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, readList, storePath, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { resolveFolder } from "./task-show.ts";
