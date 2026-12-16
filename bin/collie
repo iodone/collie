@@ -438,7 +438,9 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "auto": return { route: "/auto", payload: { argv: rest } };
     case "machines": return { route: "/machines", payload: { argv: rest } };
     case "alert":
-      return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder") } };
+      // The alert goes on the caller's own terminal: the service has no way to know it otherwise.
+      return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder"),
+        ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}) } };
     case "feedback": return { route: "/feedback", payload: { argv: rest } };
     case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
     case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).join(" ") } };
