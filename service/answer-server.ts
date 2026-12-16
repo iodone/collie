@@ -49,6 +49,7 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/receipts", (_input, query) => ({ receipts: service.receiptList(query.get("task") ?? undefined) })],
       ["/status", () => service.status()],
       ["/state/dump", () => service.stateDump()],
+      ["/retries", () => service.retryRows()],
       ["/settings/snapshot", () => service.settingsSnapshot()],
       ["/settings/workspace", (_input, query) => service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined })],
       ["/settings/machines", (_input, query) => service.machineSettings({ machine: query.get("machine") ?? undefined })],

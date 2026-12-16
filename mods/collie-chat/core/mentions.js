@@ -6,8 +6,9 @@
 // agent can't reach (or the viewer doesn't see) shows locked, like Slack's private channel links.
 // Shared core: the source is core/mentions.js; bin/sync-shared copies it into the mods in lib/COPIES.
 
-// Where each machine's collie keeps its reach map (refreshed by its scheduler every 5 minutes).
-export const REACH_FILE = 'cat "${COLLIE_TASK_STORE:-$HOME/.local/share/collie/tasks}/.reach.json" 2>/dev/null';
+// Each machine's collie answers its reach map (refreshed by its scheduler every 5 minutes); the
+// map itself is what a mod walks, so --map asks for it rather than the view a person reads.
+export const REACH_FILE = '"$HOME/.local/bin/collie" reach --map 2>/dev/null';
 
 // Every machine in a reach map once, nearest first, with the route that reaches it from the map's start (as
 // the vendored machines nodes(): herdr-core links before ssh).

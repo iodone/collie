@@ -19,14 +19,13 @@
 import { REASONS, reqReason, reportReason } from "./core/needs.js";
 import { notifies } from "./notify.js";
 import { toast, toastWho as whoOf } from "./lib/ui.js";
-import { exec, appHome, home, focused, shared, setShared, watchFolder, readTextFile, writeTextFile, playSound, settings, run, layout } from "herdr";
+import { exec, appHome, focused, shared, setShared, watchFolder, readTextFile, writeTextFile, playSound, settings, run, layout } from "herdr";
 import { terminals, panes, spaces } from "./live.js";
 import { chatPane } from "./core/spaces.js";
 import { readyTaskRows, readyTasks } from "./core/attention.js";
 import { LABELS } from "./core/labels.js";
 
 const CLI = () => `${appHome()}/bin/collie`;
-const taskStore = () => (globalThis.process?.env?.COLLIE_TASK_STORE) ?? `${home()}/.local/share/collie/tasks`;
 export const ASKS = () => `${appHome()}/data/chat-asks`;
 const pre = (machine, id) => (machine && id && !String(id).includes("/") ? `${machine}/${id}` : id ?? null);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -192,24 +191,16 @@ function readTasks() {
 }
 
 async function readTasksNow() {
-  const r = await exec("sh", ["-c", 'ls "$1/.remote" 2>/dev/null; true', "x", taskStore()]).catch(() => null);
-  const where = [null, ...(r?.stdout ?? "").split("\n").filter(Boolean)];
-  const tasks = [];
-  for (const machine of where) {
-    const on = machine ? ["--on", machine] : [];
-    const list = await json(CLI(), ["task", ...on, "list", "--all", "--json"]);
-    tasks.push(...readyTaskRows(list, machine));
-  }
-  put("inbox.tasks", tasks);
+  const list = await json(CLI(), ["task", "list", "--all", "--json"]);
+  put("inbox.tasks", readyTaskRows(list, null));
   await readRetries();
 }
 
-// Assistants (coordinators) here that their provider kept cutting off (collie tick's
-// .retries.json): an item each, and once a toast.
+// Assistants (coordinators) here that their provider kept cutting off (what collie's retry pass
+// remembers): an item each, and once a toast.
 const told = new Set();
 async function readRetries() {
-  let rows = {};
-  try { rows = JSON.parse(await readTextFile(`${taskStore()}/.retries.json`) ?? "{}") ?? {}; } catch {}
+  const rows = (await json(CLI(), ["retries"])) ?? {};
   const over = Object.values(rows).filter((r) => r?.role === "coordinator" && r.over && r.reason && !r.stale
     && terminals().some((k) => k.address === r.address && k.state === "live"))
     .map((r) => ({ terminal: r.address, why: r.reason, cut: r.cut, at: r.at ?? 0 }));

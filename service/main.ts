@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { openStateDb } from "../plugins/state/db.ts";
+import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
@@ -32,8 +32,9 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
+import { readPassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "./objects.ts";
 import { replyInput } from "./reply-input.ts";
 import { projectMessage } from "../kernel/message-shape.ts";
@@ -212,9 +213,6 @@ export class CollieService {
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
-    // queue.json is a projection, not an independent state file. Restore it on boot so a
-    // deleted/stale projection never leaves the Inbox empty while the Ledger still has work.
-    this.#projectQueue();
     this.ingress = new Ingress();
     // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
     this.ingress.restore(readIngress(this.db));
@@ -399,7 +397,7 @@ export class CollieService {
   #rememberTasks(groups: unknown, reconcile = false): void {
     if (!Array.isArray(groups)) return;
     // The store is the truth: a Task a store no longer reports is gone, and keeping it here put
-    // removed Tasks in the Inbox and in queue.json forever. Only a store that reported is
+    // removed Tasks in the Inbox forever. Only a store that reported is
     // reconciled: a folder the list says nothing about may be one it could not read, and its
     // Tasks must stay until a list does report them.
     const reported = new Map<string, Set<string>>();
@@ -449,11 +447,6 @@ export class CollieService {
 
   #queueFacts(): Json {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
-  }
-
-  #projectQueue(groups?: unknown, reconcile = false): void {
-    this.#rememberTasks(groups, reconcile);
-    projectQueue(this.stateDir, this.#queueFacts());
   }
 
   #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
@@ -534,7 +527,6 @@ export class CollieService {
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
     this.ledger.append("event", verdict.message);
     this.#projectIngress();
-    this.#projectQueue();
     const results: CoordinatorResult[] = [];
     const at = this.#at();
     if (verdict.stage === "relevance") {
@@ -551,7 +543,6 @@ export class CollieService {
       // A covered object produces no judgment at all: only judgments are reported.
       if (result.decision || result.request || result.message || result.dismissed) results.push(result);
     }
-    this.#projectQueue();
     return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.message, results };
   }
 
@@ -905,7 +896,7 @@ export class CollieService {
     const run = this.#runner();
     const groups = await this.#listAll();
     // The only full list: every store this machine has. It is the one view allowed to remove.
-    this.#projectQueue(groups, true);
+    this.#rememberTasks(groups, true);
     const queue = this.#queueFacts();
     return {
       ...queue,
@@ -943,8 +934,7 @@ export class CollieService {
 
   /** `collie state dump`: every table, as it is kept. */
   stateDump(): Json {
-    const tables = this.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
-    return Object.fromEntries(tables.map(({ name }) => [name, this.db.query(`SELECT * FROM ${name}`).all()]));
+    return dumpState(this.db);
   }
 
   #commands(): commands.CommandContext {
@@ -1232,7 +1222,6 @@ export class CollieService {
         });
         this.#bindLane(bound);
         this.#tasks.set(task.ref, { ref: task.ref, space: task.space, folder: task.folder, state: "todo" });
-        this.#projectQueue();
         this.#notifyNewTask(bound);
         await this.#options.agent?.onSpawn?.(task);
       },
@@ -1255,7 +1244,6 @@ export class CollieService {
       this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
         "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
       this.#projectIngress();
-      this.#projectQueue();
       return result;
     }
     if (!result.decision) return result;
@@ -1272,7 +1260,6 @@ export class CollieService {
         this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
         this.#notifyResult(asked);
         this.#projectIngress();
-        this.#projectQueue();
         return asked;
       }
       decision = await this.#executeSpawn(decision, dispatch, located.folder);
@@ -1370,7 +1357,6 @@ export class CollieService {
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     const executed = await this.#executeResult(result, dispatch);
-    this.#projectQueue();
     const outcome = { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
     if (key) this.#writeOutcome("ticket", key, outcome);
     return outcome;
@@ -1445,7 +1431,6 @@ export class CollieService {
     }
     const executed = await this.#executeResult(result, dispatch, false, Boolean(previousMessage));
     this.#writeOutcome("commit", turnId, executed);
-    this.#projectQueue();
     return executed;
   }
 
@@ -1501,7 +1486,6 @@ export class CollieService {
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
-    this.#projectQueue();
     return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
   }
 
@@ -1576,7 +1560,6 @@ export class CollieService {
         this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
       }
       this.#projectIngress();
-      this.#projectQueue();
       return executed;
     }
     throw new Error(`unsupported dispatch kind: ${(dispatch as Json).kind}`);
@@ -1603,7 +1586,7 @@ export class CollieService {
         this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
       }
     }
-    if (due.length) { this.#projectIngress(); this.#projectQueue(); }
+    if (due.length) this.#projectIngress();
     return due.length;
   }
 
@@ -1611,7 +1594,6 @@ export class CollieService {
     const request = this.ledger.append("request", recordOnlyRequest(dispatch, this.#at()));
     const result = { decision: null, request, message: null };
     this.#notifyResult(result);
-    this.#projectQueue();
     return result;
   }
 
@@ -1747,11 +1729,18 @@ export class CollieService {
   }
 
   /** The reach map from here (`collie reach`): what this machine reaches, and through what. */
-  async reach(input: { refresh?: boolean } = {}): Promise<Json> {
-    return reachView(await reach({
+  async reach(input: { refresh?: boolean; map?: boolean } = {}): Promise<Json> {
+    const map = await reach({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
-    }));
+    });
+    // `--map` is the map itself, which a mod walks; without it, the view a person reads.
+    return input.map ? map : reachView(map);
+  }
+
+  /** What the retry pass remembers of each terminal it is carrying (`collie retries`). */
+  retryRows(): Json {
+    return readPassState(this.db, "retries");
   }
 
   /** This machine's own node of the reach map, checked now (`collie _probe`): what another
@@ -2501,7 +2490,6 @@ export class CollieService {
     }
     const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
     this.#writeOutcome("reply", input.turn_id, outcome);
-    this.#projectQueue();
     return outcome;
   }
 
@@ -2555,7 +2543,6 @@ export class CollieService {
     const laneKey = this.ingress.laneForDecision(decision.id);
     if (laneKey && !decision.run?.task_ref) this.ingress.completeLane(laneKey);
     this.#projectIngress();
-    this.#projectQueue();
     return saved;
   }
 
@@ -2623,7 +2610,6 @@ export class CollieService {
       }
     }
     this.#tasks.set(receipt.task.id, { ...this.#tasks.get(receipt.task.id), ...receipt.task, ref: receipt.task.id, folder: folder ?? this.#tasks.get(receipt.task.id)?.folder });
-    this.#projectQueue();
     const priorReceipts = this.ledger.receipts.filter((item) => item.id !== receipt.id && item.task?.id === receipt.task.id);
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
@@ -2652,7 +2638,6 @@ export class CollieService {
       ));
       const asked = { decision: null, request, message: null };
       this.#notifyResult(asked);
-      this.#projectQueue();
       return asked;
     }
     const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
@@ -2694,7 +2679,8 @@ export class CollieService {
     for (const name of readdirSync(directory).filter((name) => name.endsWith(".json")).sort()) {
       const path = join(directory, name);
       decisions.push(...await this.process(JSON.parse(readFileSync(path, "utf8"))));
-      renameSync(path, `${path}.done`);
+      // Taken in: the Ledger holds the Event and `intake/` its body, so the file itself is done.
+      rmSync(path, { force: true });
     }
     return decisions;
   }

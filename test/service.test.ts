@@ -107,7 +107,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(result.request).toMatchObject({ kind: "question", prompt: "Which branch should receive this change?" });
     expect(service.ledger.decisions).toEqual([]);
     expect(service.ledger.requests).toHaveLength(1);
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toMatchObject({
+    expect(await service.inboxSnapshot()).toMatchObject({
       tasks: [], decisions: [], requests: [{ request_id: result.request!.request_id }],
     });
     expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
@@ -143,13 +143,13 @@ describe("CoordinatorResult service cutover", () => {
     });
     const processing = service.process(event);
     await started.promise;
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
+    expect(await service.inboxSnapshot()).toMatchObject({ tasks: [], decisions: [], requests: [] });
     expect(notifications(dir)).toEqual([]);
     gate.resolve(noop());
     const [result] = await processing;
     expect(result.decision?.actions[0].kind).toBe("noop");
     expect(service.ledger.decisions).toHaveLength(1);
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
+    expect(await service.inboxSnapshot()).toMatchObject({ tasks: [], decisions: [], requests: [] });
     expect(notifications(dir)).toEqual([]);
     expectImmutableDecisions(service);
   });
@@ -408,7 +408,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.decisions).toHaveLength(decisions);
     expect(coordinated).toBe(1);
     expect(calls.some((call) => call[0] === "accept" || call[0] === "done")).toBe(false);
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).tasks[0].state).toBe("ready");
+    expect((await service.inboxSnapshot()).tasks[0].state).toBe("ready");
   });
 
   test("a different receipt for the same ready state is ignored after the Decision settles", async () => {
@@ -570,8 +570,8 @@ describe("CoordinatorResult service cutover", () => {
     writeFileSync(join(incoming, "01-first.json"), JSON.stringify(source(1)));
     const drained = await service.drain(incoming);
     expect(drained.map((result) => result.decision?.event_ref)).toEqual(["ev_drain0001", "ev_drain0002"]);
-    expect(existsSync(join(incoming, "01-first.json.done"))).toBe(true);
-    expect(existsSync(join(incoming, "02-second.json.done"))).toBe(true);
+    // Taken in: the Ledger holds the Event and `intake/` its body, so no marker file is left.
+    expect(readdirSync(incoming)).toEqual([]);
     expect(await service.drain(incoming)).toEqual([]);
     expect(notifications(dir)).toEqual([]);
   });

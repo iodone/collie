@@ -92,7 +92,7 @@ describe("collie ticket create", () => {
     const tickets = readdirSync(join(dir, "tickets"));
     expect(tickets).toHaveLength(1);
     expect(readFileSync(join(dir, "tickets", tickets[0]), "utf8")).toBe(brief);
-    const queue = JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"));
+    const queue = await service.inboxSnapshot();
     expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "ready" });
     expect(queue.requests).toEqual([]);
     expect(queue.decisions).toEqual([]);
@@ -116,7 +116,7 @@ describe("collie ticket create", () => {
     for (const payload of payloads) expect((await post(base, "/ticket", payload)).status).toBe(400);
     expect(agent.calls).toEqual([]);
     expect(service.ledger.decisions).toEqual([]);
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8"))).toEqual({ tasks: [], decisions: [], requests: [] });
+    expect(await service.inboxSnapshot()).toMatchObject({ tasks: [], decisions: [], requests: [] });
   });
 
   test("CoordinatorResult continuation reuses the Task and turn_id retry adds no facts", async () => {
@@ -195,7 +195,7 @@ describe("collie ticket adopt", () => {
     expect(agent.calls).toEqual([]);
     const decision = service.ledger.decisions.find((item) => item.id === response.body.decision_id)!;
     expect(decision).toMatchObject({ actions: [], run: { task_ref: "work-system-weaver#72", kind: "review" } });
-    expect(JSON.parse(readFileSync(join(dir, "queue.json"), "utf8")).decisions).toContainEqual({ ...decision, origin_info: expect.objectContaining({ kind: "human", source: "chat" }) });
+    expect((await service.inboxSnapshot()).decisions).toContainEqual({ ...decision, origin_info: expect.objectContaining({ kind: "human", source: "chat" }) });
     const again = await post(base, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
     expect(again.body).toMatchObject({ decision_id: response.body.decision_id, adopted: false });
     expect(service.ledger.decisions).toHaveLength(1);

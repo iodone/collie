@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { dumpState } from "../state/db.ts";
 import { readPassState, writePassState } from "../state/pass-state.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ export async function machineState(machine: string | null, sh: Sh): Promise<Json
 }
 
 /** Everything one backup holds: {file name: content}. */
-export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: string }): Promise<Record<string, Json>> {
+export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: string; db: Database }): Promise<Record<string, Json>> {
   const machines = JSON.parse(await input.run("hc", ["machine", "ls", "--json"]).catch(() => "{}") || "{}").machines ?? [];
   const names: (string | null)[] = [null, ...machines.filter((machine: Json) => machine.state === "connected" && !machine.temporary).map((machine: Json) => machine.name)];
   // All at once: a slow machine holds up the round by its own timeout only.
@@ -62,6 +63,13 @@ export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: st
   let shared: Json = {};
   try { shared = JSON.parse(readFileSync(join(input.appHome, "shared.json"), "utf8")); } catch { shared = {}; }
   out["sidebar.json"] = Object.fromEntries(SIDEBAR_KEYS.map((key) => [key, shared[key] ?? null]));
+  // What Collie itself keeps: the ledger, the task lists, the artifacts, the lanes and every
+  // pass's state. Herdr's own documents are above; this is the half a lost disk would take. The
+  // round's own record of when it last saved is not content: with it, every round would find a
+  // change and save again.
+  const tables = dumpState(input.db);
+  tables.pass_state = (tables.pass_state ?? []).filter((row) => row.pass !== "backups");
+  out["collie-state.json"] = { machine: null, tables };
   return out;
 }
 
