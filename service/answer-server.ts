@@ -2,7 +2,6 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
-import { intakeEvent } from "./intake.ts";
 
 const MAX_BODY = 1_048_576;
 const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/settings/workspace/write", "/source/poll", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
@@ -173,7 +172,7 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
     if (!app.space) throw new Error(`app ${auth.app} has no Space to file into`);
     if (foreign.length) throw new Error(`app ${auth.app} may only file into ${app.space}, not ${foreign.join(", ")}`);
     const eventInput = named.length ? input : { ...input, space_candidates: [app.space] };
-    const result = await service.handleEvent(intakeEvent(eventInput, service.stateDir));
+    const result = await service.handleEvent(service.intake(eventInput));
     service.recordAppActivity(auth.app, result.status);
     return send(response, 200, result);
   } catch (error) {
