@@ -23,7 +23,7 @@
     },
     {
      "name": "list-json",
-     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
      "err": "",
      "code": 0
     },
@@ -35,13 +35,13 @@
     },
     {
      "name": "where",
-     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/store/{DASHED}-work.json\"}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/state/state.db\"}\n",
      "err": "",
      "code": 0
     },
     {
      "name": "where-json",
-     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/store/{DASHED}-work.json\"}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"kind\": \"folder\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"files\": \"{BASE}/store/files\", \"read\": \"{BASE}/state/state.db\"}\n",
      "err": "",
      "code": 0
     },
@@ -76,7 +76,7 @@
     },
     {
      "name": "list-json",
-     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"Coverage by package\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": null, \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
      "err": "",
      "code": 0
     },
@@ -166,7 +166,7 @@
     },
     {
      "name": "list-after-rm",
-     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"artifacts\": []}\n",
      "err": "",
      "code": 0
     },
@@ -317,7 +317,7 @@
     },
     {
      "name": "list-json",
-     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/store/{DASHED}-work.json\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"WORK-1: Bound\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": \"WORK-1\", \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
+     "out": "{\"folder\": \"{BASE}/work\", \"name\": \"work\", \"store\": \"{BASE}/state/state.db\", \"slug\": \"{DASHED}-work\", \"artifacts\": [{\"id\": \"{ID}\", \"title\": \"WORK-1: Bound\", \"version\": 1, \"folder\": \"{BASE}/work\", \"publisher\": null, \"task\": \"WORK-1\", \"at\": {MS}, \"created\": {MS}, \"versions\": [{\"v\": 1, \"at\": {MS}, \"publisher\": null, \"kind\": \"recipe\"}], \"files\": [\"pic.svg\", \"recipe.json\"]}]}\n",
      "err": "",
      "code": 0
     }

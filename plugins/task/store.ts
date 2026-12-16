@@ -10,6 +10,7 @@ import { closeSync, existsSync, mkdirSync, openSync, realpathSync, statSync } fr
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import type { Database } from "bun:sqlite";
+import { acquireSpan } from "../state/span.ts";
 import { parseRef } from "../../kernel/task-ref.ts";
 import { dlopen, FFIType } from "bun:ffi";
 
@@ -62,30 +63,6 @@ function acquire(lockPath: string, write: boolean): () => void {
     if (now && --now.count <= 0) held.delete(lockPath);
     flock?.(handle, LOCK_UN);
     closeSync(handle);
-  };
-}
-
-/** The lists this process has open, and how. A list is a read-modify-write: two spans over one
- *  list would each save what it read, and the second save would drop the first one's task. The
- *  database makes each save whole, not the span before it, so a conflicting second open is refused
- *  instead of waiting — a service that blocked here would stop answering anything. Two readers
- *  still share a list, as they always did. */
-const spans = new Map<string, { write: boolean; count: number; first: string }>();
-
-function acquireSpan(slug: string, write: boolean): () => void {
-  const current = spans.get(slug);
-  // The refusal names who holds it: a leaked span is otherwise invisible until something is refused.
-  if (current && (current.write || write)) {
-    throw new Error(`the list ${slug} is already locked in this process (held by ${current.first})`);
-  }
-  const first = current?.first ?? (new Error("acquired").stack ?? "").split("\n").slice(2, 6).map((line) => line.trim()).join(" <- ");
-  spans.set(slug, { write: current?.write ?? write, count: (current?.count ?? 0) + 1, first });
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const now = spans.get(slug);
-    if (now && --now.count <= 0) spans.delete(slug);
   };
 }
 
@@ -289,7 +266,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
     newPrefix = dirty = Boolean(data.tasks.length) || Boolean(existing);
   }
   const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
-  const release = acquireSpan(slug, write);
+  const release = acquireSpan(`the list ${slug}`, write);
   return {
     loc, slug, path, data, write, newPrefix,
     get dirty() { return dirty; },

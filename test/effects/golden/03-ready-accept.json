@@ -515,7 +515,6 @@
     ]
   },
   "files": {
-    "artifacts/$FOLDER.json": "7660a964483cac0d",
     "settings.json": "3d607306219b2698",
     "templates/roles/worker.md": "af71c4bb19ca3b83"
   },

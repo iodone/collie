@@ -3,9 +3,11 @@
 
 import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { identityOf, type Entry, type Kind } from "../../kernel/ledger.ts";
+import type { Entry, Kind } from "../../kernel/ledger.ts";
 import { openStore, storePath, storeRoot } from "../task/store.ts";
+import { artifactsStore, storePath as artifactSlug, writeArtifacts } from "../artifacts/store.ts";
 import { openLedger } from "./ledger.ts";
 
 type Json = Record<string, any>;
@@ -70,11 +72,41 @@ export function migrateTaskLists(db: Database, dir?: string): { moved: number; s
   return { moved, skipped };
 }
 
+/** Imports the artifact lists an older Collie kept as files (`<slug>.json` in the artifacts home)
+ *  into the database. A folder the database already holds is left as it is — the database is the
+ *  newer truth — so this is safe on every start. */
+export function migrateArtifacts(db: Database, dir?: string): { moved: number; skipped: string[] } {
+  const home = process.env.HOME || homedir();
+  const root = artifactsStore(dir ? { COLLIE_ARTIFACTS_HOME: dir } : process.env, home);
+  let names: string[];
+  try { names = readdirSync(root).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort(); } catch { return { moved: 0, skipped: [] }; }
+  let moved = 0;
+  const skipped: string[] = [];
+  for (const name of names) {
+    let data: Json;
+    try { data = JSON.parse(readFileSync(join(root, name), "utf8")); } catch { skipped.push(join(root, name)); continue; }
+    const folder = data?.folder;
+    if (typeof folder !== "string" || !folder) { skipped.push(join(root, name)); continue; }
+    // A folder this import already brought in stays as the database has it: an artifact removed
+    // since would otherwise come back with the file it was imported from.
+    if (db.query("SELECT 1 FROM imported WHERE kind = 'artifacts' AND store = ? AND key = ?").get(root, folder)) continue;
+    try {
+      db.transaction(() => {
+        writeArtifacts(db, root, folder, artifactSlug(db, root, folder, home).slug, Array.isArray(data.artifacts) ? data.artifacts : []);
+        db.run("INSERT INTO imported (kind, store, key, at) VALUES ('artifacts', ?, ?, ?)", root, folder, new Date().toISOString());
+      })();
+      moved++;
+    } catch { skipped.push(join(root, name)); }
+  }
+  return { moved, skipped };
+}
+
 /** Imports what an older Collie kept as files: its history when the database holds none, and every
- *  task list it does not hold yet. Safe to run again — a file the database already answers for is
- *  left alone — so a start and `collie state migrate` do the same thing. */
-export function migrateState(db: Database, stateDir: string, taskStoreDir?: string): { history: number; lists: number; skipped: string[] } {
+ *  task list and artifact list it does not hold yet. Safe to run again — a file the database already
+ *  answers for is left alone — so a start and `collie state migrate` do the same thing. */
+export function migrateState(db: Database, stateDir: string, taskStoreDir?: string): { history: number; lists: number; artifacts: number; skipped: string[] } {
   const history = db.query("SELECT 1 FROM facts LIMIT 1").get() ? 0 : migrateLedger(db, join(stateDir, "ledger.json"));
   const lists = migrateTaskLists(db, taskStoreDir);
-  return { history, lists: lists.moved, skipped: lists.skipped };
+  const artifacts = migrateArtifacts(db);
+  return { history, lists: lists.moved, artifacts: artifacts.moved, skipped: [...lists.skipped, ...artifacts.skipped] };
 }

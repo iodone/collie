@@ -86,6 +86,6 @@ describe("a service started beside the files an older Collie kept", () => {
     expect(dump.task_lists.map((list) => list.prefix)).toEqual(["FOLD"]);
     expect(dump.tasks.map((task) => task.title)).toEqual(["First"]);
     // A second import has nothing to do: the database answers for both files now.
-    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, skipped: [] });
+    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, skipped: [] });
   });
 });
