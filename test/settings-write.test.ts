@@ -44,7 +44,7 @@ describe("Settings writes", () => {
       gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", enabled: true },
     });
     await service.refreshSettingsSnapshot();
-    await service.writeSecret({ name: "gitlab-token", value: "tok", connection: "gitlab" });
+    await service.writeSecret({ name: "GITLAB_TOKEN", value: "tok", connection: "gitlab" });
     // No tick, no sleep: the answer already carries the check the page is about to read.
     const snapshot = service.settingsSnapshot();
     expect(snapshot.ingress.checks.connections.gitlab).toMatchObject({
@@ -54,7 +54,7 @@ describe("Settings writes", () => {
 
   test("a partial connection update keeps what it does not name", async () => {
     const { dir, service } = serviceWith({
-      gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "gitlab-token", enabled: true },
+      gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "GITLAB_TOKEN", enabled: true },
     });
     await service.writeWorkspaceSetting({
       kind: "ingress", connection: "gitlab",
@@ -63,19 +63,19 @@ describe("Settings writes", () => {
     const stored = loadIngressConfig(dir).connections.gitlab;
     expect(stored.api_base_url).toBe("https://other.example/api/v4");
     // The page sends the fields it changed; dropping token_ref would strand the token in the vault.
-    expect(stored.token_ref).toBe("gitlab-token");
+    expect(stored.token_ref).toBe("GITLAB_TOKEN");
   });
 
   test("a token for a connection that does not exist is refused", async () => {
     const { service } = serviceWith({});
     // The page writes the connection first for this reason: the vault entry names it.
-    await expect(service.writeSecret({ name: "gitlab-token", value: "tok", connection: "gitlab" }))
+    await expect(service.writeSecret({ name: "GITLAB_TOKEN", value: "tok", connection: "gitlab" }))
       .rejects.toThrow("no connection gitlab");
   });
 
   test("a connection without a token reports the vault, not the API", async () => {
     const { service } = serviceWith({
-      gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "gitlab-token", enabled: true },
+      gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "GITLAB_TOKEN", enabled: true },
     });
     await service.refreshChecks(true);
     await service.refreshSettingsSnapshot();

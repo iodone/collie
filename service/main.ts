@@ -5,7 +5,7 @@ import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../plugins/state/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
@@ -30,6 +30,7 @@ import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { loadObjects, recordObject } from "./objects.ts";
+import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
@@ -130,6 +131,8 @@ export interface CollieServiceOptions {
   check?: { fetch?: FetchLike };
   /** Polling a source; a test hands in the items instead of reaching the provider. */
   poll?: { fetchItems?: Fetcher };
+  /** What this machine reports about itself; a test hands it in instead of reading the machine. */
+  machine?: { health?: () => Json | null };
   /** The task store the ported task layer reads; without it a task command says it has none. */
   taskStore?: { dir?: string };
 }
@@ -620,7 +623,8 @@ export class CollieService {
     const now = Date.now();
     if (this.#health && now - this.#health.at < 30_000) return this.#health.value;
     let value: Json | null = null;
-    try { value = sampleMachine(homedir()) as unknown as Json; } catch { value = null; }
+    try { value = this.#options.machine?.health ? this.#options.machine.health() : sampleMachine(homedir()) as unknown as Json; }
+    catch { value = null; }
     this.#health = { at: now, value };
     return value;
   }
@@ -1449,12 +1453,32 @@ export class CollieService {
   /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
   async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
     const config = coordinatorConfig(this.#coordinatorSettings(), space);
+    const folder = this.spaces.get(space)?.folder;
     const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
       ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
-      timeoutMs: this.#options.coordinator?.timeoutMs ?? 120_000,
+      // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
+      // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the
+      // lane open, so the budget is generous on purpose.
+      timeoutMs: this.#options.coordinator?.timeoutMs ?? 1_200_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(folder ? { cwd: folder } : {}),
     }));
-    return { decision: result.decision ?? null, request: result.request ?? null, message: result.message ?? null };
+    return {
+      decision: result.decision ?? null,
+      request: result.request ?? null,
+      message: result.message ?? null,
+      dismissed: result.dismissed ?? null,
+    };
+  }
+
+  /** An external envelope becomes a Message here; one with no Space is told about before it is refused. */
+  intake(input: Json): Json {
+    try {
+      return intakeEvent(input, this.stateDir);
+    } catch (error) {
+      if (String(error instanceof Error ? error.message : error).includes("requires space")) this.#notifyUnattributed(input);
+      throw error;
+    }
   }
 
   async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
@@ -2456,6 +2480,16 @@ export class CollieService {
     return saved;
   }
 
+  /** The anchors the Decision that spawned a Task asked its delivery to carry. */
+  #proofRequiredFor(taskRef: string): string[] {
+    const spawn = this.ledger.decisions
+      .filter((decision) => decision.run?.task_ref === taskRef)
+      .map((decision) => this.ledger.decisions.find((item) => item.id === decision.supersedes_ref))
+      .flatMap((decision) => decision?.actions ?? [])
+      .find((action: Json) => action.kind === "spawn_task")?.spawn;
+    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
+  }
+
   async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
     const decision = this.ledger.decisions.find((item) => item.id === decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
@@ -2504,8 +2538,7 @@ export class CollieService {
       if (receipt.task?.id) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);
-          if (!this.#options.taskStore) throw new Error("this service has no task store to release in");
-          await releaseTask({ root: storeRoot(this.#options.taskStore.dir), folder: releaseFolder, ref: receipt.task.id, run: this.#run() });
+          await this.#runner()(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
         }
@@ -2517,6 +2550,33 @@ export class CollieService {
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
+    // A delivery has to be checkable by someone: by the anchors its Decision demanded, or by the
+    // person, who opens the proof and reads the conclusion. A review changes nothing, so it has no
+    // commit and no changed file — refusing it says "cannot be checked" about something the person
+    // can check. Only a missing anchor the Decision asked for, or nothing to open, is asked about.
+    const required = this.#proofRequiredFor(receipt.task.id);
+    const refs = (receipt.proof?.refs ?? []).filter((ref: unknown): ref is string => typeof ref === "string");
+    // `commit:*` names a family of anchors, so a trailing `*` is a prefix; anything else is literal.
+    const missing = required.filter((anchor) => {
+      const prefix = anchor.endsWith("*") ? anchor.slice(0, -1) : anchor;
+      return !refs.some((ref) => ref.startsWith(prefix));
+    });
+    const openable = typeof receipt.proof?.id === "string" && receipt.proof.id.trim() !== "";
+    if (missing.length || !openable) {
+      const reason = missing.length
+        ? `交付缺少 Decision 约定的凭据：${missing.join("、")}`
+        : "交付里没有可以打开的凭据";
+      const request = this.ledger.append("request", systemQuestion(
+        dispatch, this.#at(), `${receipt.task.id} ${reason}`, decision.case_ref ?? null,
+        // Named, so the question composes into the Task's own Work item instead of standing
+        // beside it as a second thing to answer.
+        { task_ref: receipt.task.id, receipt_ref: receipt.id },
+      ));
+      const asked = { decision: null, request, message: null };
+      this.#notifyResult(asked);
+      this.#projectQueue();
+      return asked;
+    }
     const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
     const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
     const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
