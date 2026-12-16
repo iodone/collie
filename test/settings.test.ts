@@ -9,6 +9,7 @@ import { daysWords, parseDays, parseEvery, parseHhmm, triggerWords } from "../ke
 import { sessionNote, settingsPass } from "../plugins/agent/assistant-settings.ts";
 import { reactionsPass } from "../plugins/agent/reactions.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Json } from "../plugins/agent/provider.ts";
 
@@ -124,7 +125,7 @@ describe("the settings and reactions passes", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-settings-"));
     mkdirSync(join(dir, "tasks"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), dir };
+    return { root: scratchRoot(dir), dir };
   };
   const assistant = (over: Json = {}): Json => ({
     address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },

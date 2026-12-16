@@ -52,8 +52,7 @@ export function processes(): Json[] {
  *  or that no task here knows: [{path, task, state, days, dirty}]. */
 export function leftoverWorktrees(input: { root: StoreRoot; worktrees: string; home: string; now: number }): Json[] {
   const known = new Map<string, [string, Json]>();
-  for (const path of storeFiles(input.root)) {
-    const data = readList(path);
+  for (const data of storeFiles(input.root)) {
     if (!isTaskList(data)) continue;
     for (const task of data!.tasks ?? []) {
       if (task.worktree) known.set(realpathSync(task.worktree), [`${data!.prefix || "T"}-${task.id}`, task]);

@@ -13,7 +13,7 @@ import { hold } from "../../plugins/agent/news.ts";
 import { spaceOf } from "../../plugins/agent/reactions.ts";
 import { coordinatorIn, isCoordinator } from "../../plugins/herdr/launch.ts";
 import { duplicates, environment, FILING_MS, ghWithBody, GH, privateWords, recent, withProblems } from "../../plugins/feedback/state.ts";
-import { storePath, type StoreRoot } from "../../plugins/task/store.ts";
+import { readList, storePath, type StoreRoot } from "../../plugins/task/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 export type FeedbackOptions = {
@@ -58,13 +58,10 @@ function taskRef(root: StoreRoot, labels: Json): [string, string | null] | null 
   if (at < 1 || !value.slice(at + 1)) return null;
   const slug = value.slice(0, at);
   const n = value.slice(at + 1);
-  try {
-    const data = JSON.parse(readFileSync(join(root.dir, `${slug}.json`), "utf8"));
-    const task = (data.tasks ?? []).find((t: Json) => String(t.id) === n);
-    return [data.prefix ? `${data.prefix}-${n}` : `#${n}`, task?.title ?? null];
-  } catch {
-    return null;
-  }
+  const data = readList(root, slug);
+  if (!data) return null;
+  const task = (data.tasks ?? []).find((t: Json) => String(t.id) === n);
+  return [data.prefix ? `${data.prefix}-${n}` : `#${n}`, task?.title ?? null];
 }
 
 const callerSpace = (labels: Json): string | null => labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;

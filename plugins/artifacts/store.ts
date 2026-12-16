@@ -13,6 +13,7 @@ import {
 import { jsonText, quoted } from "../../kernel/format.ts";
 import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
+import { readList, storeFiles, type StoreRoot } from "../task/store.ts";
 
 export type ArtifactsHome = {
   home: string;
@@ -510,24 +511,19 @@ export function taskStore(env: Record<string, string | undefined>, home: string)
 }
 
 /** A task key ("dev-shop#4") as its canonical ref ("SHOP-4"), using Collie's current store. */
-export function taskRef(key: string | null | undefined, store: string): string | null {
+export function taskRef(key: string | null | undefined, root: StoreRoot): string | null {
   if (!key || !key.includes("#")) return null;
   const at = key.lastIndexOf("#");
   const slug = key.slice(0, at);
   const number = key.slice(at + 1);
   if (!/^\d+$/.test(number)) return null;
-  let prefix: unknown = null;
-  try {
-    prefix = JSON.parse(readFileSync(join(store, `${slug}.json`), "utf8")).prefix;
-  } catch {
-    prefix = null;
-  }
+  const prefix = readList(root, slug)?.prefix;
   return prefix ? `${prefix}-${number}` : null;
 }
 
 /** This terminal's address and its task: the herdr.task label the terminal carries (`hc get`;
  *  `hc ls` lists no labels), else the task's own HERDR_BROWSER_TASK. */
-export async function me(env: Record<string, string | undefined>, store: string): Promise<{ terminal: string | null; task: string | null }> {
+export async function me(env: Record<string, string | undefined>, root: StoreRoot): Promise<{ terminal: string | null; task: string | null }> {
   const terminal = env.HC_TERMINAL_ID || null;
   let key: string | null = null;
   if (terminal) {
@@ -542,7 +538,7 @@ export async function me(env: Record<string, string | undefined>, store: string)
     key = labels["herdr.task"] ?? null;
   }
   key = key || env.HERDR_BROWSER_TASK || null;
-  return { terminal, task: taskRef(key, store) };
+  return { terminal, task: taskRef(key, root) };
 }
 
 /** Copies another machine's artifact into this window's app as art-<machine>-<id> (an older
@@ -650,13 +646,9 @@ export async function liveTerminals(env?: Record<string, string | undefined>): P
 }
 
 /** The live driver of a task's canonical ref in this folder, or null. */
-export function taskWorker(input: { task?: string | null; folder: string; live: Set<string>; store: string }): string | null {
+export function taskWorker(input: { task?: string | null; folder: string; live: Set<string>; root: StoreRoot }): string | null {
   if (!input.task) return null;
-  let names: string[];
-  try { names = readdirSync(input.store).filter((name) => name.endsWith(".json")).sort(); } catch { return null; }
-  for (const name of names) {
-    let data: Json;
-    try { data = JSON.parse(readFileSync(join(input.store, name), "utf8")); } catch { continue; }
+  for (const data of storeFiles(input.root)) {
     if (data.folder !== input.folder) continue;
     const prefix = data.prefix;
     const task = (data.tasks ?? []).find((row: Json) => prefix && row.id !== null && row.id !== undefined && `${prefix}-${row.id}` === input.task);
@@ -670,9 +662,10 @@ export function taskWorker(input: { task?: string | null; folder: string; live: 
 /** A bound artifact goes to its live task driver; an unbound one goes to its live publisher. */
 export async function keeper(input: {
   art: Json; folder: string; root: ArtifactsHome; env?: Record<string, string | undefined>;
+  taskRoot: StoreRoot;
 }): Promise<{ to: string; why: string }> {
   const live = await liveTerminals(input.env);
-  const worker = taskWorker({ task: input.art.task, folder: input.folder, live, store: taskStore(input.env ?? {}, input.root.home) });
+  const worker = taskWorker({ task: input.art.task, folder: input.folder, live, root: input.taskRoot });
   if (worker) return { to: worker, why: `works on ${input.art.task}` };
   if (!input.art.task && live.has(String(input.art.publisher))) return { to: String(input.art.publisher), why: "made it" };
   throw new ArtifactError("The agent that made this artifact has ended"

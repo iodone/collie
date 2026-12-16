@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { storePath, storeRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // What an agent tells the person when something can't wait: the alert is compared with the
@@ -16,7 +17,7 @@ const sandbox = () => {
   const dir = mkdtempSync(join(tmpdir(), "collie-alert-"));
   mkdirSync(join(dir, "folder"), { recursive: true });
   mkdirSync(join(dir, "tasks"), { recursive: true });
-  return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir };
+  return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
 };
 
 /** The label an alert writes, with the id and the clock fixed as the probe fixes them. */
@@ -66,10 +67,10 @@ describe("an alert", () => {
   test("it names the caller's own task, or the one --task says, and says it is about that task", async () => {
     const { root, folder, dir } = sandbox();
     try {
-      writeFileSync(storePath(root, folder).path, JSON.stringify({
+      seedList(root, folder, {
         version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
         tasks: [{ id: 1, title: "Ship it", prompt: "", mode: "here", state: "running", created_at: 1, agents: [], depends_on: [] }],
-      }));
+      })
       const sent: string[][] = [];
       const run: RuntimeRunner = async (_file, args) => {
         sent.push(args);

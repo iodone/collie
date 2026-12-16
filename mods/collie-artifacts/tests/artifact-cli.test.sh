@@ -80,20 +80,24 @@ test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left
 test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
-export COLLIE_TASK_STORE="$TMP/task-store"
 SLUG=$($CLI where --folder "$WORK" | json 'd["slug"]')
-mkdir -p "$COLLIE_TASK_STORE"
-cat > "$COLLIE_TASK_STORE/$SLUG.json" <<JSON
-{"folder": "$(cd "$WORK" && pwd -P)", "prefix": "COLL", "tasks": [{
-  "id": 42, "title": "Bind artifacts",
-  "agents": [
-    {"address": "t88", "role": "worker"},
-    {"address": "t90", "role": "reviewer"},
-    {"address": "t91", "role": "verifier"},
-    {"address": "t92", "role": "helper"}
-  ]
-}]}
-JSON
+# The list this machine's service reads: its task store is the state database, so the list goes in
+# there (an older Collie's list file would be imported on the next start, not under a running one).
+bun --eval "
+import { openStateDb } from '$PROJECT/plugins/state/db.ts';
+import { storeRoot } from '$PROJECT/plugins/task/store.ts';
+import { seedList } from '$PROJECT/test/support/store.ts';
+const db = openStateDb('$COLLIE_STATE_DIR');
+seedList(storeRoot(undefined, db), '$(cd "$WORK" && pwd -P)', {
+  prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', agents: [
+    { address: 't88', role: 'worker' },
+    { address: 't90', role: 'reviewer' },
+    { address: 't91', role: 'verifier' },
+    { address: 't92', role: 'helper' },
+  ] }],
+});
+db.close();
+"
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/hc" <<'SH'
 #!/bin/sh

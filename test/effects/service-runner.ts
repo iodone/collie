@@ -1,7 +1,6 @@
 // The task layer as a scenario runner: the same sandbox and the same commands the harness gives it.
 
 import { argValue } from "../../kernel/args.ts";
-import { storeRoot } from "../../plugins/task/store.ts";
 import { readSettings } from "../../plugins/state/files.ts";
 import { artifactsDir } from "../../plugins/task/artifacts.ts";
 import { listTasks } from "../../service/flows/task-list.ts";
@@ -27,7 +26,7 @@ const RECORDED_ENTRY = new URL("../../vendor/herdr-task/herdr-task", import.meta
 
 export const serviceRun: StepRunner = async (argv, box) => {
   const [command, ...rest] = argv;
-  const root = storeRoot(box.env.COLLIE_TASK_STORE);
+  const root = box.taskRoot;
   try {
     if (command === "list") {
       const result = await listTasks({

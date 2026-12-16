@@ -261,8 +261,6 @@
   "files": {
     "folder/README.md": "a2661bdfa5014005",
     "settings.json": "323c0d30a7aef4ac",
-    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
-    "tasks/$FOLDER.json": "911e5cb9daa04188",
     "templates/roles/worker.md": "af71c4bb19ca3b83",
     "worktrees/folder/task-1-fix-the-login/.git": "621706d88cef0ef4",
     "worktrees/folder/task-1-fix-the-login/README.md": "a2661bdfa5014005"

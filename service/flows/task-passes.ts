@@ -30,7 +30,7 @@ export type PassReport = Json;
 const lists = (root: StoreRoot): { folder: string; data: Json }[] => {
   const out: { folder: string; data: Json }[] = [];
   for (const folder of Object.values(prefixesInUse(root))) {
-    const data = readList(storePath(root, folder).path);
+    const data = readList(root, storePath(root, folder).slug);
     if (data && Array.isArray(data.tasks)) out.push({ folder, data });
   }
   return out;

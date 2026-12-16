@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { blank, current, everywhereView, heartbeatOf, lineOf, logWake, queue, shownName, syncState, view, when } from "../kernel/autopilot.ts";
 import { OLD_STARTERS, STARTER } from "../kernel/autopilot-text.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "../service/flows/autopilot.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -85,7 +86,7 @@ describe("the autopilot pass", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-autopilot-"));
     mkdirSync(join(dir, "tasks"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), dir, home: join(dir, "home") };
+    return { root: scratchRoot(dir), dir, home: join(dir, "home") };
   };
   const coordinator = (turn: number): Json => ({
     address: "c1", state: "live", turn, template: "coordinator", status: { state: "idle" }, status_ms: NOW + 1,

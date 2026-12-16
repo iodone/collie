@@ -10,7 +10,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { slugOf, storeRoot } from "../../plugins/task/store.ts";
+import { slugOf, storeFiles, storeRoot, type StoreRoot } from "../../plugins/task/store.ts";
+import { openStateDb } from "../../plugins/state/db.ts";
+import { seedList } from "../support/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 
 export type Json = unknown;
@@ -30,7 +32,12 @@ const FAKE_HC = join(REPO, "test/effects/fake-hc.ts");
 // The sandbox PATH only holds the fake hc and the system tools, so the interpreter is resolved here.
 const BUN = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout?.trim() || "bun";
 // The fake itself and the harness's own bookkeeping are not effects of a command.
-const NOT_EFFECTS = new Set(["bin/hc", "state.json", "trace.jsonl"]);
+const NOT_EFFECTS = new Set([
+  "bin/hc", "state.json", "trace.jsonl",
+  // The store's own file: its bytes are not an effect (a page's layout is not one), and what it
+  // holds is the `store` effect.
+  "state.db", "state.db-shm", "state.db-wal",
+]);
 
 export function loadScenario(path: string): Scenario {
   const scenario = JSON.parse(readFileSync(path, "utf8")) as Scenario;
@@ -46,6 +53,8 @@ export type Sandbox = {
   tracePath: string;
   /** The sandbox's hc: the same fake a command reaches through PATH. */
   runtime: RuntimeRunner;
+  /** The task store the sandbox's commands read and write. */
+  taskRoot: StoreRoot;
 };
 // How one implementation of the task layer runs a command in a sandbox.
 export type StepRunner = (argv: string[], box: Sandbox) => { status: number; stdout: string } | Promise<{ status: number; stdout: string }>;
@@ -69,13 +78,17 @@ function sandbox(scenario: Scenario): Sandbox {
     spawnSync("git", ["-C", folder, "commit", "-q", "-m", "first"], { encoding: "utf8", env: gitEnv });
   }
   for (const dir of ["tasks", "templates", "artifacts", "worktrees", "bin"]) mkdirSync(join(root, dir), { recursive: true });
+  const taskRoot = storeRoot(join(root, "tasks"), openStateDb(root));
   writeFileSync(join(root, "settings.json"), JSON.stringify(scenario.settings ?? {}, null, 2));
-  // Files a scenario starts from; {{store}} is this folder's list file, {{folder}} its path.
-  const store = `${slugOf(storeRoot(join(root, "tasks")), folder)}.json`;
+  // Files a scenario starts from; {{store}} is this folder's list, {{folder}} its path. A list is
+  // seeded into the store; any other file under that name is written as it stands.
+  const store = `${slugOf(taskRoot, folder)}.json`;
   for (const [name, text] of Object.entries(scenario.files ?? {})) {
+    const body = text.split("{{folder}}").join(folder);
+    if (name === "tasks/{{store}}") { seedList(taskRoot, folder, JSON.parse(body)); continue; }
     const path = join(root, name.split("{{store}}").join(store));
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text.split("{{folder}}").join(folder));
+    writeFileSync(path, body);
   }
   // The sandbox PATH holds no interpreter by name, so the fake carries the one that runs it.
   writeFileSync(join(root, "bin/hc"), `#!${BUN}\n${readFileSync(FAKE_HC, "utf8")}`);
@@ -103,12 +116,12 @@ function sandbox(scenario: Scenario): Sandbox {
     if (run.status !== 0) throw new Error(`${file} ${args.join(" ")} failed: ${run.stderr}`);
     return run.stdout;
   };
-  return { root, folder, env, statePath, tracePath, runtime };
+  return { root, folder, env, statePath, tracePath, runtime, taskRoot };
 }
 
 // A terminal's labels carry the list's key, whose slug is this sandbox's.
 function substitute(value: Json, sandbox: Sandbox): Json {
-  const slug = slugOf(storeRoot(join(sandbox.root, "tasks")), sandbox.folder);
+  const slug = slugOf(sandbox.taskRoot, sandbox.folder);
   if (typeof value === "string") return value.split("{{folder}}").join(sandbox.folder).split("{{slug}}").join(slug);
   if (Array.isArray(value)) return value.map((item) => substitute(item, sandbox));
   if (value && typeof value === "object") {
@@ -143,9 +156,9 @@ function mutate(sandbox: Sandbox, mutation: Record<string, Json> | undefined): v
 
 // `ready` wants a proof artifact: the store's artifacts file, written before the step that needs it.
 function seedArtifacts(box: Sandbox, artifacts: Json[]): void {
-  const stores = readdirSync(join(box.root, "tasks")).filter((name) => name.endsWith(".json"));
-  if (stores.length !== 1) throw new Error(`artifacts need exactly one store, found ${stores.length}`);
-  writeFileSync(join(box.root, "artifacts", stores[0]), JSON.stringify({ folder: box.folder, artifacts }, null, 2));
+  const lists = storeFiles(box.taskRoot);
+  if (lists.length !== 1) throw new Error(`artifacts need exactly one store, found ${lists.length}`);
+  writeFileSync(join(box.root, "artifacts", `${lists[0].slug}.json`), JSON.stringify({ folder: box.folder, artifacts }, null, 2));
 }
 
 // A started task leaves a tracker polling its terminal; once that terminal is killed the tracker
@@ -261,9 +274,8 @@ export async function runScenario(scenario: Scenario, run: StepRunner): Promise<
     const cli = calls.filter((call) => call.by === "cli");
     const state = JSON.parse(readFileSync(box.statePath, "utf8"));
     const store: Record<string, Json> = {};
-    for (const name of readdirSync(join(box.root, "tasks")).sort()) {
-      if (!name.endsWith(".json")) continue;
-      store[scrub(name, box.root, box.folder)] = normalize(JSON.parse(readFileSync(join(box.root, "tasks", name), "utf8")), box.root, box.folder);
+    for (const data of storeFiles(box.taskRoot)) {
+      store[scrub(`${data.slug}.json`, box.root, box.folder)] = normalize(data, box.root, box.folder);
     }
     const labels: Record<string, Record<string, string>> = {};
     for (const [address, terminal] of Object.entries(state.terminals as Record<string, { labels?: Record<string, string> }>).sort()) {

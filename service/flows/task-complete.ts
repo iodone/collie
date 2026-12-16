@@ -69,8 +69,7 @@ export async function releaseTask(options: ReleaseOptions): Promise<{ ref: strin
 /** Finalizes a task: preflight, release, a clean worktree removal, then the facts. */
 export async function completeTask(options: CompleteOptions): Promise<CompleteResult> {
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
-  const path = storePath(options.root, loc.folder).path;
-  const data = existsSync(path) ? readList(path) : null;
+  const data = readList(options.root, storePath(options.root, loc.folder).slug);
 
   const now = options.now ?? Date.now();
   const store = openStore(options.root, loc);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { healthLines, judge, metersWords, stuckRows, tagged, topRows, type Json } from "../kernel/home.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { homeCommand, homePass } from "../service/flows/home.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -71,7 +72,7 @@ describe("the home round", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     const appHome = join(dir, "herdr-app");
     mkdirSync(join(appHome, "mods"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), dir, appHome, home: join(dir, "home") };
+    return { root: scratchRoot(dir), dir, appHome, home: join(dir, "home") };
   };
 
   test("a machine's health news goes to its home Assistant, and each machine's task news to the main one", async () => {

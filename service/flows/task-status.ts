@@ -29,8 +29,7 @@ export async function statusTask(options: StatusOptions): Promise<StatusResult> 
   const left = flags.left ? parseLeft(flags.left) : null;
 
   const loc = locate(options.root, resolveFolder(options.root, options.folder, options.ref));
-  const path = storePath(options.root, loc.folder).path;
-  const data = existsSync(path) ? readList(path) : null;
+  const data = readList(options.root, storePath(options.root, loc.folder).slug);
 
   const now = options.now ?? Date.now();
   const store = openStore(options.root, loc);

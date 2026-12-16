@@ -6,6 +6,7 @@ import { edges, find, hops, nodes, pathBack, routeText, type Json } from "../ker
 import { directory, tell } from "../plugins/machines/assistants.ts";
 import { probeNode, type Sh } from "../plugins/machines/reach.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // The reach map, the Assistant directory and a message between Assistants: the routes, lookups
@@ -35,7 +36,7 @@ const TARGETS = ["t1", "vm-demo/t3", "sp0", "sp1", "vm-demo/sp1", "Shop", "vm-de
 const sandbox = () => {
   const dir = mkdtempSync(join(tmpdir(), "collie-reach-"));
   mkdirSync(join(dir, "tasks"), { recursive: true });
-  const root = storeRoot(join(dir, "tasks"));
+  const root = scratchRoot(dir);
   writeFileSync(join(root.dir, ".reach.json"), JSON.stringify({ at: NOW, graph: GRAPH }));
   return { root, dir };
 };

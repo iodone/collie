@@ -170,7 +170,7 @@ function taskOf(root: StoreRoot, terminal: Json): Json | null {
   const slug = cut > 0 ? key.slice(0, cut) : "";
   const number = cut > 0 ? key.slice(cut + 1) : "";
   if (!slug || !/^\d+$/.test(number)) return null;
-  const data = readList(join(root.dir, `${slug}.json`));
+  const data = readList(root, slug);
   return (data?.tasks ?? []).find((task: Json) => task.id === Number(number)) ?? null;
 }
 

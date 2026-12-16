@@ -7,7 +7,8 @@ import { progressClock, reportOf, viewTask } from "../kernel/task.ts";
 import { startsWords } from "../kernel/when.ts";
 import { parseLeft, fit, taskStatus, type StatusReader } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
-import { locate, openStore, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
+import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
 import { editTask } from "../service/flows/task-edit.ts";
@@ -46,32 +47,40 @@ function sandbox(): { root: StoreRoot; folder: string; dir: string } {
   mkdirSync(join(dir, "folder"), { recursive: true });
   mkdirSync(join(dir, "tasks"), { recursive: true });
   const folder = realpathSync(join(dir, "folder"));
-  return { root: storeRoot(join(dir, "tasks")), folder, dir };
+  return { root: scratchRoot(dir), folder, dir };
 }
 
 function seed(root: StoreRoot, folder: string, data: Json): string {
-  const path = storePath(root, folder).path;
-  writeFileSync(path, JSON.stringify(data));
-  return path;
+  const slug = storePath(root, folder).slug;
+  seedList(root, folder, data);
+  return slug;
 }
+
+/** The list as the store keeps it. */
+const listOf = (root: StoreRoot, folder: string): Json => readList(root, storePath(root, folder).slug)!;
+/** The list's text, to compare before and after a command that must not write. */
+const snapshot = (root: StoreRoot, folder: string): string => JSON.stringify(listOf(root, folder));
 
 describe("ported store", () => {
   test("a list without a prefix takes one that is free in its root", () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
+      // The list as an older Collie left it: no prefix yet (the store picks one when it opens it).
+      root.db.run("UPDATE task_lists SET prefix = '' WHERE slug = ?", storePath(root, folder).slug);
       const store = openStore(root, locate(root, folder));
       expect(store.prefix).toBe("FOLD");
       expect(store.newPrefix).toBe(true);
       store.close();
-      expect(JSON.parse(readFileSync(store.path, "utf8")).prefix).toBe("FOLD");
+      expect(listOf(root, folder).prefix).toBe("FOLD");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a prefix already taken in the root gets a number", () => {
     const { root, folder, dir } = sandbox();
     try {
-      writeFileSync(join(root.dir, "other.json"), JSON.stringify({ folder: "/elsewhere", prefix: "FOLD", tasks: [] }));
+      const other = realpathSync(mkdirSync(join(dir, "elsewhere"), { recursive: true }));
+      seedList(root, other, { folder: other, prefix: "FOLD", tasks: [] });
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
       const store = openStore(root, locate(root, folder));
       expect(store.prefix).toBe("FOLD2");
@@ -86,23 +95,16 @@ describe("ported store", () => {
       const store = openStore(root, locate(root, folder));
       expect(store.slug).toBe(slugOf(root, folder));
       store.close();
-      expect(JSON.parse(readFileSync(path, "utf8")).slug).toBe(slugOf(root, folder));
+      expect(readList(root, path).slug).toBe(slugOf(root, folder));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a task with an unsupported state is refused", () => {
     const { root, folder, dir } = sandbox();
     try {
-      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "weird" })] });
-      expect(() => openStore(root, locate(root, folder))).toThrow(/unsupported state/);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test("a list that is not JSON is refused", () => {
-    const { root, folder, dir } = sandbox();
-    try {
-      writeFileSync(storePath(root, folder).path, "{not json");
-      expect(() => openStore(root, locate(root, folder))).toThrow(/isn't valid JSON/);
+      // The database is what refuses it: a row with a state the store does not know is never written.
+      expect(() => seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "weird" })] }))
+        .toThrow(/task_state/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -289,14 +291,14 @@ describe("ported show", () => {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task()] });
       const renamed = await showTask({ ...options, ref: "1", window: noWindow });
       expect(renamed.ok).toBe(true);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("FOLD");
+      expect(listOf(root, folder).prefix).toBe("FOLD");
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
       // A live agent with a process: its session is looked for, and the task is shown either way.
       const withProcess = hc([{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude", pid: 42 } }]);
       const shown = await showTask({ ...options, ref: "1", run: withProcess });
       expect(shown.ok).toBe(true);
       // No session file for that process, and no agent row to record it on: nothing is written.
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents).toEqual([]);
+      expect(listOf(root, folder).tasks[0].agents).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -323,7 +325,7 @@ describe("ported edit", () => {
       if (!result.ok) return;
       expect([result.view.title, result.view.prompt, result.view.start_notes]).toEqual(["Renamed", "Updated brief", "Read the brief"]);
       expect(result.view.rename).toEqual([]);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored = listOf(root, folder).tasks[0];
       expect([stored.title, stored.prompt, stored.start_notes]).toEqual(["Renamed", "Updated brief", "Read the brief"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -362,9 +364,9 @@ describe("ported edit", () => {
     const { root, folder, dir } = sandbox();
     try {
       const unchanged = async (run: () => Promise<unknown>): Promise<void> => {
-        const before = readFileSync(storePath(root, folder).path, "utf8");
+        const before = snapshot(root, folder);
         await run();
-        expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+        expect(snapshot(root, folder)).toBe(before);
       };
       seedThree(root, folder);
       await unchanged(async () => {
@@ -391,9 +393,9 @@ describe("ported edit", () => {
       // --in schedules it; --at "" puts it back in To do.
       const later = await editTask(options(root, folder, { flags: { in: "5m" } }));
       expect(later.ok).toBe(true);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].scheduled_for).toBe(1_700_000_000_000 + 300_000);
+      expect(listOf(root, folder).tasks[0].scheduled_for).toBe(1_700_000_000_000 + 300_000);
       await editTask(options(root, folder, { flags: { at: "" } }));
-      const back = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const back = listOf(root, folder).tasks[0];
       expect([back.scheduled_for, back.queue]).toEqual([undefined, undefined]);
       // --here says where it works; a todo in the folder already is.
       const here = await editTask(options(root, folder, { flags: { here: true } }));
@@ -422,7 +424,7 @@ describe("ported add", () => {
       expect([first.view.state, first.view.space, first.view.start_notes]).toEqual(["todo", "alpha", "Read the brief"]);
       const second = await addTask(options(root, folder, "Second", { model: "opus", set: ["fast=true"] }));
       expect(second.ok && [second.view.id, second.view.ref, second.view.model, second.view.fast]).toEqual([2, "FOLD-2", "opus", true]);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      const stored = listOf(root, folder);
       expect([stored.prefix, stored.next, stored.tasks.length]).toEqual(["FOLD", 3, 2]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -433,14 +435,14 @@ describe("ported add", () => {
       await addTask(options(root, folder, "First"));
       const dependent = await addTask(options(root, folder, "Second", { dependsOn: "1" }));
       expect(dependent.ok && dependent.view.depends_on).toEqual(["FOLD-1"]);
-      const before = readFileSync(storePath(root, folder).path, "utf8");
+      const before = snapshot(root, folder);
       await expect(addTask(options(root, folder, "Third", { dependsOn: "9" }))).rejects.toThrow("No task FOLD-9 here.");
       // A task depends on tasks in its own list: one on another machine or list is refused.
       await expect(addTask(options(root, folder, "Third", { dependsOn: "vm:ABC-1" })))
         .rejects.toThrow("a task depends on tasks in its own list; vm:ABC-1 is on another machine or list");
       await expect(addTask(options(root, folder, "Third", { dependsOn: "OTHER-1" })))
         .rejects.toThrow("OTHER-1 is on another machine or list");
-      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+      expect(snapshot(root, folder)).toBe(before);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -464,7 +466,7 @@ describe("ported add", () => {
       expect(scheduled.ok).toBe(true);
       if (!scheduled.ok) return;
       expect(scheduled.reason).toMatch(/^Starts /);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored = listOf(root, folder).tasks[0];
       expect([stored.state, stored.scheduled_for, stored.queue]).toEqual(["todo", 1_700_000_000_000 + 300_000, { space: "alpha" }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -533,7 +535,7 @@ describe("ported ready", () => {
     try {
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [running(), task({ id: 2 })] });
       artifacts(dir, folder, root, [proof]);
-      const before = readFileSync(storePath(root, folder).path, "utf8");
+      const before = snapshot(root, folder);
       await expect(readyTask(options(root, folder, dir, { summary: "" }))).rejects.toThrow(/ready needs --summary/);
       await expect(readyTask(options(root, folder, dir, { details: "" }))).rejects.toThrow(/ready needs --details/);
       await expect(readyTask(options(root, folder, dir, { summary: "x".repeat(161) }))).rejects.toThrow(/161 characters/);
@@ -542,9 +544,9 @@ describe("ported ready", () => {
       try {
         seed(noProof.root, noProof.folder, { version: 1, folder: noProof.folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [running()] });
         await expect(readyTask(options(noProof.root, noProof.folder, noProof.dir))).rejects.toThrow(/ready needs verifiable proof/);
-        expect(JSON.parse(readFileSync(storePath(noProof.root, noProof.folder).path, "utf8")).tasks[0].state).toBe("running");
+        expect(listOf(noProof.root, noProof.folder).tasks[0].state).toBe("running");
       } finally { rmSync(noProof.dir, { recursive: true, force: true }); }
-      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(before);
+      expect(snapshot(root, folder)).toBe(before);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -584,7 +586,7 @@ describe("ported release and completion", () => {
       const result = await releaseTask({ root, folder, ref: "1", run });
       expect(result).toEqual({ ref: "FOLD-1", released: ["t2", "t1"] });
       expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t2"], ["kill", "t1"]]);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored = listOf(root, folder).tasks[0];
       expect([stored.state, stored.ready_turns]).toEqual(["ready", { t1: 2 }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -612,7 +614,7 @@ describe("ported release and completion", () => {
         .rejects.toThrow("FOLD-2 is running; only a ready task can be accepted.");
       await expect(completeTask({ root, folder, ref: "3", kind: "done", doneBy: "human", run }))
         .rejects.toThrow("FOLD-3 is already done.");
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[1].state).toBe("running");
+      expect(listOf(root, folder).tasks[1].state).toBe("running");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -624,7 +626,7 @@ describe("ported release and completion", () => {
       const { run } = recording([]);
       await expect(completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", run }))
         .rejects.toThrow(/Can't inspect .* before completion/);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].state).toBe("ready");
+      expect(listOf(root, folder).tasks[0].state).toBe("ready");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -647,7 +649,7 @@ describe("ported start: what a start decides before an agent exists", () => {
     templates: join(root.dir, "templates"), machine, ...over,
   });
   const stored = (root: StoreRoot, folder: string, id = 1): Json =>
-    JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks.find((item: Json) => item.id === id);
+    listOf(root, folder).tasks.find((item: Json) => item.id === id);
 
   test("a scheduled start keeps the moment and the plan it will run", async () => {
     const { root, folder, dir } = sandbox();
@@ -979,7 +981,7 @@ describe("ported start: what a start decides before an agent exists", () => {
     const { root, folder, dir } = sandbox();
     try {
       seedStates(root, folder);
-      const before = readFileSync(storePath(root, folder).path, "utf8");
+      const before = snapshot(root, folder);
       // --at and --in together are the command line's own refusal; everything else is answered here.
       expect((await startTask(options(root, folder, { flags: { at: "2030-01-02 09:00", in: "6h" } }))).ok).toBe(false);
       // --branch is answered: a task that works in the folder itself cannot have one.
@@ -989,10 +991,10 @@ describe("ported start: what a start decides before an agent exists", () => {
       const live = [{ address: "t1", state: "live", labels: { "herdr.task": `${slugOf(root, folder)}#1` }, foreground: { name: "claude" } }];
       await expect(startTask(options(root, folder, { run: hc(live) }))).rejects.toThrow(/is already running/);
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({ space: null })] });
-      const noSpace = readFileSync(storePath(root, folder).path, "utf8");
+      const noSpace = snapshot(root, folder);
       // A task with no Space to start in is refused, in the words the command this ports uses.
       await expect(startTask(options(root, folder))).rejects.toThrow("Which space? Pass --space <space id>.");
-      expect(readFileSync(storePath(root, folder).path, "utf8")).toBe(noSpace);
+      expect(snapshot(root, folder)).toBe(noSpace);
       expect(before).toContain('"queued_at":1700000000000');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1161,7 +1163,7 @@ describe("the service's agent watch", () => {
       seedRunning(root, folder, [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }]);
       const { options } = watch(root, folder, { t1: null });
       expect((await watchAgents(options)).ended).toEqual(["t1"]);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents[0].ended).toBe(NOW);
+      expect(listOf(root, folder).tasks[0].agents[0].ended).toBe(NOW);
       // A second pass has nothing left to end.
       expect((await watchAgents(options)).ended).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1176,7 +1178,7 @@ describe("the service's agent watch", () => {
       expect((await watchAgents(options)).recovered).toEqual([]);
       const second = await watchAgents({ ...options, now: NOW + 2000 });
       expect(second.recovered).toEqual(["t1"]);
-      const agents = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents;
+      const agents = listOf(root, folder).tasks[0].agents;
       expect(agents).toHaveLength(2);
       expect([agents[0].resume_failed, agents[0].resume_failure, agents[0].ended]).toEqual([true, "Agent exited before the session resumed", NOW + 2000]);
       expect(agents[1].resume).toBeUndefined();
@@ -1195,7 +1197,7 @@ describe("the service's agent watch", () => {
       const shell = { foreground: { name: "zsh" }, status: { state: "idle" } };
       const { options } = watch(root, folder, { t1: running("t1", shell), t2: running("t2", shell) });
       expect((await watchAgents(options)).noted).toEqual(["t1"]);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].attention)
+      expect(listOf(root, folder).tasks[0].attention)
         .toBe("Agent failed to start; only its shell remains");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1209,7 +1211,7 @@ describe("the service's agent watch", () => {
       seedRunning(root, folder, [{ address: "t1", agent: "claude", argv: ["claude"], at: 1 }]);
       const { options } = watch(root, folder, { t1: running("t1", { foreground: { name: "claude", pid: 4242 } }) }, { home });
       await watchAgents(options);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents[0].session).toBe("sess-9");
+      expect(listOf(root, folder).tasks[0].agents[0].session).toBe("sess-9");
     } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
   });
 });
@@ -1249,7 +1251,7 @@ describe("the tick's own pass", () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.report.due).toEqual(["FOLD-1"]);
-      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored1 = listOf(root, folder).tasks[0];
       expect([stored1.queued_at, stored1.scheduled_for]).toEqual([NOW - 1000, undefined]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1263,7 +1265,7 @@ describe("the tick's own pass", () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       expect(result.report.started).toEqual([{ folder, id: 1, ref: "FOLD-1", terminal: "t1" }]);
-      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored1 = listOf(root, folder).tasks[0];
       expect([stored1.state, stored1.agents.length, stored1.held]).toEqual(["running", 1, undefined]);
       expect(calls.some((call) => call[0] === "run")).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1276,7 +1278,7 @@ describe("the tick's own pass", () => {
       const { calls, options } = tick(root, folder, { machineHold: () => "This computer's memory is 92% full" });
       const result = await tickRunnable(options);
       expect(result.ok).toBe(true);
-      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored1 = listOf(root, folder).tasks[0];
       expect([stored1.state, stored1.held]).toEqual(["todo", "This computer's memory is 92% full"]);
       expect(calls.some((call) => call[0] === "run")).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1295,7 +1297,7 @@ describe("the tick's own pass", () => {
       if (!result.ok) return;
       expect(result.report.started).toEqual([]);
       // A hold from an earlier pass is no longer true: nothing says why it waits now.
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].held).toBeUndefined();
+      expect(listOf(root, folder).tasks[0].held).toBeUndefined();
 
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
         task({ queued_at: NOW - 5000, depends_on: ["FOLD-2"], queue: { argv: ["claude"], space: "alpha", parent: null } }),
@@ -1351,7 +1353,7 @@ describe("the tick's own pass", () => {
       const foreign = await tickRunnable(tick(root, folder).options);
       expect(foreign.ok).toBe(true);
       if (foreign.ok) expect(foreign.report.started).toEqual([]);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].state).toBe("todo");
+      expect(listOf(root, folder).tasks[0].state).toBe("todo");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -1390,6 +1392,8 @@ describe("a list that just got its prefix", () => {
     try {
       const key = `${slugOf(root, folder)}#1`;
       seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", next: 2, tasks: [task({ state: "running", started_at: 1 })] });
+      // The list as an older Collie left it: no prefix yet, so opening it is what gives it one.
+      root.db.run("UPDATE task_lists SET prefix = '' WHERE slug = ?", storePath(root, folder).slug);
       const live = [{ address: "t1", state: "live", labels: { "herdr.task": key, "herdr.tab": "tab-7" }, foreground: { name: "claude" } }];
       const run: RuntimeRunner = async (_file, args) => (args[0] === "ls" ? JSON.stringify({ terminals: live }) : args[0] === "get" ? JSON.stringify(live[0]) : "{}");
       const renamed: [string, string][] = [];
@@ -1424,7 +1428,7 @@ describe("what an Accept card shows", () => {
 
   test("a worktree task's card is its branch past its base", async () => {
     const { dir, main } = repo();
-    const root = storeRoot(join(dir, "tasks"));
+    const root = scratchRoot(dir);
     mkdirSync(root.dir, { recursive: true });
     try {
       const env = { ...process.env, GIT_AUTHOR_NAME: "C", GIT_AUTHOR_EMAIL: "c@example.com", GIT_AUTHOR_DATE: "2026-01-02T03:04:05+00:00", GIT_COMMITTER_NAME: "C", GIT_COMMITTER_EMAIL: "c@example.com", GIT_COMMITTER_DATE: "2026-01-02T03:04:05+00:00" };
@@ -1450,7 +1454,7 @@ describe("what an Accept card shows", () => {
 
   test("a task in the folder itself shows the commits made while it worked", async () => {
     const { dir, main } = repo();
-    const root = storeRoot(join(dir, "tasks"));
+    const root = scratchRoot(dir);
     mkdirSync(root.dir, { recursive: true });
     try {
       seed(root, main, { version: 1, folder: main, kind: "repo", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
@@ -1476,7 +1480,7 @@ describe("the commands a person runs on a list", () => {
       ] });
       const result = await rmTask({ root, folder, ref: "1", run: hc() });
       expect(result.ok).toBe(true);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      const stored = listOf(root, folder);
       expect(stored.tasks.map((item: Json) => item.id)).toEqual([2]);
       expect(stored.tasks[0].depends_on).toEqual(["FOLD-3"]);
       // Its worktree is left where it is; the note says so.
@@ -1495,13 +1499,14 @@ describe("the commands a person runs on a list", () => {
 
       const renamed = await configTask({ root, settings: {}, folder, prefix: "hat", run: hc(), window: noWindow });
       expect(renamed.ok).toBe(true);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("HAT");
+      expect(listOf(root, folder).prefix).toBe("HAT");
       await expect(configTask({ root, settings: {}, folder, prefix: "TOOLONG", run: hc() }))
         .rejects.toThrow("A prefix is 2 to 5 letters, like HAT.");
       // A prefix another list already has is refused.
-      writeFileSync(join(root.dir, "other.json"), JSON.stringify({ folder: "/elsewhere", prefix: "HAT", tasks: [] }));
+      const other = realpathSync(mkdirSync(join(dir, "elsewhere"), { recursive: true }));
+      seedList(root, other, { folder: other, prefix: "HAT", tasks: [] });
       await expect(configTask({ root, settings: {}, folder, prefix: "HAT", run: hc() }))
-        .rejects.toThrow("HAT is taken by /elsewhere.");
+        .rejects.toThrow(`HAT is taken by ${other}.`);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1531,7 +1536,7 @@ describe("the commands a person runs on a list", () => {
       expect(result.started).toMatchObject({ terminal: "t2", space: "alpha", resumed: true });
       expect(result.ended).toEqual(["t1"]);
       expect(calls.filter((call) => call[0] === "kill")).toEqual([["kill", "t1"]]);
-      const stored1 = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0];
+      const stored1 = listOf(root, folder).tasks[0];
       expect(stored1.agents).toHaveLength(2);
       expect(stored1.agents[1].resume).toBe(true);
 
@@ -1609,7 +1614,7 @@ describe("the tick's passes over finished work", () => {
       // Nothing left of it: the pass says so, once.
       seedDone(root, folder);
       await endDonePass(pass(root, folder, {}).options);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].ended_at).toBe(NOW);
+      expect(listOf(root, folder).tasks[0].ended_at).toBe(NOW);
       expect(await endDonePass(pass(root, folder, {}).options)).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1628,7 +1633,7 @@ describe("the tick's passes over finished work", () => {
       })] });
       const { options } = pass(root, folder, {}, { home });
       expect(await lostLogsPass(options)).toEqual(["FOLD-1"]);
-      const agents = JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].agents;
+      const agents = listOf(root, folder).tasks[0].agents;
       expect([agents[0].log, agents[0].log_looked]).toEqual([join(home, ".claude", "projects", "-repo", "sess-7.jsonl"), NOW]);
       // The one with no session and no log to find is marked as looked for, and not looked for again.
       expect([agents[1].log, agents[1].log_looked]).toEqual([undefined, NOW]);
@@ -1647,12 +1652,12 @@ describe("the tick's passes over finished work", () => {
       ] });
       const first = await archivePass(pass(root, folder, {}, { settings }).options);
       expect(first.archived).toEqual(["FOLD-1"]);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[0].archived).toBe(NOW);
+      expect(listOf(root, folder).tasks[0].archived).toBe(NOW);
       // Its agent works again: it comes back.
       const busy = { ...agent("t2", { status: { state: "working" } }), labels: { "herdr.task": `${slugOf(root, folder)}#2` } };
       const second = await archivePass(pass(root, folder, { t2: busy }, { settings }).options);
       expect(second.unarchived).toEqual(["FOLD-2"]);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).tasks[1].archived).toBeUndefined();
+      expect(listOf(root, folder).tasks[1].archived).toBeUndefined();
       // Off, or not a number of days: never.
       expect([archiveAfterMs(0), archiveAfterMs("off"), archiveAfterMs(null), archiveAfterMs("soon")]).toEqual([null, null, null, null]);
       expect(archiveAfterMs("7")).toBe(7 * 86_400_000);
@@ -1850,7 +1855,7 @@ describe("ported list", () => {
       mkdirSync(join(dir, "second"), { recursive: true });
       const second = realpathSync(join(dir, "second"));
       // A list whose own file does not exist yet: the vendored command answers it as an empty group.
-      writeFileSync(join(root.dir, "second.json"), JSON.stringify({ folder: second, prefix: "SEC", next: 1, tasks: [] }));
+      seedList(root, second, { folder: second, prefix: "SEC", next: 1, tasks: [] });
       const result = await list(root, folder, { all: true });
       expect(result.ok && result.groups.map((group: Json) => group.folder)).toEqual([folder, second]);
       expect(result.ok && result.groups[1].tasks).toEqual([]);
@@ -1870,7 +1875,7 @@ describe("ported list", () => {
       seed(root, folder, { ...base, prefix: undefined, tasks: [task()] });
       const fresh = await list(root, folder);
       expect(fresh.ok).toBe(true);
-      expect(JSON.parse(readFileSync(storePath(root, folder).path, "utf8")).prefix).toBe("FOLD");
+      expect(listOf(root, folder).prefix).toBe("FOLD");
       // A blocked agent with nothing in its log or held for it waits with a question for the person.
       seed(root, folder, { ...base, tasks: [task({ state: "running", started_at: 1 })] });
       const blocked = [{ address: "t1", state: "live", status: { state: "blocked" }, foreground: { name: "claude" }, labels: { "herdr.task": `${slugOf(root, folder)}#1` } }];

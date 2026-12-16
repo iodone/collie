@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { locate, openStore, storePath, storeRoot } from "../plugins/task/store.ts";
+import { locate, openStore, readList, storePath, storeRoot, type StoreRoot } from "../plugins/task/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const fixture = await Bun.file(new URL("../protocol/fixtures/decision.json", import.meta.url)).json();
@@ -74,10 +74,7 @@ const result = (key: string) => ({
   message: null,
 });
 
-const tasksOf = (path: string): any[] => {
-  if (!existsSync(path)) return [];
-  try { return JSON.parse(readFileSync(path, "utf8")).tasks ?? []; } catch { return []; }
-};
+const tasksOf = (root: StoreRoot, slug: string): any[] => readList(root, slug)?.tasks ?? [];
 
 async function until(check: () => boolean, tries = 300): Promise<boolean> {
   for (let attempt = 0; attempt < tries; attempt += 1) {
@@ -96,7 +93,8 @@ function early(settled: unknown): void {
 describe("a spawn on a machine's own service", () => {
   test("runs the service's own task command, with no agent runner injected", async () => {
     const { service, repo, store } = machine("spawn", fakeHc);
-    const path = storePath(storeRoot(store), repo).path;
+    const root = storeRoot(store, service.db);
+    const slug = storePath(root, repo).slug;
 
     let settled: unknown = null;
     const committing = service.commitCoordinatorResult({
@@ -105,7 +103,7 @@ describe("a spawn on a machine's own service", () => {
 
     // The add reached the task command: the spawn is under way.
     let added: any[] = [];
-    expect(await until(() => { added = tasksOf(path); return added.length === 1; })).toBe(true);
+    expect(await until(() => { added = tasksOf(root, slug); return added.length === 1; })).toBe(true);
     expect(added[0].title).toBe(fixture.actions[0].spawn.title);
     // Nothing runs the task here, so the commit is waiting for a receipt that will not come.
     early(settled);
@@ -125,20 +123,22 @@ describe("a spawn on a machine's own service", () => {
       if (file === "hc" && args[0] === "ls" && armed) { armed = false; await gate.promise; }
       return fakeHc(file, args);
     });
-    const path = storePath(storeRoot(store), repo).path;
+    const root = storeRoot(store, service.db);
+    const slug = storePath(root, repo).slug;
 
     await service.taskCommand(["add", "seed task", "--folder", repo, "--space", "collie", "--prompt", "do it", "--json"]);
     // A running task is the one whose terminals a projection reads while it holds the list open.
-    const seeded = JSON.parse(readFileSync(path, "utf8"));
-    seeded.tasks[0].state = "running";
-    seeded.tasks[0].started_at = Date.now();
-    writeFileSync(path, JSON.stringify(seeded));
+    const seeded = openStore(root, locate(root, repo));
+    seeded.data.tasks[0].state = "running";
+    seeded.data.tasks[0].started_at = Date.now();
+    seeded.dirty = true;
+    seeded.close(true);
 
     const projecting = service.inboxSnapshot();
     expect(await until(() => !armed)).toBe(true);
     // What the turn is for: a second open in this process is refused while the list is open.
     const refused = (() => {
-      try { openStore(storeRoot(store), locate(storeRoot(store), repo)).close(false); return null; }
+      try { openStore(root, locate(root, repo)).close(false); return null; }
       catch (error) { return error as Error; }
     })();
     expect(refused?.message).toContain("already locked in this process");
@@ -153,7 +153,7 @@ describe("a spawn on a machine's own service", () => {
 
     gate.resolve();
     await projecting;
-    expect(await until(() => tasksOf(path).length === 2)).toBe(true);
+    expect(await until(() => tasksOf(root, slug).length === 2)).toBe(true);
 
     rmSync(repo, { recursive: true, force: true });
     await committing;

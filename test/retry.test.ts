@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { locate, openStore, slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { cantGoOn, handover, head, retryOne, retryPass, takesOver } from "../service/flows/task-retry.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -28,7 +29,7 @@ const sandbox = (): { root: ReturnType<typeof storeRoot>; folder: string; dir: s
   mkdirSync(join(dir, "tasks"), { recursive: true });
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
-  return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir, home };
+  return { root: scratchRoot(dir), folder: join(dir, "folder"), dir, home };
 };
 
 const terminal = (address: string, over: Json = {}): Json => ({
@@ -116,7 +117,7 @@ describe("a turn the provider cut off", () => {
       .toEqual(["Out of allowance", "Provider overloaded", "Provider error"]);
     const { dir } = sandbox();
     try {
-      const root = storeRoot(join(dir, "tasks"));
+      const root = scratchRoot(dir);
       const store = openStore(root, locate(root, join(dir, "folder")), false);
       const task = { id: 1, title: "T", agents: [] } as Json;
       const text = handover({ store, task, running: "claude", kind: "codex", reason: "Out of allowance", log: null, now: NOW });
@@ -134,13 +135,13 @@ describe("a turn the provider cut off", () => {
       const log = join(dir, "log.jsonl");
       writeFileSync(log, cutLog(1));
       mkdirSync(join(root.dir), { recursive: true });
-      writeFileSync(storePath(root, folder).path, JSON.stringify({
+      seedList(root, folder, {
         version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3,
         tasks: [
           { id: 1, title: "Worker", prompt: "", mode: "here", state: "running", created_at: 1, started_at: 1, agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, log }], depends_on: [] },
           { id: 2, title: "Reviewer", prompt: "", mode: "here", state: "running", created_at: 1, started_at: 1, agents: [{ address: "t2", agent: "claude", argv: ["claude"], at: 1, log }], depends_on: [] },
         ],
-      }));
+      })
       const worker = terminal("t1", { labels: { "herdr.task": key, "herdr.role": "worker" } });
       const reviewer = terminal("t2", { labels: { "herdr.task": `${slugOf(root, folder)}#2`, "herdr.role": "reviewer" } });
       const run: RuntimeRunner = async (_file, args) => {
@@ -153,7 +154,7 @@ describe("a turn the provider cut off", () => {
         screen: async () => "",
       });
       expect(report.retries).toHaveLength(1);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      const stored = readList(root, storePath(root, folder).slug);
       expect(stored.tasks[0].retry).toMatchObject({ address: "t1", reason: "Provider overloaded", tries: 1 });
       // A reviewer is left alone; nothing is written for it.
       expect(stored.tasks[1].retry).toBeUndefined();
@@ -168,11 +169,11 @@ describe("a turn the provider cut off", () => {
       const key = `${slugOf(root, folder)}#1`;
       const log = join(dir, "log.jsonl");
       writeFileSync(log, cutLog(5));
-      writeFileSync(storePath(root, folder).path, JSON.stringify({
+      seedList(root, folder, {
         version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
         tasks: [{ id: 1, title: "Worker", prompt: "ship it", mode: "here", space: "main", state: "running", created_at: 1, started_at: 1,
           agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, log }], depends_on: [] }],
-      }));
+      })
       const worker = terminal("t1", { labels: { "herdr.task": key, "herdr.role": "worker", "herdr.agent": "claude", "herdr.space": "main" } });
       const calls: string[][] = [];
       const run: RuntimeRunner = async (_file, args) => {
@@ -189,7 +190,7 @@ describe("a turn the provider cut off", () => {
       });
       expect(report.retries).toEqual([{ address: "t1", reason: "Provider overloaded, still after 5 tries", tries: 5, over: true }]);
       expect(report.backups_started).toEqual([{ task: `${folder}#1`, from: "claude", to: "codex", why: "Provider overloaded, still after 5 tries", terminal: "t9" }]);
-      const stored = JSON.parse(readFileSync(storePath(root, folder).path, "utf8"));
+      const stored = readList(root, storePath(root, folder).slug);
       expect(stored.tasks[0].backup).toMatchObject({ from: "claude", to: "codex", state: "started", address: "t9", from_address: "t1" });
       expect(stored.tasks[0].agents.at(-1)).toMatchObject({ address: "t9", agent: "codex" });
       expect(stored.tasks[0].retry).toBeUndefined();

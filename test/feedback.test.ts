@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { issueBody, keyOf, newsLine, offerWords, oneLine, redact, searchTerms, trim, wordsOf } from "../kernel/feedback.ts";
 import { storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import { feedbackCommand } from "../service/flows/feedback.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -52,7 +53,7 @@ describe("the feedback command", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-feedback-"));
     mkdirSync(join(dir, "folder"), { recursive: true });
     mkdirSync(join(dir, "tasks"), { recursive: true });
-    return { root: storeRoot(join(dir, "tasks")), folder: join(dir, "folder"), dir };
+    return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
   const worker = (slug: string) => ({ address: "t1", state: "live", name: "hat-1", foreground: { name: "claude", argv: ["claude"] }, labels: { "herdr.task": `${slug}#1`, "herdr.task.space": "alpha" } });
   const assistant = { address: "c1", state: "live", template: "coordinator", foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" } };
@@ -60,10 +61,10 @@ describe("the feedback command", () => {
   test("an agent's report goes to its Coordinator as news, once per problem", async () => {
     const { root, folder, dir } = sandbox();
     try {
-      writeFileSync(storePath(root, folder).path, JSON.stringify({
+      seedList(root, folder, {
         version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
         tasks: [{ id: 1, title: "Ship it", prompt: "", mode: "here", state: "running", created_at: 1, agents: [], depends_on: [] }],
-      }));
+      })
       const mine = worker(storePath(root, folder).slug);
       const run: RuntimeRunner = async (_file, args) => {
         if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : args[1] === "t1" ? mine : { state: "dead" });

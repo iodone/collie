@@ -254,9 +254,7 @@
   },
   "files": {
     "folder/README.md": "a2661bdfa5014005",
-    "settings.json": "95775288ff998611",
-    "tasks/.$FOLDER.json.lock": "e3b0c44298fc1c14",
-    "tasks/$FOLDER.json": "ad7f1fe2b763b806"
+    "settings.json": "95775288ff998611"
   },
   "hc": [
     [

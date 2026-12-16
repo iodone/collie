@@ -65,8 +65,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
   // key -> (status, stall mark), to check queued lines against
   const current: Record<string, Json> = {};
 
-  for (const path of storeFiles(root)) {
-    const data = readList(path);
+  for (const data of storeFiles(root)) {
     if (!data || !Array.isArray(data.tasks) || !data.folder || !existsSync(data.folder)) continue;
     if (options.folder && locate(root, data.folder).folder !== locate(root, options.folder).folder) continue;
     const active = data.tasks.some((task: Json) => task.state === "running" || task.state === "ready");

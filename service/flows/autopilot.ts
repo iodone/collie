@@ -28,8 +28,7 @@ export type AutopilotOptions = {
 /** Ready tasks with todo dependency chains behind them, for the wake's context. */
 export function waiting(input: { root: StoreRoot; space: string; record: Json }): string[] {
   const out: string[] = [];
-  for (const path of storeFiles(input.root)) {
-    const data = readList(path) ?? {};
+  for (const data of storeFiles(input.root)) {
     const tasks: Json[] = data.tasks ?? [];
     const mine = (task: Json): boolean => bare(task.space ?? "") === input.space || (!task.space && data.folder === input.record.folder);
     if (!tasks.some(mine)) continue;
@@ -177,9 +176,8 @@ export async function eventsFor(input: AutopilotOptions & { space: string; recor
   const { record: a, space } = input;
   const seenAll = (a.seen ??= {}) as Json;
   const out: string[] = [];
-  for (const path of storeFiles(input.root)) {
-    const data = readList(path);
-    if (!data || !data.folder || !existsSync(data.folder)) continue;
+  for (const data of storeFiles(input.root)) {
+    if (!data.folder || !existsSync(data.folder)) continue;
     const mine = (task: Json): boolean => bare(task.space ?? "") === space || (!task.space && data.folder === a.folder);
     // Its own folder always (so its first task added is news), others once they hold its tasks.
     if (data.folder !== a.folder && !(data.tasks ?? []).some(mine)) continue;

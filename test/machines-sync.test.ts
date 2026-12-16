@@ -12,6 +12,7 @@ import { syncDue, syncText, verdict, version } from "../kernel/machines.ts";
 import { SYNC_DEBOUNCE_MS, SYNC_RETRY_MS, syncRound } from "../plugins/machines/pass.ts";
 import { manifest, readJson, STAMP, sync, versionHere, type Remote } from "../plugins/machines/sync.ts";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 const NOW = 1_700_000_000_000;
@@ -104,7 +105,7 @@ describe("sync, over a link", () => {
     const home = here(base);
     const other = join(base, "vm");
     mkdirSync(other, { recursive: true });
-    const root = storeRoot(join(base, "tasks"));
+    const root = scratchRoot(base);
     const seen: Json[] = [];
     const first = await sync({ root, home, now: NOW, run: hc([{ name: "vm", state: "connected" }]), remote: localRemote(other, seen) });
     const m = manifest({ home });
@@ -139,7 +140,7 @@ describe("sync, over a link", () => {
     const home = here(base);
     const other = join(base, "vm");
     mkdirSync(other, { recursive: true });
-    const root = storeRoot(join(base, "tasks"));
+    const root = scratchRoot(base);
     const run = hc([{ name: "vm", state: "connected" }]);
     await sync({ root, home, now: NOW, run, remote: localRemote(other) });
     write(other, ".local/bin/collie-sync", "someone's own version\n");
@@ -167,7 +168,7 @@ describe("sync, over a link", () => {
   test("a machine that answers nothing is not a machine that is current", async () => {
     const base = scratch();
     const home = here(base);
-    const root = storeRoot(join(base, "tasks"));
+    const root = scratchRoot(base);
     const run = hc([{ name: "vm", state: "connected" }]);
     const rows = (await sync({ root, home, now: NOW, run, remote: async () => ({}) })).machines;
     expect(rows[0].state).toBe("unreachable");
@@ -180,7 +181,7 @@ describe("sync, over a link", () => {
   test("only the machines named, and what a link or a machine that cannot be reached says", async () => {
     const base = scratch();
     const home = here(base);
-    const root = storeRoot(join(base, "tasks"));
+    const root = scratchRoot(base);
     const run = hc([
       { name: "vm", state: "connected" },
       { name: "spare", state: "down" },
@@ -230,7 +231,7 @@ describe("the round's decision: which machines need the tools", () => {
     const home = here(base);
     const other = join(base, "vm");
     mkdirSync(other, { recursive: true });
-    const root = storeRoot(join(base, "tasks"));
+    const root = scratchRoot(base);
     const run = hc([{ name: "vm", state: "connected" }]);
     const report: Json = {};
     const seen: Json[] = [];

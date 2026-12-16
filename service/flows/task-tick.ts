@@ -34,8 +34,7 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
   for (const folder of folders) {
     let loc;
     try { loc = locate(options.root, folder); } catch { continue; }
-    const path = storePath(options.root, loc.folder).path;
-    const data = readList(path);
+    const data = readList(options.root, storePath(options.root, loc.folder).slug);
     // Only a list with something to start or to make runnable is worth opening.
     if (!data || !Array.isArray(data.tasks)) continue;
     if (!data.tasks.some((task: Json) => task.state === "todo" && (task.scheduled_for || task.queued_at))) continue;

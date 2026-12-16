@@ -1,48 +1,63 @@
-// The service's ledger file: what the kernel's Ledger holds, kept as one atomic document. IO only;
-// the rules of the history are the kernel's.
+// The service's ledger: what the kernel's Ledger reads and appends, kept in the database's facts
+// table. IO only; the rules of the history are the kernel's.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { Ledger, type Entry } from "../../kernel/ledger.ts";
-import { writeJsonAtomic } from "./files.ts";
+import type { Database } from "bun:sqlite";
+import { identityOf, Ledger, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
 
-/** The namespace a history written before Collie had its own task layer carries, and the one it
- *  carries now. A Decision's key was derived from it (`<source>:<message key>`), so both move:
- *  a history that still says the old one would have keys nothing derives any more. */
-const OLD_SOURCE = "herdr-task";
-const SOURCE = "collie";
+type Json = Record<string, any>;
 
-/** Rewrites a history written under the old namespace, in place. Returns whether anything moved;
- *  a history that says nothing old is left exactly as it is. */
-function migrate(entries: Entry[]): boolean {
-  let moved = false;
-  for (const { payload } of entries) {
-    if (payload.source === OLD_SOURCE) { payload.source = SOURCE; moved = true; }
-    if (payload.message?.source === OLD_SOURCE) { payload.message.source = SOURCE; moved = true; }
-    if (typeof payload.key === "string" && payload.key.startsWith(`${OLD_SOURCE}:`)) {
-      payload.key = `${SOURCE}:${payload.key.slice(OLD_SOURCE.length + 1)}`;
-      moved = true;
-    }
-  }
-  return moved;
+/** The keys a fact is filtered by, as columns. The whole payload stays in `body`: a column is an
+ *  index over the fact, never a second copy of its shape. */
+function indexOf(kind: Kind, payload: Json): (string | null)[] {
+  const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+  const at = kind === "decision" ? payload.decided_at
+    : kind === "receipt" ? payload.received_at
+    : kind === "case" || kind === "request" ? payload.created_at
+    : kind === "delivery" ? payload.delivered_at
+    : payload.received_at;
+  const pointsAt = kind === "decision" || kind === "request" ? payload.case_ref
+    : kind === "receipt" || kind === "delivery" ? payload.decision_ref
+    : kind === "case" ? payload.message?.ref
+    : kind === "message" ? payload.ref
+    : null;
+  const taskRef = kind === "decision" ? payload.run?.task_ref
+    : kind === "receipt" ? payload.task?.id
+    : kind === "request" ? payload.task_ref
+    : null;
+  return [
+    text(payload.type),
+    text(payload.key),
+    text(payload.source),
+    text(payload.space),
+    text(pointsAt),
+    text(taskRef),
+    text(kind === "decision" ? payload.occurrence?.object_key : payload.merge?.object_key),
+    text(at),
+    text(kind === "receipt" ? payload.task?.state_changed_at : null),
+  ];
 }
 
-/** Opens the ledger at `path` — a new one when it is not there — and writes it whole after every
- *  append that stuck. A file that is not a version 1 ledger is refused, not repaired. */
-export function openLedger(path: string): Ledger {
-  const file = resolve(path);
-  let entries: Entry[] = [];
-  if (existsSync(file)) {
-    const saved = JSON.parse(readFileSync(file, "utf8"));
-    if (saved.version !== 1 || !Array.isArray(saved.entries)) throw new Error("invalid collie ledger");
-    entries = saved.entries;
-  }
-  const write = (next: Entry[]): void => {
-    mkdirSync(dirname(file), { recursive: true });
-    writeJsonAtomic(file, { version: 1, entries: next });
-  };
-  const ledger = new Ledger(entries, write, file);
-  // A history from before the rename is rewritten once, so its keys keep meeting the new ones.
-  if (migrate(entries)) write(entries);
-  return ledger;
+const INSERT = "INSERT INTO facts (kind, id, type, key, source, space, points_at, task_ref, object_key, at, changed_at, body)"
+  + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+/** The history kept in `db`, labelled with where it lives. */
+export function openLedger(db: Database, ref = "state.db"): Ledger {
+  const row = (found: unknown): Json | null => (found ? JSON.parse((found as { body: string }).body) : null);
+  const read = (kind: Kind): Json[] =>
+    (db.query("SELECT body FROM facts WHERE kind = ? ORDER BY seq").all(kind) as { body: string }[]).map((entry) => JSON.parse(entry.body));
+  const one = (kind: Kind, id: string): Json | null =>
+    row(db.query("SELECT body FROM facts WHERE kind = ? AND id = ?").get(kind, id));
+  const eventOf = (source: string, key: string): Json | null =>
+    row(db.query("SELECT body FROM facts WHERE kind = 'event' AND source = ? AND key = ?").get(source, key));
+  const insert = db.query(INSERT);
+  const known = db.query("SELECT 1 FROM facts WHERE kind = ? AND id = ?");
+  const append = db.transaction((entries: { kind: Kind; payload: Json }[]): void => {
+    for (const { kind, payload } of entries) {
+      const identity = identityOf(payload);
+      if (identity !== undefined && known.get(kind, identity)) throw new Error(`duplicate ${kind} id: ${identity}`);
+      insert.run(kind, identity ?? null, ...indexOf(kind, payload), JSON.stringify(payload));
+    }
+  });
+  const store: LedgerStore = { read, one, eventOf, append: (entries) => append(entries) };
+  return new Ledger(store, ref);
 }
