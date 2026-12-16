@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
@@ -23,22 +23,18 @@ function scratch(): string {
   return dir;
 }
 
-function serve(service: CollieService, dir: string): Promise<string> {
-  const socket = join(dir, "service.sock");
-  const server = startAnswerServer(service, socket);
+async function serve(service: CollieService): Promise<string> {
+  const { base, server } = await serveApi(service);
   servers.push(server);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  if (server.listening) resolve();
-  else server.once("listening", () => resolve());
-  return promise.then(() => socket);
+  return base;
 }
 
-function nativeIntake(socket: string, envelope: unknown, token: string): Promise<{ code: number; stdout: string; stderr: string }> {
+function nativeIntake(api: string, envelope: unknown, token: string): Promise<{ code: number; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
   const child = Bun.spawn([
       bun, join(root, "bin", "collie"), "intake", "event",
-      "--state-dir", join(socket, ".."), "--space", "system-weaver", "--token", token, "--file", "-",
-    ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      "--space", "system-weaver", "--token", token, "--file", "-",
+    ], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: api } });
     child.stdin.write(JSON.stringify(envelope));
     child.stdin.end();
     Promise.all([
@@ -56,7 +52,7 @@ describe("Collie native client e2e", () => {
         run: { kind: "build", task_ref: null } }, request: null, message: null }),
     });
     const app = await service.createApp({ name: "e2e", space: "system-weaver" });
-    const socket = await serve(service, dir);
+    const socket = await serve(service);
     const result = await nativeIntake(socket, {
       native_id: "native-e2e-1", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!1",
@@ -108,7 +104,7 @@ describe("Collie native client e2e", () => {
       }),
     });
     const app = await service.createApp({ name: "e2e", space: "system-weaver" });
-    const socket = await serve(service, dir);
+    const socket = await serve(service);
     const result = await nativeIntake(socket, {
       native_id: "native-e2e-project", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!2",

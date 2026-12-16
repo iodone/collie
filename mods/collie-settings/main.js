@@ -818,10 +818,10 @@ export default class InboxSettings extends View {
       .child(pageHeading("Diagnostics", "Paths and service state; runtime data is not editable here."))
       .child(settingRow("Config directory", "Coordinator, roles, ingress and workspace configuration.",
         div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim }))))
-      .child(settingRow("State directory", "Ledger, queue, ingress snapshot, pending notifications and sockets.",
+      .child(settingRow("State directory", "Ledger, queue, ingress snapshot, pending notifications and the API address.",
         div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim }))))
-      .child(settingRow("Event ingress", "Native POST /v1/ingress; external events are read from connections, never pushed.",
-        div().text_size(TEXT.label).text_color(t.dim).child(copyable("service.sock", { size: TEXT.label, color: t.dim }))));
+      .child(settingRow("Event ingress", "Native POST /v1/ingress on the service's API, whose address is in api.json; external events are read from connections, never pushed.",
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("api.json", { size: TEXT.label, color: t.dim }))));
   }
 
   pullPage(...args) { return pullPage(this, ...args); }

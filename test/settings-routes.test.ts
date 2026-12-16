@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const state = mkdtempSync(join(tmpdir(), "collie-settings-routes-"));
 const settingsFile = join(state, "settings.json");
-const socket = join(state, "service.sock");
+let apiUrl = "";
 const calls: string[] = [];
 let server: Server;
 
@@ -32,8 +32,7 @@ beforeAll(async () => {
     // Nothing here may reach for a runtime: the answer is the file, read and resolved.
     runtime: { run: async (file) => { calls.push(file); return "{}"; } },
   });
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -46,7 +45,7 @@ async function route(query = ""): Promise<any> {
 }
 
 async function get(path: string): Promise<any> {
-  const response = await fetch(`http://localhost${path}`, { unix: socket } as any);
+  const response = await fetch(`${apiUrl}${path}`, {});
   expect(response.status).toBe(200);
   return await response.json();
 }

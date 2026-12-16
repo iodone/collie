@@ -12,7 +12,7 @@ if (!process.versions.bun) {
 }
 
 const { CollieService } = await import("../service/main.ts");
-const { startAnswerServer } = await import("../service/answer-server.ts");
+const { serveApi } = await import("./support/api.ts");
 const { projectWork } = await import("../mods/collie-inbox/core/inbox-projection.js");
 const { ticketStage, workLabel, workSuggestions } = await import("../mods/collie-inbox/lib/inbox-queue.js");
 
@@ -156,8 +156,8 @@ const workFor = (works, ref) => works.filter((work) => work.task_ref === ref);
 const ruleset = JSON.parse(readFileSync(join(root, "protocol", "fixtures", "ruleset.json"), "utf8"));
 const service = new CollieService({ stateDir: state, configDir: join(scratch, "config"), ruleset,
   agent: { run: agent }, runtime: { run: runtime }, workspaces: { collie: { folder: project } } });
-const server = startAnswerServer(service, join(state, "service.sock"));
-if (!server.listening) await once(server, "listening");
+const { base, server } = await serveApi(service);
+env.COLLIE_API_URL = base;
 
 try {
   const brief = join(scratch, "spawn.md");

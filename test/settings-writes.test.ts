@@ -8,14 +8,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "collie-settings-writes-"));
 const configDir = join(base, "config");
 const settingsFile = join(configDir, "settings.json");
 const coordinatorFile = join(configDir, "coordinator.json");
-const socket = join(base, "service.sock");
+let apiUrl = "";
 let server: Server;
 
 beforeAll(async () => {
@@ -25,8 +25,7 @@ beforeAll(async () => {
     coordinator: { settingsPath: coordinatorFile },
   });
   writeFileSync(settingsFile, `${JSON.stringify({ here: "local", spaces: { sp1: { folder: "/srv/shop" } } }, null, 2)}\n`);
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -35,8 +34,8 @@ afterAll(() => {
 });
 
 async function write(body: Record<string, unknown>): Promise<{ status: number; json: any }> {
-  const response = await fetch("http://localhost/settings/workspace/write", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), unix: socket,
+  const response = await fetch(`${apiUrl}/settings/workspace/write`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   } as any);
   return { status: response.status, json: await response.json() };
 }
@@ -112,7 +111,7 @@ describe("one setting at one layer", () => {
 describe("the snapshot the page falls back to", () => {
   test("every scope, the machines, the collaboration, the ingress, the last write and the cap", async () => {
     await write({ layer: "everywhere", kind: "task", key: "max_running", value: 4 });
-    const response = await fetch("http://localhost/settings/snapshot", { unix: socket } as any);
+    const response = await fetch(`${apiUrl}/settings/snapshot`, {});
     expect(response.status).toBe(200);
     const snapshot = await response.json();
     expect(Object.keys(snapshot)).toEqual(["at", "workspace", "machines", "collaboration", "ingress", "last_write", "policy"]);

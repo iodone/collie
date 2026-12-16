@@ -15,7 +15,7 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -2681,14 +2681,24 @@ if (import.meta.main) {
     coordinator: { settingsPath: coordinatorPath },
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
+  // A socket from an older build is not an API any more: drop it so nothing keeps looking for one.
   const socketPath = join(stateDir, "service.sock");
   if (existsSync(socketPath)) unlinkSync(socketPath);
-  startAnswerServer(service, socketPath);
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
-  if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
-    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
+  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
+  // writes where it listens, so the CLI and the Settings page can find it.
+  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
+  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const api = startApiServer(service, apiPort, apiHost);
+  api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
+  service.listener = { host: apiHost, port: apiPort };
+  // `code_mtime` is the code this process loaded: a service started before an install is stale.
+  let codeMtime = 0;
+  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
+  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
   }
+  console.error(`collie API listening on http://${apiHost}:${apiPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {

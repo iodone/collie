@@ -510,11 +510,13 @@ async function serviceControl(root: string, action: "start" | "stop"): Promise<n
 }
 
 async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }> {
-  const socketPath = targetPath(root, `${STATE}/service.sock`);
-  if (!existsSync(socketPath)) return { ok: false, result: { error: `collie service is not running (no socket at ${socketPath})` } };
+  const apiPath = targetPath(root, `${STATE}/api.json`);
+  if (!existsSync(apiPath)) return { ok: false, result: { error: `collie service is not running (no api.json at ${apiPath})` } };
+  let api: { host?: string; port?: number };
+  try { api = readJson(apiPath); } catch { return { ok: false, result: { error: `the collie API address at ${apiPath} is unreadable` } }; }
   let response: Response;
   try {
-    response = await fetch("http://localhost/health", { headers: { connection: "close" }, unix: socketPath, signal: AbortSignal.timeout(3000) });
+    response = await fetch(`http://${api.host}:${api.port}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(3000) });
   } catch (error) {
     return { ok: false, result: { error: `collie service did not answer: ${error instanceof Error ? error.message : String(error)}` } };
   }

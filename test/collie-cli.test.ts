@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const CLI = join(REPO, "bin", "collie");
@@ -15,6 +15,7 @@ const base = mkdtempSync(join(tmpdir(), "collie-cli-"));
 const state = join(base, "root", ".local", "state", "collie");
 const folder = join(base, "project");
 let server: Server;
+let apiUrl = "";
 
 /** What the service asked Herdr for, and what Herdr answered: no real terminal is involved. */
 const hcCalls: string[][] = [];
@@ -39,8 +40,7 @@ beforeAll(async () => {
     taskStore: { dir: join(base, "tasks") },
     runtime: { run: fakeHc },
   });
-  server = startAnswerServer(service, join(state, "service.sock"));
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -51,7 +51,7 @@ afterAll(() => {
 
 async function cli(args: string[], cwd = folder, env: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
   const child = Bun.spawn([process.execPath, CLI, ...args], {
-    cwd, env: { ...process.env, HOME: join(base, "root"), XDG_CACHE_HOME: join(base, "cache"), ...env },
+    cwd, env: { ...process.env, HOME: join(base, "root"), XDG_CACHE_HOME: join(base, "cache"), COLLIE_API_URL: apiUrl, ...env },
     stdout: "pipe", stderr: "pipe",
   });
   const [out, err, code] = await Promise.all([
