@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Database } from "bun:sqlite";
+import { readPassState, writePassState } from "./pass-state.ts";
 
 type Json = Record<string, any>;
 
@@ -33,12 +35,19 @@ export function writeOutcome(stateDir: string, kind: "reply" | "commit", turnId:
 }
 
 /** One notification per id: the file existing is what "already told" means. */
-export function notify(stateDir: string, id: string, title: string, body: string): void {
-  const directory = join(stateDir, "notifications");
-  mkdirSync(directory, { recursive: true });
-  const path = join(directory, `${id}.json`);
-  if (existsSync(path)) return;
-  writeJsonAtomic(path, { id, title, body });
+export function notify(db: Database, id: string, title: string, body: string): void {
+  const pending = readPassState(db, "notifications");
+  if (id in pending) return;
+  pending[id] = { id, title, body };
+  writePassState(db, "notifications", pending);
+}
+
+/** What is waiting to be told, taken: a notification is shown once, whoever asks first. */
+export function takeNotifications(db: Database): Json[] {
+  const pending = readPassState(db, "notifications");
+  if (Object.keys(pending).length === 0) return [];
+  writePassState(db, "notifications", {});
+  return Object.values(pending);
 }
 
 /** Where the person's settings live: `COLLIE_TASK_SETTINGS`, else Collie's own file. */

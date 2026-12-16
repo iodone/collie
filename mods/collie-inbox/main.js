@@ -30,7 +30,6 @@ const h = () => div().flex().flex_row();
 // failure was: refused, unreachable, malformed or timed out.
 let api = null;
 const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
-const notificationsPath = () => `${home()}/.local/state/collie/notifications`;
 const ticket = () => shared("collie.ticket") ?? null;
 const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
 function setSharedIfChanged(key, value) {
@@ -424,17 +423,12 @@ export default class Inbox extends View {
     this.notificationsBusy = true;
     cx.spawn(async () => {
       try {
-        const result = await exec("sh", ["-c", 'for f in "$1"/*.json "$1"/*.json.processing; do [ -f "$f" ] || continue; case "$f" in *.json.processing) printf "%s\\n" "$f" ;; *) mv "$f" "$f.processing" && printf "%s\\n" "$f.processing" ;; esac; done', "collie-notifications", notificationsPath()]);
-        for (const path of result.stdout.split("\n").filter(Boolean)) {
-          try {
-            const note = JSON.parse(await readTextFile(path));
-            toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
-          } catch { /* Skip malformed notification data without blocking the others. */ }
-          finally {
-            await exec("rm", ["-f", path]).catch(() => {});
-          }
+        // The service hands over what is waiting and forgets it: a notification is shown once.
+        const taken = await apiClient().get("/notifications");
+        for (const note of taken?.notifications ?? []) {
+          toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
         }
-      } catch { /* No pending notifications. */ }
+      } catch { /* Nothing waiting, or the service is not answering. */ }
       finally { this.notificationsBusy = false; }
     });
   }

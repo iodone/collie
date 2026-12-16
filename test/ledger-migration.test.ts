@@ -2,12 +2,16 @@
 // importing it moves that namespace, and the keys derived from it, to what Collie writes now.
 
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStateDb } from "../plugins/state/db.ts";
+import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { migrateLedger } from "../plugins/state/migrate.ts";
+import { importState, migrateLedger } from "../plugins/state/migrate.ts";
+import { writeArtifacts } from "../plugins/artifacts/store.ts";
+import { writePassState } from "../plugins/state/pass-state.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { seedList } from "./support/store.ts";
 import { CollieService } from "../service/main.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -44,11 +48,15 @@ describe("a ledger written under the old namespace", () => {
     expect(ledger.messages[1].source).toBe("human");
   });
 
-  test("is imported once: a second import into the same database is refused", () => {
+  test("is imported once: the file it read is kept aside, and a second import is refused", () => {
     const { dir, file } = scratch();
     writeFileSync(file, JSON.stringify(old()));
     const db = openStateDb(dir);
     migrateLedger(db, file);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(`${file}.pre-sqlite`)).toBe(true);
+    // Offered again, the same history is refused: this database already holds one.
+    writeFileSync(file, JSON.stringify(old()));
     expect(() => migrateLedger(db, file)).toThrow("already holds a history");
   });
 
@@ -90,5 +98,33 @@ describe("a service started beside the files an older Collie kept", () => {
     expect(dump.pass_state.map((row) => `${row.pass}/${row.key}`).sort()).toEqual(["news/outbox", "news/seen"]);
     // A second import has nothing to do: the database answers for both files now.
     expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, skipped: [] });
+  });
+});
+
+describe("a state dump", () => {
+  test("read back into an empty database, is the same dump", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-state-dump-"));
+    const folder = join(dir, "folder");
+    mkdirSync(folder, { recursive: true });
+    const db = openStateDb(join(dir, "state"));
+    seedList(storeRoot(join(dir, "tasks"), db), folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+      tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", created_at: 1, depends_on: [] }],
+    });
+    writeArtifacts(db, join(dir, "artifacts"), folder, "folder", [{ id: "art-1", title: "Proof", created: 1, versions: [] }]);
+    writePassState(db, "news", { seen: { folder: { _init: true } }, outbox: [] });
+    migrateLedger(db, (() => { const file = join(dir, "ledger.json"); writeFileSync(file, JSON.stringify(old())); return file; })());
+
+    const dump = dumpState(db);
+    const other = openStateDb(join(dir, "other"));
+    // 5 facts, 1 list, 1 task, 1 artifact, 2 keys of the news pass's state.
+    expect(importState(other, dump)).toBe(10);
+    // Byte for byte: the same tables, the same rows, in the same order.
+    expect(JSON.stringify(dumpState(other))).toBe(JSON.stringify(dump));
+  });
+
+  test("is refused when it holds a table this Collie does not have", () => {
+    const db = openStateDb(mkdtempSync(join(tmpdir(), "collie-state-import-")));
+    expect(() => importState(db, { nonsense: [] })).toThrow("does not have: nonsense");
   });
 });

@@ -438,10 +438,16 @@ async function serviceCommand(root: string, state: string | undefined, args: str
 
 async function stateCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
-  if (sub !== "migrate" && sub !== "dump") throw new UsageError("collie state takes migrate or dump");
-  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
+  if (sub !== "migrate" && sub !== "dump" && sub !== "import") throw new UsageError("collie state takes migrate, dump or import");
+  const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
   const base = rootOf(flags);
   const dir = text(flags, "state-dir") ?? state;
+  if (sub === "import") {
+    const file = rest[0];
+    if (!file) throw new UsageError("collie state import needs the dump to read");
+    printJson(await post(base, "/state/import", JSON.parse(readFileSync(resolve(expandUser(file)), "utf8")), dir));
+    return 0;
+  }
   printJson(sub === "migrate" ? await post(base, "/state/migrate", {}, dir) : await get(base, "/state/dump", dir));
   return 0;
 }

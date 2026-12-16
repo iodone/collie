@@ -1,8 +1,6 @@
-import { home } from "herdr";
-// The settings window's fixed data: the choices and key lists the pages draw with.
+// The settings window's fixed data: the choices and key lists the pages draw with. What the
+// service knows comes from the service (`/settings/snapshot`), not from a file.
 export const sectionIcon = "mods/collie-chrome/network.svg";
-export const channelFile = (name) => `${home()}/.local/state/collie/${name}`;
-export const SNAPSHOT = () => channelFile("settings-snapshot.json");
 export const EFFORTS = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"], ["max", "Max"]];
 export const AGENTS = [["claude", "Claude"], ["codex", "Codex"]];
 export const TASK_ROWS = [

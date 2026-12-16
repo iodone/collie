@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { openStateDb } from "../plugins/state/db.ts";
+import { readPassState } from "../plugins/state/pass-state.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +13,11 @@ const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", impo
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-repo-location-"));
-const notifications = (dir: string): string[] => readdirSync(join(dir, "notifications")).sort();
+/** What is waiting to be told, by id: the rows the Inbox takes. */
+const notifications = (dir: string): string[] => {
+  const db = openStateDb(dir);
+  try { return Object.keys(readPassState(db, "notifications")).sort(); } finally { db.close(); }
+};
 
 /** A message about a repository whose local directory Collie was never told. */
 const aboutRepo = (): Json => ({
@@ -59,7 +65,7 @@ describe("repository location", () => {
       expect(result.request?.prompt).toContain("olap/miergo");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
       expect(service.ledger.requests).toHaveLength(1);
-      expect(notifications(dir)).toEqual([`${result.request!.request_id}.json`]);
+      expect(notifications(dir)).toEqual([result.request!.request_id]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

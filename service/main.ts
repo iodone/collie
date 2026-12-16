@@ -6,7 +6,7 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { migrateState } from "../plugins/state/migrate.ts";
+import { importState, migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../plugins/state/brief.ts";
@@ -32,7 +32,7 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { notify, readOutcome, readSettings, settingsPath, takeNotifications, writeOutcome } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "./objects.ts";
@@ -449,19 +449,18 @@ export class CollieService {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
+  /** What is waiting to be told, taken (`collie notifications`): the Inbox shows each once. */
+  takeNotifications(): Json {
+    return { notifications: takeNotifications(this.db) };
+  }
+
   #notify(id: string, title: string, body: string, space: string | null, kind: "task" | "request"): void {
-    const notify = resolveNotify(this.#taskSettings(), { space });
+    const settings = resolveNotify(this.#taskSettings(), { space });
     // This device shows nothing at all when its alerts are off.
-    if (notify.alerts.value === false) return;
+    if (settings.alerts.value === false) return;
     // A Task always alerts; what the Space's Coordinator pushes follows its Notify level.
-    if (kind === "request" && notify.level.value === "off") return;
-    const directory = join(this.stateDir, "notifications");
-    mkdirSync(directory, { recursive: true });
-    const path = join(directory, `${id}.json`);
-    if (existsSync(path)) return;
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ id, title, body }), { mode: 0o600 });
-    renameSync(temporary, path);
+    if (kind === "request" && settings.level.value === "off") return;
+    notify(this.db, id, title, body);
   }
 
   /** Something that needed no judgment, told once per window and then only counted. */
@@ -930,6 +929,12 @@ export class CollieService {
   /** `collie state migrate`: what the files beside the database still hold, imported now. */
   stateMigrate(): Json {
     return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
+  }
+
+  /** `collie state import <file>`: the database becomes what a dump holds. */
+  stateImport(dump: Json): Json {
+    // `collie state dump` prints the tables themselves; a backup holds them under `tables`.
+    return { rows: importState(this.db, dump?.tables ?? dump) };
   }
 
   /** `collie state dump`: every table, as it is kept. */

@@ -11,7 +11,6 @@ const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.m
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-spawn-contract-"));
-const notifications = (dir: string): string[] => readdirSync(join(dir, "notifications")).sort();
 
 /** A Task adapter that answers everything with nothing, so only the contract is under test. */
 const inertAgent = async (): Promise<Json> => [];
