@@ -738,7 +738,8 @@ async function doctor(args: Args): Promise<number> {
     let loaded = 0;
     try { loaded = Number(readJson(apiPath).code_mtime ?? 0); } catch { /* an unreadable address is not a staleness answer */ }
     const installed = statSync(targetPath(root, `${RUNTIME}/service/main.ts`)).mtimeMs;
-    check(loaded >= installed, "running service predates the installed code: restart it");
+    if (loaded >= installed) check(true, "the running service has the installed code");
+    else check(false, "running service predates the installed code: restart it");
   }
   if (failures.length) {
     out(`doctor: ${failures.length} check(s) failed`);
