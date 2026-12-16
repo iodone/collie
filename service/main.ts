@@ -76,7 +76,7 @@ import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
 import { machinesPass } from "../plugins/machines/pass.ts";
-import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
+import { defaultSh, probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
@@ -92,6 +92,22 @@ type Json = Record<string, any>;
 
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
+
+/**
+ * A store another pass in this process still holds is refused, not waited for: a second flock would
+ * block the whole event loop. A read waits for it to be let go instead of failing the caller.
+ */
+async function whenStoreFree<T>(body: () => Promise<T>, attempts = 60): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await body();
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error);
+      if (attempt >= attempts || !message.includes("already locked in this process")) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
 // The same FYI is told once per window, then only counted.
 const FYI_WINDOW_MS = 60 * 60 * 1000;
 // The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
@@ -1610,6 +1626,10 @@ export class CollieService {
 
   /** Every list, slim, as the Inbox reads them. */
   async #listAll(): Promise<Json> {
+    return await whenStoreFree(async () => await this.#listAllOnce());
+  }
+
+  async #listAllOnce(): Promise<Json> {
     if (this.#options.taskStore) {
       const ported = await listTasks({
         root: storeRoot(this.#options.taskStore.dir),
@@ -1727,6 +1747,10 @@ export class CollieService {
   }
 
   async taskCommand(args: string[]): Promise<Json> {
+    return await whenStoreFree(async () => await this.#taskCommandOnce(args));
+  }
+
+  async #taskCommandOnce(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
     // The hook's own command: the words a new session starts with, as JSON string content
     // (escaped, without the quotes) so the hook can put them in its own JSON as they are.
@@ -2088,14 +2112,14 @@ export class CollieService {
       }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
       await backupPass({
         appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
-        notReal: notReal(),
+        sh: defaultSh, notReal: notReal(),
       }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
       }
       await stopSchedulerPass({ run: pass.run, report })
         .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
-      await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
+      await memoryGuard({ ...pass, storeDir: pass.root.dir })
         .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
       await browserPass({
         home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
