@@ -56,7 +56,7 @@ service/
 
 ## 3. 可观测契约
 
-同一输入序列在同一沙箱里，task 层产生的**六类可观测效果**完全一致（`test/parity-ported.test.ts` 逐字节对着 `test/parity/golden` 比）。
+同一输入序列在同一沙箱里，task 层产生的**六类可观测效果**完全一致（`test/task-effects.test.ts` 逐字节对着 `test/effects/golden` 里每个场景录下的 trace 比）。
 
 | # | 效果 | 采集方式 |
 |---|---|---|
@@ -67,7 +67,7 @@ service/
 | 5 | 写出的文件 | brief、receipt、worktree 变更的路径与内容摘要 |
 | 6 | 对 `hc` 的调用序列 | 记录器按序落事件 |
 
-不在契约内：实现语言、进程数、内部日志、耗时。
+不在契约内：内部日志与耗时。
 
 ---
 

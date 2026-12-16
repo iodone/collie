@@ -106,7 +106,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 - **shepherdr**：一个 add-on 加一个常驻 service，只留 service 和 web app；窗口里那些视图是一个「Shepherdr lives in the web app」的提示。
 - **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（一个 HTTP API，端点在 `~/.local/state/collie/api.json`）和自己的 task / artifact 实现（都由 service 回答）。
 
-只有 shepherdr 装了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task`；collie 不装 task 层，两边没有可冲突的副本。会冲突的是 `~/.config/herdr-app` 这一块：collie 的角色提示词装在 `~/.local/share/collie/templates/`，`coordinator.md` 与 `driver.md` 同一份也写到 `~/.config/herdr-core/templates/`（Coordinator handoff 读 Herdr 的模板目录）。
+只有 shepherdr 装了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task`；collie 的 task 层在 service 里，两边没有可冲突的副本。会冲突的是 `~/.config/herdr-app` 这一块：collie 的角色提示词装在 `~/.local/share/collie/templates/`，`coordinator.md` 与 `driver.md` 同一份也写到 `~/.config/herdr-core/templates/`（Coordinator handoff 读 Herdr 的模板目录）。
 
 ---
 

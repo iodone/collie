@@ -113,7 +113,7 @@ collie task show <task> --json
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
-| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. Collie derives the proof's refs from the commits and the changed files you report. The delivery is refused when it carries nothing a person can open, or when its refs miss an anchor the brief names under `## Proof`. |
+| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. The delivery is refused when this task has no proof artifact, or when the proof is a custom panel the person cannot open on their phone. The Accept card shows the commits and changed files the task produced; the anchors the brief names under `## Proof` are what the person checks them against. |
 | `collie task accept <task>` | Accept a ready delivery: `ready → done`. |
 | `collie task done <task>` | Finish a Task that should not continue. |
 

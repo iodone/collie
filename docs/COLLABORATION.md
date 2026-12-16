@@ -444,7 +444,7 @@ Coordinator chooses playbook
 
 普通 ready Task + Receipt 不要求先创建 Request；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。返工或续接只有在 Coordinator 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid Approval Request 和精确结构化 final Reply 授权的 `emit_command`。
 
-service 自己跑 tick / revive / scheduler，`collie tick` 只是打印 `{}` 的空壳，真正的 tick 是 `collie service tick`。Chat 只使用 `collie` CLI；`/ticket`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
+service 自己跑 tick / revive / scheduler，由 `collie service tick` 触发。Chat 只使用 `collie` CLI；`/ticket`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 
 ---
 

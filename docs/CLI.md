@@ -2,8 +2,8 @@
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
-`collie` is the only public runtime command surface. Task commands are executed by CollieService through its private adapter, which callers never invoke directly. A state-changing command fails when the service is unavailable. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
-service 的本地 HTTP 路由（`/ticket`、`/deliver`、`/v1/collaboration`）是实现细节，不给 Coordinator 或外部客户端直接使用。
+`collie` is the only public runtime command surface. Task commands are answered by CollieService itself (`service/flows/task-*`); a caller never reaches a flow directly. A state-changing command fails when the service is unavailable. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
+service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI 包装，不给 Coordinator 或外部客户端直接使用；人排查时用 `collie api` 直接调用。
 
 ## 1. 安装位置
 
@@ -267,7 +267,7 @@ collie ticket adopt \
 
 ## 4. Task 命令
 
-`collie task` 是公开的原子任务命令面，由 CollieService 通过私有 Task adapter 执行。公开子命令只有：
+`collie task` 是公开的原子任务命令面，由 service 自己的 flow 执行。公开子命令只有：
 
 | 命令 | 状态变化 / 用途 |
 |---|---|
@@ -284,9 +284,9 @@ collie ticket adopt \
 | `collie task config [--prefix X]` | list 的 id 前缀 |
 | `collie task switch <task>` | `running/ready` 换一个 agent |
 
-`<task>` 可以是 canonical ref（`COLL-42`），也接受 `4`、`#4`、`hat-4` 与 `<slug>#4`（`kernel/task-ref.ts`）；Receipt / Artifact / Reply 里记录的是 canonical ref。`collie task` 将十二个子命令统一交给 service，service 再调用私有 adapter。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
+`<task>` 可以是 canonical ref（`COLL-42`），也接受 `4`、`#4`、`hat-4` 与 `<slug>#4`（`kernel/task-ref.ts`）；Receipt / Artifact / Reply 里记录的是 canonical ref。`collie task` 将十二个子命令统一交给 service，由 service 的 flow 执行（`service/flows/task-*`）。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
 
-`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，adapter 已成功但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收 Work、接受 Task 或清除 active Work。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
+`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，ready 已写入但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收 Work、接受 Task 或清除 active Work。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
