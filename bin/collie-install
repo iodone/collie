@@ -102,12 +102,11 @@ function sourceFiles(source: string): Map<string, string> {
         const path = join(dir, entry.name);
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
-          if (entry.name === "__pycache__" || entry.name === ".last") continue;
+          if (entry.name === ".last") continue;
           walk(path);
           continue;
         }
-        // Nothing Collie runs is Python: a Python source in the tree is a reference, not something to ship.
-        if (!entry.isFile() || entry.name.endsWith(".py") || entry.name.endsWith(".pyc")) continue;
+        if (!entry.isFile()) continue;
         // gpui-shell writes this one itself, on every run: shipping a copy would only ship the stale one.
         if (hostGenerated(entry.name)) continue;
         files.set(`${destination}/${relative(base, path).split(sep).join("/")}`, path);
@@ -169,7 +168,7 @@ function atomicWrite(path: string, data: Buffer | string, mode = 0o644): void {
 }
 
 /** The manifest's JSON, as Python wrote it: sorted keys, two spaces, a newline. */
-function pyJsonSorted(value: unknown): string {
+function manifestJson(value: unknown): string {
   const sort = (part: any): any => {
     if (Array.isArray(part)) return part.map(sort);
     if (part && typeof part === "object") {
@@ -180,7 +179,7 @@ function pyJsonSorted(value: unknown): string {
   return `${JSON.stringify(sort(value), null, 2)}\n`;
 }
 
-const writeJson = (path: string, data: unknown, mode = 0o644): void => atomicWrite(path, pyJsonSorted(data), mode);
+const writeJson = (path: string, data: unknown, mode = 0o644): void => atomicWrite(path, manifestJson(data), mode);
 
 function backupName(rel: string): string {
   return rel.startsWith(`${APP}/`) ? rel.slice(APP.length + 1) : `external/${rel}`;
@@ -516,7 +515,8 @@ WantedBy=default.target
   };
 }
 
-/** launchctl / systemctl for the unit; nothing to do for a root that is not this machine's. */
+/** launchctl / systemctl for the unit; nothing to do for a root that is not this machine's. A start
+ *  restarts: the point of starting is to run the code that is installed now. */
 async function serviceControl(root: string, action: "start" | "stop"): Promise<number> {
   if (root !== homedir()) {
     err(`collie service unit belongs to ${root}; run ${action} in that HOME`);
@@ -526,9 +526,14 @@ async function serviceControl(root: string, action: "start" | "stop"): Promise<n
     ? (action === "start"
       ? ["launchctl", "kickstart", "-k", `gui/${process.getuid?.() ?? 0}/dev.collie.service`]
       : ["launchctl", "bootout", `gui/${process.getuid?.() ?? 0}/dev.collie.service`])
-    : ["systemctl", "--user", action, "collie.service"];
+    : ["systemctl", "--user", action === "start" ? "restart" : "stop", "collie.service"];
   const child = Bun.spawnSync(command, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
   return child.exitCode ?? 1;
+}
+
+/** Where this root's unit lives, whether or not it has been written. */
+function unitPath(root: string): string {
+  return targetPath(root, serviceUnit(root, Bun.which("bun") ?? "bun", targetPath(root, `${RUNTIME}/service/main.ts`)).path);
 }
 
 async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }> {
@@ -543,11 +548,18 @@ async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }
     return { ok: false, result: { error: `collie service did not answer: ${error instanceof Error ? error.message : String(error)}` } };
   }
   if (response.status !== 200) return { ok: false, result: { error: `collie service health failed: ${response.status}` } };
+  let result: any;
   try {
-    return { ok: true, result: await response.json() };
+    result = await response.json();
   } catch {
     return { ok: false, result: { error: "collie service returned invalid JSON" } };
   }
+  // An address another install's service left behind would answer with that install's ledger.
+  const own = targetPath(root, STATE);
+  if (result?.state_dir !== own) {
+    return { ok: false, result: { error: `the collie service at ${api.host}:${api.port} serves ${result?.state_dir}, not ${own}` } };
+  }
+  return { ok: true, result };
 }
 
 // ---- the commands --------------------------------------------------------------------------------
@@ -624,6 +636,13 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
   mkdirSync(targetPath(root, STATE), { recursive: true, mode: 0o700 });
   writeJson(manifestPath(root), manifest);
   out(`manifest: ${manifestPath(root)}`);
+  // The service runs the code it loaded: an install that replaced the entry leaves it serving the
+  // old one until it restarts, and a CLI that reads an address the old process never wrote cannot
+  // work at all. A machine that has no unit yet is left alone.
+  if (root === homedir() && existsSync(unitPath(root))) {
+    out("service: restarting with the installed code");
+    if (await serviceControl(root, "start")) out("service: could not restart it; run `collie service start`");
+  }
   return doctor(args);
 }
 
@@ -679,11 +698,10 @@ async function doctor(args: Args): Promise<number> {
     if (!isFile(path)) {
       check(false, `missing ${path}`);
     } else if (rel.startsWith(".config/herdr-app/layouts/")) {
-      // Mods add terminal blocks to a layout at runtime: compare the authored layout, not those.
-      const current = readJson(path);
+      // Mods add terminal blocks to a layout at runtime and the app rewrites its weights as
+      // float32: compare what the layout says, not what the file looks like byte for byte.
       const authoredPath = join(source, rel.replace(".config/herdr-app/", ""));
-      const authored = isFile(authoredPath) ? readJson(authoredPath) : null;
-      const layoutOk = JSON.stringify(withoutDynamicTerminals(current)) === JSON.stringify(withoutDynamicTerminals(authored));
+      const layoutOk = isFile(authoredPath) && sameLayout(path, authoredPath);
       check(layoutOk, `layout structure ${rel}`);
       if (existsSync(pending) && !layoutOk) check(false, `pending update requires review: ${pending}`);
       continue;
@@ -712,6 +730,15 @@ async function doctor(args: Args): Promise<number> {
     }
   } catch (error) {
     check(false, error instanceof Error ? error.message : String(error));
+  }
+  // The service runs the code it loaded when it started. An install that replaced the entry leaves
+  // it answering from the code before that, so say so: nothing else would.
+  const apiPath = targetPath(root, `${STATE}/api.json`);
+  if (existsSync(apiPath) && (await serviceHealth(root)).ok) {
+    let loaded = 0;
+    try { loaded = Number(readJson(apiPath).code_mtime ?? 0); } catch { /* an unreadable address is not a staleness answer */ }
+    const installed = statSync(targetPath(root, `${RUNTIME}/service/main.ts`)).mtimeMs;
+    check(loaded >= installed, "running service predates the installed code: restart it");
   }
   if (failures.length) {
     out(`doctor: ${failures.length} check(s) failed`);

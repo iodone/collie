@@ -121,7 +121,7 @@ describe("The one door", () => {
 });
 
 describe("Service-owned Task command transport", () => {
-  test("POST /task forwards the command to the service adapter boundary", async () => {
+  test("POST /task forwards the command to the service's own task layer", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-task-http-"));
     paths.push(dir);
     const calls: string[][] = [];
@@ -209,7 +209,7 @@ describe("HTTP delivery and authenticated client space", () => {
     const refused = await post(base, foreign, "/v1/ingress", auth);
     expect(refused.status).toBe(400);
     expect(refused.body.error).toContain("may only file into configured");
-    // No key at all is no way in, not even on the local socket.
+    // No key at all is no way in, not even from this machine.
     expect((await post(base, withoutSpace, "/v1/ingress")).status).toBe(401);
   });
 });

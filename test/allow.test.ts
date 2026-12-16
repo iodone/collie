@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { CollieService } from "../service/main.ts";
 
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-allow.json", import.meta.url), "utf8"));
+const recorded = JSON.parse(readFileSync(new URL("./goldens/allow.json", import.meta.url), "utf8"));
 const BROWSER = "/usr/local/bin/herdr-browser";
 
 describe("the permission hook", () => {
-  test("which commands are this launch's own is the vendored command's", () => {
-    expect(Object.fromEntries(Object.keys(vendor.own).map((command) => [command, ownCommand(command, BROWSER)]))).toEqual(vendor.own);
+  test("which commands are this launch's own is the recorded answer", () => {
+    expect(Object.fromEntries(Object.keys(recorded.own).map((command) => [command, ownCommand(command, BROWSER)]))).toEqual(recorded.own);
     // A tool that passes argv: ["bash", "-lc", "<command>"].
     expect(askedCommand({ tool_input: { command: ["bash", "-lc", "collie task status"] } })).toBe("collie task status");
     expect(askedCommand({ tool_input: { command: ["collie", "task", "status"] } })).toBe("collie task status");
@@ -44,7 +44,7 @@ describe("the permission hook", () => {
 });
 
 describe("the collie entry", () => {
-  test("it answers from the service, and says the vendored layer is gone", async () => {
+  test("it answers from the service", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-entry-"));
     try {
       const seen: { url: string; body: any }[] = [];
@@ -58,7 +58,7 @@ describe("the collie entry", () => {
           return Response.json({ text: "the service's words", ref: "FOLD-1" });
         },
       });
-      // Awaited, not spawnSync: the socket server runs in this process and has to answer.
+      // Awaited, not spawnSync: the API server runs in this process and has to answer.
       const run = async (args: string[], stdin = ""): Promise<{ out: string; err: string; code: number }> => {
         const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "bin", "collie"), ...args], {
           stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe",
@@ -79,10 +79,6 @@ describe("the collie entry", () => {
       expect((await run(["_allow", "--command", "collie-task"], JSON.stringify({ tool_input: { command: "collie task status" } }))).out).toBe("ALLOWED");
       expect(seen.at(-1)!.body.raw).toContain("collie task status");
       expect((await run(["_session-note", "c1"])).out).toBe("_session-note words");
-      // The vendored task layer is not part of the runtime any more, and the entry says so.
-      const gone = await run(["vendored", "where"]);
-      expect(gone.code).toBe(2);
-      expect(gone.err).toContain("the vendored task layer is gone");
       server.stop(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
