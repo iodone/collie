@@ -473,7 +473,9 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
 
 const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
 
-Offline, manifest-driven installer for the collie add-on.`;
+Collie's command line: every runtime command asks this machine's service, whose address it reads
+from api.json (or COLLIE_API_URL). install, update, doctor and service control are answered by the
+installer beside it. collie --on <machine> <command…> runs that machine's own collie.`;
 
 async function main(argv: string[]): Promise<number> {
   // --on <machine>: that machine's own collie answers, as the task entry forwarded it.
