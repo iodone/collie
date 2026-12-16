@@ -102,11 +102,13 @@ function sourceFiles(source: string): Map<string, string> {
         const path = join(dir, entry.name);
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
-          if (entry.name === ".last") continue;
+          // A checkout's bytecode cache is not part of Collie: it is never installed.
+          if (entry.name === ".last" || entry.name === "__pycache__") continue;
           walk(path);
           continue;
         }
-        if (!entry.isFile()) continue;
+        // Neither is the bytecode a checkout left behind.
+        if (!entry.isFile() || entry.name.endsWith(".pyc")) continue;
         // gpui-shell writes this one itself, on every run: shipping a copy would only ship the stale one.
         if (hostGenerated(entry.name)) continue;
         files.set(`${destination}/${relative(base, path).split(sep).join("/")}`, path);
