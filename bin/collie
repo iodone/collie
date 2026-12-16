@@ -446,6 +446,12 @@ async function stateCommand(root: string, state: string | undefined, args: strin
   return 0;
 }
 
+async function retriesCommand(root: string, args: string[]): Promise<number> {
+  const { flags } = parseArgs(args, { value: ["--root", "--state-dir"] });
+  printJson(await get(rootOf(flags), "/retries", text(flags, "state-dir")));
+  return 0;
+}
+
 async function statusCommand(root: string, args: string[]): Promise<number> {
   const { flags } = parseArgs(args, { value: ["--root"] });
   const base = rootOf(flags);
@@ -472,7 +478,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "feedback": return { route: "/feedback", payload: { argv: rest } };
     case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
     case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).join(" ") } };
-    case "reach": return { route: "/reach", payload: rest.includes("--refresh") ? { refresh: true } : {} };
+    case "reach": return { route: "/reach", payload: { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) } };
     case "home": return { route: "/home", payload: { argv: rest } };
     case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] ? { backup: rest[0] } : {} };
     case "autopilot": return { route: "/autopilot", payload: { argv: rest } };
@@ -480,7 +486,7 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
   }
 }
 
-const USAGE = `usage: collie [-h] {install,update,doctor,status,state,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
+const USAGE = `usage: collie [-h] {install,update,doctor,status,state,retries,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
 
 Collie's command line: every command but the vault asks this machine's service, whose address it
 reads from api.json (or COLLIE_API_URL). install, update, doctor and service control are answered
@@ -539,6 +545,7 @@ async function main(argv: string[]): Promise<number> {
     case "coordinator": return coordinatorCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "status": return statusCommand(homedir(), rest);
+    case "retries": return retriesCommand(homedir(), rest);
     case "state": return stateCommand(homedir(), undefined, rest);
     // What a mod asks the service for through the client (lib/collie-client.js): by name, or by
     // route. Each answer is one line of JSON, and a refusal is the service's own words on stderr.

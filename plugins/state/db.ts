@@ -131,6 +131,12 @@ const SCHEMA: string[] = [
 
 /** The files this database replaced, under one state directory and one task store. A machine that
  *  still has them has not been migrated, and saying so beats starting empty beside them. */
+/** Every table, as it is kept: what `collie state dump` prints and what a backup holds. */
+export function dumpState(db: Database): Record<string, Record<string, unknown>[]> {
+  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+  return Object.fromEntries(tables.map(({ name }) => [name, db.query(`SELECT * FROM ${name}`).all() as Record<string, unknown>[]]));
+}
+
 /** The state directory's database: created with its schema when it is new, and refused when a
  *  newer Collie wrote it. */
 export function openStateDb(stateDir: string): Database {

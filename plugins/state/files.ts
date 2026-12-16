@@ -14,10 +14,6 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(temporary, path);
 }
 
-export function projectQueue(stateDir: string, facts: Json): void {
-  writeJsonAtomic(join(stateDir, "queue.json"), facts);
-}
-
 export function outcomePath(stateDir: string, kind: "reply" | "commit", turnId: string): string {
   return join(stateDir, "outcomes", `${kind}-${createHash("sha256").update(turnId).digest("hex")}.json`);
 }
@@ -61,12 +57,4 @@ export function writeSettings(path: string, data: Json): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(data, null, 2));
   renameSync(`${path}.${process.pid}.tmp`, path);
-}
-
-/** A Space's policy, or the one every Space shares, as the Coordinator reads it. */
-export function readPolicy(stateDir: string, space: string): string {
-  for (const path of [join(stateDir, "policy", `${space}.md`), join(stateDir, "policy.md")]) {
-    try { return readFileSync(path, "utf8").slice(0, 2000); } catch {}
-  }
-  return "";
 }

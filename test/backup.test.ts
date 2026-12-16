@@ -53,8 +53,9 @@ describe("a backup of every machine's spaces", () => {
         ? JSON.stringify({ machines: [{ name: "vm-demo", state: "connected" }, { name: "gone", state: "disconnected" }, { name: "tmp", state: "connected", temporary: true }] })
         : "{}");
       const sh: Sh = async (argv) => ({ code: 0, out: state({ spaces: [] }, [{ address: "t1", state: "live" }]), err: "" });
-      const files = await backupNow({ run, sh, appHome });
-      expect(Object.keys(files).sort()).toEqual(["sidebar.json", `${THIS}.json`, "vm-demo.json"]);
+      const db = openStateDb(join(dir, "state"));
+      const files = await backupNow({ run, sh, appHome, db });
+      expect(Object.keys(files).sort()).toEqual(["collie-state.json", "sidebar.json", `${THIS}.json`, "vm-demo.json"]);
       expect(files["vm-demo.json"]).toMatchObject({ machine: "vm-demo", version: 3 });
       expect(files[`${THIS}.json`]).toMatchObject({ machine: null });
       expect(files["sidebar.json"]).toEqual(Object.fromEntries(SIDEBAR_KEYS.map((key) => [key, JSON.parse(readFileSync(join(appHome, "shared.json"), "utf8"))[key]])));
@@ -74,7 +75,7 @@ describe("a backup of every machine's spaces", () => {
       const first = await backupPass({ ...options, report });
       expect(first).toBe(join(appHome, "data", "backups", "2023-11-14T22-13-20Z"));
       expect(report.backups).toEqual([first]);
-      expect(readdirSync(first).sort()).toEqual(["sidebar.json", `${THIS}.json`]);
+      expect(readdirSync(first).sort()).toEqual(["collie-state.json", "sidebar.json", `${THIS}.json`]);
       // Ten minutes later nothing changed: nothing is saved.
       expect(await backupPass({ ...options, now: NOW + 10 * 60_000 })).toBeNull();
       // Something changed: a new moment, and the state says which is latest.
