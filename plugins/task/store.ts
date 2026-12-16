@@ -36,6 +36,30 @@ try {
   flock = null;
 }
 
+/** The lock files this process holds, and how. flock() on a second handle that conflicts with the
+ *  first blocks forever — and it blocks the whole event loop, so a service that opens one store
+ *  for writing twice stops answering anything. A conflicting second open is refused instead: the
+ *  caller gets an error it can log and skip. Two readers still share one lock, as they always did. */
+const held = new Map<string, { write: boolean; count: number }>();
+
+/** Take a lock file; the function that lets it go. */
+function acquire(lockPath: string, write: boolean): () => void {
+  const current = held.get(lockPath);
+  if (current && (current.write || write)) throw new Error(`${lockPath} is already locked in this process`);
+  const handle = openSync(lockPath, "a");
+  flock?.(handle, write ? LOCK_EX : LOCK_SH);
+  held.set(lockPath, { write: current?.write ?? write, count: (current?.count ?? 0) + 1 });
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const now = held.get(lockPath);
+    if (now && --now.count <= 0) held.delete(lockPath);
+    flock?.(handle, LOCK_UN);
+    closeSync(handle);
+  };
+}
+
 /** A read-modify-write of a file under its own lock (the scheduler and an agent may both write
  *  one): the lock is a `<path>.lock` file flocked exclusively, as the vendored store does. */
 /** The lock without waiting: the function that lets it go, or null while another holds it. */
@@ -56,13 +80,11 @@ export function tryLock(path: string): (() => void) | null {
 
 export async function withLock<T>(path: string, body: () => T | Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true });
-  const handle = openSync(`${path}.lock`, "a");
-  flock?.(handle, LOCK_EX);
+  const release = acquire(`${path}.lock`, true);
   try {
     return await body();
   } finally {
-    flock?.(handle, LOCK_UN);
-    closeSync(handle);
+    release();
   }
 }
 
@@ -178,12 +200,11 @@ export type Store = {
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const { slug, path } = storePath(root, loc.folder);
   mkdirSync(root.dir, { recursive: true });
-  const lock = openSync(join(root.dir, `.${basename(path)}.lock`), "a");
-  flock?.(lock, write ? LOCK_EX : LOCK_SH);
+  const unlock = acquire(join(root.dir, `.${basename(path)}.lock`), write);
   let data: StoreData;
   if (existsSync(path)) {
     try { data = JSON.parse(readFileSync(path, "utf8")); }
-    catch { flock?.(lock, LOCK_UN); closeSync(lock); throw new Error(`${path} isn't valid JSON. Fix it first.`); }
+    catch { unlock(); throw new Error(`${path} isn't valid JSON. Fix it first.`); }
   } else data = {} as StoreData;
   data.version ??= 1;
   data.folder = loc.folder;
@@ -196,8 +217,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   data.tasks ??= [];
   for (const task of data.tasks) {
     if (!STATES.has(task.state)) {
-      flock?.(lock, LOCK_UN);
-      closeSync(lock);
+      unlock();
       throw new Error(`${path} has a task with unsupported state ${JSON.stringify(task.state)}; expected todo, running, ready or done.`);
     }
   }
@@ -231,8 +251,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
         writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`);
         renameSync(temporary, path);
       }
-      flock?.(lock, LOCK_UN);
-      closeSync(lock);
+      unlock();
     },
   };
 }
