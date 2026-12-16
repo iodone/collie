@@ -8,6 +8,8 @@ import { CollieService } from "../service/main.ts";
 import { startAnswerServer, startIngressServer } from "../service/answer-server.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+/** The fixture's body has to be a file inside the state directory: that is the contract. */
+const eventIn = (dir: string): Record<string, any> => ({ ...structuredClone(event), data_ref: join(dir, "event-body.json") });
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const emptyTaskStore = async () => ({ tasks: [] });
 const paths: string[] = [];
@@ -186,7 +188,7 @@ describe("Native event ingress", () => {
     if (!server.listening) await once(server, "listening");
     const app = await service.createApp({ name: "test", space: "collie" });
 
-    const response = await post(socket, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const response = await post(socket, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
     expect(response.body.event.source).toBe(event.source);
@@ -227,16 +229,16 @@ describe("HTTP delivery and authenticated client space", () => {
     const auth = { authorization: `Bearer ${app.key}` };
 
     // Nothing asked for: the app's own Space is the candidate.
-    const withoutSpace = structuredClone(event);
+    const withoutSpace = eventIn(dir);
     delete withoutSpace.space_candidates;
     const response = await post(socket, withoutSpace, "/v1/ingress", auth);
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
     // Named outright: its own Space is the same thing, another Space is refused.
-    const own = { ...structuredClone(event), id: "ev_ownsspace01", key: "own-space", space_candidates: ["configured"] };
+    const own = { ...eventIn(dir), id: "ev_ownsspace01", key: "mr!93@own-space", revision: { kind: "git", value: "own-space" }, space_candidates: ["configured"] };
     expect((await post(socket, own, "/v1/ingress", auth)).status).toBe(200);
-    const foreign = { ...structuredClone(event), id: "ev_explicits01", key: "explicit-space", space_candidates: ["explicit"] };
+    const foreign = { ...eventIn(dir), id: "ev_explicits01", key: "mr!93@explicit-space", revision: { kind: "git", value: "explicit-space" }, space_candidates: ["explicit"] };
     const refused = await post(socket, foreign, "/v1/ingress", auth);
     expect(refused.status).toBe(400);
     expect(refused.body.error).toContain("may only file into configured");
@@ -255,7 +257,7 @@ describe("Event status", () => {
     servers.push(server);
     if (!server.listening) await once(server, "listening");
     const app = await service.createApp({ name: "test", space: "collie" });
-    const accepted = await post(socket, event, "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const accepted = await post(socket, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     const response = await get(socket, `/v1/events/${accepted.body.event.id}`);
     expect(response.status).toBe(200);
     expect(response.body.event.id).toBe(accepted.body.event.id);

@@ -2117,9 +2117,7 @@ export class CollieService {
     if (typeof known === "string" && known) return known;
     let direct: string;
     try {
-      direct = typeof decision.project === "string" && decision.project
-        ? this.#projectFolder(decision.space, decision.project)
-        : this.#repoDir(decision.space, decision.repodir);
+      direct = this.#repoDir(decision.space, decision.repodir);
     } catch (error) {
       if (!hasRef) throw error;
       const view = await this.#runner()(["show", taskRef as string, "--json"]);
@@ -2175,9 +2173,9 @@ export class CollieService {
 
   /**
    * Which directory a spawn runs in — or the question to ask instead. A Decision that names a
-   * Project resolves to that Project's declared folder; one that names a repodir has to be a git
-   * repository whose origin is the repository the message is about; a message that names a
-   * repository nobody gave a directory for is asked about, never guessed into the Space folder.
+   * repodir has to point at a git repository whose origin is the repository the message is about;
+   * a message that names a repository nobody gave a directory for is asked about, never guessed
+   * into the Space folder.
    */
   async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
@@ -2186,10 +2184,6 @@ export class CollieService {
     const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
       : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
     if (typeof decision.repodir !== "string") {
-      if (typeof decision.project === "string" && decision.project) {
-        try { return { ok: true, folder: this.#projectFolder(decision.space, decision.project) }; }
-        catch (error) { return { ok: false, prompt: error instanceof Error ? error.message : String(error) }; }
-      }
       if (!named) return { ok: true, folder: workspace.folder };
       return {
         ok: false,
