@@ -6,7 +6,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // A POST or GET on the service's socket, under the state directory's service.sock.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -71,7 +71,16 @@ function sortedJson(value: unknown, indent?: number): string {
   return JSON.stringify(sort(value), null, indent);
 }
 
-const say = (text: string): void => { process.stdout.write(text); };
+/**
+ * stdout, written through. A pipe takes what fits its buffer and a process that exits before the
+ * rest is flushed prints a JSON that stops in the middle — the Inbox projection is far past that.
+ */
+const writeOut = (data: string | Uint8Array): void => {
+  const buffer = typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
+  let offset = 0;
+  while (offset < buffer.length) offset += writeSync(1, buffer, offset);
+};
+const say = (text: string): void => { writeOut(text); };
 const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`); };
 
 // ---- what runs beside this entry ---------------------------------------------------------------
@@ -208,7 +217,7 @@ async function artifactCommand(root: string, state: string | undefined, flags: R
   const result = await post(root, "/artifact", { argv, cwd: process.cwd(), env }, state);
   // pack writes a tar: the service hands it over base64, and this writes the bytes it stands for.
   if (typeof result.tar === "string") {
-    process.stdout.write(Buffer.from(result.tar, "base64"));
+    writeOut(Buffer.from(result.tar, "base64"));
     return 0;
   }
   say(String(result.text ?? ""));
@@ -481,7 +490,7 @@ async function main(argv: string[]): Promise<number> {
     if (command === "_allow") {
       if (data.out) console.log(data.out);
     } else if (command === "_session-note" || command === "_probe") {
-      process.stdout.write(typeof data === "string" ? data : JSON.stringify(data));
+      writeOut(typeof data === "string" ? data : JSON.stringify(data));
     } else if (rest.includes("--json") || data?.text === undefined) {
       console.log(JSON.stringify(data));
     } else {
