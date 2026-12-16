@@ -15,7 +15,7 @@ export const RECIPE_TYPES = new Set([
   "details", "divider", "choice", "form", "button", "buttons",
 ]);
 
-/** A task's proof, as herdr-task finds it ("HAT-2: ... · Proof"): always a recipe. */
+/** A task's proof ("HAT-2: ... · Proof"): always a recipe. */
 export const PROOF = /\bproof\b/i;
 
 export const NOT_RECIPE = "{src} is a custom panel (main.js): only the Herdr window runs it, so the web app on the person's phone shows "

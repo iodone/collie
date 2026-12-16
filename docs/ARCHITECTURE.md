@@ -819,7 +819,7 @@ user config
 
 运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task` 的十二个子命令全部由 service 自己执行（`service/flows/task-*`），调用方不得绕过 service 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令是 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch` 十二个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
-运行期只有 service 自己回答：task、tick / revive / scheduler、artifact、browser 都是 `service/flows/*` 与 `plugins/*` 的实现，tick / revive / scheduler 不进入公开契约。`vendor/herdr-task/**` 与 `mods/collie-artifacts/runtime/artifact_adapter.py` 是仓库里的参考实现：安装器不安装它们，运行期不启动它们，没有命令转发给它们，也没有测试运行它们；`collie vendored` 回一句「the vendored task layer is gone」。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
+运行期只有 service 自己回答：task、tick / revive / scheduler、artifact、browser 都是 `service/flows/*` 与 `plugins/*` 的实现，tick / revive / scheduler 不进入公开契约。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
 
 ### 9.5 Coordinator 的 CLI 能力面
 

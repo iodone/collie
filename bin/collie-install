@@ -106,8 +106,7 @@ function sourceFiles(source: string): Map<string, string> {
           walk(path);
           continue;
         }
-        // Nothing Collie runs is Python: the baselines the tests compare against (the vendored task
-        // layer is not installed at all, and the artifact adapter stays in the checkout) are not shipped.
+        // Nothing Collie runs is Python: a Python source in the tree is a reference, not something to ship.
         if (!entry.isFile() || entry.name.endsWith(".py") || entry.name.endsWith(".pyc")) continue;
         // gpui-shell writes this one itself, on every run: shipping a copy would only ship the stale one.
         if (hostGenerated(entry.name)) continue;

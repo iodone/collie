@@ -20,8 +20,8 @@ import { configTask } from "../../service/flows/task-config.ts";
 import { switchFlagsFromArgv, switchTask } from "../../service/flows/task-switch.ts";
 import type { StepRunner } from "./harness.ts";
 
-// The entry the recorded goldens name in an agent's hook: they were recorded while the vendored
-// command was the baseline, and a trace has to repeat its words. Nothing here runs it.
+// The entry path the recorded traces name in a launched agent's argv: a trace is fixed data, so a
+// replay has to repeat this string. Nothing reads or runs it.
 const VENDOR_ENTRY = new URL("../../vendor/herdr-task/herdr-task", import.meta.url).pathname;
 
 export const serviceRun: StepRunner = async (argv, box) => {
