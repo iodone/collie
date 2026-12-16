@@ -49,7 +49,7 @@ describe("the collie entry", () => {
     try {
       const seen: { url: string; body: any }[] = [];
       const server = Bun.serve({
-        unix: join(dir, "service.sock"),
+        port: 0, hostname: "127.0.0.1",
         fetch: async (request) => {
           const body = await request.json();
           seen.push({ url: new URL(request.url).pathname, body });
@@ -62,7 +62,7 @@ describe("the collie entry", () => {
       const run = async (args: string[], stdin = ""): Promise<{ out: string; err: string; code: number }> => {
         const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "bin", "collie"), ...args], {
           stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe",
-          env: { ...process.env, COLLIE_STATE_DIR: dir, HC_TERMINAL_ID: "t1" },
+          env: { ...process.env, COLLIE_STATE_DIR: dir, COLLIE_API_URL: `http://127.0.0.1:${server.port}`, HC_TERMINAL_ID: "t1" },
         });
         const [out, err] = await Promise.all([
           new Response(child.stdout).text(), new Response(child.stderr).text(),

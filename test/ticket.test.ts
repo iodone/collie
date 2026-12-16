@@ -2,16 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:net";
-import { request } from "node:http";
+import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { startApiServer } from "../service/answer-server.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
-// bin/collie is a program now: the service commands it answers are asked of the service.
-const bun = process.execPath;
+// bin/collie is a program here: the entry runs on the runtime that started the test.
+const python = process.execPath;
 const paths: string[] = [];
 const servers: Server[] = [];
 afterEach(() => {
@@ -45,28 +44,20 @@ function fakeAgent() {
   } };
 }
 
-// This branch keeps the local command routes on the Unix socket: the TCP listener carries the
-// ingress contract only. The ticket routes are local, so they are asked on the socket.
-async function serve(service: CollieService, dir: string): Promise<string> {
-  const socket = join(dir, "service.sock");
-  const server = startAnswerServer(service, socket);
+async function serve(service: CollieService): Promise<string> {
+  const server = startApiServer(service, 0, "127.0.0.1");
   servers.push(server);
-  await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
-  return socket;
+  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  return `http://127.0.0.1:${(server.address() as any).port}`;
 }
 
 type Json = Record<string, any>;
 
-async function post(socketPath: string, path: string, body: unknown): Promise<{ status: number; body: Json }> {
-  return await new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "POST", headers: { "content-type": "application/json" } }, (res) => {
-      let text = "";
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) }));
-    });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
+async function post(base: string, path: string, body: unknown): Promise<{ status: number; body: Json }> {
+  const response = await fetch(`${base}${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
+  return { status: response.status, body: await response.json() };
 }
 
 describe("collie ticket create", () => {
@@ -76,7 +67,7 @@ describe("collie ticket create", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
     });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const brief = "# 实现 collie ticket\n\n只走工具，不在 chat 里伪造状态。";
     const response = await post(base, "/ticket", { space: "collie", title: "实现 collie ticket", brief, kind: "review" });
 
@@ -113,7 +104,7 @@ describe("collie ticket create", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
     });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const payloads = [
       { space: "Collie!", title: "ok", brief: "body" },
       { space: "collie", title: "-oops", brief: "body" },
@@ -166,12 +157,12 @@ describe("collie ticket create", () => {
       const service = new CollieService({
         stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
       });
-      const base = await serve(service, dir);
-      // This branch's CLI finds the service on its socket under --state-dir; no api.json.
+      const base = await serve(service);
+      writeFileSync(join(dir, "api.json"), JSON.stringify({ host: "127.0.0.1", port: Number(new URL(base).port) }));
       const briefPath = join(dir, "brief.md");
       writeFileSync(briefPath, "# CLI brief\n");
       const child = Bun.spawn([
-        bun, join(root, "bin", "collie"), "ticket", "create", "--state-dir", dir,
+        python, join(root, "bin", "collie"), "ticket", "create", "--state-dir", dir,
         "--space", "collie", "--title", inline ? "inline ticket" : "file ticket",
         "--brief", inline ? "inline body" : briefPath, "--kind", "build",
       ], { stdout: "pipe", stderr: "pipe" });
@@ -180,7 +171,7 @@ describe("collie ticket create", () => {
       const result = JSON.parse(stdout);
       expect(result).toEqual({ decision_id: expect.stringMatching(/^dc_/), ticket_ref: "HAT-42" });
 
-      const shown = Bun.spawn([bun, join(root, "bin", "collie"), "ticket", "show", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
+      const shown = Bun.spawn([python, join(root, "bin", "collie"), "ticket", "show", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
       const [shownOut, shownCode] = await Promise.all([new Response(shown.stdout).text(), shown.exited]);
       expect(shownCode).toBe(0);
       expect(JSON.parse(shownOut)).toMatchObject({
@@ -197,7 +188,7 @@ describe("collie ticket adopt", () => {
     const dir = scratch();
     const agent = fakeAgent();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run } });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const response = await post(base, "/ticket/adopt", { space: "collie", task_ref: "work-system-weaver#72", title: "Review miergo!168", kind: "review" });
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ ticket_ref: "work-system-weaver#72", adopted: true });
@@ -276,7 +267,7 @@ describe("project-aware ticket", () => {
       } },
       workspaces: { "system-weaver": { folder: dir } },
     });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const response = await post(base, "/ticket", { space: "system-weaver", repodir: project, title: "Review collie", brief: "review it", kind: "review" });
     expect(response.status).toBe(200);
     expect(response.body.ticket_ref).toBe("COLLIE-7");
@@ -309,7 +300,7 @@ describe("project-aware ticket", () => {
     const dir = scratch();
     const agent = fakeAgent();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } } });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const response = await post(base, "/ticket", { space: "collie", repodir: "/nope", title: "x", brief: "y" });
     expect(response.status).toBe(400);
     expect(agent.calls).toEqual([]);
@@ -320,7 +311,7 @@ describe("public command surfaces", () => {
   test("rejects vendor-only Task subcommands before touching the Task store", async () => {
     const dir = scratch();
     for (const command of ["review", "verify", "merge", "assistants", "tell-assistant", "tick"]) {
-      const child = Bun.spawn([bun, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn([python, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
       const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(code).toBe(2);
       expect(stderr).toContain("add/list/show/edit/start/status/ready/accept/done");
@@ -330,7 +321,7 @@ describe("public command surfaces", () => {
   test("CoordinatorResult transport persists independent Questions without legacy Decision fields", async () => {
     const dir = scratch();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const response = await post(base, "/coordinator/result", {
       space: "collie", turn_id: "turn-question",
       result: { decision: null, request: { kind: "question", prompt: "Which scope?", context_ref: null,
@@ -346,7 +337,7 @@ describe("public command surfaces", () => {
   test("unknown playbooks fail before commit and turn retries stay idempotent", async () => {
     const dir = scratch();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, workspaces: { collie: { folder: "/repo/collie" } } });
-    const base = await serve(service, dir);
+    const base = await serve(service);
     const envelope = { decision: { why: "noop", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null };
     const bad = await post(base, "/coordinator/result", {
       space: "collie", turn_id: "turn-retry-1",

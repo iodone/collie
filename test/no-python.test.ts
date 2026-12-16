@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
 import { slugOf, storeRoot } from "../plugins/task/store.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const CLI = join(REPO, "bin", "collie");
@@ -25,6 +25,7 @@ const GIT = Bun.which("git") ?? "git";
 const homeBefore = process.env.HOME;
 const terminalBefore = process.env.HC_TERMINAL_ID;
 let server: Server;
+let apiUrl = "";
 
 beforeAll(async () => {
   mkdirSync(state, { recursive: true });
@@ -70,8 +71,7 @@ exit 0
     stateDir: state, ruleset, configDir: join(home, ".config", "collie"), workspaces: {},
     taskStore: { dir: join(home, ".local", "share", "collie", "tasks") },
   });
-  server = startAnswerServer(service, join(state, "service.sock"));
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -91,7 +91,7 @@ async function cli(args: string[]): Promise<{ code: number; out: string; err: st
   const child = Bun.spawn([process.execPath, CLI, ...args], {
     cwd: folder,
     env: {
-      HOME: home, PATH: bin, COLLIE_STATE_DIR: state, XDG_CACHE_HOME: join(base, "cache"),
+      HOME: home, PATH: bin, COLLIE_STATE_DIR: state, COLLIE_API_URL: apiUrl, XDG_CACHE_HOME: join(base, "cache"),
       COLLIE_ARTIFACTS_HOME: join(home, ".local", "share", "collie", "artifacts"),
       COLLIE_TASK_TEMPLATES: join(REPO, "templates"),
     },
@@ -208,7 +208,7 @@ describe("a machine with no python", () => {
     writeFileSync(join(bin, "hc"), `#!/bin/sh
 if [ "$1" = "exec" ]; then
   shift 5
-  HOME=${JSON.stringify(home)} COLLIE_STATE_DIR=${JSON.stringify(state)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"
+  HOME=${JSON.stringify(home)} COLLIE_STATE_DIR=${JSON.stringify(state)} COLLIE_API_URL=${JSON.stringify(apiUrl)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"
 fi
 exit 0
 `);

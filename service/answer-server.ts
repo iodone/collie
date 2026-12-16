@@ -4,7 +4,7 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/settings/workspace/write", "/source/poll", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+const localRoutes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/artifact", "/v1/collaboration/reload", "/settings/workspace", "/settings/workspace/write", "/source/poll", "/app", "/app/rotate", "/app/remove", "/v1/secret", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/coordinator/restart"];
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -25,33 +25,42 @@ function readBody(request: IncomingMessage): Promise<string> {
   });
 }
 
-/** One HTTP surface for the Unix socket and the optional ingress listener. */
-export function serviceHandler(service: CollieService, { ingressOnly = false }: { ingressOnly?: boolean } = {}) {
+function health(service: CollieService, startedAt: number): Json {
+  return {
+    ok: true, service: "collie", pid: process.pid,
+    uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
+    decisions: service.ledger.decisions.length,
+  };
+}
+
+type Json = Record<string, any>;
+
+/** One HTTP API: the CLI's command routes, plus the ingress route that needs an app key. */
+export function apiHandler(service: CollieService) {
   const startedAt = Date.now();
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
-    // The TCP ingress listener exposes only the external ingress contract. Local command routes
-    // (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
-    if (ingressOnly && url !== "/v1/ingress" && url !== "/health") {
-      return send(response, 404, { error: "not found" });
-    }
     let input: Record<string, any> = {};
     try {
-      if (request.method === "GET" && url === "/health") {
-        send(response, 200, {
-          ok: true, service: "collie", pid: process.pid,
-          uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
-          decisions: service.ledger.decisions.length,
-        });
-        return;
+      if (request.method === "GET" && url === "/health") return send(response, 200, health(service, startedAt));
+      if (request.method === "GET" && url === "/v1/collaboration") return send(response, 200, service.collaboration.snapshot());
+      if (request.method === "GET" && url === "/v1/collaboration/definition") {
+        const file = query.get("file") ?? "";
+        return send(response, 200, service.readDefinition(file));
       }
-      if (request.method === "GET" && url === "/v1/collaboration") {
-        return send(response, 200, service.collaboration.snapshot());
-      }
+      if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
+      if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
+      if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());
       if (request.method === "GET" && url === "/ticket/show") {
         return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
       }
+      if (request.method === "GET" && url === "/inbox") return send(response, 200, await service.inboxSnapshot());
+      if (request.method === "GET" && url === "/receipts") return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
+      if (request.method === "GET" && url.startsWith("/receipts/")) {
+        return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
+      }
+      if (request.method === "GET" && url === "/status") return send(response, 200, await service.status());
       if (request.method === "GET" && url === "/settings/snapshot") {
         return send(response, 200, service.settingsSnapshot());
       }
@@ -61,90 +70,55 @@ export function serviceHandler(service: CollieService, { ingressOnly = false }: 
       if (request.method === "GET" && url === "/settings/machines") {
         return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
       }
-      if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
-      if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
-      if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());
-      if (request.method === "GET" && url === "/inbox") {
-        return send(response, 200, await service.inboxSnapshot());
-      }
-      if (request.method === "GET" && url === "/receipts") {
-        return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
-      }
-      if (request.method === "GET" && url.startsWith("/receipts/")) {
-        return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
-      }
-      if (request.method === "GET" && url === "/status") {
-        return send(response, 200, await service.status());
-      }
       if (request.method === "GET" && url.startsWith("/v1/events/")) {
-        const id = decodeURIComponent(url.slice("/v1/events/".length));
-        const status = service.eventStatus(id);
-        if (!status) return send(response, 404, { error: "event not found" });
-        send(response, 200, status);
-        return;
+        const status = service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
+        return status ? send(response, 200, status) : send(response, 404, { error: "event not found" });
       }
+      if (request.method === "POST" && url === "/v1/ingress") return await ingress(service, request, response);
+
       if (request.method !== "POST") return send(response, 404, { error: "not found" });
 
       const body = await readBody(request);
       input = JSON.parse(body || "{}");
+      if (!localRoutes.includes(url)) return send(response, 404, { error: "not found" });
 
-      if (!routes.includes(url)) return send(response, 404, { error: "not found" });
-      if (url === "/v1/ingress") return await ingress(service, request, response, input);
+      if (url === "/source/poll") return send(response, 200, await service.pollSources(typeof input.name === "string" ? input.name : undefined));
+      if (url === "/app") return send(response, 200, await service.createApp({ name: input.name, space: input.space }));
+      if (url === "/v1/secret") return send(response, 200, await service.writeSecret(input));
+      if (url === "/app/rotate") return send(response, 200, await service.rotateApp(input.name));
+      if (url === "/app/remove") return send(response, 200, await service.removeApp(input.name));
+      if (url === "/auto") return send(response, 200, await service.autoCommand(input.argv));
+      if (url === "/machines") return send(response, 200, await service.machinesCommand(input.argv));
+      if (url === "/autopilot") return send(response, 200, await service.autopilotCommand(input.argv));
+      if (url === "/home") return send(response, 200, await service.homeCommand(input.argv));
+      if (url === "/feedback") return send(response, 200, await service.feedbackCommand(input.argv));
+      if (url === "/restore-spaces") return send(response, 200, await service.restoreSpaces(input.backup));
+      if (url === "/allow") return send(response, 200, await service.allow(input));
+      if (url === "/alert") return send(response, 200, await service.alert(input));
+      if (url === "/assistants") return send(response, 200, await service.assistants(input));
+      if (url === "/tell-assistant") return send(response, 200, await service.tellAssistant(input));
+      if (url === "/reach") return send(response, 200, await service.reach(input));
+      if (url === "/reach/probe") return send(response, 200, await service.reachProbe(input));
+      if (url === "/coordinator/restart") return send(response, 200, await service.restartCoordinator(input));
 
       const result = url === "/v1/collaboration/reload"
         ? service.reloadCollaboration()
+        : url === "/settings/workspace/write"
+          ? await service.writeWorkspaceSetting(input)
         : url === "/task"
           ? await service.taskCommand(input.argv)
         : url === "/task/tick"
           ? await service.tickTasks()
         : url === "/task/switch"
           ? await service.switchTask(input)
-        : url === "/auto"
-          ? await service.autoCommand(input.argv)
-        : url === "/machines"
-          ? await service.machinesCommand(input.argv)
-        : url === "/autopilot"
-          ? await service.autopilotCommand(input.argv)
-        : url === "/home"
-          ? await service.homeCommand(input.argv)
-        : url === "/feedback"
-          ? await service.feedbackCommand(input.argv)
-        : url === "/restore-spaces"
-          ? await service.restoreSpaces(input.backup)
-        : url === "/allow"
-          ? await service.allow(input)
-        : url === "/alert"
-          ? await service.alert(input)
-        : url === "/assistants"
-          ? await service.assistants(input)
-        : url === "/tell-assistant"
-          ? await service.tellAssistant(input)
-        : url === "/reach"
-          ? await service.reach(input)
-        : url === "/reach/probe"
-          ? await service.reachProbe(input)
-        : url === "/settings/workspace/write"
-          ? await service.writeWorkspaceSetting(input)
-        : url === "/source/poll"
-          ? await service.pollSources(typeof input.name === "string" ? input.name : undefined)
-        : url === "/v1/secret"
-          ? await service.writeSecret(input)
-        : url === "/app"
-          ? await service.createApp({ name: input.name, space: input.space })
-        : url === "/app/rotate"
-          ? await service.rotateApp(input.name)
-        : url === "/app/remove"
-          ? await service.removeApp(input.name)
         : url === "/artifact"
           ? await service.artifactCommand(input.argv, input.cwd, input.env)
-        : url === "/coordinator/restart"
-          ? await service.restartCoordinator(input)
         : url === "/coordinator/result"
           ? await service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })
         : url === "/coordinator/retry"
           ? await service.retryMessage(input.message)
         : url === "/reply"
-          ? await service.reply({ ...input, ...(input.record_only ? { record_only: true } : {}) })
+          ? await service.reply(input)
         : url === "/ticket"
           ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })
           : url === "/ticket/adopt"
@@ -158,14 +132,15 @@ export function serviceHandler(service: CollieService, { ingressOnly = false }: 
 }
 
 /**
- * Events arrive with an app key, and an app may only file into its own Space. There is no other
- * way in: no socket, no trusted local caller.
+ * Events arrive over HTTP with an app key, and an app may only file into its own Space. There is
+ * no other way in: no socket, no trusted local caller.
  */
-async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse, input: Record<string, any>): Promise<void> {
+async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const config = loadIngressConfig(service.configDir);
   const auth = appAuth(config, request.headers.authorization);
   if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
   const app = config.apps[auth.app];
+  const input = JSON.parse((await readBody(request)) || "{}");
   const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
   const foreign = named.filter((space: string) => space !== app.space);
   try {
@@ -181,13 +156,7 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
   }
 }
 
-export function startAnswerServer(service: CollieService, socketPath: string) {
-  return createServer(serviceHandler(service)).listen(socketPath);
-}
-
-/** Optional TCP ingress; intended for clients that cannot reach the local Unix socket. */
-export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  const server = createServer(serviceHandler(service, { ingressOnly: true })).listen(port, host);
-  server.once("listening", () => { service.listener = { host, port: (server.address() as { port: number }).port }; });
-  return server;
+/** The one server: HTTP, always on. */
+export function startApiServer(service: CollieService, port: number, host = "127.0.0.1") {
+  return createServer(apiHandler(service)).listen(port, host);
 }

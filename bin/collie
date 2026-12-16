@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
-// collie: the command line. What the service answers, it asks the service over its Unix socket;
+// collie: the command line. What the service answers, it asks the service over its HTTP API;
 // what installs Collie on a machine is the installer beside it (collie-install). Nothing else
 // answers: the vendored task layer is not part of the runtime.
 //
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
-// A POST or GET on the service's socket, under the state directory's service.sock.
+// bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -25,23 +25,32 @@ const expandUser = (path: string): string => (path === "~" ? homedir() : path.st
 const INSTALLER = new Set(["install", "update", "doctor", "uninstall"]);
 const INSTALLER_SERVICE = new Set(["install", "uninstall", "start", "stop"]);
 
-// ---- the service's socket ---------------------------------------------------------------------
+// ---- the service's API ------------------------------------------------------------------------
 
 function stateDir(root: string, flag?: string): string {
   const chosen = flag ?? process.env.COLLIE_STATE_DIR;
   return chosen ? resolve(expandUser(chosen)) : join(root, STATE);
 }
 
+/** Where the service listens: `COLLIE_API_URL`, else the api.json the service writes when it starts. */
+function apiBase(root: string, flag?: string): string {
+  const explicit = (process.env.COLLIE_API_URL ?? "").trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+  const path = join(stateDir(root, flag), "api.json");
+  if (!existsSync(path)) throw new InstallError(`collie service is not running (no api.json at ${path}; start the service or set COLLIE_API_URL)`);
+  let api: any;
+  try { api = JSON.parse(readFileSync(path, "utf8")); } catch { throw new InstallError(`the collie API address at ${path} is unreadable`); }
+  return `http://${api.host}:${api.port}`;
+}
+
 async function request(root: string, method: "POST" | "GET", route: string, state: string | undefined, payload?: unknown, headers?: Record<string, string>): Promise<any> {
-  const socket = join(stateDir(root, state), "service.sock");
-  if (!existsSync(socket)) throw new InstallError(`collie service is not running (no socket at ${socket})`);
+  const base = apiBase(root, state);
   let response: Response;
   try {
-    response = await fetch(`http://localhost${route}`, {
+    response = await fetch(`${base}${route}`, {
       method,
       headers: { connection: "close", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...(headers ?? {}) },
       ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
-      unix: socket,
     });
   } catch (error) {
     throw new InstallError(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
@@ -71,7 +80,16 @@ function sortedJson(value: unknown, indent?: number): string {
   return JSON.stringify(sort(value), null, indent);
 }
 
-const say = (text: string): void => { process.stdout.write(text); };
+/**
+ * stdout, written through. A pipe takes what fits its buffer and a process that exits before the
+ * rest is flushed prints a JSON that stops in the middle — the Inbox projection is far past that.
+ */
+const writeOut = (data: string | Uint8Array): void => {
+  const buffer = typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
+  let offset = 0;
+  while (offset < buffer.length) offset += writeSync(1, buffer, offset);
+};
+const say = (text: string): void => { writeOut(text); };
 const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`); };
 
 // ---- what runs beside this entry ---------------------------------------------------------------
@@ -208,7 +226,7 @@ async function artifactCommand(root: string, state: string | undefined, flags: R
   const result = await post(root, "/artifact", { argv, cwd: process.cwd(), env }, state);
   // pack writes a tar: the service hands it over base64, and this writes the bytes it stands for.
   if (typeof result.tar === "string") {
-    process.stdout.write(Buffer.from(result.tar, "base64"));
+    writeOut(Buffer.from(result.tar, "base64"));
     return 0;
   }
   say(String(result.text ?? ""));
@@ -390,14 +408,14 @@ async function serviceCommand(root: string, state: string | undefined, args: str
   if (sub === "status") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root"] });
     const base = rootOf(flags);
-    const socket = join(stateDir(base, state), "service.sock");
-    if (!existsSync(socket)) {
-      process.stderr.write(`collie service is not running (no socket at ${socket})\n`);
+    let api: string;
+    try { api = apiBase(base, state); } catch (error) {
+      process.stderr.write(`${(error as Error).message}\n`);
       return 1;
     }
     let response: Response;
     try {
-      response = await fetch("http://localhost/health", { headers: { connection: "close" }, unix: socket, signal: AbortSignal.timeout(3000) });
+      response = await fetch(`${api}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(3000) });
     } catch (error) {
       process.stderr.write(`collie service did not answer: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
@@ -481,7 +499,7 @@ async function main(argv: string[]): Promise<number> {
     if (command === "_allow") {
       if (data.out) console.log(data.out);
     } else if (command === "_session-note" || command === "_probe") {
-      process.stdout.write(typeof data === "string" ? data : JSON.stringify(data));
+      writeOut(typeof data === "string" ? data : JSON.stringify(data));
     } else if (rest.includes("--json") || data?.text === undefined) {
       console.log(JSON.stringify(data));
     } else {

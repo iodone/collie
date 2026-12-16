@@ -18,14 +18,13 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-json() { bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]))' "$1"; }
+json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
 
-# The service on its socket under the state directory: this branch keeps the local command routes
-# off TCP, so there is no api.json and no port.
-bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startAnswerServer } from '$PROJECT/service/answer-server.ts'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); startAnswerServer(service, '$COLLIE_STATE_DIR/service.sock'); setInterval(() => {}, 1000);" &
+# The one HTTP API on a free port; the CLI finds it through api.json, the way the service writes it.
+bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startApiServer } from '$PROJECT/service/answer-server.ts'; import { writeFileSync } from 'node:fs'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); const port = 18000 + Math.floor(Math.random() * 2000); startApiServer(service, port, '127.0.0.1'); writeFileSync('$COLLIE_STATE_DIR/api.json', JSON.stringify({ host: '127.0.0.1', port })); setInterval(() => {}, 1000);" &
 SERVICE_PID=$!
-for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep 0.1; done
-[ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
+for _ in $(seq 1 50); do [ -f "$COLLIE_STATE_DIR/api.json" ] && break; sleep 0.1; done
+[ -f "$COLLIE_STATE_DIR/api.json" ] || fail "service did not start"
 
 # ---- a recipe folder ---------------------------------------------------------------------
 WORK="$TMP/work"
@@ -49,7 +48,7 @@ cd "$WORK"
 ID=$($CLI publish ./report --title "Coverage by package" --json | json 'd["id"]')
 test -n "$ID" || fail "publish returned no id"
 LIST=$($CLI list --json)
-test "$(printf '%s' "$LIST" | json 'd["artifacts"].length')" = "1" || fail "list: $LIST"
+test "$(printf '%s' "$LIST" | json 'len(d["artifacts"])')" = "1" || fail "list: $LIST"
 test "$(printf '%s' "$LIST" | json 'd["artifacts"][0]["id"]')" = "$ID" || fail "list id"
 case "$LIST" in *'"store": "'"$HOME"'/.local/share/collie/artifacts/'*) ;; *) fail "list store: $LIST" ;; esac
 
@@ -75,25 +74,28 @@ test -f "$TMP/out-old/$ID-v1/recipe.json" || fail "older export"
 
 # ---- rm ------------------------------------------------------------------------------------
 $CLI rm "$ID" --json >/dev/null
-test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left it listed"
+test "$($CLI list --json | json 'len(d["artifacts"])')" = "0" || fail "rm left it listed"
 test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
 export COLLIE_TASK_STORE="$TMP/task-store"
 SLUG=$($CLI where --folder "$WORK" | json 'd["slug"]')
-mkdir -p "$COLLIE_TASK_STORE"
-WORK_REAL=$(cd "$WORK" && pwd -P)
-cat > "$COLLIE_TASK_STORE/$SLUG.json" <<JSON
-{"folder": "$WORK_REAL", "prefix": "COLL", "tasks": [{
-  "id": 42, "title": "Bind artifacts",
-  "agents": [
-    {"address": "t88", "role": "worker"},
-    {"address": "t90", "role": "reviewer"},
-    {"address": "t91", "role": "verifier"},
-    {"address": "t92", "role": "helper"}
-  ]
-}]}
-JSON
+python3 - "$COLLIE_TASK_STORE" "$SLUG" "$WORK" <<'PY'
+import json, os, sys
+store, slug, folder = sys.argv[1:]
+folder = os.path.realpath(folder)
+os.makedirs(store, exist_ok=True)
+with open(os.path.join(store, slug + ".json"), "w") as f:
+    json.dump({"folder": folder, "prefix": "COLL", "tasks": [{
+        "id": 42, "title": "Bind artifacts",
+        "agents": [
+            {"address": "t88", "role": "worker"},
+            {"address": "t90", "role": "reviewer"},
+            {"address": "t91", "role": "verifier"},
+            {"address": "t92", "role": "helper"}
+        ]
+    }]}, f)
+PY
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/hc" <<'SH'
 #!/bin/sh

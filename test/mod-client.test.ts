@@ -8,18 +8,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const state = mkdtempSync(join(tmpdir(), "collie-modclient-"));
-const socket = join(state, "service.sock");
+let apiUrl = "";
 let server: Server;
 
 beforeAll(async () => {
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
   const service = new CollieService({ stateDir: state, ruleset, configDir: join(state, "config"), workspaces: {} });
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -29,7 +28,7 @@ afterAll(() => {
 
 async function collie(...args: string[]): Promise<{ code: number; out: string; err: string }> {
   const child = Bun.spawn([process.execPath, join(REPO, "bin", "collie"), ...args], {
-    env: { ...process.env, COLLIE_STATE_DIR: state }, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, COLLIE_STATE_DIR: state, COLLIE_API_URL: apiUrl }, stdout: "pipe", stderr: "pipe",
   });
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,

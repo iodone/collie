@@ -15,7 +15,7 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -76,7 +76,7 @@ import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
 import { directory, tell } from "../plugins/machines/assistants.ts";
 import { machinesPass } from "../plugins/machines/pass.ts";
-import { probeNode, reach, reachView } from "../plugins/machines/reach.ts";
+import { defaultSh, probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
 import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
@@ -92,6 +92,19 @@ type Json = Record<string, any>;
 
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
+
+/**
+ * One turn at a time over the task stores. A list is held for as long as its pass runs — a list
+ * with tasks stays open while every task's terminals are read — and a second flock in this process
+ * would block the whole event loop, so the store refuses it. Callers take turns instead: the tick,
+ * the watcher and a read never hold one list at the same time.
+ */
+let storeTurn: Promise<unknown> = Promise.resolve();
+function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
+  const run = storeTurn.then(body, body);
+  storeTurn = run.then(() => {}, () => {});
+  return run;
+}
 // The same FYI is told once per window, then only counted.
 const FYI_WINDOW_MS = 60 * 60 * 1000;
 // The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
@@ -1077,7 +1090,7 @@ export class CollieService {
   /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
   /** The task layer this service asks: the one a test injects, else its own. */
   #runner(): TaskRunner {
-    return this.#options.agent?.run ?? ((args: string[]) => this.taskCommand(args));
+    return this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
   }
 
   #agentOptions(): HerdrAgentOptions {
@@ -1610,6 +1623,10 @@ export class CollieService {
 
   /** Every list, slim, as the Inbox reads them. */
   async #listAll(): Promise<Json> {
+    return await withStoreTurn(async () => await this.#listAllOnce());
+  }
+
+  async #listAllOnce(): Promise<Json> {
     if (this.#options.taskStore) {
       const ported = await listTasks({
         root: storeRoot(this.#options.taskStore.dir),
@@ -1727,6 +1744,10 @@ export class CollieService {
   }
 
   async taskCommand(args: string[]): Promise<Json> {
+    return await withStoreTurn(async () => await this.#taskCommandOnce(args));
+  }
+
+  async #taskCommandOnce(args: string[]): Promise<Json> {
     const [command, ...rest] = args;
     // The hook's own command: the words a new session starts with, as JSON string content
     // (escaped, without the quotes) so the hook can put them in its own JSON as they are.
@@ -2029,6 +2050,8 @@ export class CollieService {
 
   /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
   async watchTasks(): Promise<Json> {
+    return await withStoreTurn(async () => {
+
     if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
     const settings = readSettings(settingsPath());
     return await watchAgents({
@@ -2041,10 +2064,14 @@ export class CollieService {
       templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
       worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
       state: this.#watch,
-    });
+    });    });
   }
 
   async tickTasks(): Promise<Json> {
+    return await withStoreTurn(async () => await this.#tickOnce());
+  }
+
+  async #tickOnce(): Promise<Json> {
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room, and the machine's own answer says whether it has room.
     const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
@@ -2088,14 +2115,14 @@ export class CollieService {
       }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
       await backupPass({
         appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
-        notReal: notReal(),
+        sh: defaultSh, notReal: notReal(),
       }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
       }
       await stopSchedulerPass({ run: pass.run, report })
         .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
-      await memoryGuard({ ...pass, storeDir: this.#options.taskStore.dir })
+      await memoryGuard({ ...pass, storeDir: pass.root.dir })
         .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
       await browserPass({
         home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
@@ -2126,8 +2153,13 @@ export class CollieService {
       console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
       return [] as string[];
     });
-    await this.reconcileReadyReceipts();
-    const rejudged = await this.#flushDueLanes();
+    await this.reconcileReadyReceipts().catch((error) => {
+      console.error(`collie receipt reconcile failed: ${error instanceof Error ? error.message : error}`);
+    });
+    const rejudged = await this.#flushDueLanes().catch((error) => {
+      console.error(`collie lane flush failed: ${error instanceof Error ? error.message : error}`);
+      return 0;
+    });
     return { ...result, ...report, reaped, rejudged };
   }
 
@@ -2649,14 +2681,24 @@ if (import.meta.main) {
     coordinator: { settingsPath: coordinatorPath },
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
+  // A socket from an older build is not an API any more: drop it so nothing keeps looking for one.
   const socketPath = join(stateDir, "service.sock");
   if (existsSync(socketPath)) unlinkSync(socketPath);
-  startAnswerServer(service, socketPath);
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
-  if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
-    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
+  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
+  // writes where it listens, so the CLI and the Settings page can find it.
+  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
+  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const api = startApiServer(service, apiPort, apiHost);
+  api.on("error", (error: Error) => console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`));
+  service.listener = { host: apiHost, port: apiPort };
+  // `code_mtime` is the code this process loaded: a service started before an install is stale.
+  let codeMtime = 0;
+  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: apiPort, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
+  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
   }
+  console.error(`collie API listening on http://${apiHost}:${apiPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {
@@ -2667,7 +2709,7 @@ if (import.meta.main) {
     finally { draining = false; }
   };
   await drain();
-  await service.tickTasks();
+  await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
   setInterval(drain, 1000);

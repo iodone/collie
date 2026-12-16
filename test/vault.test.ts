@@ -7,13 +7,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 import { vaultPath, vaultSecret } from "../service/vault.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "collie-vault-"));
 const fakeBin = join(base, "fake-bin");
-const socket = join(base, "service.sock");
+let apiUrl = "";
 const savedHome = process.env.COLLIE_SECRETS_HOME;
 let server: Server;
 
@@ -30,8 +30,7 @@ esac
   chmodSync(hc, 0o755);
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
   const service = new CollieService({ stateDir: join(base, "state"), ruleset, configDir: join(base, "config"), workspaces: {} });
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -42,8 +41,8 @@ afterAll(() => {
 });
 
 async function keep(body: Record<string, unknown>): Promise<{ status: number; json: any }> {
-  const response = await fetch("http://localhost/v1/secret", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), unix: socket,
+  const response = await fetch(`${apiUrl}/v1/secret`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   } as any);
   return { status: response.status, json: await response.json() };
 }

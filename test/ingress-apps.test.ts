@@ -9,12 +9,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "collie-ingress-apps-"));
 const configDir = join(base, "config");
-const socket = join(base, "service.sock");
+let apiUrl = "";
 const savedHome = process.env.COLLIE_SECRETS_HOME;
 const calls: { url: string; token: string }[] = [];
 let server: Server;
@@ -39,8 +39,7 @@ beforeAll(async () => {
     sources: { collie: { connection: "github", repos: ["iodone/collie"], space: "collie" } },
     clients: { "old-automation": { token: "plaintext" } },
   }, null, 2)}\n`);
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -51,8 +50,8 @@ afterAll(() => {
 });
 
 async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json: any }> {
-  const response = await fetch(`http://localhost${path}`, {
-    method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), unix: socket,
+  const response = await fetch(`${apiUrl}${path}`, {
+    method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
   } as any);
   return { status: response.status, json: await response.json() };
 }
