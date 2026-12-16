@@ -99,7 +99,7 @@ Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事�
 
 ## 5. 统一状态与动作表
 
-人的全局动作只有 Accept / Reply / Archive。Rework、Resume、Run now、Answer 都是 Reply 在特定上下文中的意图，不增加固定按钮。
+人的全局动作是 Accept / Reply / Archive / Drop（`option: "drop"`，UI 上 approval Request 显示为 Reject）。Rework、Resume、Run now、Answer 都不是固定按钮，而是 Reply 的上下文意图。
 
 | Work | Inbox 二级显示 | 底层事实 | 可用动作 | Reply 建议文案 |
 |---|---|---|---|---|
@@ -244,7 +244,7 @@ Dirty worktree 不得静默丢弃：
 1. 停止 agent 前检查未提交和未跟踪内容。
 2. 停止后再次检查，避免预检后的写入。
 3. dirty 或删除失败时显示错误，不能伪装成 done / Settled。
-4. 只有明确的“丢弃改动并归档”确认才允许 force 清理。
+4. dirty worktree 一律报错、Task 保持未终结；不存在 force 清理路径，要归档必须先提交或删除改动。
 
 Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制，并单独记录 Delivery 事实。
 

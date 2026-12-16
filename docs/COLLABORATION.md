@@ -311,7 +311,7 @@ hc kill <role-agent>
 
 读取局部结果。
 
-driver 自己按 playbook 决定 review / verify 是否完成；最后用 `collie task ready` 经 service 调用 Task adapter。service 将 `running → ready` 写入 Task store，并为这一轮 ready 生成独立 Receipt，再把 task-level receipt 交给 Coordinator。`collie artifact` 同样经 service 的私有 runtime adapter 执行，Receipt 与 Proof 的归属由 service 维护。Driver 不得直接调用内部 adapter，也不得绕过 service 伪造或补写 Receipt。
+driver 自己按 playbook 决定 review / verify 是否完成；最后用 `collie task ready` 由 service 直接写入 Task store（`running → ready`）并生成独立 Receipt，再把 task-level receipt 交给 Coordinator。`collie artifact` 也由 service 自己的 artifact 流程执行，Receipt 与 Proof 的归属由 service 维护。Driver 不得绕过 service 伪造或补写 Receipt。
 
 role agent 的 findings / verdict 不等于 Task 状态，也不等于 Work 状态。
 
@@ -443,9 +443,9 @@ Coordinator chooses playbook
 
 人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交 CoordinatorResult envelope，Driver 只用 `collie task status/ready` 记录进度和交付。headless Event 与 Chat 都能提交不带 Decision 的独立 Question Request；自然语言 message 仅用于 Chat。人通过 `collie reply` 写入 Reply：回答 Request 时携带 `request_id`，普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。Reply 本身不创建 Decision。
 
-普通 ready Task + Receipt 不要求先创建 Request；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。返工或续接只有在 Coordinator 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done`。`collie decision deliver` 只重试仍具 current valid Approval Request 和精确结构化 final Reply 授权的 `emit_command`。
+普通 ready Task + Receipt 不要求先创建 Request；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。返工或续接只有在 Coordinator 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid Approval Request 和精确结构化 final Reply 授权的 `emit_command`。
 
-内部 Task CLI 仅供 service 使用，tick / revive / scheduler 等内部能力不进入公开命令面。Chat 只使用 `collie` CLI；`/ticket`、`/decision` 是 CLI 包装的本地 service 路由，不是对外 ingress。
+service 自己跑 tick / revive / scheduler，`collie tick` 只是打印 `{}` 的空壳，真正的 tick 是 `collie service tick`。Chat 只使用 `collie` CLI；`/ticket`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 
 ---
 

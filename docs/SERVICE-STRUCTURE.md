@@ -1,7 +1,7 @@
 # Collie · Service 内部结构
 
 **状态：** 已完成（第 0–4 期；落地结果见 §8）。
-**核心：** CollieService 是 Task 事实与状态转移的唯一写入者；vendor 只剩执行原语，并逐步被 shim 取代。
+**核心：** CollieService 是 Task 事实与状态转移的唯一写入者；vendor 只作参考留在仓库里，没有任何运行期角色。
 
 ---
 
@@ -35,21 +35,21 @@ kernel/                  # 纯域：无 IO，bun test 直接跑
   settings.ts            # 唯一 settings 解析者
   projection.ts          # queue 投影、lane 绑定、origin 推导
   task.ts                # Task 状态机 todo / running / ready / done 与合法转移（随移植补齐）
-  receipt.ts             # Receipt / Proof 模型（随移植补齐）
-  labels.ts              # herdr.* 标签 schema：写、校验、读（随移植补齐）
-  attention.ts           # Work / Attention 推导（随移植补齐）
+  task-proof.ts          # Proof 模型
+  labels.ts              # herdr.* 标签 schema：写、校验、读
+  task-status.ts         # 状态 / Work / Attention 推导
 plugins/                 # 只做 IO，不做判断
   agent/herdr.ts         # herdr 终端与 Receipt 等待
   agent/coordinator.ts   delivery/*
   state/files.ts         # service 自己的状态文件：ingress / queue / outcomes / notifications / policy
   runtime/runner.ts      # hc / herdr-app / git / magick / tar 的运行与 JSON 读取
   herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
-  worktree.ts  store.ts  remote.ts  artifacts.ts   # 随移植补齐
+  task/worktree.ts  task/store.ts  machines/remote-install.ts  artifacts/store.ts
 service/
   main.ts                # 装配 + 尚未迁移的编排
   answer-server.ts       # HTTP 面，路由不变
-  flows/                 # 一个公开命令一个文件：校验 → kernel 转移 → adapter 效果 → 落事实（随移植建立）
-  launch/                # 自 vendor launch.py / revive.py / sessions.py 移植
+  flows/                 # 一个公开命令一个文件：校验 → kernel 转移 → adapter 效果 → 落事实
+  # launch / restart / sessions 在 plugins/herdr/{launch,restart,sessions}.ts
 ```
 
 | 层 | 允许做 | 禁止做 |
@@ -112,7 +112,7 @@ Review 按这六条卡，违反即退回：
 | service 契约路径 | `commands` 706、`agents` 705、`launch` 679、`settings` 426、`tick` 376、`revive` 302、`store` 224、`sessions` 192、`when` 168、`proof` 118、`output` 115、`archive` 80 ≈ 4,300 | 移植进 service |
 | shepherdr 移植的外围 | `autopilot` 897、`automations` 821、`machines` 788、`machine` 512、`home` 478、`feedback` 473、`news` 451、`assistant_settings` 248、`takeover` 241、`backups` 206、`queues` 204、`browsers` 130、`reactions` 125 ≈ 6,150 | 先测使用面；无人调用就删，不移植 |
 
-`bin/collie-task` 曾经是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch`），过渡期按命令分流。落地时它被删除：`collie task …` 由 `bin/collie` 直接问 service，没有命令再需要回落；`collie vendored` 也删了，vendor 只作为对齐基线留在仓库里。
+`bin/collie-task` 曾经是 **service 的 HTTP 客户端**（`POST /task`、`/task/tick`、`/task/switch`），过渡期按命令分流。落地时它被删除：`collie task …` 由 `bin/collie` 直接问 service，没有命令再需要回落；`collie vendored` 只剩一个拒绝入口（「the vendored task layer is gone」），vendor 只作为对齐基线留在仓库里。
 
 ---
 
@@ -171,8 +171,8 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 与本文件原计划不同的三处：
 
 - **scheduler 折进 service tick**：没有第二个常驻进程，没有 `.scheduler.lock`，也没有 `ensure_scheduler`；queue、revive、retry、news、settings、reactions、automations、autopilot、home、backup、reach refresh 都在同一个 tick 里按序执行。
-- **`bin/collie-task` 删除，而不是留成 shim**：`collie task` 由 `bin/collie` 直接问 service；`collie`、`collie-install`、`collie-secret`、`collie-sync`、`collie-inbox`、`collie-receipts` 都是 bun 程序，`collie task <verb> --help` 读 `protocol/task-help.json`。
-- **外围模块全部移植，没有一个删除**：`autopilot`、`automations`、`machines`、`home`、`feedback`、`news`、`assistant_settings`、`backups`、`queues`、`browsers`、`reactions` 都有 service 自己的 flow 与路由。
+- **`bin/collie-task` 删除，而不是留成 shim**：`collie task` 由 `bin/collie` 直接问 service；`collie`、`collie-install`、`collie-secret`、`collie-sync` 都是 bun 程序，`collie inbox` / `collie receipts` 是 `collie` 的子命令，`collie task <verb> --help` 读 `protocol/task-help.json`。
+- **外围模块全部移植，没有一个删除**：`autopilot`、`automations`、`machines`、`home`、`feedback`、`news`、`assistant_settings`、`backups`、`queues`、`browsers`、`reactions` 都有 service 自己的 flow（多数在 tick 里按序执行；autopilot / automations / machines / home / feedback / assistants 另有路由）。
 
 验收：`rg 'collie vendored|herdr_task' service plugins kernel bin mods` 为 0；运行期不 spawn python；`test/no-python.test.ts` 在没有 python 的 PATH 上跑完整生命周期与 `--on` 一致性。
 
@@ -184,4 +184,4 @@ vendor 的每个能力要么移植、要么放弃；放弃的逐条记在这里�
 
 对齐基线怎么用：已经不再用。`vendor/herdr-task/**` 与 artifact adapter 作为参考留在仓库里，没有任何测试运行它们；`npm test` 是唯一的门槛，不需要解释器。`test/goldens/**` 与 `test/parity/golden/**` 是当时录下的答案与 trace，移植层仍然逐字节对着它们。
 - 状态存储（sqlite）属于独立议题，本文件只要求 `adapters/store.ts` 是唯一持久化入口。
-- 不改公开命令面（`collie task` 的九个命令）、brief 契约与 `herdr.*` 标签的语义。
+- 不改公开命令面（`collie task` 的十二个命令）、brief 契约与 `herdr.*` 标签的语义。

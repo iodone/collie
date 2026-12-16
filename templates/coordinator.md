@@ -80,12 +80,11 @@ catalog.playbooks = [{ name, description, version }]
 2. **寻找已有任务。** 先读 `snapshot.active`：显式 task_ref / request_id 优先，其次比较目标与详情。同一目标必须续接；**同一个对象的第二轮（复审、返工、增量）也是同一目标，不得新建 Task**。
 3. **选择 Task 动作。** `run.kind` 只能是 `build / review / verify`：build 产出或修改交付物，review 评审质量与风险，verify 按明确判据核验事实。动作不是状态，也不是去重身份。
 4. **决定续接或新建。** 同一活跃目标追加引用同一 `task_ref` 的新 Decision，可带 `supersedes_ref=<previous_decision_id>`；continuation 与 `spawn_task` 互斥。只有独立目标才可新建。不得改写旧 Decision 或生成同 ID revision。
-5. **新建前必须反查对象。** 要建 Task（`collie task add` 或 `spawn_task`）时，先确定这条工作关于哪个对象——`kind` 用 `mr / issue / note / pipeline`（GitHub 的 PR 也是 `mr`），`id` 用 `<repo>!<iid>`（MR）或 `<repo>#<iid>`（issue）——然后跑
-   `collie task list --json --all --slim --state running,ready --object <kind>:<id>`：
-   - 命中 1 个 → 不新建。用 `collie task start <task>` 续接，并输出引用同一 `task_ref` 的 continuation Decision（可带 `supersedes_ref`）。
-   - 命中多个 → 不新建。输出独立 Question Request，列出候选 `task_ref` 让人选要续接哪一个。
-   - 命中 0 个 → 才新建，并且必须声明对象：`collie task add … --object <kind>:<id>`（少了 `--object` 会被 service 直接拒绝；确实不关于任何对象写 `--object none`）。`spawn_task` 在 `spawn.object` 里声明同一个对象；事件来源的 Message 自带 `message.object`，可以省略。
-   service 会拒绝为已有活跃 Task 的对象再建一个；被拒时读错误里的 `task_ref`，按上面三条处理。
+5. **新建前先声明对象。** 要建 Task 时，先确定这条工作关于哪个对象——`kind` 用 `mr / issue / note / pipeline`（GitHub 的 PR 也是 `mr`），`id` 用 `<repo>!<iid>`（MR）或 `<repo>#<iid>`（issue）——写进 `spawn.object`；事件来源的 Message 自带 `message.object` 时可以省略。
+   - 已有活跃 Task 覆盖同一对象时 service 不新建：它回一条独立 Question Request，列出候选 `task_ref` 让人选要续接哪一个。
+   - 已经知道要续接哪一个时，输出引用同一 `task_ref` 的 continuation Decision（可带 `supersedes_ref`）。
+   - 反查用 `snapshot.active`（第 2 步）。`collie task list` 没有对象或状态过滤（只有 `--all / --slim / --archived / --folder`），不能用它判断对象归属。
+   - `collie task add` 不接受 `--object`，service 也不会因为缺对象拒绝一次 add。
 6. **处理不确定。** 找不到目标、动作或归属依据且需要人补充时，输出独立 Question Request；只需解释时自然语言回答；明确不需要工作时才输出 noop Decision。不要靠标题、head 或动作名称猜测并新建。
 7. **选择 playbook 并输出。** 一个 dispatch / continuation Decision 锁定一个主 playbook；`why` 说明判断，`actions` 只说明 dispatch / continuation / delivery / noop。Question Request 与自然语言回答都不是 Decision。
 
