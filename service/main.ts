@@ -21,6 +21,7 @@ import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type Coordina
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
@@ -97,11 +98,14 @@ const LANE_COOLDOWN_MS = 5 * 60 * 1000;
  * One turn at a time over the task stores. A list is held for as long as its pass runs — a list
  * with tasks stays open while every task's terminals are read — and a second flock in this process
  * would block the whole event loop, so the store refuses it. Callers take turns instead: the tick,
- * the watcher and a read never hold one list at the same time.
+ * the watcher, a read and a spawn never hold one list at the same time. A path that already holds
+ * the turn (a pass that asks the task command itself) runs on: it must not queue behind itself.
  */
+const inStoreTurn = new AsyncLocalStorage<true>();
 let storeTurn: Promise<unknown> = Promise.resolve();
 function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
-  const run = storeTurn.then(body, body);
+  if (inStoreTurn.getStore()) return body();
+  const run = storeTurn.then(() => inStoreTurn.run(true, body), () => inStoreTurn.run(true, body));
   storeTurn = run.then(() => {}, () => {});
   return run;
 }
@@ -1060,7 +1064,7 @@ export class CollieService {
   #snapshotRunner(): TaskRunner {
     const fallback = this.#runner();
     if (!this.#options.taskStore) return fallback;
-    return async (args: string[]) => {
+    return async (args: string[]) => await withStoreTurn(async () => {
       if (args[0] === "list") {
         const settings = readSettings(settingsPath());
         const ported = await listTasks({
@@ -1084,13 +1088,14 @@ export class CollieService {
         if (ported.ok) return ported.view;
       }
       return fallback(args);
-    };
+    });
   }
 
-  /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
-  /** The task layer this service asks: the one a test injects, else its own. */
+  /** The task layer this service asks: the one a test injects, else its own. Every call takes its
+   *  turn over the stores, so a projection or a pass that holds a list open is waited for. */
   #runner(): TaskRunner {
-    return this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
+    const run = this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
+    return (args: string[]) => withStoreTurn(async () => await run(args));
   }
 
   #agentOptions(): HerdrAgentOptions {
@@ -1186,7 +1191,7 @@ export class CollieService {
     };
     let bound: Json | null = null;
     const spawned = await spawnHerdrTask(effective, rule, {
-      ...this.#options.agent,
+      ...this.#agentOptions(),
       onSpawn: async (task) => {
         // What this Task is about, in the Message object's own words: a later round about the
         // same object has to find it instead of spawning beside it. The spawn's own declaration
