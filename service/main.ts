@@ -1169,7 +1169,7 @@ export class CollieService {
     const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     const rule = {
       to: {
-        kind: "herdr_task", space: decision.space,
+        kind: "task", space: decision.space,
         ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
