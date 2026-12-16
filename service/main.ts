@@ -27,7 +27,8 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { projectIngress, projectQueue, readOutcome, readPolicy, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { loadObjects } from "./objects.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
@@ -89,6 +90,8 @@ type Json = Record<string, any>;
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 // The same FYI is told once per window, then only counted.
 const FYI_WINDOW_MS = 60 * 60 * 1000;
+// The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
+const WORKSPACE_GUIDE_BYTES = 800;
 
 export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
 
@@ -158,6 +161,7 @@ export class CollieService {
     this.ingress = new Ingress();
     const snapshotPath = join(this.stateDir, "ingress.json");
     if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    this.#seedPolicy();
     // The Settings page reads this when the window cannot run the CLI. At boot it is seeded without
     // the health probe, so starting the service runs nothing but its own bookkeeping.
     void this.refreshSettingsSnapshot(false);
@@ -907,7 +911,38 @@ export class CollieService {
   }
 
   #policy(space: string): string {
-    return readPolicy(this.stateDir, space);
+    // What this Space runs on: its own policy, else Everywhere's — which may be nothing at all.
+    return resolvePolicy(this.#taskSettings(), { space: space || null }).value.slice(0, POLICY_MAX);
+  }
+
+  /** The first start fills Everywhere with Collie's own standing instructions, once. */
+  #seedPolicy(): void {
+    const marker = join(this.stateDir, "policy-initialized");
+    if (existsSync(marker)) return;
+    const settings = this.#taskSettings();
+    const own = (settings.everywhere as Json | undefined)?.policy;
+    if (typeof own !== "string" || own === "") {
+      this.#writeJson(this.#settingsPath(), setPolicy(settings, { layer: "everywhere", space: null, machine: null }, DEFAULT_POLICY));
+    }
+    writeFileSync(marker, new Date().toISOString());
+  }
+
+  /** The Space folder's own AGENTS.md / CLAUDE.md, truncated, with their paths. */
+  #workspaceGuide(space: string): { path: string; text: string }[] {
+    const folder = this.spaces.get(space)?.folder;
+    if (!folder) return [];
+    const guide: { path: string; text: string }[] = [];
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const path = join(folder, name);
+      try {
+        // Budgeted in bytes, not characters: a CJK guide at 1200 characters is ~3.6 KB and would
+        // push the queue, the active Tasks and the policy out of the 4 KB Case. A character cut in
+        // half decodes to U+FFFD at the very end, which is a fair price for a bound.
+        const cut = readFileSync(path).subarray(0, WORKSPACE_GUIDE_BYTES);
+        guide.push({ path, text: new TextDecoder().decode(cut) });
+      } catch {}
+    }
+    return guide;
   }
 
   #coordinatorSettings(): Json {
@@ -986,6 +1021,8 @@ export class CollieService {
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
+      taskObjects: loadObjects(this.stateDir),
+      workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
 
