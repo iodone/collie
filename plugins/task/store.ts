@@ -40,15 +40,19 @@ try {
  *  first blocks forever — and it blocks the whole event loop, so a service that opens one store
  *  for writing twice stops answering anything. A conflicting second open is refused instead: the
  *  caller gets an error it can log and skip. Two readers still share one lock, as they always did. */
-const held = new Map<string, { write: boolean; count: number }>();
+const held = new Map<string, { write: boolean; count: number; first: string }>();
 
 /** Take a lock file; the function that lets it go. */
 function acquire(lockPath: string, write: boolean): () => void {
   const current = held.get(lockPath);
-  if (current && (current.write || write)) throw new Error(`${lockPath} is already locked in this process`);
+  // The refusal names who holds it: a leaked handle is otherwise invisible until something waits.
+  if (current && (current.write || write)) {
+    throw new Error(`${lockPath} is already locked in this process (held by ${current.first})`);
+  }
   const handle = openSync(lockPath, "a");
   flock?.(handle, write ? LOCK_EX : LOCK_SH);
-  held.set(lockPath, { write: current?.write ?? write, count: (current?.count ?? 0) + 1 });
+  const first = current?.first ?? (new Error("acquired").stack ?? "").split("\n").slice(2, 6).map((line) => line.trim()).join(" <- ");
+  held.set(lockPath, { write: current?.write ?? write, count: (current?.count ?? 0) + 1, first });
   let released = false;
   return () => {
     if (released) return;
