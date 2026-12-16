@@ -47,7 +47,7 @@ export function autoView(input: { prefix: string; folder: string; automation: Js
   view.ref = autoRef(input.prefix, a);
   view.from = a.from ? fromText(a.from) : null;
   view.folder = input.folder;
-  view.machine = null; // herdr-task --on <machine> names it, so a list across machines says whose it is
+  view.machine = null; // the local list names no machine; a list across machines says whose each one is
   view.prefix = input.prefix;
   view.every = a.every?.text ?? null;
   view.trigger = triggerWords({ every: a.every ?? null, on: a.on ?? undefined, from: a.from ? fromText(a.from) : null, match: a.match ?? null });

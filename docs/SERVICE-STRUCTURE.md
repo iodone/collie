@@ -1,6 +1,6 @@
 # Collie · Service 内部结构
 
-**核心：** CollieService 是 Task 事实与状态转移的唯一写入者；`vendor/herdr-task/**` 是仓库里的参考实现，没有任何运行期角色。
+**核心：** CollieService 是 Task 事实与状态转移的唯一写入者。
 
 ---
 
@@ -71,8 +71,8 @@ service/
 
 ---
 
-## 4. vendor 与跨机器
+## 4. 跨机器
 
-- `vendor/herdr-task/**` 与 `mods/collie-artifacts/runtime/artifact_adapter.py` 是仓库里的参考实现：安装器不安装它们，运行期不启动它们，没有命令转发给它们，也没有测试运行它们。task 与 artifact 命令由 `service/flows/*` 自己回答，运行期不 spawn 解释器。
+- task 与 artifact 命令由 `service/flows/*` 自己回答，运行期不 spawn 解释器。
 - `--on <machine>` 在对端执行 `collie <verb>`（`hc exec --on <machine> -- collie task|artifact|auto|home|…`，远端 tick 是 `collie service tick`），所以对端装的必须是当前版本的 Collie。
 - 把连着的机器升到当前版本是 `collie machines sync` 的事：工具在本机稳定 30 秒后、或对端刚连上时同步一次，`--check` 只报告，`--force` 覆盖对端改过的模板。

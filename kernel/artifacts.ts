@@ -155,7 +155,7 @@ export function noteBody(input: {
 
 export class ArtifactError extends Error {}
 
-/** A folder's slug in Collie's store (the same rule as herdr-task). */
+/** A folder's slug in Collie's store. */
 export function slugOf(folder: string, home: string): string {
   const under = folder === home || folder.startsWith(`${home}/`);
   const rel = under ? relativeTo(folder, home) : folder;

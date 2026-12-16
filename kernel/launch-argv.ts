@@ -68,7 +68,7 @@ export function ownRules(browserPath?: string | null): string[] {
   return rules;
 }
 
-/** An agent's argv with its own herdr-task commands allowed (Claude Code and Codex). */
+/** An agent's argv with Collie's own commands allowed (Claude Code and Codex). */
 export function ownArgv(argv: string[], input: {
   entry: string; browserPath?: string | null;
   /** The settings file `--settings` may name instead of inline JSON, read by the caller. */
