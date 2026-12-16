@@ -20,6 +20,7 @@ import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -94,19 +95,19 @@ type Json = Record<string, any>;
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 
 /**
- * A store another pass in this process still holds is refused, not waited for: a second flock would
- * block the whole event loop. A read waits for it to be let go instead of failing the caller.
+ * One turn at a time over the task stores. A list is held for as long as its pass runs — a list
+ * with tasks stays open while every task's terminals are read — and a second flock in this process
+ * would block the whole event loop, so the store refuses it. Callers take turns instead: the tick,
+ * the watcher and a read never hold one list at the same time.
  */
-async function whenStoreFree<T>(body: () => Promise<T>, attempts = 60): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await body();
-    } catch (error) {
-      const message = String((error as Error)?.message ?? error);
-      if (attempt >= attempts || !message.includes("already locked in this process")) throw error;
-      await Bun.sleep(100);
-    }
-  }
+let storeTurn: Promise<unknown> = Promise.resolve();
+const inTurn = new AsyncLocalStorage<true>();
+function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
+  // Already inside a turn (a pass asks the service's own task command): it holds the turn.
+  if (inTurn.getStore()) return body();
+  const run = storeTurn.then(() => inTurn.run(true, body), () => inTurn.run(true, body));
+  storeTurn = run.then(() => {}, () => {});
+  return run;
 }
 // The same FYI is told once per window, then only counted.
 const FYI_WINDOW_MS = 60 * 60 * 1000;
@@ -1626,7 +1627,7 @@ export class CollieService {
 
   /** Every list, slim, as the Inbox reads them. */
   async #listAll(): Promise<Json> {
-    return await whenStoreFree(async () => await this.#listAllOnce());
+    return await withStoreTurn(async () => await this.#listAllOnce());
   }
 
   async #listAllOnce(): Promise<Json> {
@@ -1747,7 +1748,7 @@ export class CollieService {
   }
 
   async taskCommand(args: string[]): Promise<Json> {
-    return await whenStoreFree(async () => await this.#taskCommandOnce(args));
+    return await withStoreTurn(async () => await this.#taskCommandOnce(args));
   }
 
   async #taskCommandOnce(args: string[]): Promise<Json> {
@@ -2053,6 +2054,8 @@ export class CollieService {
 
   /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
   async watchTasks(): Promise<Json> {
+    return await withStoreTurn(async () => {
+
     if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
     const settings = readSettings(settingsPath());
     return await watchAgents({
@@ -2065,10 +2068,14 @@ export class CollieService {
       templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
       worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
       state: this.#watch,
-    });
+    });    });
   }
 
   async tickTasks(): Promise<Json> {
+    return await withStoreTurn(async () => await this.#tickOnce());
+  }
+
+  async #tickOnce(): Promise<Json> {
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room, and the machine's own answer says whether it has room.
     const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
@@ -2150,8 +2157,13 @@ export class CollieService {
       console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
       return [] as string[];
     });
-    await this.reconcileReadyReceipts();
-    const rejudged = await this.#flushDueLanes();
+    await this.reconcileReadyReceipts().catch((error) => {
+      console.error(`collie receipt reconcile failed: ${error instanceof Error ? error.message : error}`);
+    });
+    const rejudged = await this.#flushDueLanes().catch((error) => {
+      console.error(`collie lane flush failed: ${error instanceof Error ? error.message : error}`);
+      return 0;
+    });
     return { ...result, ...report, reaped, rejudged };
   }
 
@@ -2691,7 +2703,7 @@ if (import.meta.main) {
     finally { draining = false; }
   };
   await drain();
-  await service.tickTasks();
+  await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
   setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
   setInterval(drain, 1000);
