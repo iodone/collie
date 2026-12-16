@@ -1,6 +1,6 @@
 // `collie autopilot list | on | off | set | run-now`: what a space's Autopilot is, its switch, a
-// wake now, and the fields it sets itself. The kernel's words are checked against the vendored
-// command in test/autopilot.test.ts; this drives the commands over a fixed state and settings file.
+// wake now, and the fields it sets itself. The kernel's words are checked against the recorded
+// answers in test/autopilot.test.ts; this drives the commands over a fixed state and settings file.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -163,12 +163,12 @@ function scrub(value: unknown, home: string, folder: string): unknown {
   return value;
 }
 
-describe("the vendored command's own answers", () => {
+describe("the recorded answers", () => {
   test("list, on, off and set say and write what it says and writes", async () => {
-    const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-autopilot-commands.json", import.meta.url), "utf8"));
+    const recorded = JSON.parse(readFileSync(new URL("./goldens/autopilot-commands.json", import.meta.url), "utf8"));
     const box = sandbox();
     const steps = [];
-    for (const step of vendor.steps as { argv: string[] }[]) {
+    for (const step of recorded.steps as { argv: string[] }[]) {
       const [sub, ...args] = step.argv;
       const result = sub === "list" ? await listCommand({ ...box, args })
         : sub === "show" || sub === "heartbeat" ? await readCommand({ ...box, args, sub })
@@ -184,6 +184,6 @@ describe("the vendored command's own answers", () => {
         settings: file === null ? {} : { everywhere: file.everywhere?.autopilot ?? null, sp1: file.spaces?.sp1?.autopilot ?? null },
       });
     }
-    expect(scrub(steps, box.home, join(box.dir, "folder"))).toEqual(scrub(vendor.steps, vendor.home, vendor.folder));
+    expect(scrub(steps, box.home, join(box.dir, "folder"))).toEqual(scrub(recorded.steps, recorded.home, recorded.folder));
   }, 30_000);
 });

@@ -21,7 +21,7 @@ const EFFORTS = ["high", "low", "lowest", "max", "medium", "minimal", "none", "u
 export const PROOF_WORDS = "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, "
   + "plus a \"Not proven\" list; then say ready with --proof <its id>";
 
-// The vendored code tests these for truth, and an empty mapping is falsy there but not here.
+// An argv is only an argv when it has words, and a mapping only counts when it has keys.
 const hasArgv = (pick: Json): boolean => Array.isArray(pick.argv) && pick.argv.length > 0;
 const nonEmpty = (value: unknown): Json | undefined =>
   (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0 ? value as Json : undefined);
@@ -101,7 +101,7 @@ export function workerPick(input: Layered & { task: Json; agent?: string }): Jso
   return pick;
 }
 
-/** An argv given on the command line (--argv), as the vendored command takes it. */
+/** An argv given on the command line (--argv). */
 export function agentArgvFrom(json: string): string[] {
   let given: unknown;
   try { given = JSON.parse(json); } catch { throw new Error("--argv must be a JSON list"); }

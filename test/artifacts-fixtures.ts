@@ -1,7 +1,6 @@
-// The artifact commands, as one script per sandbox. test/goldens/artifacts.json holds what the
-// adapter printed for each step (recorded once, while it was still the baseline); the ported flow
-// has to print the same words. Both sides run through here, so a step, a sandbox and a scrubbed
-// answer mean the same thing to each.
+// The artifact commands, as one script per sandbox. test/goldens/artifacts.json holds the answer
+// each step leaves in that sandbox, recorded once; the flow has to print the same words. A step, a
+// sandbox and a scrubbed answer mean the same thing to the recording and to the run.
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -10,8 +9,8 @@ import { join } from "node:path";
 
 export type Step = {
   name: string; args: string[];
-  /** Compare the words only, wherever each side prints them: the baseline wrote this one to stderr
-   *  with a zero exit, and the port answers with it as its text (the CLI prints an answer on stdout). */
+  /** Compare the words only, wherever they are printed: this step's answer is text the CLI puts on
+   *  stdout, and the recording kept it on stderr with a zero exit. */
   words?: boolean;
 };
 export type Case = { name: string; steps: Step[] };
@@ -21,7 +20,7 @@ export type Sandbox = {
   base: string; home: string; store: string; app: string; bin: string; folder: string; env: Record<string, string>;
 };
 
-/** What a command answers with, given a sandbox: the adapter's process, or the ported flow. */
+/** What a command answers with, given a sandbox. */
 export type Exec = (args: string[], box: Sandbox) => Promise<Answer>;
 
 const RECIPE = {

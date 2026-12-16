@@ -13,11 +13,11 @@ import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Json } from "../plugins/agent/provider.ts";
 
 // What an Assistant knows of the person's settings, and what every agent is taught about
-// Reactions: the ported kernel is compared with the vendored command's answers for fixed settings
-// (test/goldens/vendor-settings.json, captured once), then the two passes are driven.
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-settings.json", import.meta.url), "utf8"));
-const NOW = vendor.now as number;
+// Reactions: the kernel is compared with the answers recorded for fixed settings
+// (test/goldens/settings.json, captured once), then the two passes are driven.
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/settings.json", import.meta.url), "utf8"));
+const NOW = recorded.now as number;
 
 const BASE: Json = { tasks: { worktrees: true, base: "main", start_notes: "Read the README", finish_notes: "" },
   driver: { agent: "codex", model: "gpt-5", effort: "high" }, agents: { reactions: true, feedback: true } };
@@ -47,45 +47,45 @@ const CASES: [string, string | null, string][] = [
 ];
 
 describe("what an Assistant knows of the person's settings", () => {
-  test("the layers, the values that apply and an agent pick are the vendored command's", () => {
+  test("the layers, the values that apply and an agent pick are the recorded ones", () => {
     expect(Object.fromEntries([["empty", null], ["machine", "alpha"], ["space", "alpha"], ["old_reactions", null]]
-      .map(([name, space]) => [`${name}/${pyKey(space as string | null)}`, layers(SETTINGS[name as string], space as string | null)]))).toEqual(vendor.layers);
-    expect(Object.fromEntries(Object.keys(SETTINGS).map((name) => [name, resolveSettings(layers(SETTINGS[name], "alpha"))]))).toEqual(vendor.resolve);
+      .map(([name, space]) => [`${name}/${pyKey(space as string | null)}`, layers(SETTINGS[name as string], space as string | null)]))).toEqual(recorded.layers);
+    expect(Object.fromEntries(Object.keys(SETTINGS).map((name) => [name, resolveSettings(layers(SETTINGS[name], "alpha"))]))).toEqual(recorded.resolve);
     expect({
       pick: pickWords({ agent: "codex", model: "gpt-5", effort: "high" }, "unset"),
       argv: pickWords({ argv: ["/usr/local/bin/codex", "--no-daemon"] }, "unset"),
       none: pickWords(null, "unset"),
       empty: pickWords({}, "unset"),
-    }).toEqual(vendor.pick_words);
+    }).toEqual(recorded.pick_words);
   });
 
-  test("the block's lines, the block, its digest and a notice are the vendored command's", () => {
-    expect(Object.fromEntries(CASES.map(([name, space, auto]) => [`${name}/${pyKey(space)}/${auto}`, rowsOf(name, space, auto)]))).toEqual(vendor.rows);
+  test("the block's lines, the block, its digest and a notice are the recorded ones", () => {
+    expect(Object.fromEntries(CASES.map(([name, space, auto]) => [`${name}/${pyKey(space)}/${auto}`, rowsOf(name, space, auto)]))).toEqual(recorded.rows);
     expect(Object.fromEntries([["empty", null, "off"], ["space", "alpha", "on"], ["notes_both", null, "off"]]
-      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, block(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(vendor.block);
+      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, block(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(recorded.block);
     expect(Object.fromEntries([["empty", null, "off"], ["space", "alpha", "on"]]
-      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, digest(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(vendor.digest);
+      .map(([name, space, auto]) => [`${name}/${pyKey(space as string | null)}/${auto}`, digest(rowsOf(name as string, space as string | null, auto as string))]))).toEqual(recorded.digest);
     expect({
       none: parseLabel(null), empty: parseLabel(""), some: parseLabel("agent:abc123,base:def456"), broken: parseLabel("agent"),
-    }).toEqual(vendor.parse);
+    }).toEqual(recorded.parse);
     const changed = (keys: string[]) => rowsOf("space", "alpha", "on").filter((row) => keys.includes(row.key));
     expect({
       one: notice(changed(["base"])), two: notice(changed(["worktrees", "reactions"])),
       autopilot: notice(changed(["autopilot"])), feedback: notice(changed(["feedback"])),
-    }).toEqual(vendor.notice);
+    }).toEqual(recorded.notice);
   });
 });
 
 describe("schedules, Autopilot and Reactions", () => {
-  test("a rule from plain words, and what sets a thing off, are the vendored command's", () => {
+  test("a rule from plain words, and what sets a thing off, are the recorded ones", () => {
     const texts = ["hourly", "every hour", "every 30 minutes", "every 2 hours on weekdays from 8:00 to 18:00",
       "weekdays 9:00", "daily 9:00,17:30", "mon,thu 8:15", "at 9:00", "every 5 minutes"];
-    expect(Object.fromEntries(texts.map((text) => [text, parseEvery(text, NOW)]))).toEqual(vendor.schedule.parse_every);
+    expect(Object.fromEntries(texts.map((text) => [text, parseEvery(text, NOW)]))).toEqual(recorded.schedule.parse_every);
     expect(Object.fromEntries(["", "daily", "weekdays", "weekends", "mon,thu", "every mon and fri"].map((text) => [text, parseDays(text)])))
-      .toEqual(vendor.schedule.parse_days);
-    expect(Object.fromEntries(["9:00", "18.30", "09:05"].map((text) => [text, parseHhmm(text)]))).toEqual(vendor.schedule.parse_hhmm);
+      .toEqual(recorded.schedule.parse_days);
+    expect(Object.fromEntries(["9:00", "18.30", "09:05"].map((text) => [text, parseHhmm(text)]))).toEqual(recorded.schedule.parse_hhmm);
     const daySets = [[0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4], [5, 6], [0, 3]];
-    expect(Object.fromEntries(daySets.map((days) => [pyList(days), daysWords(days)]))).toEqual(vendor.schedule.days_words);
+    expect(Object.fromEntries(daySets.map((days) => [pyList(days), daysWords(days)]))).toEqual(recorded.schedule.days_words);
     expect({
       at: triggerWords({ every: parseEvery("weekdays 9:00,17:30", NOW) }),
       interval: triggerWords({ every: parseEvery("every 2 hours on weekdays from 8:00 to 18:00", NOW) }),
@@ -94,18 +94,18 @@ describe("schedules, Autopilot and Reactions", () => {
       events: triggerWords({ on: ["ready", "stalled"] }),
       both: triggerWords({ every: parseEvery("daily 9:00", NOW), on: ["ready"] }),
       none: triggerWords({}),
-    }).toEqual(vendor.schedule.trigger_words);
+    }).toEqual(recorded.schedule.trigger_words);
     // A one-off rule takes the same words as a task's --at.
     expect(parseEvery("once 2026-11-05 9:00", NOW)).toEqual({ text: "once 2026-11-05 9:00", kind: "once", at: "2026-11-05 09:00" });
   });
 
-  test("what applies of Autopilot, and the Reactions words, are the vendored command's", () => {
+  test("what applies of Autopilot, and the Reactions words, are the recorded ones", () => {
     const eff = resolve({ d: STATE, a: STATE.spaces.alpha, space: "alpha", cfg: SETTINGS.space, now: NOW });
-    expect(eff).toEqual(vendor.autopilot.resolve_space);
-    expect(resolve({ d: STATE, a: null, space: null, cfg: SETTINGS.empty, now: NOW })).toEqual(vendor.autopilot.resolve_everywhere);
-    expect(triggerOf(eff)).toBe(vendor.autopilot.trigger_of);
-    expect({ alpha: directionOf("alpha", SETTINGS.space), none: directionOf(null, SETTINGS.empty) }).toEqual(vendor.autopilot.direction_of);
-    expect({ space: autopilotLayers(SETTINGS.space, "alpha"), empty: autopilotLayers(SETTINGS.empty, null) }).toEqual(vendor.autopilot.layers);
+    expect(eff).toEqual(recorded.autopilot.resolve_space);
+    expect(resolve({ d: STATE, a: null, space: null, cfg: SETTINGS.empty, now: NOW })).toEqual(recorded.autopilot.resolve_everywhere);
+    expect(triggerOf(eff)).toBe(recorded.autopilot.trigger_of);
+    expect({ alpha: directionOf("alpha", SETTINGS.space), none: directionOf(null, SETTINGS.empty) }).toEqual(recorded.autopilot.direction_of);
+    expect({ space: autopilotLayers(SETTINGS.space, "alpha"), empty: autopilotLayers(SETTINGS.empty, null) }).toEqual(recorded.autopilot.layers);
     expect({
       on: Object.fromEntries([["empty", null], ["everywhere", "alpha"], ["space", "alpha"], ["old_reactions", null]]
         .map(([name, space]) => [String(space), reactionsOn(space as string | null, SETTINGS[name as string])])),
@@ -116,7 +116,7 @@ describe("schedules, Autopilot and Reactions", () => {
       repo_of: Object.fromEntries(["iodone/collie", "https://github.com/iodone/collie.git", "www.github.com/a/b/", "nope", null].map((value) => [String(value), repoOf(value)])),
       told: { on: told(true), off: told(false), on_space: told(true, "space") },
       agent_note_words: { on: GUIDE, off: OFF },
-    }).toEqual(vendor.reactions);
+    }).toEqual(recorded.reactions);
   });
 });
 

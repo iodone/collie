@@ -8,11 +8,10 @@ import { automationsPass, statusOf } from "../service/flows/automations.ts";
 import { locate, openStore, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Automations: the ported words, lookups, events and next times are compared with the vendored
-// command's answers for fixed records (test/goldens/vendor-auto.json, captured once), then fired.
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-auto.json", import.meta.url), "utf8"));
-const NOW = vendor.now as number;
+// Automations: the words, lookups, events and next times are compared with the answers recorded for fixed records (test/goldens/auto.json, captured once), then fired.
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/auto.json", import.meta.url), "utf8"));
+const NOW = recorded.now as number;
 
 const AUTO: Json = {
   id: 1, title: "Nightly  build ", prompt: "do it", mode: "here", agent: "codex", on: ["ready", "failed"],
@@ -23,11 +22,11 @@ const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", o
 const view = (automation: Json, enabled = true) => autoView({ prefix: "FOLD", folder: "/repo/collie", automation, enabled });
 
 describe("an automation", () => {
-  test("its words, its id, its view and its line are the vendored command's", () => {
+  test("its words, its id, its view and its line are the recorded ones", () => {
     expect({
       ready: parseOn("ready"), "ready,failed": parseOn("ready,failed"), "ready failed": parseOn("ready failed"), " READY , failed ": parseOn(" READY , failed "),
-    }).toEqual(vendor.parse_on);
-    for (const [text, expected] of Object.entries(vendor.parse_on_bad)) {
+    }).toEqual(recorded.parse_on);
+    for (const [text, expected] of Object.entries(recorded.parse_on_bad)) {
       if (typeof expected === "string") expect(() => parseOn(text)).toThrow(expected);
     }
     const found = (ref: string) => {
@@ -37,35 +36,35 @@ describe("an automation", () => {
         return String(error instanceof Error ? error.message : error);
       }
     };
-    expect(Object.fromEntries(["A1", "1", "FOLD-A1", "fold-a1", "OTHER-A1", "x", "A9"].map((ref) => [ref, found(ref)]))).toEqual(vendor.find_auto);
-    expect({ time: view(AUTO), event: view(EVENT_AUTO) }).toEqual(vendor.auto_view);
+    expect(Object.fromEntries(["A1", "1", "FOLD-A1", "fold-a1", "OTHER-A1", "x", "A9"].map((ref) => [ref, found(ref)]))).toEqual(recorded.find_auto);
+    expect({ time: view(AUTO), event: view(EVENT_AUTO) }).toEqual(recorded.auto_view);
     expect({
       time: autoLine(view(AUTO)), event: autoLine(view(EVENT_AUTO)),
       paused: autoLine({ ...view(AUTO), paused: true }), off: autoLine({ ...view(AUTO), enabled: false }),
       error: autoLine({ ...view(AUTO), last_error: { message: "It has no space to start in." } }),
-    }).toEqual(vendor.auto_line);
+    }).toEqual(recorded.auto_line);
   });
 
-  test("what it matches, what set it off, its next time and how a task is are the vendored command's", () => {
+  test("what it matches, what set it off, its next time and how a task is are the recorded ones", () => {
     expect({
       words: matches(AUTO, { title: "The nightly build again", branch: null }),
       words_missing: matches(AUTO, { title: "Something else", branch: null }),
       none: matches(EVENT_AUTO, { title: "Anything", branch: null }),
       branch: matches({ match: "branch:task/*" }, { title: "x", branch: "task/1-x" }),
       branch_no: matches({ match: "branch:task/*" }, { title: "x", branch: "main" }),
-    }).toEqual(vendor.matches);
+    }).toEqual(recorded.matches);
     expect({
       own: eventBrief("ready", { ref: "FOLD-1", title: "Ship   it " }),
       here: eventBrief("failed", { ref: "FOLD-2", title: "Other" }, { machine: null, folder: "/repo/other" }),
       machine: eventBrief("stalled", { ref: "FOLD-3", title: "Third" }, { machine: "vm-b", folder: "/srv/app" }),
-    }).toEqual(vendor.event_brief);
+    }).toEqual(recorded.event_brief);
     expect({
       weekdays: nextRun(parseEvery("weekdays 9:00", NOW), NOW),
       daily: nextRun(parseEvery("daily 9:00,17:30", NOW), NOW),
       interval: nextRun(parseEvery("every 30 minutes", NOW), NOW),
       once_past: nextRun(parseEvery("once 2023-11-01 9:00", NOW), NOW),
       none: nextRun(null, NOW),
-    }).toEqual(vendor.next_run);
+    }).toEqual(recorded.next_run);
     expect({
       todo: statusOf({ state: "todo" }, []),
       ready: statusOf({ state: "ready" }, [{ status: { state: "working" } }]),
@@ -73,10 +72,10 @@ describe("an automation", () => {
       done: statusOf({ state: "running" }, [{ status: "done" }, { status: "working" }]),
       stopped: statusOf({ state: "running" }, []),
       odd: statusOf({ state: "running" }, [{ status: "weird" }]),
-    }).toEqual(vendor.status_of);
+    }).toEqual(recorded.status_of);
   });
 
-  test("what happened to tasks since the last look is the vendored command's", () => {
+  test("what happened to tasks since the last look is the recorded answer", () => {
     const facts = (over: Json = {}): Json => ({
       id: 1, ref: "FOLD-1", title: "Ship it", branch: null, state: "running", status: "working",
       needs: null, attention: null, automation: null, starting: false, ...over,
@@ -92,7 +91,7 @@ describe("an automation", () => {
       second: second.map(([event, f]) => [event, f.id]),
       third: third.map(([event, f]) => [event, f.id]),
       seen: seen2,
-    }).toEqual(vendor.diff_events);
+    }).toEqual(recorded.diff_events);
   });
 });
 

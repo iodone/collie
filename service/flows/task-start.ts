@@ -81,8 +81,7 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
     read.close(false);
   }
 
-  // An agent at work on it is the vendored command's refusal to word; the others it ends once the
-  // new agent has started.
+  // An agent at work on it is a refusal; the others it ends once the new agent has started.
   const listed = await liveOfTask(options.run, key, since);
   const existing: Json[] = [];
   for (const agent of listed.agents) existing.push(await detail(options.run, agent));
@@ -208,8 +207,8 @@ export async function startTask(options: StartOptions): Promise<StartResult> {
       });
     }
 
-    // start answers with the task as it stands, not with a poll of the agent it just started: the
-    // vendored command builds this view without its live terminals.
+    // start answers with the task as it stands, not with a poll of the agent it just started: this
+    // view is built without its live terminals.
     const view = viewTask({
       identity: { key: store.key(current), prefix: store.prefix, ref: store.ref(current), folder: loc.folder },
       task: current, running: [], known: false, now, mutable: false,

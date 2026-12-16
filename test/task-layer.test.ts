@@ -808,7 +808,7 @@ describe("ported start: what a start decides before an agent exists", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("an agent at work is the vendored command's refusal; the others end when the new one starts", async () => {
+  test("an agent at work is the recorded answer refusal; the others end when the new one starts", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const key = `${slugOf(root, folder)}#1`;

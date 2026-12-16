@@ -12,7 +12,7 @@ import type { RuntimeRunner } from "../runtime/runner.ts";
 export const AGAIN_MS = 12 * 3_600_000; // told or offered: not again within this (about a working session)
 export const FILING_MS = 10 * 60_000; // a filing under way: another --file of the same problem waits this long
 export const KEEP_MS = 90 * 24 * 3_600_000; // what's remembered of a problem, the person's No too
-const GH = process.env.HERDR_TASK_GH || "gh";
+const GH = process.env.COLLIE_GH || "gh";
 
 const statePath = (root: StoreRoot): string => join(root.dir, ".feedback.json");
 

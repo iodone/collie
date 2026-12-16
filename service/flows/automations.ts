@@ -296,7 +296,7 @@ const positional = (args: string[], skip: Set<string>): string[] => {
   return out;
 };
 
-/** `auto ...` as the CLI takes it; the words it answers are the vendored command's. */
+/** `auto ...` as the CLI takes it; the words it answers are the automations CLI's own. */
 export async function autoCommand(input: AutoOptions & { args: string[] }): Promise<{ view?: Json; rows?: Json[]; feed?: Json; text: string }> {
   const [sub, ...rest] = input.args;
   const folder = flag(rest, "folder") ?? process.cwd();
@@ -381,7 +381,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
   return { view, text };
 }
 
-/** The fields `auto add` / `auto edit` set, with the vendored command's refusals. */
+/** The fields `auto add` / `auto edit` set, with the refusals they answer. */
 async function setAutoFields(input: AutoOptions & { store: Store; automation: Json; args: string[]; adding?: boolean }): Promise<void> {
   const { store, automation: a, args } = input;
   const title = flag(args, "title");

@@ -86,7 +86,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 
 ## 命令接管与失败语义
 
-- 运行期命令必须经过 service；没有私有 adapter，service 自己执行。service 不可用时，状态变更命令直接失败。
+- 运行期命令必须经过 service，由 service 自己执行。service 不可用时，状态变更命令直接失败。
 - `collie task` 转发参数时保留调用方 `--folder`；未显式传入时由 CLI 补当前目录，避免 service 进程 cwd 改变 Task 的解析位置。
 - orphan Task 在 `add / start / ready / accept / done` 时先建立 Decision 关联，再执行命令；读取型 `list / show` 不产生隐式状态变化。
 - 每次 ready 以 `task_ref + ready_at` 幂等。adapter 已 ready 但 Receipt 未提交时，重试读取同一 ready 并补齐同一 Receipt，不重复新建；service 重启后按该键恢复。
@@ -119,7 +119,7 @@ space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另�
 
 人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie coordinator commit`，并先通过 `collie roles list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie reply`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
 
-app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次明文 key（配置里只留哈希与前缀）；`collie api GET /apps` 看前缀与活动；`collie api POST /app/rotate '{"name":"<name>"}'` 换 key（被替代的 key 立刻失效）；`collie api POST /app/remove '{"name":"<name>"}'` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错，不会降级到 shepherdr Assistant。
+app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次明文 key（配置里只留哈希与前缀）；`collie api GET /apps` 看前缀与活动；`collie api POST /app/rotate '{"name":"<name>"}'` 换 key（被替代的 key 立刻失效）；`collie api POST /app/remove '{"name":"<name>"}'` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错。
 
 事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie coordinator commit` 提交 envelope。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision 和 / 或 Request；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox Work，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
 
@@ -250,6 +250,9 @@ hc get <coordinator>
 bin/collie update --yes
 bin/collie doctor
 ```
+
+更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie doctor` 之后仍然报
+`running service predates the installed code: restart it`，说明重启没有成功。
 
 更新始终读取安装来源的 checkout，不跟随远端分支，也不从当前命令位置偷换来源。更新行为如下：
 

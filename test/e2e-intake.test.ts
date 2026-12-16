@@ -52,8 +52,8 @@ describe("Collie native client e2e", () => {
         run: { kind: "build", task_ref: null } }, request: null, message: null }),
     });
     const app = await service.createApp({ name: "e2e", space: "system-weaver" });
-    const socket = await serve(service);
-    const result = await nativeIntake(socket, {
+    const api = await serve(service);
+    const result = await nativeIntake(api, {
       native_id: "native-e2e-1", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!1",
       revision: { kind: "updated_at", value: "2026-11-19T12:00:00+00:00" },
@@ -104,8 +104,8 @@ describe("Collie native client e2e", () => {
       }),
     });
     const app = await service.createApp({ name: "e2e", space: "system-weaver" });
-    const socket = await serve(service);
-    const result = await nativeIntake(socket, {
+    const api = await serve(service);
+    const result = await nativeIntake(api, {
       native_id: "native-e2e-project", event: "merge_request.approved", occurred_at: "2026-11-19T12:00:00+00:00",
       source: "gitlab", subject: "group/collie!2",
       revision: { kind: "updated_at", value: "2026-11-19T12:00:00+00:00" },

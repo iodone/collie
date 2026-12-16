@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:collie:receipt:v1",
   "title": "Receipt",
-  "description": "任务交回来的回执。DESIGN §2.2 第 3 处：回执不是 agent 的最后一条消息，而是 herdr-task ready --summary/--details/--proof 三件套——最后一句可能被截断，且不含验收凭据。",
+  "description": "任务交回来的回执。DESIGN §2.2 第 3 处：回执不是 agent 的最后一条消息，而是 collie task ready --summary/--details/--proof 三件套——最后一句可能被截断，且不含验收凭据。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -33,14 +33,14 @@
       "description": "中台收到回执的时刻。"
     },
     "origin": {
-      "const": "herdr-task ready",
-      "description": "回执来源，冻结为 herdr-task ready。冻结它意味着：走这个 schema 的回执只能来自那三件套，不能来自截屏、日志尾巴或最后一条消息。"
+      "const": "collie task ready",
+      "description": "回执来源，冻结为 collie task ready。冻结它意味着：走这个 schema 的回执只能来自那三件套，不能来自截屏、日志尾巴或最后一条消息。"
     },
     "task": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "space", "state", "previous_state", "state_changed_at", "started_at"],
-      "description": "任务标识与状态。状态永远从 herdr-task 读，本设计不存第二份（DESIGN §3.3『不做的事』）——所以这里只带快照用的最小字段。",
+      "description": "任务标识与状态。状态永远从 task 层读，本设计不存第二份（DESIGN §3.3『不做的事』）——所以这里只带快照用的最小字段。",
       "properties": {
         "id": {
           "type": "string",
@@ -97,19 +97,19 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 4000,
-      "description": "herdr-task ready --summary：一句话说干完了什么。给人看的，进卡片正文。"
+      "description": "collie task ready --summary：一句话说干完了什么。给人看的，进卡片正文。"
     },
     "details": {
       "type": "string",
       "minLength": 1,
       "maxLength": 20000,
-      "description": "herdr-task ready --details：怎么干的、改了哪些面、有什么遗留。这是人验收要读的那一段。"
+      "description": "collie task ready --details：怎么干的、改了哪些面、有什么遗留。这是人验收要读的那一段。"
     },
     "proof": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "title", "refs"],
-      "description": "herdr-task ready --proof：验收凭据。**必填且 refs 至少一项**——没有凭据的 ready 不算完成，这是『回执 ≠ 最后一条消息』的实质。",
+      "description": "collie task ready --proof：验收凭据。**必填且 refs 至少一项**——没有凭据的 ready 不算完成，这是『回执 ≠ 最后一条消息』的实质。",
       "properties": {
         "id": {
           "type": "string",

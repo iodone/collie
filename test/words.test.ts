@@ -6,11 +6,10 @@ import {
 } from "../plugins/agent/words.ts";
 import type { Json } from "../plugins/agent/provider.ts";
 
-// Why a task waits, read from its agents' logs: the ported reader is compared with the vendored
-// command's answers for fixed logs, which it also wrote (test/goldens/words, captured once).
+// Why a task waits, read from its agents' logs: the ported reader is compared with the answers recorded for fixed logs, which it also wrote (test/goldens/words, captured once).
 const dir = join(import.meta.dir, "goldens", "words");
-const vendor = JSON.parse(readFileSync(join(dir, "answers.json"), "utf8").replaceAll("{DIR}", dir));
-const { now, paths, progress, stale_progress: staleProgress } = vendor.fixtures;
+const recorded = JSON.parse(readFileSync(join(dir, "answers.json"), "utf8").replaceAll("{DIR}", dir));
+const { now, paths, progress, stale_progress: staleProgress } = recorded.fixtures;
 
 const task = (name: string, over: Json = {}): Json => ({
   id: 1, state: "running", started_at: now - 3_600_000, created_at: now - 3_600_000,
@@ -31,14 +30,14 @@ describe("what an agent's log says about why its task waits", () => {
       from: spoken("<hc from=\"t2\"/>hello"),
       empty: spoken("<no-reply>"),
       none: spoken(null),
-    }).toEqual(vendor.spoken);
+    }).toEqual(recorded.spoken);
     expect({
       plain: askingSentence("All done. Waiting for your go on the screenshot?"),
       short: askingSentence("I'll take the window 30s to test the menu. Go?"),
       none: askingSentence("Nothing to ask here."),
       long: askingSentence("A very long sentence that goes on and on and on and on and on and on. Go?"),
-    }).toEqual(vendor.asking_sentence);
-    expect(Object.fromEntries(NAMES.map((name) => [name, lastQuestion(task(name))]))).toEqual(vendor.last_question);
+    }).toEqual(recorded.asking_sentence);
+    expect(Object.fromEntries(NAMES.map((name) => [name, lastQuestion(task(name))]))).toEqual(recorded.last_question);
   });
 
   test("its own status line, and its last words", () => {
@@ -48,8 +47,8 @@ describe("what an agent's log says about why its task waits", () => {
       by_herdr: ownLine(task("plain", { progress: { ...progress, by: "herdr" } })),
       none: ownLine(task("plain")),
       after_person: ownLine(task("person_last", { progress })),
-    }).toEqual(vendor.own_line);
-    expect(Object.fromEntries(NAMES.map((name) => [name, lastWords(task(name))]))).toEqual(vendor.last_words);
+    }).toEqual(recorded.own_line);
+    expect(Object.fromEntries(NAMES.map((name) => [name, lastWords(task(name))]))).toEqual(recorded.last_words);
   });
 
   test("what a permission is for, and why a blocked agent waits", () => {
@@ -67,7 +66,7 @@ describe("what an agent's log says about why its task waits", () => {
       none: ["", {}],
     };
     expect(Object.fromEntries(Object.entries(cases).map(([name, [tool, value]]) => [name, permissionWords(tool, value, "/repo/collie", dir)])))
-      .toEqual(vendor.permission_words);
+      .toEqual(recorded.permission_words);
     expect({
       auth: askReason({ task: task("plain"), address: "t1", kind: "auth" }),
       req_bash: askReason({ task: task("plain"), address: "t1", req: { tool_name: "Bash", tool_input: { command: "npm test" }, cwd: "/repo/collie" } }),
@@ -78,7 +77,7 @@ describe("what an agent's log says about why its task waits", () => {
       done_tool: askReason({ task: task("tool_done"), address: "t1" }),
       permission_msg: askReason({ task: task("plain"), address: "t1", kind: "permission", msg: "approve Bash: npm test" }),
       nothing: askReason({ task: task("plain"), address: "t1" }),
-    }).toEqual(vendor.ask_reason);
+    }).toEqual(recorded.ask_reason);
   });
 
   test("its own work in the background, and the tool call it left open", () => {
@@ -94,9 +93,9 @@ describe("what an agent's log says about why its task waits", () => {
       codex_exited: ownWork({ task: task("codex_exited"), live: [live()], home: dir, now }),
       blocked: ownWork({ task: task("bg_running"), live: [live({ status: { state: "blocked" } })], home: dir, now }),
       reviewer: ownWork({ task: task("bg_running"), live: [live({ labels: { "herdr.role": "reviewer", "herdr.task": "fold#1" } })], home: dir, now }),
-    }).toEqual(vendor.own_work);
-    expect(Object.fromEntries(NAMES.map((name) => [name, backgroundJobs(paths[name], now)]))).toEqual(vendor.background_jobs);
-    expect(Object.fromEntries(NAMES.map((name) => [name, openTool(paths[name], now)]))).toEqual(vendor.open_tool);
+    }).toEqual(recorded.own_work);
+    expect(Object.fromEntries(NAMES.map((name) => [name, backgroundJobs(paths[name], now)]))).toEqual(recorded.background_jobs);
+    expect(Object.fromEntries(NAMES.map((name) => [name, openTool(paths[name], now)]))).toEqual(recorded.open_tool);
   });
 
   test("the reader the status projection takes answers from the same log", () => {
@@ -104,7 +103,7 @@ describe("what an agent's log says about why its task waits", () => {
     expect(read.askReason(live({ status: { state: "blocked" } }))).toBe("Run: npm test");
     expect(read.ownWork([live()])).toBe(true);
     expect(read.ownLine()).toBeNull();
-    expect(read.lastWords()).toBe(vendor.last_words.tool_open);
+    expect(read.lastWords()).toBe(recorded.last_words.tool_open);
     // A helper of its own at work keeps a quiet worker on its own work; a question does not.
     const helper = live({ address: "t2", parent: "t1", status: { state: "working" }, labels: { "herdr.role": "reviewer", "herdr.task": "fold#1" } });
     expect(logReader({ task: task("plain"), now, home: dir, helpers: [helper] }).ownWork([live()])).toBe(false);

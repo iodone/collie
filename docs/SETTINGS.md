@@ -68,7 +68,6 @@ User config
 
 - 层序（由宽到窄）：`everywhere` → `machines[here]` → `spaces[spaceId]`。
 - Settings 页只按 id 精确匹配；运行时（queue / archive / worktree）用 `kernel/settings.ts`，第三层取 folder 里那个 Space。
-- **Project 不是一层**：它只决定 Task 在哪个 folder 里跑，不带自己的设置。页面把 `spaces[space].projects` 写成裁剪后的值；解析器丢弃它不认识的键。
 - Settings 页只编辑 `tasks` 的四个键：`max_running`（同时在跑的 Task 上限）、`base`（新 Task 从哪个分支拉出）、`start_notes`（driver 开工前要做的）、`finish_notes`（driver 报 ready 前要做的）；`tasks.worktrees`、`branch`、`archive_after` 仍由运行时读取，页面不编辑。
 - 通知设置（`notify.level`、`notify.alerts`）走同样三层。`level` 是 `all` / `needs_me` / `off`，只管 Coordinator 推给你的东西（Needs your reply）；**Task 永远推**。`alerts: false` 表示这台设备什么都不弹。
 - 机器设置（`machine.*`）只有两层：`everywhere.machine` → `machines[<name>].machine`，Space 不是它的层。五个键：`start_memory`、`start_disk`（百分比）、`start_load`（核数的倍数，1 = 100%）、`low_priority`（布尔）、`worker_memory`（GB，0 关）。页面只写 `everywhere.machine`（这些行对每个 Space、每台机器都一样）；`machines[<name>].machine` 仍被解析器读取（手写），生效值来自那一层时页面显示 `Inherited from This machine`。
@@ -179,7 +178,7 @@ Machines
 
 页面不直接读写 `settings.json` / `coordinator.json`，也不自己解析层序：
 
-- **读**：页面 `GET /settings/snapshot`（service 把同一份内容写成 `$HOME/.local/state/collie/settings-snapshot.json`）。service 在启动与每次写入之后重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（connections / sources / apps / legacy_clients / poll / checks / activity / listener），以及上一次写入的回执 `last_write`。页面自己不打开任何配置文件。
+- **读**：页面 `GET /settings/snapshot`（service 把同一份内容写成 `$HOME/.local/state/collie/settings-snapshot.json`）。service 在启动与每次写入之后重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（connections / sources / apps / poll / checks / activity / listener），以及上一次写入的回执 `last_write`。页面自己不打开任何配置文件。
 - **写**：页面逐条 `POST /settings/workspace/write`，service 当场应用并刷新快照后返回，页面随后重读。CLI 走 `collie api POST /settings/workspace/write --body …`。
 - **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（连接、source 与 client）。
 - **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接写文件，保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie roles reload`（`POST /v1/collaboration/reload`）。
@@ -256,7 +255,7 @@ Settings 不保存第二份 role/playbook 状态：列表来自运行中的 cata
 
 Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User Role 的 Runner 区配置，统一写入 `~/.config/collie/settings.json` 的分层 `roles.<role>`，不写进 role 文件。「协作模式」的 Runner 区写 `everywhere.roles.<role>`；某个 Space 要自己的 runner，用 `collie api POST /settings/workspace/write --body '{"layer":"space","space":"…","kind":"role","role":"…","key":"model","value":"…"}'`。
 
-运行时消费：service 用 `kernel/settings-model.ts` 按 Space 解析一次（运行时 passes 用 `kernel/settings.ts`，按 folder 里那个 Space），把 task-store 键作为显式参数（`--task-store`）传给 `collie task add` / `collie task start`，把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段；driver 读 catalog 里 `file` 的正文，把正文（不是路径）作为 role agent 的 prompt。没有适配器再自己解析这些键。配置按 spawn 读取，不需要重启 service。
+运行时消费：service 用 `kernel/settings-model.ts` 按 Space 解析一次（运行时 passes 用 `kernel/settings.ts`，按 folder 里那个 Space），把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入，task-store 键由 task 层自己按 folder 与 Space 解析；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段；driver 读 catalog 里 `file` 的正文，把正文（不是路径）作为 role agent 的 prompt。配置按 spawn 读取，不需要重启 service。
 
 已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
 
@@ -292,4 +291,4 @@ Collie 主动读的外部系统，页面按当前选中的 provider（`GitLab` /
 
 ### 状态与命令
 
-`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `legacy_clients` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误）/ `listener`（TCP 监听的 host:port，没开就是 null）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie api POST /source/poll`、`collie api GET /ingress`；source 的上次轮询与错误显示在 Ingress 页与快照的 `activity` 里。
+`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误）/ `listener`（API 监听的 host:port）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie api POST /source/poll`、`collie api GET /ingress`；source 的上次轮询与错误显示在 Ingress 页与快照的 `activity` 里。

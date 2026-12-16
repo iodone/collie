@@ -1,17 +1,16 @@
 // Collie's artifact store on disk: where a folder's artifacts are listed, where a version's files
 // are kept, and what a read of them returns. IO only; the words are the kernel's.
 
-import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, publicOf, pyRepr,
+  ALLOWED, ArtifactError, asVersion, EXAMPLE, helperJs, isRecipe, MAX_BYTES, MAX_FILES, publicOf,
   RECIPE_MAIN, SKIP, slugOf, STARTER, versionMod, WRAPPER, type Json,
 } from "../../kernel/artifacts.ts";
-import { pyJson } from "../../kernel/launch-argv.ts";
+import { jsonText, quoted } from "../../kernel/format.ts";
 import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
@@ -40,7 +39,7 @@ export function expandUser(path: string, home: string): string {
 
 export type Located = { folder: string; kind: string; name: string; slug?: string };
 
-/** Where a folder's artifacts live (the same rule as herdr-task): a repo's main worktree, or the folder itself. */
+/** Where a folder's artifacts live: a repo's main worktree, or the folder itself. */
 export async function locate(input: { path?: string | null; cwd: string; home: string; run: RuntimeRunner }): Promise<Located> {
   const asked = expandUser(input.path || input.cwd, input.home);
   let path: string;
@@ -67,7 +66,7 @@ const isFile = (path: string): boolean => {
   try { return statSync(path).isFile(); } catch { return false; }
 };
 
-/** A path with its symlinks resolved, as the vendored command's realpath() gave it. */
+/** A path with its symlinks resolved; one that cannot be resolved stays as it is. */
 const real = (path: string): string => {
   try { return realpathSync(path); } catch { return resolve(path); }
 };
@@ -118,7 +117,7 @@ export function readStore(input: { store: string; loc: Located; home: string }):
 /** An artifact in its list, or the words that say it isn't there. */
 export function findArtifact(store: OpenStore, ref: string): Json {
   const found = (store.data.artifacts ?? []).find((art: Json) => art.id === ref);
-  if (!found) throw new ArtifactError(`No artifact ${pyRepr(ref)} in ${store.data.name}. \`collie artifact list\` shows them.`);
+  if (!found) throw new ArtifactError(`No artifact ${quoted(ref)} in ${store.data.name}. \`collie artifact list\` shows them.`);
   return found;
 }
 
@@ -136,7 +135,7 @@ export function findAnywhere(store: string, ref: string): Located {
       };
     }
   }
-  throw new ArtifactError(`No artifact ${pyRepr(ref)} on this machine. \`collie artifact list --all\` shows them.`);
+  throw new ArtifactError(`No artifact ${quoted(ref)} on this machine. \`collie artifact list --all\` shows them.`);
 }
 
 /** A kept version's folder in Collie's store; null when it's gone. */
@@ -187,8 +186,8 @@ export async function spawn(file: string, args: string[], options: {
 
 // ---- writing the store ------------------------------------------------------------------------
 
-// The store is flocked while a list is read and written, as the vendored command did: without it
-// two writers could each read a list and the second save would drop the first one's artifact.
+// The store is flocked while a list is read and written: without it two writers could each read a
+// list and the second save would drop the first one's artifact.
 const LOCK_EX = 2;
 const LOCK_UN = 8;
 let flock: ((fd: number, operation: number) => number) | null = null;
@@ -582,7 +581,7 @@ export async function pullFrom(input: {
 export async function packVersion(input: { root: ArtifactsHome; art: Json }): Promise<Buffer> {
   const dir = versionDir(input.root.files, input.art.id, input.art.version);
   if (!dir) throw new ArtifactError(`The files of ${input.art.id} v${input.art.version} are gone.`);
-  writeFileSync(join(dir, ".record.json"), pyJson({ ...publicOf(input.art), latest: input.art.latest }));
+  writeFileSync(join(dir, ".record.json"), jsonText({ ...publicOf(input.art), latest: input.art.latest }));
   const tar = await spawn("tar", ["-C", dir, "-cf", "-", "."]);
   if (tar.code !== 0) throw new ArtifactError(tar.stderr.toString().trim() || "couldn't pack it");
   return tar.stdout;

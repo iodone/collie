@@ -81,8 +81,6 @@ describe("apps: a key returned once", () => {
 
     const listed = await call("GET", "/apps");
     expect(listed.json.apps).toEqual([{ name: "ci", key_prefix: key.slice(0, 16), space: "collie", enabled: true, activity: null }]);
-    // Clients from before apps cannot be verified any more: the page is told to recreate them.
-    expect(listed.json.legacy_clients).toEqual(["old-automation"]);
 
     expect((await call("POST", "/app", { name: "ci", space: "collie" })).json.error).toBe("app ci already exists");
     expect((await call("POST", "/app", { name: "ci", space: "Not A Space" })).json.error).toBe("an app names the Space it may file into");
@@ -104,10 +102,9 @@ describe("apps: a key returned once", () => {
 describe("the ingress view", () => {
   test("the file's three maps, the pace, the checks, the activity and the listener", async () => {
     const view = (await call("GET", "/ingress")).json;
-    expect(Object.keys(view)).toEqual(["connections", "sources", "apps", "legacy_clients", "poll", "checks", "secrets_error", "activity", "listener"]);
+    expect(Object.keys(view)).toEqual(["connections", "sources", "apps", "poll", "checks", "secrets_error", "activity", "listener"]);
     expect(view.connections.github).toMatchObject({ provider: "github", api_base_url: "https://api.github.com" });
     expect(view.sources.collie).toMatchObject({ connection: "github", repos: ["iodone/collie"] });
-    expect(view.legacy_clients).toEqual(["old-automation"]);
     expect(view.listener).toBeNull();
     expect(view.activity).toEqual({ sources: {}, clients: {} });
   });

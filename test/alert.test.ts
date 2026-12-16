@@ -6,11 +6,11 @@ import { sendAlert } from "../plugins/herdr/alert.ts";
 import { storePath, storeRoot } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// What an agent tells the person when something can't wait: the ported alert is compared with the
-// vendored command's answers for fixed callers (test/goldens/vendor-alert.json, captured once).
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-alert.json", import.meta.url), "utf8"));
-const NOW = vendor.now as number;
+// What an agent tells the person when something can't wait: the alert is compared with the
+// answers recorded for fixed callers (test/goldens/alert.json, captured once).
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/alert.json", import.meta.url), "utf8"));
+const NOW = recorded.now as number;
 
 const sandbox = () => {
   const dir = mkdtempSync(join(tmpdir(), "collie-alert-"));
@@ -42,7 +42,7 @@ const alertOf = async (input: { labels?: Record<string, string>; title: string; 
 };
 
 describe("an alert", () => {
-  test("the label it writes and its refusals are the vendored command's", async () => {
+  test("the label it writes and its refusals are the recorded ones", async () => {
     for (const [name, input] of Object.entries({
       plain: { title: "  Deploy   is down ", body: "Checks fail on main since 12:40" },
       no_body: { title: "Deploy is down" },
@@ -53,10 +53,10 @@ describe("an alert", () => {
     })) {
       const got = await alertOf(input);
       if (got.error) {
-        expect({ [name]: { error: got.error } }).toEqual({ [name]: vendor.alerts[name] });
+        expect({ [name]: { error: got.error } }).toEqual({ [name]: recorded.alerts[name] });
         expect(got.sent.some((call) => call[0] === "label")).toBe(false);
       } else {
-        expect({ [name]: { label: got.label, said: got.alert } }).toEqual({ [name]: vendor.alerts[name] });
+        expect({ [name]: { label: got.label, said: got.alert } }).toEqual({ [name]: recorded.alerts[name] });
         expect(got.sent.at(-1)!.slice(0, 2)).toEqual(["label", "t9"]);
       }
       rmSync(got.dir, { recursive: true, force: true });

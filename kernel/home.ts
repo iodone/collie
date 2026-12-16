@@ -1,6 +1,7 @@
 // Home: what changed on a home machine since it was last told, in tagged lines. Pure: the
 // machine's report and its state are passed in.
 
+import { floatText, roundHalfEven } from "./format.ts";
 import { ALERT } from "./machine.ts";
 
 export type Json = Record<string, any>;
@@ -13,19 +14,6 @@ export const LEFTOVER_MS = 24 * 3_600_000; // a finished task's worktree this lo
 export const KEEP_MS = 6 * 3_600_000; // lines nobody could be told (no live home Assistant) this long: dropped
 export const EVERY_MS = 60_000; // a round reads every home machine this often
 export const NEWSLOG_KEEP = 300;
-
-/** Python's round(): half to even. */
-export function pyRound(value: number, digits = 0): number {
-  const factor = 10 ** digits;
-  const scaled = value * factor;
-  const floor = Math.floor(scaled);
-  const frac = scaled - floor;
-  const rounded = Math.abs(frac - 0.5) < 1e-9 ? (floor % 2 === 0 ? floor : floor + 1) : Math.round(scaled);
-  return rounded / factor;
-}
-
-/** A float as Python prints it: 14.0, 1.37. */
-export const pyFloat = (value: number): string => (Number.isInteger(value) ? `${value}.0` : String(value));
 
 /** Each meter told once when over its alert limit long enough, and again (back) once well under.
  *  was/next: {kind: {since, told}}. Returns [next, [(kind, "over" | "back")]]. */
@@ -57,7 +45,7 @@ export function judge(was: Json, h: Json, now: number): [Json, [string, string][
 /** The machine's meters in words. */
 export function metersWords(h: Json): string {
   const disks = (h.disks ?? []).map((d: Json) => `${d.path} ${d.pct}% (${d.free_gb} GB free)`).join(" · ");
-  return `CPU ${h.cpu}% (load ${pyFloat(h.load)} on ${h.cores} cores) · Memory ${h.memory}% · Disk ${h.disk}%` + (disks ? ` [${disks}]` : "");
+  return `CPU ${h.cpu}% (load ${floatText(h.load)} on ${h.cores} cores) · Memory ${h.memory}% · Disk ${h.disk}%` + (disks ? ` [${disks}]` : "");
 }
 
 const attr = (value: unknown): string =>
@@ -96,7 +84,7 @@ export function healthLines(name: string | null, rep: Json, st: Json, now: numbe
   const fresh = nowStuck.filter((_, index) => !told.has(ids[index]));
   st.stuck = ids;
   if (fresh.length > 0) {
-    const what = fresh.slice(0, 5).map((p) => `${p.name} (pid ${p.pid}) busy at ${pyRound(p.share * 100)}% of a core for ${pyFloat(p.hours)} h: ${p.args}`).join("; ");
+    const what = fresh.slice(0, 5).map((p) => `${p.name} (pid ${p.pid}) busy at ${roundHalfEven(p.share * 100)}% of a core for ${floatText(p.hours)} h: ${p.args}`).join("; ");
     const more = fresh.length > 5 ? `; and ${fresh.length - 5} more` : "";
     const text = `${fresh.length === 1 ? "A process looks" : `${fresh.length} processes look`} stuck: ${what}${more}. Look before stopping anything; ask the person unless it's clearly yours.`;
     out.push([tagged("herdr-health", text, { machine: name || "", event: "stuck" }), `${fresh.length} process${fresh.length > 1 ? "es look" : " looks"} stuck`]);
@@ -119,18 +107,18 @@ export function healthLines(name: string | null, rep: Json, st: Json, now: numbe
 export function stuckRows(rows: Json[], now: number, self: number): Json[] {
   return rows.filter((p) => p.up >= STUCK_AFTER_S && p.cpu_s >= STUCK_SHARE * p.up && p.pid !== self)
     .map((p) => ({
-      pid: p.pid, name: p.name, args: p.args, hours: pyRound(p.up / 3600, 1),
-      share: pyRound(p.cpu_s / p.up, 2), start: Math.floor(now / 1000) - p.up,
+      pid: p.pid, name: p.name, args: p.args, hours: roundHalfEven(p.up / 3600, 1),
+      share: roundHalfEven(p.cpu_s / p.up, 2), start: Math.floor(now / 1000) - p.up,
     }));
 }
 
 /** What uses the machine most: the most memory, the most CPU (lifetime share). */
 export function topRows(rows: Json[], n = 3): { memory: string[]; cpu: string[] } {
-  const gb = (bytes: number): string => `${pyFloat(pyRound(bytes / 2 ** 30, 1))} GB`;
+  const gb = (bytes: number): string => `${floatText(roundHalfEven(bytes / 2 ** 30, 1))} GB`;
   const mem = [...rows].sort((a, b) => b.rss - a.rss).slice(0, n);
   const cpu = rows.filter((p) => p.up >= 300).sort((a, b) => b.cpu - a.cpu).slice(0, n);
   return {
     memory: mem.map((p) => `${p.name} ${gb(p.rss)} (pid ${p.pid})`),
-    cpu: cpu.filter((p) => p.cpu >= 5).map((p) => `${p.name} ${pyRound(p.cpu)}% (pid ${p.pid})`),
+    cpu: cpu.filter((p) => p.cpu >= 5).map((p) => `${p.name} ${roundHalfEven(p.cpu)}% (pid ${p.pid})`),
   };
 }

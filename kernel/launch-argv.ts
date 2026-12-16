@@ -2,6 +2,7 @@
 // person's shell, at low priority, and resumed. Pure: everything about this machine is passed in.
 
 import { createHash } from "node:crypto";
+import { jsonText } from "./format.ts";
 
 export const ASK_TIMEOUT = 1800;
 /** collie task's verbs an agent may run without asking. */
@@ -25,38 +26,6 @@ const agentKey = (argv: string[]): string => argv[0].split("/").at(-1)!;
 export function shellQuote(value: string): string {
   if (value.length > 0 && /^[\w@%+=:,./-]+$/.test(value)) return value;
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
-}
-
-const pyString = (value: string, ascii: boolean): string => {
-  let out = '"';
-  for (const char of value) {
-    if (char === '"' || char === "\\") out += `\\${char}`;
-    else if (char === "\n") out += "\\n";
-    else if (char === "\t") out += "\\t";
-    else if (char === "\r") out += "\\r";
-    else if (char === "\b") out += "\\b";
-    else if (char === "\f") out += "\\f";
-    else if (char < " ") out += `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
-    else if (ascii && char > "~") out += [...char].flatMap((part) => [...part].map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)).join("");
-    else out += char;
-  }
-  return `${out}"`;
-};
-
-/** JSON the way the vendored command writes it: the words an agent's argv carries are compared
- *  byte for byte, so the separators and the escaping have to be the same ones. */
-export function pyJson(value: unknown, options: { sortKeys?: boolean; compact?: boolean; ascii?: boolean } = {}): string {
-  const { sortKeys = false, compact = false, ascii = true } = options;
-  const item = compact ? "," : ", ";
-  const colon = compact ? ":" : ": ";
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : JSON.stringify(value);
-  if (typeof value === "string") return pyString(value, ascii);
-  if (Array.isArray(value)) return `[${value.map((part) => pyJson(part, options)).join(item)}]`;
-  const entries = Object.entries(value as Record<string, unknown>).filter(([, part]) => part !== undefined);
-  if (sortKeys) entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([key, part]) => `${pyString(key, ascii)}${colon}${pyJson(part, options)}`).join(item)}}`;
 }
 
 /** Claude's allow rules for this exact private path and the public service commands. */
@@ -89,11 +58,11 @@ export function ownArgv(argv: string[], input: {
         const settings = current as Record<string, unknown>;
         const permissions = { ...((settings.permissions as Record<string, unknown>) ?? {}) };
         permissions.allow = [...((permissions.allow as unknown[]) ?? []), ...rules];
-        out[index + 1] = pyJson({ ...settings, permissions });
+        out[index + 1] = jsonText({ ...settings, permissions });
         return out;
       }
     }
-    return [...out.slice(0, 1), "--settings", pyJson({ permissions: { allow: rules } }), ...out.slice(1)];
+    return [...out.slice(0, 1), "--settings", jsonText({ permissions: { allow: rules } }), ...out.slice(1)];
   }
   if (key === "codex") {
     // The entry is a program (it answers from the service): the hook runs it, not an interpreter.
@@ -104,12 +73,12 @@ export function ownArgv(argv: string[], input: {
       event_name: "permission_request",
       hooks: [{ async: false, command: hook, timeout: ASK_TIMEOUT, type: "command" }],
     };
-    const digest = createHash("sha256").update(pyJson(identity, { sortKeys: true, compact: true, ascii: false })).digest("hex");
+    const digest = createHash("sha256").update(jsonText(identity, { sortKeys: true, compact: true, ascii: false })).digest("hex");
     const key2 = "/<session-flags>/config.toml:permission_request:0:0";
     return [
       ...out.slice(0, 1), "--disable", "in_app_updates", "--disable", "daemon_updates",
-      "-c", `hooks.PermissionRequest=[{hooks=[{type="command",command=${pyJson(hook)},timeout=${ASK_TIMEOUT}}]}]`,
-      "-c", `hooks.state={${pyJson(key2)}={trusted_hash="sha256:${digest}"}}`,
+      "-c", `hooks.PermissionRequest=[{hooks=[{type="command",command=${jsonText(hook)},timeout=${ASK_TIMEOUT}}]}]`,
+      "-c", `hooks.state={${jsonText(key2)}={trusted_hash="sha256:${digest}"}}`,
       ...out.slice(1),
     ];
   }

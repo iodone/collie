@@ -1,6 +1,5 @@
 // Autopilot's state file, read: what applies in a space. IO only; the rules are the kernel's.
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { directionOf, everywhereDefault, migrate, resolve, triggerOf } from "../../kernel/autopilot.ts";
 import { bare } from "../../kernel/settings.ts";
@@ -71,8 +70,8 @@ export function readState(root: StoreRoot): Json {
   }
 }
 
-/** The state, locked: corrected as the vendored command corrects it (a space's own schedule and
- *  events from version 1 go, Everywhere's defaults fill in), written back when `write`. */
+/** The state, locked: corrected on read (a space's own schedule and events from version 1 go,
+ *  Everywhere's defaults fill in), written back when `write`. */
 export function withState<T>(input: { root: StoreRoot; now: number; write?: boolean }, body: (d: Json) => T | Promise<T>): Promise<T> {
   return withLock(join(input.root.dir, ".autopilot.json"), async () => {
     const d = readState(input.root);

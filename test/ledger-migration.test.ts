@@ -29,7 +29,8 @@ describe("a ledger written under the old namespace", () => {
     expect(ledger.messages[0].source).toBe("collie");
     expect(ledger.cases[0].message.source).toBe("collie");
     expect(ledger.decisions[0].key).toBe("collie:rc_1");
-    // What is not that namespace stays as it was: a receipt's frozen origin, and a human's message.
+    // What is not that namespace stays as it was: a receipt's origin as it was written, and a
+    // human's message.
     expect(ledger.receipts[0].origin).toBe("herdr-task ready");
     expect(ledger.messages[1].source).toBe("human");
     const onDisk = saved(path).entries.map((entry) => entry.payload);

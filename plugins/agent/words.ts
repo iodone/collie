@@ -66,7 +66,7 @@ export function turnBegan(task: Json, address?: string): number | null {
   return null;
 }
 
-/** The agent's own words for why it waits: its latest status line (herdr-task status), when it
+/** The agent's own words for why it waits: its latest status line (`collie task status`), when it
  *  set one since its turn began. Agents set it before they ask or stop to wait; what Herdr
  *  works out (its question, its last sentence) is only for when it didn't. */
 export function ownLine(task: Json, address?: string): string | null {

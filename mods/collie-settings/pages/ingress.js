@@ -286,11 +286,8 @@ export function pushPage(owner, t) {
     const picked = list.find((space) => space.id === (owner.pushSpace ?? list[0]?.id)) ?? null;
     const activity = owner.ingressState.activity?.clients ?? {};
     const listener = owner.ingressState.listener ?? null;
-    const legacy = owner.ingressState.legacy_clients ?? [];
     return v_flex()
       .child(pageHeading("Client", "通过 cli/http 请求 collie，投递消息。"))
-      .when(Boolean(legacy.length), (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim)
-        .child(copyable(`Legacy clients: ${legacy.join(", ")} — 旧 token 已无法校验,用 app 重建后删掉 sources.json 里的 clients 段。`, { color: t.dim }))))
       .child(sectionLabel("Apps"))
       .when(!apps.length, (el) => el.child(div().py(8).text_size(TEXT.label).text_color(t.dim).child(copyable("还没有 app。", { color: t.dim }))))
       .children(apps.map(([name, app]) => owner.appRow(t, name, app, activity[name] ?? null)))

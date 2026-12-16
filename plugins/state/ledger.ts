@@ -6,8 +6,9 @@ import { dirname, resolve } from "node:path";
 import { Ledger, type Entry } from "../../kernel/ledger.ts";
 import { writeJsonAtomic } from "./files.ts";
 
-/** What a task layer's messages said they came from before the task layer was Collie's own, and
- *  what they say now. A Decision's key was derived from it (`<source>:<message key>`), so both move. */
+/** The namespace a history written before Collie had its own task layer carries, and the one it
+ *  carries now. A Decision's key was derived from it (`<source>:<message key>`), so both move:
+ *  a history that still says the old one would have keys nothing derives any more. */
 const OLD_SOURCE = "herdr-task";
 const SOURCE = "collie";
 

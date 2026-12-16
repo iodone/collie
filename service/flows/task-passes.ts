@@ -9,15 +9,15 @@ import { sampleMachine } from "../../plugins/machine/sample.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { locate, openStore, prefixesInUse, readList, storePath, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
 import { settingsFor, settingsLayers } from "../../kernel/settings.ts";
-import { pyJson } from "../../kernel/launch-argv.ts";
+import { jsonText } from "../../kernel/format.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
 const DONE_GRACE_MS = 60_000;
 const DONE_WORKING_MS = 15 * 60_000;
 const GUARD_MEMORY = 85;
 const GUARD_ALERT_EVERY_MS = 30 * 60_000;
-/** The vendored command's own scheduler, once: the service is the scheduler now, and this is the
- *  terminal an older install may still have running. */
+/** The terminal that runs the automations passes beside the service. The service runs them itself,
+ *  so one that is still up is ended. */
 const SCHEDULER = "herdr-automations";
 
 export type PassOptions = {
@@ -191,8 +191,8 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
 }
 
 
-/** Ends the vendored command's scheduler if an older install still runs one: every pass it used to
- *  do runs in the service's tick. Returns true when one was ended. */
+/** Ends a terminal that runs the automations passes beside the service: every pass it would run
+ *  runs in the service's tick. Returns true when one was ended. */
 export async function stopSchedulerPass(options: { run: RuntimeRunner; report?: PassReport }): Promise<boolean> {
   let scheduler: Json = {};
   try {
@@ -267,7 +267,7 @@ export async function memoryGuard(options: PassOptions & { storeDir: string; rep
   let carried = false;
   for (const address of carriers) {
     try {
-      await options.run("hc", ["label", address, `${LABELS.alert}=${pyJson(alert, { compact: true, ascii: false })}`]);
+      await options.run("hc", ["label", address, `${LABELS.alert}=${jsonText(alert, { compact: true, ascii: false })}`]);
       carried = true;
     } catch { /* that terminal ended */ }
   }

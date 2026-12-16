@@ -10,7 +10,7 @@ const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", impo
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 const root = new URL("..", import.meta.url).pathname;
 // bin/collie is a program here: the entry runs on the runtime that started the test.
-const python = process.execPath;
+const bun = process.execPath;
 const paths: string[] = [];
 const servers: Server[] = [];
 afterEach(() => {
@@ -162,7 +162,7 @@ describe("collie ticket create", () => {
       const briefPath = join(dir, "brief.md");
       writeFileSync(briefPath, "# CLI brief\n");
       const child = Bun.spawn([
-        python, join(root, "bin", "collie"), "ticket", "create", "--state-dir", dir,
+        bun, join(root, "bin", "collie"), "ticket", "create", "--state-dir", dir,
         "--space", "collie", "--title", inline ? "inline ticket" : "file ticket",
         "--brief", inline ? "inline body" : briefPath, "--kind", "build",
       ], { stdout: "pipe", stderr: "pipe" });
@@ -171,7 +171,7 @@ describe("collie ticket create", () => {
       const result = JSON.parse(stdout);
       expect(result).toEqual({ decision_id: expect.stringMatching(/^dc_/), ticket_ref: "HAT-42" });
 
-      const shown = Bun.spawn([python, join(root, "bin", "collie"), "ticket", "show", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
+      const shown = Bun.spawn([bun, join(root, "bin", "collie"), "ticket", "show", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
       const [shownOut, shownCode] = await Promise.all([new Response(shown.stdout).text(), shown.exited]);
       expect(shownCode).toBe(0);
       expect(JSON.parse(shownOut)).toMatchObject({
@@ -247,8 +247,8 @@ describe("collie ticket adopt", () => {
   });
 });
 
-describe("project-aware ticket", () => {
-  test("project selects its folder and preserves the canonical Task ref", async () => {
+describe("a ticket whose Decision names a repository", () => {
+  test("the repository selects the folder and the canonical Task ref is preserved", async () => {
     const dir = scratch();
     const project = join(dir, "projects", "collie");
     mkdirSync(project, { recursive: true });
@@ -308,10 +308,10 @@ describe("project-aware ticket", () => {
 });
 
 describe("public command surfaces", () => {
-  test("rejects vendor-only Task subcommands before touching the Task store", async () => {
+  test("rejects Task subcommands this service does not answer before touching the Task store", async () => {
     const dir = scratch();
     for (const command of ["review", "verify", "merge", "assistants", "tell-assistant", "tick"]) {
-      const child = Bun.spawn([python, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn([bun, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
       const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(code).toBe(2);
       expect(stderr).toContain("add/list/show/edit/start/status/ready/accept/done");
