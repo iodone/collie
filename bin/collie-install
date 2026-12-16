@@ -85,6 +85,12 @@ function loadManifest(root: string, required = false): any {
   return data;
 }
 
+/** A file gpui-shell generates: it rewrites every `gpui-kit.d.ts` on each run, in every directory
+ *  that imports one of its modules, from the runtime about to execute the script — the file says so
+ *  itself ("a committed copy could only ever be the stale one"). Collie never installs, checks,
+ *  replaces or removes one. */
+const hostGenerated = (rel: string): boolean => /(^|\/)gpui-kit\.d\.ts$/.test(rel);
+
 /** Home-relative destinations, without enumerating individual mods. */
 function sourceFiles(source: string): Map<string, string> {
   const files = new Map<string, string>();
@@ -103,6 +109,8 @@ function sourceFiles(source: string): Map<string, string> {
         // Nothing Collie runs is Python: the baselines the tests compare against (the vendored task
         // layer is not installed at all, and the artifact adapter stays in the checkout) are not shipped.
         if (!entry.isFile() || entry.name.endsWith(".py") || entry.name.endsWith(".pyc")) continue;
+        // gpui-shell writes this one itself, on every run: shipping a copy would only ship the stale one.
+        if (hostGenerated(entry.name)) continue;
         files.set(`${destination}/${relative(base, path).split(sep).join("/")}`, path);
       }
     };
@@ -291,6 +299,9 @@ function buildPlan(root: string, source: string, adopt: boolean): { old: any; pl
       const current = sha256(target);
       if (current === incoming) action = "unchanged";
       else if (previous && current === previous) action = "replace";
+      // The app rewrote a layout in place (terminal blocks, float32 weights): it is still the
+      // authored layout, so there is nothing to review.
+      else if (previous && rel.startsWith(`${APP}/layouts/`) && sameLayout(target, origin)) action = "unchanged";
       else if (previous) action = "modified";
       else if (adopt) action = "adopt";
       else throw new InstallError(`unmanaged file differs: ${target}; use --adopt to take ownership`);
@@ -298,7 +309,7 @@ function buildPlan(root: string, source: string, adopt: boolean): { old: any; pl
     plans.push({ rel, source: origin, sha256: incoming, action });
   }
   for (const rel of Object.keys(oldFiles).sort()) {
-    if (files.has(rel)) continue;
+    if (files.has(rel) || hostGenerated(rel)) continue;
     const target = targetPath(root, rel);
     let action = "remove";
     if (existsSync(target) && (!isFile(target) || sha256(target) !== oldFiles[rel])) action = "stale-modified";
@@ -416,9 +427,21 @@ function layoutMods(value: any): Set<string> {
   return found;
 }
 
+/** The same authored layout: the app adds terminal blocks and rewrites weights in place, so two
+ *  layouts that differ only there are the same file to Collie. */
+function sameLayout(a: string, b: string): boolean {
+  try {
+    return JSON.stringify(withoutDynamicTerminals(readJson(a))) === JSON.stringify(withoutDynamicTerminals(readJson(b)));
+  } catch {
+    return false;
+  }
+}
+
 /** A layout's runtime terminal blocks (ticket/helper) are added by mods, not source. */
 function withoutDynamicTerminals(value: any): any {
   if (Array.isArray(value)) return value.map(withoutDynamicTerminals);
+  // The app rewrites a layout's weights as float32 when it saves: 0.8 comes back as 0.800000011920929.
+  if (typeof value === "number") return Number(value.toFixed(6));
   if (!value || typeof value !== "object") return value;
   const content = value.content;
   if (content && typeof content === "object" && !Array.isArray(content)
@@ -580,6 +603,19 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
     else if (item.action !== "unchanged") atomicWrite(target, readFileSync(origin), mode);
     else if ((statSync(target).mode & 0o777) !== mode) chmodSync(target, mode);
   }
+  // A stub the host app owns is never planned; a `.new` an earlier update left beside one is
+  // Collie's own leftover, so it goes.
+  for (const rel of Object.keys(old.files ?? {})) {
+    if (!hostGenerated(rel)) continue;
+    const pending = `${targetPath(root, rel)}.new`;
+    if (existsSync(pending)) unlinkSync(pending);
+  }
+  // Nothing is pending beside a file that already is what the source holds.
+  for (const item of plans) {
+    if (item.action !== "unchanged") continue;
+    const pending = `${targetPath(root, item.rel)}.new`;
+    if (existsSync(pending)) unlinkSync(pending);
+  }
   if (keys.changed) {
     backups.save(root, `${APP}/keys.json`);
     writeJson(join(appRoot(root), "keys.json"), keys.merged);
@@ -625,7 +661,7 @@ async function doctor(args: Args): Promise<number> {
     dependencyFailures = [error instanceof Error ? error.message : String(error)];
   }
   for (const failure of dependencyFailures) check(false, failure);
-  if (!dependencyFailures.length) check(true, "bundled task package, bun and git");
+  if (!dependencyFailures.length) check(true, "bun, git, the collie entry and the add-on's required mods");
   const source: string = manifest.source ?? "";
   check(isDir(source), `source checkout exists: ${source}`);
   check(isDir(join(root, STATE)), `state directory exists: ${join(root, STATE)}`);
@@ -637,6 +673,7 @@ async function doctor(args: Args): Promise<number> {
     check(false, error instanceof Error ? error.message : String(error));
   }
   for (const rel of Object.keys(manifest.files ?? {}).sort()) {
+    if (hostGenerated(rel)) continue;
     const expected = manifest.files[rel];
     const path = targetPath(root, rel);
     const pending = `${path}.new`;
@@ -694,6 +731,15 @@ async function uninstall(args: Args): Promise<number> {
   for (const rel of Object.keys(manifest.files ?? {}).sort()) {
     const expected = manifest.files[rel];
     const path = targetPath(root, rel);
+    if (hostGenerated(rel)) {
+      // The host app owns the file; only Collie's own leftover beside it goes.
+      const pending = `${path}.new`;
+      if (existsSync(pending)) {
+        out(`remove pending  ${pending}`);
+        if (!args.dryRun) unlinkSync(pending);
+      }
+      continue;
+    }
     if (existsSync(path) && (!isFile(path) || sha256(path) !== expected)) {
       out(`keep modified   ${path}`);
       remaining[rel] = expected;
