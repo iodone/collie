@@ -42,8 +42,8 @@ export const NOTIFY_KEYS = ["level", "alerts"] as const;
 export type NotifyKey = (typeof NOTIFY_KEYS)[number];
 export const NOTIFY_DEFAULTS: Record<NotifyKey, unknown> = { level: "all", alerts: true };
 
-/** A machine's own rows: what the vendored adapter reads from `everywhere.machine` and
- * `machines[<name>].machine` (`vendor/herdr-task/herdr_task/machine.py` HOLD and launch.py).
+/** A machine's own rows: what the machine hold (`kernel/machine.ts`) and the launch check
+ * (`plugins/herdr/launch.ts`) read from `everywhere.machine` and `machines[<name>].machine`.
  * `start_load` is a share of the cores (1 = 100%), the two percentages are shares, and
  * `worker_memory` is in GB (0: off). */
 export const MACHINE_KEYS = ["start_memory", "start_load", "start_disk", "low_priority", "worker_memory"] as const;
