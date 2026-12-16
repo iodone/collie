@@ -70,11 +70,11 @@ describe("CoordinatorResult and Reply command transport", () => {
     const resultPath = join(dir, "coordinator-result.json");
     writeFileSync(resultPath, JSON.stringify(coordinatorResult));
     const committed = await run([
-      "coordinator", "commit", "--state-dir", dir, "--space", "collie", "--project", "collie",
+      "coordinator", "commit", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
       "--file", resultPath, "--turn-id", "turn-commit",
     ]);
     expect(committed).toEqual({ committed: {
-      space: "collie", project: "collie", result: coordinatorResult, turn_id: "turn-commit",
+      space: "collie", repodir: "/repo/collie", result: coordinatorResult, turn_id: "turn-commit",
     } });
 
     const replied = await run([

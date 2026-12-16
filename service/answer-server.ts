@@ -140,15 +140,15 @@ export function serviceHandler(service: CollieService, { ingressOnly = false }: 
         : url === "/coordinator/restart"
           ? await service.restartCoordinator(input)
         : url === "/coordinator/result"
-          ? await service.commitCoordinatorResult({ space: input.space, project: input.project, result: input.result, turn_id: input.turn_id })
+          ? await service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })
         : url === "/coordinator/retry"
           ? await service.retryMessage(input.message)
         : url === "/reply"
-          ? await service.reply(input)
+          ? await service.reply({ ...input, ...(input.record_only ? { record_only: true } : {}) })
         : url === "/ticket"
-          ? await service.createTicket({ space: input.space, project: input.project, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook })
+          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })
           : url === "/ticket/adopt"
-            ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind })
+            ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind, folder: input.folder, object: input.object })
             : await service.deliver(input.decisionId);
       send(response, 200, result);
     } catch (error) {

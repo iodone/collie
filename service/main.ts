@@ -30,6 +30,8 @@ import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
 import { loadObjects, recordObject } from "./objects.ts";
+import { replyInput } from "./reply-input.ts";
+import { projectMessage } from "../kernel/message-shape.ts";
 import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
@@ -326,11 +328,11 @@ export class CollieService {
     return (this.#options.now ?? (() => new Date()))().toISOString();
   }
 
-  #readOutcome(kind: "reply" | "commit", turnId: string): Json | null {
+  #readOutcome(kind: "reply" | "commit" | "ticket", turnId: string): Json | null {
     return readOutcome(this.stateDir, kind, turnId);
   }
 
-  #writeOutcome(kind: "reply" | "commit", turnId: string, outcome: Json): void {
+  #writeOutcome(kind: "reply" | "commit" | "ticket", turnId: string, outcome: Json): void {
     writeOutcome(this.stateDir, kind, turnId, outcome);
   }
 
@@ -1263,7 +1265,7 @@ export class CollieService {
    * kernel builds the Decision itself. No second LLM round, so a human message cannot
    * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
    */
-  async createTicket(input: { space?: string; project?: string; title?: string; brief?: string; kind?: string; playbook?: string }): Promise<Json> {
+  async createTicket(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string; key?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const title = input.title;
@@ -1272,10 +1274,22 @@ export class CollieService {
     if (typeof brief !== "string" || !brief.trim() || brief.length > 200_000) throw new Error("brief must be 1–200000 chars");
     const kind = input.kind ?? "build";
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
-    const project = input.project;
-    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
-    const projectFolder = this.#projectFolder(space, project);
+    const folder = this.#repoDir(space, input.repodir);
     const playbook = this.collaboration.playbook(input.playbook ?? this.collaboration.defaultPlaybook(kind));
+    // A ticket is raised once per key: a caller that retries after a timeout gets the ticket it
+    // already raised, never a second one.
+    const key = input.key;
+    if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key))) throw new Error("invalid key");
+    if (key) {
+      const done = this.#readOutcome("ticket", key);
+      if (done) return { ...done, deduped: true };
+      const raised = this.ledger.messages.find((item) => item.type === "human.ticket_requested" && item.key === `human:ticket:${key}`);
+      if (raised) {
+        const caseOf = this.ledger.cases.findLast((item) => item.message?.ref === raised.id);
+        const decision = caseOf ? this.ledger.decisions.findLast((item) => item.case_ref === caseOf.id) : null;
+        return { decision_id: decision?.id ?? null, ticket_ref: decision?.run?.task_ref ?? null, deduped: true };
+      }
+    }
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
@@ -1284,9 +1298,9 @@ export class CollieService {
     const dataRef = join(directory, `${id}.md`);
     writeFileSync(dataRef, brief, { mode: 0o600 });
     const message = humanMessage({
-      id, space, key: `human:ticket:${id}`, type: "human.ticket_requested", title,
+      id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, type: "human.ticket_requested", title,
       dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
-      ...(project ? { project } : {}),
+      ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("message", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
@@ -1303,11 +1317,17 @@ export class CollieService {
             spawn: {
               title, brief_ref: briefRef, base: "current",
               access: kind === "build" ? "edit" : "read",
+              // A human ticket names its own repository when it names one; otherwise the Space
+              // folder is the repository, and the brief says so instead of leaving it open.
+              repodir: input.repodir ? folder : null,
+              acceptance: ["brief 里写的目标全部达成"],
+              // A build has to have committed; a review or a verification changes nothing, so it
+              // carries no commit and no changed file, and the person checks the proof they open.
+              proof_required: kind === "build" ? ["commit:*"] : [],
             },
           }],
           run: { kind },
           playbook: { name: playbook.name, version: playbook.version },
-          ...(project ? { project } : {}),
         },
         request: null,
         message: null,
@@ -1317,11 +1337,13 @@ export class CollieService {
     });
     const executed = await this.#executeResult(result, dispatch);
     this.#projectQueue();
-    return { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
+    const outcome = { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
+    if (key) this.#writeOutcome("ticket", key, outcome);
+    return outcome;
   }
 
   /** Persist and execute one Chat CoordinatorResult; independent Questions need no Decision. */
-  async commitCoordinatorResult(input: { space?: string; project?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
+  async commitCoordinatorResult(input: { space?: string; repodir?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const output = input.result;
@@ -1333,8 +1355,8 @@ export class CollieService {
     const continued = typeof proposal?.supersedes_ref === "string"
       ? this.ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
       : null;
-    const project = input.project ?? proposal?.project ?? continued?.project;
-    if (project !== undefined && (typeof project !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project))) throw new Error("invalid project");
+    const repodir = input.repodir ?? proposal?.repodir ?? continued?.repodir;
+    if (repodir !== undefined) assertRepodir(repodir);
     const playbookName = proposal?.playbook?.name ?? continued?.playbook?.name;
     const playbook = proposal ? (playbookName
       ? this.collaboration.playbook(playbookName)
@@ -1344,7 +1366,7 @@ export class CollieService {
     if (message) {
       if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
       const stored = JSON.parse(readFileSync(message.data_ref, "utf8"));
-      if (!isDeepStrictEqual(stored.result, output) || (message.project ?? null) !== (project ?? null)) {
+      if (!isDeepStrictEqual(stored.result, output) || (message.repodir ?? null) !== (repodir ?? null)) {
         throw new Error("turn_id reused with a different CoordinatorResult");
       }
       const completed = this.#readOutcome("commit", turnId);
@@ -1360,7 +1382,7 @@ export class CollieService {
         id, space, key: turnKey, type: "human.turn",
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        ...(project ? { project } : {}),
+        ...(repodir ? { repodir } : {}),
       });
       writeFileSync(dataRef, body, { mode: 0o600 });
       this.ledger.append("message", message);
@@ -1381,11 +1403,7 @@ export class CollieService {
         spaceNote: `Coordinator chat：${message.title}`,
         decide: () => ({
           ...output,
-          ...(proposal ? { decision: {
-            ...proposal,
-            playbook: { name: playbook!.name, version: playbook!.version },
-            ...(project ? { project } : {}),
-          } } : {}),
+          ...(proposal ? { decision: { ...proposal, playbook: { name: playbook!.name, version: playbook!.version } } } : {}),
         }),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -1402,7 +1420,7 @@ export class CollieService {
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
    * project the existing Work without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string }): Promise<Json> {
+  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: { kind: string; id: string } }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const taskRef = input.task_ref;
@@ -1412,6 +1430,9 @@ export class CollieService {
     if (typeof title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(title)) throw new Error("invalid title");
     const kind = input.kind ?? "build";
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
+    // What the adopted Task is about, when the caller knows it: the same anchor a spawn writes,
+    // so the "one active Task per object" gate sees this Task from now on.
+    if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.stateDir, taskRef, input.object);
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
@@ -2270,17 +2291,14 @@ export class CollieService {
 
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
-    option?: string; message: string; turn_id: string; snooze_until?: string;
+    option?: string; message?: string | null; turn_id: string; snooze_until?: string;
+    /** Record the fact only: the Coordinator that already has the words judges and commits. */
+    record_only?: boolean;
   }): Promise<Json> {
-    if (typeof input.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");
-    if (typeof input.message !== "string") throw new Error("reply message must be a string");
-    if (input.option === "later" && (!input.request_id || typeof input.snooze_until !== "string")) {
-      throw new Error("later requires request_id and snooze_until");
-    }
-    if (input.snooze_until !== undefined
-      && (typeof input.snooze_until !== "string" || !Number.isFinite(Date.parse(input.snooze_until)))) {
-      throw new Error("invalid snooze_until");
-    }
+    // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
+    // message is "", as `collie reply` fills an absent --message. `message` below is the human
+    // Message envelope, so the Reply's own words are `words`.
+    const { message: words } = replyInput(input);
     const previous = this.ledger.messages.find((message) => message.type === "human.reply" && message.reply?.turn_id === input.turn_id);
     const request = input.request_id
       ? this.ledger.requests.find((item) => item.request_id === input.request_id)
@@ -2309,7 +2327,7 @@ export class CollieService {
       task_ref: taskRef,
       receipt_ref: input.receipt_ref ?? null,
       option: input.option ?? null,
-      message: input.message,
+      message: words,
       turn_id: input.turn_id,
       snooze_until: input.snooze_until ?? null,
     };
@@ -2329,9 +2347,9 @@ export class CollieService {
       const body = JSON.stringify(reply);
       message = humanMessage({
         id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
-        title: (input.message || input.option || "Reply").slice(0, 80),
+        title: (words || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        ...(linked?.project ? { project: linked.project } : {}),
+        ...(linked?.repodir ? { repodir: linked.repodir } : {}),
       });
       message.reply = reply;
       if (taskRef) {
@@ -2340,13 +2358,7 @@ export class CollieService {
         message.merge.lane_key = `task:${laneId}`;
         message.merge.object_key = `task:${laneId}`;
       }
-      const completeMessage = {
-        ref: message.id, key: message.key, source: message.source, type: message.type,
-        object: message.object, title: message.title, data_ref: message.data_ref, data_digest: message.data_digest,
-        hops: message.hops, received_at: message.received_at, lane_key: message.merge.lane_key,
-        object_key: message.merge.object_key, occurrences: message.merge.occurrences,
-        space_candidates: message.space_candidates, ...(message.project ? { project: message.project } : {}), reply,
-      };
+      const completeMessage = projectMessage(message);
       const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
       writeFileSync(dataRef, body, { mode: 0o600 });
@@ -2389,7 +2401,8 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (input.option !== "later" && (!request || wasPending) && (this.#options.decide || this.#options.coordinator)) {
+    } else if (!input.record_only && input.option !== "later" && (!request || wasPending)
+      && (this.#options.decide || this.#options.coordinator)) {
       const requestCase = request ? this.ledger.cases.find((item) => item.id === request.case_ref) : null;
       const sourceLane = request ? requestCase?.message?.lane_key : saved.merge.lane_key;
       if (request && (!requestCase || typeof sourceLane !== "string")) throw new Error("request source Case is unavailable");
