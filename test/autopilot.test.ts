@@ -8,12 +8,12 @@ import { storeRoot, type Json } from "../plugins/task/store.ts";
 import { autopilotPass, checkCommand, completeCommand, progressCommand } from "../service/flows/autopilot.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Autopilot's record, view and line: the ported kernel is compared with the vendored command's
-// answers for fixed state and the heartbeat file it wrote (test/goldens/autopilot, captured
-// once), then the pass is driven.
+// Autopilot's record, view and line: the kernel is compared with the answers recorded for a
+// fixed state and the heartbeat file it wrote (test/goldens/autopilot, captured once), then the
+// pass is driven.
 const HOME = join(import.meta.dir, "goldens", "autopilot");
-const vendor = JSON.parse(readFileSync(join(HOME, "answers.json"), "utf8").replaceAll("{HOME}", HOME));
-const NOW = vendor.now as number;
+const recorded = JSON.parse(readFileSync(join(HOME, "answers.json"), "utf8").replaceAll("{HOME}", HOME));
+const NOW = recorded.now as number;
 
 const CFG: Json = {
   everywhere: { autopilot: { every: "weekdays 9:00", direction: "Ship the thing" } },
@@ -35,26 +35,26 @@ const FILE = "Push it forward.\n";
 const HEARTBEAT = join(HOME, "everywhere.md");
 
 describe("a space's Autopilot record", () => {
-  test("its times, heartbeat, queue and wake log are the vendored command's", () => {
-    expect({ "0": when(0), [String(NOW)]: when(NOW), [String(NOW + 3_600_000)]: when(NOW + 3_600_000) }).toEqual(vendor.when);
-    expect({ starter: current(STARTER), old: current(OLD_STARTERS[0]), own: current("My own words") }).toEqual(vendor.current);
-    expect({ starter: blank(STARTER), empty: blank("   "), own: blank("words") }).toEqual(vendor.blank);
+  test("its times, heartbeat, queue and wake log are the recorded ones", () => {
+    expect({ "0": when(0), [String(NOW)]: when(NOW), [String(NOW + 3_600_000)]: when(NOW + 3_600_000) }).toEqual(recorded.when);
+    expect({ starter: current(STARTER), old: current(OLD_STARTERS[0]), own: current("My own words") }).toEqual(recorded.current);
+    expect({ starter: blank(STARTER), empty: blank("   "), own: blank("words") }).toEqual(recorded.blank);
     expect({
       alpha: heartbeatOf({ cfg: CFG, space: "alpha", fileWords: FILE }),
       beta: heartbeatOf({ cfg: CFG, space: "beta", fileWords: FILE }),
       own: heartbeatOf({ cfg: { spaces: { alpha: { autopilot: { heartbeat: "Mine" } } } }, space: "alpha", fileWords: FILE }),
-    }).toEqual(vendor.heartbeat_of);
+    }).toEqual(recorded.heartbeat_of);
     const record = clone(STATE.spaces.alpha);
     queue(record, "event:ready HAT-4", NOW);
     queue(record, "schedule", NOW);
     queue(record, "event:ready HAT-4", NOW);
-    expect(record.pending).toEqual(vendor.queue);
+    expect(record.pending).toEqual(recorded.queue);
     const woken = clone(STATE.spaces.alpha);
     logWake(woken, "run now", "Delivered", NOW);
-    expect({ last: woken.last_wake, wakes: woken.wakes }).toEqual(vendor.log_wake);
+    expect({ last: woken.last_wake, wakes: woken.wakes }).toEqual(recorded.log_wake);
   });
 
-  test("what changed in what applies, its view and its line are the vendored command's", () => {
+  test("what changed in what applies, its view and its line are the recorded ones", () => {
     const steady = clone(STATE);
     syncState({ d: steady, cfg: CFG, now: NOW });
     const switched = clone(STATE);
@@ -65,19 +65,19 @@ describe("a space's Autopilot record", () => {
     off.spaces.alpha.applied = { on: true, every: "weekdays 9:00", events: [] };
     off.spaces.alpha.on = false;
     syncState({ d: off, cfg: CFG, now: NOW });
-    expect({ steady: steady.spaces, switched_on: switched.spaces.alpha, turned_off: off.spaces.alpha }).toEqual(vendor.sync);
+    expect({ steady: steady.spaces, switched_on: switched.spaces.alpha, turned_off: off.spaces.alpha }).toEqual(recorded.sync);
     const v = (space: string) => view({ d: STATE, space, record: STATE.spaces[space], cfg: CFG, fileWords: FILE, heartbeat: HEARTBEAT });
-    expect({ alpha: v("alpha"), beta: v("beta"), gamma: v("gamma") }).toEqual(vendor.view);
-    expect(everywhereView({ d: STATE, cfg: CFG, fileWords: FILE, heartbeat: HEARTBEAT })).toEqual(vendor.everywhere_view);
+    expect({ alpha: v("alpha"), beta: v("beta"), gamma: v("gamma") }).toEqual(recorded.view);
+    expect(everywhereView({ d: STATE, cfg: CFG, fileWords: FILE, heartbeat: HEARTBEAT })).toEqual(recorded.everywhere_view);
     expect({
       alpha: lineOf(v("alpha"), HOME), beta: lineOf(v("beta"), HOME), gamma: lineOf(v("gamma"), HOME),
       everywhere: lineOf(everywhereView({ d: STATE, cfg: CFG, fileWords: FILE, heartbeat: HEARTBEAT }), HOME),
       unreachable: lineOf({ name: "Shop", machine: "vm-b", unreachable: true }, HOME),
-    }).toEqual(vendor.line_of);
+    }).toEqual(recorded.line_of);
     expect({
       named: shownName({ name: "Shop" }, HOME), tilde: shownName({ name: "~", folder: "/srv/shop" }, HOME),
       home: shownName({ folder: HOME }, HOME), root: shownName({ folder: "/root" }, HOME), machine: shownName({ name: "Shop", machine: "vm-b" }, HOME),
-    }).toEqual(vendor.shown_name);
+    }).toEqual(recorded.shown_name);
   });
 });
 

@@ -76,7 +76,7 @@
       "type": "string",
       "maxLength": 200,
       "pattern": "^(?![\\s-])[^{}\\r\\n]*$",
-      "description": "可选的一行标题。DESIGN §3.1 的 isTitle：纯文本、不含 {}、不以空白或 - 开头——它会被当命令行参数传给 herdr-task，以 - 开头会被当 option，含 {id} 会被当模板。"
+      "description": "可选的一行标题。DESIGN §3.1 的 isTitle：纯文本、不含 {}、不以空白或 - 开头——它会被当命令行参数传给 `collie task add`，以 - 开头会被当 option，含 {id} 会被当模板。"
     },
     "data_ref": {
       "type": "string",

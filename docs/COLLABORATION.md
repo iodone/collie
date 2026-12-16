@@ -1,6 +1,5 @@
 # Collie Collaboration Protocol
 
-**状态：** 当前设计  
 **核心：** Coordinator 判断，Driver 执行，Role agent 承担局部 role，Task 记录事实。
 
 ## 0. Autoloop
@@ -120,7 +119,7 @@ Event 和 human message 共用同一 CoordinatorResult 契约；入口只改变�
   pending Requests / running / recent / active / policy / budget / space_note
 ```
 
-`active` 是 active Task、orphan Task 和 pending Request 的只读列表，提供相关 decision_id、task_ref、request_id、context_ref、run.kind、目标摘要与详情引用。续接时 Coordinator 输出引用同一 Task 的新 Decision，并可带 `supersedes_ref` 指向被取代的旧 Decision；service 追加新记录并保留 Task，不写同一 Decision 的 revision。续接与 `spawn_task` 互斥，不得重复创建 Task。
+`active` 是 active Task、orphan Task 和 pending Request 的只读列表，提供相关 decision_id、task_ref、request_id、context_ref、run.kind、目标摘要与详情引用。续接时 Coordinator 输出引用同一 Task 的新 Decision，并可带 `supersedes_ref` 指向被替代的 Decision；service 追加新记录并保留 Task，不写同一 Decision 的 revision。续接与 `spawn_task` 互斥，不得重复创建 Task。
 
 程序从 CollaborationRegistry 读取 catalog 并注入 Case；Coordinator 只能从 catalog 选择 playbook。playbook / role 的正文不进入 Coordinator context；选中的 playbook 由 service 把 description、name@version 和文件绝对路径写进 task brief，正文不内联。
 
@@ -243,7 +242,7 @@ Playbook 决定何时用 role
 Role prompt 决定这个 role 怎么做
 ```
 
-driver 从 role catalog 取 role name / description / file，读 `file` 的正文，把正文（而不是路径）作为 role prompt 交给 role agent terminal；role agent 不再自己读文件。
+driver 从 role catalog 取 role name / description / file，读 `file` 的正文，把正文（而不是路径）作为 role prompt 交给 role agent terminal；role agent 不自己读文件。
 
 ---
 
@@ -311,7 +310,7 @@ hc kill <role-agent>
 
 读取局部结果。
 
-driver 自己按 playbook 决定 review / verify 是否完成；最后用 `collie task ready` 经 service 调用 Task adapter。service 将 `running → ready` 写入 Task store，并为这一轮 ready 生成独立 Receipt，再把 task-level receipt 交给 Coordinator。`collie artifact` 同样经 service 的私有 runtime adapter 执行，Receipt 与 Proof 的归属由 service 维护。Driver 不得直接调用内部 adapter，也不得绕过 service 伪造或补写 Receipt。
+driver 自己按 playbook 决定 review / verify 是否完成；最后用 `collie task ready` 由 service 直接写入 Task store（`running → ready`）并生成独立 Receipt，再把 task-level receipt 交给 Coordinator。`collie artifact` 也由 service 自己的 artifact 流程执行，Receipt 与 Proof 的归属由 service 维护。Driver 不得绕过 service 伪造或补写 Receipt。
 
 role agent 的 findings / verdict 不等于 Task 状态，也不等于 Work 状态。
 
@@ -398,7 +397,7 @@ type Reply = {
 }
 ```
 
-`context_ref` 指向 UI 用于推导 choices 的不可变来源 facts；Request 不保存 reply options 或 Suggestions。Question Request 可以不关联 Task 或 Decision。Approval Request 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；Question Request 不需要该字段。新 Request 可通过 `supersedes_ref` 取代旧 Request，双方记录都保持不变。
+`context_ref` 指向 UI 用于推导 choices 的不可变来源 facts；Request 不保存 reply options 或 Suggestions。Question Request 可以不关联 Task 或 Decision。Approval Request 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；Question Request 不需要该字段。Request 可通过 `supersedes_ref` 取代另一条 Request，双方记录都保持不变。
 
 回答 Request 的 Reply 携带匹配 `request_id`，普通 Task steering 可将其留空。`turn_id` 去重一次人类输入，`request_id` 防止同一 Request 的授权动作重复执行。高风险执行还必须由 service 确认 Approval Request 仍 current、unsuperseded、未 snooze 且有效，并校验结构化 final Reply 与原 `action_ref`。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不能执行 guarded action；Suggestion、自由文本和 Card view state 都不是授权凭证。
 
@@ -443,9 +442,9 @@ Coordinator chooses playbook
 
 人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交 CoordinatorResult envelope，Driver 只用 `collie task status/ready` 记录进度和交付。headless Event 与 Chat 都能提交不带 Decision 的独立 Question Request；自然语言 message 仅用于 Chat。人通过 `collie reply` 写入 Reply：回答 Request 时携带 `request_id`，普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。Reply 本身不创建 Decision。
 
-普通 ready Task + Receipt 不要求先创建 Request；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。返工或续接只有在 Coordinator 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done`。`collie decision deliver` 只重试仍具 current valid Approval Request 和精确结构化 final Reply 授权的 `emit_command`。
+普通 ready Task + Receipt 不要求先创建 Request；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。返工或续接只有在 Coordinator 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid Approval Request 和精确结构化 final Reply 授权的 `emit_command`。
 
-内部 Task CLI 仅供 service 使用，tick / revive / scheduler 等内部能力不进入公开命令面。Chat 只使用 `collie` CLI；`/ticket`、`/decision` 是 CLI 包装的本地 service 路由，不是对外 ingress。
+service 自己跑 tick / revive / scheduler，由 `collie service tick` 触发。Chat 只使用 `collie` CLI；`/ticket`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 
 ---
 
@@ -473,7 +472,6 @@ user config
 - `coordinator` / `driver` 的定义不可覆盖；只允许配置 runner（agent / model / effort / permission）。
 - 所有用户级 role / playbook 都在 `~/.config/collie/`，可编辑和新增。
 - Task 记录实际使用的 role / playbook 文件。
-- 旧路径 `~/.config/herdr-core/templates/roles/`、`~/.config/herdr-core/templates/playbooks/`、`<project>/.collie/`、`<project>/.agents/skills/collie/` 不再加载。
 - 未知 role / playbook fail closed。
 - repo 不能自动提高 driver / role agent 权限。
 - Event payload 不能选择 role / playbook。
@@ -498,7 +496,6 @@ user config
 13. Task facts 是唯一执行事实源。
 14. 人保留最终裁决权；高风险执行要求 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配原 action_ref 的结构化 final Reply。
 15. 续接追加新 Decision 并复用同一 Task，不写同 ID revision。
-16. 旧 Decision / Card 生命周期及 Decision 内嵌 Ask / Request 格式不受支持；不提供迁移、dual-read、dual-write、回退或兼容分支。
 
 ---
 

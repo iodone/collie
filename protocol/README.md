@@ -1,7 +1,7 @@
 # protocol/
 
 这里是 [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) 的可执行协议。设计以架构文档为准。
-当前协议直接切到 `urn:collie:decision:v2` 和 Request / Reply 模型，不读取或迁移旧 Decision / Card 生命周期数据。
+当前协议是 `urn:collie:decision:v2` 与 Request / Reply 模型。
 
 ## 对象
 

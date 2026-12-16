@@ -8,18 +8,18 @@ import { storeRoot } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Sh } from "../plugins/machines/reach.ts";
 
-// What a backup would recreate: the ported reader is compared with the vendored command's answers
+// What a backup would recreate: the ported reader is compared with the answers recorded
 // for a fixed backup folder, which it also wrote (test/goldens/restore, captured once); then the
 // machines round's reach refresh.
 const folder = join(import.meta.dir, "goldens", "restore", "backup");
-const vendor = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "restore", "answers.json"), "utf8").replaceAll("{FOLDER}", folder));
+const recorded = JSON.parse(readFileSync(join(import.meta.dir, "goldens", "restore", "answers.json"), "utf8").replaceAll("{FOLDER}", folder));
 
 describe("what a backup would recreate", () => {
-  test("the plan and the words are the vendored command's", () => {
-    expect(restorePlan(folder)).toEqual(vendor.plan);
+  test("the plan and the words are the recorded ones", () => {
+    expect(restorePlan(folder)).toEqual(recorded.plan);
     const { plan, text } = restoreSpaces({ appHome: "/nonexistent", backup: folder });
-    expect(plan).toEqual(vendor.plan);
-    expect(text).toBe(vendor.text);
+    expect(plan).toEqual(recorded.plan);
+    expect(text).toBe(recorded.text);
     // A dry run: it says so, and names what each pane was and what it would run again.
     expect(text.startsWith("Backup ")).toBe(true);
     expect(text).toContain("Dry run: nothing is changed.");

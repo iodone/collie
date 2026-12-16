@@ -95,8 +95,8 @@ export async function spawnHerdrTask(
   const run = options.run;
   const spawn = spawnAction(decision);
   const configuredFolder = rule.to?.cwd?.path;
-  if (rule.to?.kind !== "herdr_task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
-    throw new Error("herdr agent requires a herdr_task rule with a git cwd");
+  if (rule.to?.kind !== "task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
+    throw new Error("herdr agent requires a task rule with a git cwd");
   }
   const folder = configuredFolder.startsWith("~/") ? `${homedir()}${configuredFolder.slice(1)}` : configuredFolder;
   const space = rule.to.space ?? decision.space;
@@ -105,9 +105,6 @@ export async function spawnHerdrTask(
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
     "--prompt-file", spawn.brief_ref, "--worktree",
-    // The task-store settings CollieService resolved for this space, as explicit
-    // arguments: the adapter reads none of them from settings.json itself.
-    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
@@ -120,17 +117,9 @@ export async function spawnHerdrTask(
 
   const added = await run(args);
   const ref = taskRef(added);
-  const task = {
-    ref, folder, space,
-    ...(rule.to.project ? { project: rule.to.project } : {}), previousState: "todo",
-  };
+  const task = { ref, folder, space, previousState: "todo" };
   await options.onSpawn?.(task);
-  // start is a second adapter process: it resolves nothing itself, so it is told the same
-  // already-resolved task-store settings the add got.
-  await run([
-    "start", ref, "--folder", folder, "--space", space, "--json",
-    ...(rule.to?.task_store ? ["--task-store", JSON.stringify(rule.to.task_store)] : []),
-  ]);
+  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
   return task;
 }
 
@@ -182,7 +171,7 @@ export async function waitForHerdrReceipt(
       id: receiptId(),
       decision_ref: decision.id,
       received_at: received.toISOString(),
-      origin: "herdr-task ready",
+      origin: "collie task ready",
       task: {
         id: task.ref,
         space: task.space,

@@ -2,10 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request } from "node:http";
-import { once } from "node:events";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer, startIngressServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 /** The fixture's body has to be a file inside the state directory: that is the contract. */
@@ -19,28 +17,16 @@ afterEach(() => {
   while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true });
 });
 
-function post(socketPath: string, body: unknown, path = "/reply", headers: Record<string, string> = {}): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "POST", headers }, (res) => {
-      let text = "";
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
-    });
-    req.on("error", reject);
-    req.end(JSON.stringify(body));
+async function post(base: string, body: unknown, path = "/reply", headers: Record<string, string> = {}): Promise<any> {
+  const response = await fetch(`${base}${path}`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
   });
+  return { status: response.status, body: await response.json() };
 }
 
-function get(socketPath: string, path: string): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "GET" }, (res) => {
-      let text = "";
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
-    });
-    req.on("error", reject);
-    req.end();
-  });
+async function get(base: string, path: string): Promise<any> {
+  const response = await fetch(`${base}${path}`);
+  return { status: response.status, body: await response.json() };
 }
 
 describe("CoordinatorResult and Reply command transport", () => {
@@ -53,14 +39,12 @@ describe("CoordinatorResult and Reply command transport", () => {
       reply: async (input: unknown) => ({ replied: input }),
     // Partial service double: this route test exercises only these two methods.
     } as unknown as CollieService;
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     const run = async (args: string[]) => {
       const child = Bun.spawn([
         process.execPath, new URL("../bin/collie", import.meta.url).pathname, ...args,
-      ], { stdout: "pipe", stderr: "pipe" });
+      ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: base } });
       const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
       expect([exitCode, stderr]).toEqual([0, ""]);
       return JSON.parse(stdout);
@@ -97,11 +81,10 @@ describe("CoordinatorResult and Reply command transport", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-old-routes-"));
     paths.push(dir);
     // No methods are needed because every legacy route must be rejected first.
-    const server = startAnswerServer({ stateDir: dir } as unknown as CollieService, join(dir, "service.sock"));
+    const { base, server } = await serveApi({ stateDir: dir } as unknown as CollieService);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     for (const path of ["/decision", "/decision/run", "/decision/archive", "/answer"]) {
-      expect((await post(join(dir, "service.sock"), {}, path)).status).toBe(404);
+      expect((await post(base, {}, path)).status).toBe(404);
     }
   });
 });
@@ -115,36 +98,30 @@ describe("Coordinator invocation errors", () => {
       commitCoordinatorResult: async () => { throw new Error("coordinator invocation failed"); },
     // Partial service double: only the failing commit route is exercised.
     } as unknown as CollieService;
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
-    const response = await post(socket, { space: "collie", result: { decision: null, request: null, message: "hello" } }, "/coordinator/result");
+    const response = await post(base, { space: "collie", result: { decision: null, request: null, message: "hello" } }, "/coordinator/result");
     expect(response).toEqual({ status: 400, body: { error: "coordinator invocation failed" } });
   });
 });
 
-describe("TCP ingress surface", () => {
-  test("TCP listener exposes only /v1/ingress", async () => {
+describe("The one door", () => {
+  test("the API answers the ingress contract, and it still asks for a key", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const server = startIngressServer(service, 0, "127.0.0.1");
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-    const port = (server.address() as any).port;
-    const post = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    });
-    expect((await post("/ticket")).status).toBe(404);
-    expect((await post("/coordinator/result")).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
-    expect((await post("/v1/ingress")).status).toBe(401);
+    expect((await get(base, "/health")).status).toBe(200);
+    // A local command route answers on the same door the clients use (a ticket needs a body)…
+    expect((await post(base, {}, "/ticket")).status).toBe(400);
+    // …and the ingress contract is still the one route that asks for an app key.
+    expect((await post(base, {}, "/v1/ingress")).status).toBe(401);
   });
 });
 
 describe("Service-owned Task command transport", () => {
-  test("POST /task forwards the command to the service adapter boundary", async () => {
+  test("POST /task forwards the command to the service's own task layer", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-task-http-"));
     paths.push(dir);
     const calls: string[][] = [];
@@ -152,11 +129,9 @@ describe("Service-owned Task command transport", () => {
       stateDir: dir, ruleset,
       agent: { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } },
     });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
-    const response = await post(socket, { argv: ["list", "--all", "--json"] }, "/task");
+    const response = await post(base, { argv: ["list", "--all", "--json"] }, "/task");
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ tasks: [] });
     expect(calls).toEqual([["list", "--all", "--json"]]);
@@ -168,12 +143,10 @@ describe("Native event ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     for (const path of ["/message", "/request"]) {
-      const response = await post(socket, { space: "collie", goal: "status?" }, path);
+      const response = await post(base, { space: "collie", goal: "status?" }, path);
       expect(response.status).toBe(404);
     }
   });
@@ -182,13 +155,11 @@ describe("Native event ingress", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     const app = await service.createApp({ name: "test", space: "collie" });
 
-    const response = await post(socket, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const response = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
     expect(response.status).toBe(200);
     expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
     expect(response.body.event.source).toBe(event.source);
@@ -206,14 +177,12 @@ describe("HTTP delivery and authenticated client space", () => {
       deliver: async (id: string) => ({ delivered: id }),
     // Partial service double: only the retry and delivery routes are exercised.
     } as unknown as CollieService;
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
 
-    const retried = await post(socket, { message: "msg_source" }, "/coordinator/retry");
+    const retried = await post(base, { message: "msg_source" }, "/coordinator/retry");
     expect(retried).toEqual({ status: 200, body: { retried: "msg_source" } });
-    const delivered = await post(socket, { decisionId: "dc_authorized" }, "/deliver");
+    const delivered = await post(base, { decisionId: "dc_authorized" }, "/deliver");
     expect(delivered).toEqual({ status: 200, body: { delivered: "dc_authorized" } });
   });
 
@@ -221,29 +190,27 @@ describe("HTTP delivery and authenticated client space", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-client-space-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     const app = await service.createApp({ name: "automation", space: "configured" });
     const auth = { authorization: `Bearer ${app.key}` };
 
     // Nothing asked for: the app's own Space is the candidate.
     const withoutSpace = eventIn(dir);
     delete withoutSpace.space_candidates;
-    const response = await post(socket, withoutSpace, "/v1/ingress", auth);
+    const response = await post(base, withoutSpace, "/v1/ingress", auth);
     expect(response.status).toBe(200);
     expect(response.body.event.space_candidates).toEqual(["configured"]);
 
     // Named outright: its own Space is the same thing, another Space is refused.
     const own = { ...eventIn(dir), id: "ev_ownsspace01", key: "mr!93@own-space", revision: { kind: "git", value: "own-space" }, space_candidates: ["configured"] };
-    expect((await post(socket, own, "/v1/ingress", auth)).status).toBe(200);
+    expect((await post(base, own, "/v1/ingress", auth)).status).toBe(200);
     const foreign = { ...eventIn(dir), id: "ev_explicits01", key: "mr!93@explicit-space", revision: { kind: "git", value: "explicit-space" }, space_candidates: ["explicit"] };
-    const refused = await post(socket, foreign, "/v1/ingress", auth);
+    const refused = await post(base, foreign, "/v1/ingress", auth);
     expect(refused.status).toBe(400);
     expect(refused.body.error).toContain("may only file into configured");
-    // No key at all is no way in, not even on the local socket.
-    expect((await post(socket, withoutSpace, "/v1/ingress")).status).toBe(401);
+    // No key at all is no way in, not even from this machine.
+    expect((await post(base, withoutSpace, "/v1/ingress")).status).toBe(401);
   });
 });
 
@@ -252,13 +219,11 @@ describe("Event status", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-event-status-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
     const app = await service.createApp({ name: "test", space: "collie" });
-    const accepted = await post(socket, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
-    const response = await get(socket, `/v1/events/${accepted.body.event.id}`);
+    const accepted = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
+    const response = await get(base, `/v1/events/${accepted.body.event.id}`);
     expect(response.status).toBe(200);
     expect(response.body.event.id).toBe(accepted.body.event.id);
     expect(Array.isArray(response.body.decisions)).toBe(true);
@@ -270,12 +235,10 @@ describe("Collie service health", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-health-"));
     paths.push(dir);
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
 
-    const response = await get(socket, "/health");
+    const response = await get(base, "/health");
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ ok: true, service: "collie", state_dir: dir });
     expect(response.body.pid).toBeGreaterThan(0);
@@ -289,11 +252,9 @@ describe("Collie service health", () => {
       if (args[0] === "list") return [];
       return emptyTaskStore();
     } } });
-    const socket = join(dir, "service.sock");
-    const server = startAnswerServer(service, socket);
+    const { base, server } = await serveApi(service);
     servers.push(server);
-    if (!server.listening) await once(server, "listening");
-    const response = await get(socket, "/inbox");
+    const response = await get(base, "/inbox");
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ decisions: [], task_groups: [], receipts: [], decision_history: [] });
   });

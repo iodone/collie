@@ -120,7 +120,8 @@ export async function beginTask(options: BeginOptions): Promise<AgentRecord> {
       space: options.space, argv: options.argv, cwd, message, parent, now,
     });
   } catch (error) {
-    // The vendored command says so and re-raises; nothing is written on the way out.
+    // The task says why the launch failed and the error is re-raised; whether that is saved is
+    // the caller's.
     task.attention = fit(`Agent launch failed: ${error instanceof Error ? error.message : String(error)}`);
     store.dirty = true;
     throw error;

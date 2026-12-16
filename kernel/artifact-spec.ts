@@ -3,7 +3,7 @@
 // and reading the recipe are IO.
 
 import { basename } from "node:path";
-import { pyRepr } from "./artifacts.ts";
+import { quoted, roundHalfEven } from "./format.ts";
 
 export type Json = Record<string, any>;
 
@@ -15,7 +15,7 @@ export const RECIPE_TYPES = new Set([
   "details", "divider", "choice", "form", "button", "buttons",
 ]);
 
-/** A task's proof, as herdr-task finds it ("HAT-2: ... · Proof"): always a recipe. */
+/** A task's proof ("HAT-2: ... · Proof"): always a recipe. */
 export const PROOF = /\bproof\b/i;
 
 export const NOT_RECIPE = "{src} is a custom panel (main.js): only the Herdr window runs it, so the web app on the person's phone shows "
@@ -24,12 +24,11 @@ export const NOT_RECIPE = "{src} is a custom panel (main.js): only the Herdr win
 
 const isObject = (value: unknown): value is Json => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-/** Python's repr for the values a recipe check names. */
-function repr(value: unknown): string {
-  if (typeof value === "string") return pyRepr(value);
-  if (value === null || value === undefined) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(value);
+/** A value a recipe check names, as recipe.json writes it. */
+function named(value: unknown): string {
+  if (typeof value === "string") return quoted(value);
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
   return JSON.stringify(value);
 }
 
@@ -53,7 +52,7 @@ export function recipeProblems(recipe: unknown, files: string[]): string[] {
         : type === "pair" ? [(block.before ?? {}).src, (block.after ?? {}).src] : [];
       for (const source of sources) {
         if (typeof source !== "string" || !files.includes(source)) {
-          out.push(`block ${where} (${type}): ${repr(source)} isn't a file beside recipe.json.`);
+          out.push(`block ${where} (${type}): ${named(source)} isn't a file beside recipe.json.`);
         }
       }
       // a button: words, and a reply, a plain https link or both (core/recipe.js buttonProblem)
@@ -247,17 +246,9 @@ export function rgba(color: unknown): Rgba | null {
   return [channel(0), channel(2), channel(4), alpha];
 }
 
-/** Python's round(): half to even. */
-const pyRound = (value: number): number => {
-  const floor = Math.floor(value);
-  const rest = value - floor;
-  if (rest === 0.5) return floor % 2 === 0 ? floor : floor + 1;
-  return Math.round(value);
-};
-
 export function over(top: Rgba, under: Rgba): Rgba {
   const [r, g, b, a] = top;
-  return [pyRound(r * a + under[0] * (1 - a)), pyRound(g * a + under[1] * (1 - a)), pyRound(b * a + under[2] * (1 - a)), 1];
+  return [roundHalfEven(r * a + under[0] * (1 - a)), roundHalfEven(g * a + under[1] * (1 - a)), roundHalfEven(b * a + under[2] * (1 - a)), 1];
 }
 
 export function contrast(x: Rgba, y: Rgba): number {
@@ -298,7 +289,7 @@ export function review(specs: { dark?: string; light?: string }): string[] {
     if (width > NARROW) {
       const row = who !== null && (who.name === "h_flex" || "flex" in who.calls) && who.kids.length > 1;
       const where = who !== null ? ` ${row ? "The row with " : ""}${label(who)} is too wide.` : "";
-      warn.push(`At ${NARROW} px wide it doesn't fit: it needs about ${pyRound(width)} px.${where} Let it wrap, shrink or scroll.`);
+      warn.push(`At ${NARROW} px wide it doesn't fit: it needs about ${roundHalfEven(width)} px.${where} Let it wrap, shrink or scroll.`);
     }
   }
   for (const look of ["light", "dark"] as const) {

@@ -29,11 +29,6 @@ export type ShowOptions = {
 };
 export type ShowResult = { ok: true; view: Json } | { ok: false; reason: string };
 
-/** Why a task is not shown here yet, or null when it is. */
-function notPortedYet(task: Json): string | null {
-  return null;
-}
-
 /** The list a command works on: --folder's, else the one whose prefix the id names, else the current folder's. */
 export function resolveFolder(root: StoreRoot, folder: string | undefined, ref: string): string {
   if (folder) return folder;
@@ -53,8 +48,6 @@ export async function showTask(options: ShowOptions): Promise<ShowResult> {
   let committed = false;
   try {
     const task = store.find(options.ref);
-    const reason = notPortedYet(task);
-    if (reason) return { ok: false, reason };
     const waiting = explainsWait(task);
     const live = await liveProjection({
       task, key: store.key(task), run: options.run, now: options.now ?? Date.now(), always: true,

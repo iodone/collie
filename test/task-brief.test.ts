@@ -2,11 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { brief, closingLine, feedbackOn, handoff, notes, notesPart, settingsBlock, whereLine } from "../kernel/task-brief.ts";
 
-// The brief is the first thing an agent reads, and it is compared byte for byte with the vendored
-// command's answers for fixed inputs (test/goldens/vendor-brief.json, captured once).
+// The brief is the first thing an agent reads, and it is compared byte for byte with the answers recorded for fixed inputs (test/goldens/brief.json, captured once).
 const REPO = new URL("../", import.meta.url).pathname;
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-brief.json", import.meta.url), "utf8"));
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/brief.json", import.meta.url), "utf8"));
 
 const SETTINGS = { tasks: { worktrees: false }, driver: { agent: "claude", model: "sonnet" } };
 const TASK = {
@@ -19,21 +18,21 @@ const base = { settings: SETTINGS, folder: "/repo/collie", space: "alpha", ref: 
 
 describe("task brief", () => {
   test("a task's agent starts with the vendored command's brief", () => {
-    expect(brief({ ...base, task: TASK, argv: ["claude"] })).toBe(vendor.brief);
+    expect(brief({ ...base, task: TASK, argv: ["claude"] })).toBe(recorded.brief);
   });
 
   test("a worktree task's brief says where it works, and a codex agent how to reach Herdr", () => {
-    expect(brief({ ...base, task: WORKTREE, argv: ["codex", "--no-daemon"] })).toBe(vendor.brief_worktree);
+    expect(brief({ ...base, task: WORKTREE, argv: ["codex", "--no-daemon"] })).toBe(recorded.brief_worktree);
   });
 
   test("an agent taking over gets the handoff, with or without the previous session's log", () => {
-    expect(handoff({ ...base, task: TASK, prev: { agent: "claude", log: "/tmp/log.jsonl" }, argv: ["claude"] })).toBe(vendor.handoff);
-    expect(handoff({ ...base, task: TASK, prev: { agent: "codex" }, argv: ["codex"] })).toBe(vendor.handoff_no_log);
+    expect(handoff({ ...base, task: TASK, prev: { agent: "claude", log: "/tmp/log.jsonl" }, argv: ["claude"] })).toBe(recorded.handoff);
+    expect(handoff({ ...base, task: TASK, prev: { agent: "codex" }, argv: ["codex"] })).toBe(recorded.handoff_no_log);
   });
 
   test("no feedback offer, no feedback line", () => {
     const off = { ...SETTINGS, everywhere: { agents: { feedback: false } } };
-    expect(brief({ ...base, settings: off, task: TASK, argv: ["claude"] })).toBe(vendor.brief_no_feedback);
+    expect(brief({ ...base, settings: off, task: TASK, argv: ["claude"] })).toBe(recorded.brief_no_feedback);
     expect(feedbackOn(off, "alpha")).toBe(false);
     expect(feedbackOn({ ...off, spaces: { alpha: { agents: { feedback: true } } } }, "alpha")).toBe(true);
     expect(feedbackOn({}, "alpha")).toBe(true);

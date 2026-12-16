@@ -4,7 +4,6 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { once } from "node:events";
 
 if (!process.versions.bun) {
   const result = spawnSync("bun", [fileURLToPath(import.meta.url), ...process.argv.slice(2)], { stdio: "inherit" });
@@ -12,7 +11,7 @@ if (!process.versions.bun) {
 }
 
 const { CollieService } = await import("../service/main.ts");
-const { startAnswerServer } = await import("../service/answer-server.ts");
+const { serveApi } = await import("./support/api.ts");
 const { projectWork } = await import("../mods/collie-inbox/core/inbox-projection.js");
 const { ticketStage, workLabel, workSuggestions } = await import("../mods/collie-inbox/lib/inbox-queue.js");
 
@@ -23,7 +22,6 @@ const project = join(scratch, "repo");
 mkdirSync(project, { recursive: true });
 const env = { ...process.env, COLLIE_STATE_DIR: state };
 const collie = join(root, "bin", "collie");
-const inbox = join(root, "bin", "collie-inbox");
 const space = "collie";
 const now = Date.now();
 const turn = (name) => `e2e-inbox-actions-${now}-${name}`;
@@ -123,7 +121,7 @@ async function run(args, input) {
   return JSON.parse(await execute(collie, args, input));
 }
 async function snapshot() {
-  return JSON.parse(await execute(inbox));
+  return JSON.parse(await execute(collie, ["inbox"]));
 }
 function request(prompt, taskRef = null, receiptRef = null, name = "question") {
   return run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn(name)], JSON.stringify({
@@ -155,16 +153,22 @@ const workFor = (works, ref) => works.filter((work) => work.task_ref === ref);
 
 const ruleset = JSON.parse(readFileSync(join(root, "protocol", "fixtures", "ruleset.json"), "utf8"));
 const service = new CollieService({ stateDir: state, configDir: join(scratch, "config"), ruleset,
-  agent: { run: agent }, runtime: { run: runtime }, workspaces: { collie: { folder: project } } });
-const server = startAnswerServer(service, join(state, "service.sock"));
-if (!server.listening) await once(server, "listening");
+  agent: { run: agent }, runtime: { run: runtime }, workspaces: { collie: { folder: project } },
+  // A receipt continues through the Coordinator, and this sandbox has no agent to ask: it decides
+  // that nothing more is needed.
+  decide: () => ({ decision: { why: "nothing more to do", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null }) });
+const { base, server } = await serveApi(service);
+env.COLLIE_API_URL = base;
 
 try {
   const brief = join(scratch, "spawn.md");
   writeFileSync(brief, "A new spawn must be visible immediately in Inbox.");
   const spawned = await run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn("spawn")], JSON.stringify({
     decision: {
-      why: title("spawn"), actions: [{ kind: "spawn_task", risk_tags: [], spawn: { title: title("spawn"), brief_ref: brief, base: "current", access: "edit" } }],
+      why: title("spawn"), actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+        title: title("spawn"), brief_ref: brief, base: "current", access: "edit",
+        repodir: null, acceptance: ["改动已提交"], proof_required: ["commit:*"],
+      } }],
       run: { kind: "build", task_ref: null },
     },
     request: null, message: null,

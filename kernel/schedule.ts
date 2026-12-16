@@ -1,6 +1,7 @@
 // Schedules as Settings keeps them: a rule from plain words, strictly, and what sets a thing off,
 // for people. Pure: the clock is passed in. (A rule's folder filter comes with the automations.)
 
+import { quoted } from "./format.ts";
 import { parseAt } from "./when.ts";
 
 export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -17,8 +18,6 @@ export type Rule =
   | { text: string; kind: "interval"; minutes: number; days: number[]; from: string; to: string }
   | { text: string; kind: "at"; days: number[]; times: string[] };
 
-const repr = (value: string): string => `'${value.replaceAll("'", "\\'")}'`;
-
 /** The weekdays a few words name: [0..6] from Monday. */
 export function parseDays(text: string): number[] {
   const t = text.trim().toLowerCase().replaceAll(" and ", ",");
@@ -29,7 +28,7 @@ export function parseDays(text: string): number[] {
   for (const part of t.replace(/^every\s+/, "").split(/[,\s]+/)) {
     if (!part) continue;
     const hit = DAYS.flatMap((day, index) => (day.startsWith(part) ? [index] : []));
-    if (hit.length === 0) throw new Error(`Unknown day ${repr(part)}. ${HOW}`);
+    if (hit.length === 0) throw new Error(`Unknown day ${quoted(part)}. ${HOW}`);
     out.push(hit[0]);
   }
   return [...new Set(out)].sort((a, b) => a - b);
@@ -38,7 +37,7 @@ export function parseDays(text: string): number[] {
 /** "9:00" or "18.30" as HH:MM. */
 export function parseHhmm(text: string): string {
   const m = /^(\d{1,2})[:.](\d{2})$/.exec(text.trim());
-  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`Unknown time ${repr(text)}. ${HOW}`);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`Unknown time ${quoted(text)}. ${HOW}`);
   return `${String(Number(m[1])).padStart(2, "0")}:${m[2]}`;
 }
 

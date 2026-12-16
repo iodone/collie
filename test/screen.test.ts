@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { screenRows, typedInput } from "../plugins/agent/screen.ts";
 
 // Whether the person is typing into an agent's input line decides whether a cut-off turn is nudged
-// now: the ported parser is compared with the vendored command's answers for fixed repaints
-// (test/goldens/vendor-screen.json, captured once).
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-screen.json", import.meta.url), "utf8"));
+// now: the parser is compared with the answers recorded for fixed repaints
+// (test/goldens/screen.json, captured once).
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/screen.json", import.meta.url), "utf8"));
 
 const RAWS: Record<string, string> = {
   empty_prompt: "\x1b[2J\x1b[H\x1b[1;1H❯ \x1b[2mtry \"fix the login\"\x1b[0m",
@@ -31,12 +31,12 @@ const portedRows = (raw: string): Record<string, Record<string, [string, boolean
 };
 
 describe("a terminal's screen", () => {
-  test("every repaint's rows are the vendored command's", () => {
-    for (const [name, raw] of Object.entries(RAWS)) expect(portedRows(raw)).toEqual(vendor.rows[name]);
+  test("every repaint's rows are the recorded ones", () => {
+    for (const [name, raw] of Object.entries(RAWS)) expect(portedRows(raw)).toEqual(recorded.rows[name]);
   });
 
-  test("what the person typed is the vendored command's", () => {
-    for (const [name, raw] of Object.entries(RAWS)) expect(typedInput(raw)).toBe(vendor.typed[name]);
+  test("what the person typed is the recorded answer", () => {
+    for (const [name, raw] of Object.entries(RAWS)) expect(typedInput(raw)).toBe(recorded.typed[name]);
     // The dim placeholder is not what they typed; the words under a prompt are.
     expect(typedInput(RAWS.empty_prompt)).toBe("");
     expect(typedInput(RAWS.typed)).toBe("fix the login bug");

@@ -19,7 +19,7 @@ const SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "Stri
 /** How the probe runs on another machine: the same command it is here. */
 const PROBE = ["collie", "_probe", "--json"];
 
-/** A command's result, as the vendored probe reads it: never throws. */
+/** A command's result, never thrown: a machine that does not answer is an answer. */
 export type Sh = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; out: string; err: string; timedOut?: boolean }>;
 
 export const defaultSh: Sh = async (argv, options) => {

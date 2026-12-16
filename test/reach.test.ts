@@ -8,11 +8,11 @@ import { probeNode, type Sh } from "../plugins/machines/reach.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// The reach map, the Assistant directory and a message between Assistants: the ported routes, lookups
-// and messages are compared with the vendored command's answers for a fixed map
-// (test/goldens/vendor-reach.json, captured once).
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-reach.json", import.meta.url), "utf8"));
+// The reach map, the Assistant directory and a message between Assistants: the routes, lookups
+// and messages are compared with the answers recorded for a fixed map
+// (test/goldens/reach.json, captured once).
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/reach.json", import.meta.url), "utf8"));
 const NOW = 1_700_000_000_000;
 const GRAPH: Json = {
   host: "laptop", user: "me", os: "Darwin", hc: true, tools: "1.2.3", core: { id: "c-laptop", name: "laptop" },
@@ -41,34 +41,34 @@ const sandbox = () => {
 };
 
 describe("the reach map", () => {
-  test("its machines, links, lookups, routes and hops are the vendored command's", () => {
-    expect(nodes(GRAPH).map(({ node, route, name }) => ({ route: routeText(route), name, host: node.host }))).toEqual(vendor.nodes);
-    expect(edges(GRAPH)).toEqual(vendor.edges);
-    const rows = vendor.rows as Json[];
-    expect(Object.fromEntries(TARGETS.map((target) => [target, find(rows, target).map((hit) => hit.target)]))).toEqual(vendor.find);
+  test("its machines, links, lookups, routes and hops are the recorded ones", () => {
+    expect(nodes(GRAPH).map(({ node, route, name }) => ({ route: routeText(route), name, host: node.host }))).toEqual(recorded.nodes);
+    expect(edges(GRAPH)).toEqual(recorded.edges);
+    const rows = recorded.rows as Json[];
+    expect(Object.fromEntries(TARGETS.map((target) => [target, find(rows, target).map((hit) => hit.target)]))).toEqual(recorded.find);
     expect({
       from_vm_to_here: pathBack(GRAPH, "c-vm", "c-laptop"),
       from_vmx_to_here: pathBack(GRAPH, "c-vmx", "c-laptop"),
       from_here_to_vmx: pathBack(GRAPH, "c-laptop", "c-vmx"),
       unknown: pathBack(GRAPH, "c-laptop", "c-none"),
-    }).toEqual(vendor.path_back);
+    }).toEqual(recorded.path_back);
     expect({
       core: hops(["vm-demo"], ["herdr-core"], ["hc", "send", "t3", "hi"]),
       ssh: hops(["vm-x"], ["ssh"], ["hc", "send", "t3", "hi there"]),
       two: hops(["vm-demo", "vm-x"], ["herdr-core", "ssh"], ["hc", "send", "t3", "hi"]),
-    }).toEqual(vendor.hops);
+    }).toEqual(recorded.hops);
   });
 
   test("the directory is every live Assistant on every machine reachable from here", async () => {
     const { root, dir } = sandbox();
     try {
       const { rows } = await directory({ root, run: async () => "{}", now: NOW });
-      expect(rows).toEqual(vendor.rows);
+      expect(rows).toEqual(recorded.rows);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("a message to an Assistant is the vendored command's, here or through the route", async () => {
-    for (const target of Object.keys(vendor.tell)) {
+  test("a message to an Assistant is the recorded answer, here or through the route", async () => {
+    for (const target of Object.keys(recorded.tell)) {
       const { root, dir } = sandbox();
       try {
         const sent: string[][] = [];
@@ -88,10 +88,10 @@ describe("the reach map", () => {
         } catch (error) {
           got = { error: String(error instanceof Error ? error.message : error) };
         }
-        const expected = vendor.tell[target];
+        const expected = recorded.tell[target];
         if (expected.error) {
           // The ported layer names its own entry in the message; the vendored one still says
-          // collie-task. Everything else about the refusal is the vendored command's.
+          // collie-task. Everything else about the refusal is the recorded answer.
           const wanted = expected.error.replace("collie-task assistants", "collie assistants");
           expect({ [target]: got }).toEqual({ [target]: { error: wanted } });
           continue;

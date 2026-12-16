@@ -18,14 +18,15 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-json() { bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]))' "$1"; }
+# A JSON answer on stdin, one field out: `json <expression over d>`.
+json() { bun --eval 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]));' "$1"; }
 
-# The service on its socket under the state directory: this branch keeps the local command routes
-# off TCP, so there is no api.json and no port.
-bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startAnswerServer } from '$PROJECT/service/answer-server.ts'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); startAnswerServer(service, '$COLLIE_STATE_DIR/service.sock'); setInterval(() => {}, 1000);" &
+# The one HTTP API on a free port; the CLI finds it through api.json, which the service writes
+# once it listens — the way the service itself does.
+bun --eval "import { CollieService } from '$PROJECT/service/main.ts'; import { startApiServer } from '$PROJECT/service/answer-server.ts'; import { writeFileSync } from 'node:fs'; const ruleset = await Bun.file('$PROJECT/protocol/fixtures/ruleset.json').json(); const service = new CollieService({ stateDir: '$COLLIE_STATE_DIR', ruleset, configDir: '$TMP/config', workspaces: {} }); const api = startApiServer(service, 0, '127.0.0.1'); api.once('listening', () => writeFileSync('$COLLIE_STATE_DIR/api.json', JSON.stringify({ host: '127.0.0.1', port: api.address().port, state_dir: '$COLLIE_STATE_DIR' }))); setInterval(() => {}, 1000);" &
 SERVICE_PID=$!
-for _ in $(seq 1 50); do [ -S "$COLLIE_STATE_DIR/service.sock" ] && break; sleep 0.1; done
-[ -S "$COLLIE_STATE_DIR/service.sock" ] || fail "service did not start"
+for _ in $(seq 1 50); do [ -f "$COLLIE_STATE_DIR/api.json" ] && break; sleep 0.1; done
+[ -f "$COLLIE_STATE_DIR/api.json" ] || fail "service did not start"
 
 # ---- a recipe folder ---------------------------------------------------------------------
 WORK="$TMP/work"
@@ -82,9 +83,8 @@ test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files
 export COLLIE_TASK_STORE="$TMP/task-store"
 SLUG=$($CLI where --folder "$WORK" | json 'd["slug"]')
 mkdir -p "$COLLIE_TASK_STORE"
-WORK_REAL=$(cd "$WORK" && pwd -P)
 cat > "$COLLIE_TASK_STORE/$SLUG.json" <<JSON
-{"folder": "$WORK_REAL", "prefix": "COLL", "tasks": [{
+{"folder": "$(cd "$WORK" && pwd -P)", "prefix": "COLL", "tasks": [{
   "id": 42, "title": "Bind artifacts",
   "agents": [
     {"address": "t88", "role": "worker"},

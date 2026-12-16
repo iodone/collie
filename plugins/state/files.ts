@@ -50,7 +50,7 @@ export function notify(stateDir: string, id: string, title: string, body: string
   writeJsonAtomic(path, { id, title, body });
 }
 
-/** Where the person's settings live: the vendored task CLI's own override, else Collie's. */
+/** Where the person's settings live: `COLLIE_TASK_SETTINGS`, else Collie's own file. */
 export const settingsPath = (): string => process.env.COLLIE_TASK_SETTINGS || join(homedir(), ".config", "collie", "settings.json");
 
 /** The person's settings file as it is ({} when there is none or it cannot be read). */

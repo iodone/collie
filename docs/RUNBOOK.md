@@ -23,10 +23,10 @@
 - `bun`、`git` 在 `PATH`；
 - 至少一个已登录的 CLI agent（Claude Code / Codex）；
 - collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
-- 运行期与测试都不需要解释器。`vendor/herdr-task/**` 作为参考留在仓库里，Collie 不安装、不启动它，也没有任何测试运行它；
+- 运行期与测试都不需要解释器；
 - Inbox 使用独立 layout；Ticket 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
 
-安装器在写入前检查 `bun`、`git`；不再读取 shepherdr 的 `installed.json`。
+安装器在写入前检查 `bun`、`git`。
 
 ## 安装
 
@@ -86,7 +86,7 @@ bun "$ROOT/.local/share/collie/service/main.ts"
 
 ## 命令接管与失败语义
 
-- 运行期命令必须经过 service；没有私有 adapter，service 自己执行。service 不可用时，状态变更命令直接失败，禁止回退为旁路直连。
+- 运行期命令必须经过 service，由 service 自己执行。service 不可用时，状态变更命令直接失败。
 - `collie task` 转发参数时保留调用方 `--folder`；未显式传入时由 CLI 补当前目录，避免 service 进程 cwd 改变 Task 的解析位置。
 - orphan Task 在 `add / start / ready / accept / done` 时先建立 Decision 关联，再执行命令；读取型 `list / show` 不产生隐式状态变化。
 - 每次 ready 以 `task_ref + ready_at` 幂等。adapter 已 ready 但 Receipt 未提交时，重试读取同一 ready 并补齐同一 Receipt，不重复新建；service 重启后按该键恢复。
@@ -107,19 +107,19 @@ bun "$ROOT/.local/share/collie/service/main.ts"
     "collie": {
       "coordinator": { "cli": "claude", "model": "default", "effort": "medium" }
     }
-  },
-  "chat": { "agent": "claude", "model": null, "effort": null, "fast": false, "perm": "plan" }
+  }
 }
 ```
 
-`chat` 是 Coordinator chat 的 picker 记住的选择：下一次空 chat 从这里起步，首条消息按它启动。`model: null` 表示
-用 CLI 自己的默认模型（不加 `--model`）。它只属于聊天，和一次性 Coordinator 的 `everywhere.coordinator` 相互独立。
+Coordinator chat 的 picker 记住的选择不写在 `coordinator.json`，而在 herdr-app 的
+`~/.config/herdr-app/data/coordinator-last.json`：下一次空 chat 从那里起步。`coordinator.json` 只读
+`everywhere.coordinator` 与 `spaces[<id>].coordinator` 两层。`model: null` 表示用 CLI 自己的默认模型（不加 `--model`）。
 
 space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另一款 agent。Coordinator 输出 `CoordinatorResult { decision: Decision | null, request: Request | null, message: string | null }`，至少一个字段非空。service 直接追加有效的 Decision 和 / 或 Request，只 dispatch Decision actions；guard 可为精确 Decision action 产生独立 Approval Request。自然语言 `message` 只允许交互 Chat，Event 必须为 null。
 
-人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie coordinator commit`，并先通过 `collie roles list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie reply`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。`/request`、`/message` 与 `collie-request` 已删除。
+人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie coordinator commit`，并先通过 `collie roles list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie reply`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
 
-app key：`collie app create <name> --space <id>` 打印一次明文 key（配置里只留哈希与前缀）；`collie app list` 看前缀与活动；`collie app rotate <name>` 换 key（旧 key 立刻失效）；`collie app remove <name>` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错，不会降级到 shepherdr Assistant。
+app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次明文 key（配置里只留哈希与前缀）；`collie api GET /apps` 看前缀与活动；`collie api POST /app/rotate '{"name":"<name>"}'` 换 key（被替代的 key 立刻失效）；`collie api POST /app/remove '{"name":"<name>"}'` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错。
 
 事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie coordinator commit` 提交 envelope。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision 和 / 或 Request；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox Work，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
 
@@ -142,7 +142,6 @@ app key：`collie app create <name> --space <id>` 打印一次明文 key（配�
 - Task 动作可由 Coordinator 写 `Decision.run.kind = build | review | verify` 作为可选的不可变元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 在 Settings › Incoming 里写（Everywhere 或某个 Space），由 service 存进 `~/.config/collie/settings.json` 的 policy 层，coordinator 只读。
 - `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。预算耗尽不会伪造 pending Decision、Request 或新 Task：已有 `todo` Task 继续按 Todo 可见，没有 Task 的内部等待不生成 active Work。Todo 提供 Reply / Archive；Reply 默认建议“立即执行这个任务”，点击建议本身不创建 Decision，由 Coordinator 判断后才可追加引用当前 Task 的新 Decision；Archive 将当前 Task 终结为 `done`。`max_hops` 与 `ask_first` 护栏需要授权时产生 Approval Request。
-- 旧 Decision / Card 生命周期格式及 Decision 内嵌 Ask / Request 格式不受支持，也没有迁移、dual-read、dual-write、回退或其他兼容层。旧状态的清理或废弃是上线前后的运维操作，不属于运行时恢复逻辑。
 
 ## Request、Reply 与验收
 
@@ -197,7 +196,6 @@ collie-secret rm GITHUB_TOKEN
 - 一次性 Coordinator 输出 `CoordinatorResult { decision, request, message }`，至少一个字段非空；Event 的 message 必须为 null。service 完整校验后直接追加 Decision 和 / 或 Request，只 dispatch Decision actions；agent 不写 Ledger/policy，也不直接 spawn。Event 与 Chat 都能返回不带 Decision 的独立 Question Request。CLI 启动失败、envelope 无效或 120 秒内没有结果时，不形成正式 Decision 或 Request，也不创建 active Work 或输出前 Todo；错误保留在内部 invocation 记录中，重试引用来源 Message / Case。正常 `spawn_task` 仍由 service 自动执行 Task `add + start`。
 - `ask` 只把 `collie.secret.ask.NAME=<why>` 留在该终端上；chat 的卡片（`mods/collie-chat/secret-card.js`）保存后回报 agent「Kept: NAME」，agent 再按名字用。
 - 值短于 4 个字符不掩码（否则会把输出里每个字母都替换掉）。
-- 与 shepherdr 的 `herdr-secret` 相比，机器级别（Everywhere / 某台机器 / 某个 space）、远端保管与 FIFO 应答（`serve` / `install --on` / `mark-remote` / `where`）、`env` 子命令都没有移植。
 
 ## Coordinator 生命周期与恢复
 
@@ -233,7 +231,7 @@ herdr-app ls
 hc get <coordinator>
 ```
 
-`collie doctor` 只检查安装完整性；`collie status` 才看运行状态。`collie-supervisor` 整个删除，不保留公共命令或内部入口。
+`collie doctor` 只检查安装完整性；`collie status` 才看运行状态。
 
 ## 键位合并
 
@@ -253,11 +251,14 @@ bin/collie update --yes
 bin/collie doctor
 ```
 
+更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie doctor` 之后仍然报
+`running service predates the installed code: restart it`，说明重启没有成功。
+
 更新始终读取安装来源的 checkout，不跟随远端分支，也不从当前命令位置偷换来源。更新行为如下：
 
 | 目标状态 | 行为 |
 | :-- | :-- |
-| 与旧 manifest hash 相同 | 先备份，再替换为新版 |
+| 与已安装的 manifest hash 相同 | 先备份，再替换为新版 |
 | 已被本地修改 | 保留原文件，新版写到 `<文件名>.new` |
 | 不由 manifest 管理且内容不同 | 拒绝安装；明确使用 `--adopt` 后备份并接管 |
 | 已从新版源码移除且未本地修改 | 备份后删除 |

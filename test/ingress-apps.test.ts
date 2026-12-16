@@ -9,12 +9,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:net";
 import { CollieService } from "../service/main.ts";
-import { startAnswerServer } from "../service/answer-server.ts";
+import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "collie-ingress-apps-"));
 const configDir = join(base, "config");
-const socket = join(base, "service.sock");
+let apiUrl = "";
 const savedHome = process.env.COLLIE_SECRETS_HOME;
 const calls: { url: string; token: string }[] = [];
 let server: Server;
@@ -39,8 +39,7 @@ beforeAll(async () => {
     sources: { collie: { connection: "github", repos: ["iodone/collie"], space: "collie" } },
     clients: { "old-automation": { token: "plaintext" } },
   }, null, 2)}\n`);
-  server = startAnswerServer(service, socket);
-  await new Promise((ready) => server.once("listening", ready));
+  ({ base: apiUrl, server } = await serveApi(service));
 });
 
 afterAll(() => {
@@ -51,8 +50,8 @@ afterAll(() => {
 });
 
 async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json: any }> {
-  const response = await fetch(`http://localhost${path}`, {
-    method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), unix: socket,
+  const response = await fetch(`${apiUrl}${path}`, {
+    method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
   } as any);
   return { status: response.status, json: await response.json() };
 }
@@ -82,8 +81,6 @@ describe("apps: a key returned once", () => {
 
     const listed = await call("GET", "/apps");
     expect(listed.json.apps).toEqual([{ name: "ci", key_prefix: key.slice(0, 16), space: "collie", enabled: true, activity: null }]);
-    // Clients from before apps cannot be verified any more: the page is told to recreate them.
-    expect(listed.json.legacy_clients).toEqual(["old-automation"]);
 
     expect((await call("POST", "/app", { name: "ci", space: "collie" })).json.error).toBe("app ci already exists");
     expect((await call("POST", "/app", { name: "ci", space: "Not A Space" })).json.error).toBe("an app names the Space it may file into");
@@ -105,10 +102,9 @@ describe("apps: a key returned once", () => {
 describe("the ingress view", () => {
   test("the file's three maps, the pace, the checks, the activity and the listener", async () => {
     const view = (await call("GET", "/ingress")).json;
-    expect(Object.keys(view)).toEqual(["connections", "sources", "apps", "legacy_clients", "poll", "checks", "secrets_error", "activity", "listener"]);
+    expect(Object.keys(view)).toEqual(["connections", "sources", "apps", "poll", "checks", "secrets_error", "activity", "listener"]);
     expect(view.connections.github).toMatchObject({ provider: "github", api_base_url: "https://api.github.com" });
     expect(view.sources.collie).toMatchObject({ connection: "github", repos: ["iodone/collie"] });
-    expect(view.legacy_clients).toEqual(["old-automation"]);
     expect(view.listener).toBeNull();
     expect(view.activity).toEqual({ sources: {}, clients: {} });
   });

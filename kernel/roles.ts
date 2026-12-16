@@ -1,6 +1,5 @@
-// The worker role's instructions, as the vendored command writes them into a missing template.
-// This is the task layer's copy; the vendored command keeps its own until it is gone, and the
-// parity harness compares the file this creates byte for byte.
+// The worker role's instructions, written into a missing template. test/effects compares the file
+// this creates byte for byte.
 
 /** `<templates>/roles/worker.md` as it is created: its front matter, then the role's words. */
 export const WORKER_TEMPLATE = `---

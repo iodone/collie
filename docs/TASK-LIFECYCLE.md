@@ -1,8 +1,7 @@
 # Collie · Task 生命周期
 
 > Decision、Request、Reply、Receipt 和 Delivery 是不可变事实；Task 记录执行状态。
-> Work、Attention 和 Card 是 Inbox 的只读投影。人的统一动作只有 **Accept / Reply / Archive**。
-> 本设计直接替换旧模型，不兼容 Decision / Card 生命周期、旧 Task 逻辑或旧恢复路径。
+> Work、Attention 和 Card 是 Inbox 的只读投影。人的统一动作是 **Accept / Reply / Archive / Drop**。
 
 ## 1. 对象与写入边界
 
@@ -43,8 +42,8 @@ Task ready ─────▶ Receipt ─────▶ service ─────
 - 直接创建的 Task 可以暂时没有 Decision，并通过 adopt 建立引用。
 - canonical `Task.ref` 贯穿 spawn、adopt、Receipt、Artifact 和 Reply。
 - 一条 Decision 最多执行一个 `spawn_task`。
-- 续接同一工作时写入新的不可变 Decision，引用同一个 Task；不得修改旧 Decision 的生命周期，也不得重复创建 Task。
-- 新 Decision 可用 `supersedes_ref` 指向被替代的旧 Decision。被替代内容只保留历史，不形成新的活跃 Work。
+- 续接同一工作时写入新的不可变 Decision，引用同一个 Task；不得修改被替代的 Decision，也不得重复创建 Task。
+- 新 Decision 可用 `supersedes_ref` 指向被替代的 Decision。被替代内容只保留历史，不形成新的活跃 Work。
 - 已 `done` 的 Task 不重新打开；后续工作由新的 Decision 建立执行关系。
 - `ready` 表示本轮交付完成，不代表结果已被接受；`done` 表示执行记录已经终结。
 
@@ -99,7 +98,7 @@ Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事�
 
 ## 5. 统一状态与动作表
 
-人的全局动作只有 Accept / Reply / Archive。Rework、Resume、Run now、Answer 都是 Reply 在特定上下文中的意图，不增加固定按钮。
+人的全局动作是 Accept / Reply / Archive / Drop（`option: "drop"`，UI 上 approval Request 显示为 Reject）。Rework、Resume、Run now、Answer 都不是固定按钮，而是 Reply 的上下文意图。
 
 | Work | Inbox 二级显示 | 底层事实 | 可用动作 | Reply 建议文案 |
 |---|---|---|---|---|
@@ -133,7 +132,7 @@ type Request = {
   task_ref: string | null
   receipt_ref: string | null
   action_ref: string | null       // approval 时指向 Decision 的具体 guarded action
-  supersedes_ref: string | null   // 可替代之前的 Request
+  supersedes_ref: string | null   // 指向被替代的 Request
 }
 ```
 
@@ -168,7 +167,7 @@ Pending Request = Request 已写入
 ```
 
 - `later` 是带 `snooze_until` 的 snooze Reply，不是最终答复。到期后即使该 Reply 已存在，同一 Request 仍重新成为 pending。
-- 新 Request 的 `supersedes_ref` 使旧 Request 不再显示，但不改写旧记录。
+- 新 Request 的 `supersedes_ref` 使被替代的 Request 不再显示，但不改写记录。
 - UI 关闭 Card 不写入 Reply，也不结案；重新打开时应能恢复同一 pending Request。
 - `turn_id` 防止一次人类输入重复提交；`request_id` 防止一个 Approval Request 的授权动作重复执行。
 
@@ -244,7 +243,7 @@ Dirty worktree 不得静默丢弃：
 1. 停止 agent 前检查未提交和未跟踪内容。
 2. 停止后再次检查，避免预检后的写入。
 3. dirty 或删除失败时显示错误，不能伪装成 done / Settled。
-4. 只有明确的“丢弃改动并归档”确认才允许 force 清理。
+4. dirty worktree 一律报错、Task 保持未终结；不存在 force 清理路径，要归档必须先提交或删除改动。
 
 Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制，并单独记录 Delivery 事实。
 
@@ -324,11 +323,10 @@ sequenceDiagram
 - Work / Attention / Card 永不反写持久状态。
 - 活跃 Inbox 条目只能来自 Task 或 pending Request；分析中或失败的 Coordinator 调用、noop 和被替代历史不得产生活跃条目。
 - Pending Request 只能由 Request + Reply 事实推导，不能由 Card `state` 推导。
-- 一个 Task 只有一个当前 live driver；接管后旧 driver terminal 必须关闭。
+- 一个 Task 只有一个当前 live driver；接管后被接管的 driver terminal 必须关闭。
 - ready 后 driver 是否存活不改变 Ready 语义。
 - Accept 只能接受 ready 交付；Archive 可终结任何非 Settled Work。
-- 所有资源清理由 service / 私有 Task adapter 执行，UI 不直接杀进程或删 worktree。
+- 所有资源清理由 service 执行，UI 不直接杀进程或删 worktree。
 - Receipt 只能来自真实 ready，不能从 chat、日志或时间窗口推断。
 - 非推进 Receipt 不得关闭已有验收 Work。
 - Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制。
-- 新模型不保留旧 Decision / Card 生命周期、旧 Task 逻辑、迁移器、dual-read、dual-write 或兼容分支。

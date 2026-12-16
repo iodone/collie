@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
-// collie: the command line. What the service answers, it asks the service over its Unix socket;
-// what installs Collie on a machine is the installer beside it (collie-install). Nothing else
-// answers: the vendored task layer is not part of the runtime.
+// collie: the command line. What the service answers, it asks the service over its HTTP API;
+// what installs Collie on a machine is the installer beside it (collie-install).
 //
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
-// A POST or GET on the service's socket, under the state directory's service.sock.
+// bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -25,23 +24,38 @@ const expandUser = (path: string): string => (path === "~" ? homedir() : path.st
 const INSTALLER = new Set(["install", "update", "doctor", "uninstall"]);
 const INSTALLER_SERVICE = new Set(["install", "uninstall", "start", "stop"]);
 
-// ---- the service's socket ---------------------------------------------------------------------
+// ---- the service's API ------------------------------------------------------------------------
 
 function stateDir(root: string, flag?: string): string {
   const chosen = flag ?? process.env.COLLIE_STATE_DIR;
   return chosen ? resolve(expandUser(chosen)) : join(root, STATE);
 }
 
+/** Where the service listens: `COLLIE_API_URL`, else the api.json the service writes when it starts. */
+function apiBase(root: string, flag?: string): string {
+  const explicit = (process.env.COLLIE_API_URL ?? "").trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+  const dir = stateDir(root, flag);
+  const path = join(dir, "api.json");
+  if (!existsSync(path)) throw new InstallError(`collie service is not running (no api.json at ${path}; start the service or set COLLIE_API_URL)`);
+  let api: any;
+  try { api = JSON.parse(readFileSync(path, "utf8")); } catch { throw new InstallError(`the collie API address at ${path} is unreadable`); }
+  // An address another install's service left behind would drive that install's ledger.
+  if (typeof api.state_dir === "string" && resolve(api.state_dir) !== dir) {
+    throw new InstallError(`the collie API address at ${path} belongs to another state directory (${api.state_dir})`);
+  }
+  const host = String(api.host);
+  return `http://${host.includes(":") ? `[${host}]` : host}:${api.port}`;
+}
+
 async function request(root: string, method: "POST" | "GET", route: string, state: string | undefined, payload?: unknown, headers?: Record<string, string>): Promise<any> {
-  const socket = join(stateDir(root, state), "service.sock");
-  if (!existsSync(socket)) throw new InstallError(`collie service is not running (no socket at ${socket})`);
+  const base = apiBase(root, state);
   let response: Response;
   try {
-    response = await fetch(`http://localhost${route}`, {
+    response = await fetch(`${base}${route}`, {
       method,
       headers: { connection: "close", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...(headers ?? {}) },
       ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
-      unix: socket,
     });
   } catch (error) {
     throw new InstallError(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
@@ -61,7 +75,7 @@ const post = (root: string, route: string, payload: unknown, state?: string, hea
   request(root, "POST", route, state, payload, headers);
 const get = (root: string, route: string, state?: string) => request(root, "GET", route, state);
 
-/** Python's json.dumps(..., sort_keys=True): every object's keys in order, at every depth. */
+/** Every object's keys in order, at every depth: two answers that say the same thing compare equal. */
 function sortedJson(value: unknown, indent?: number): string {
   const sort = (part: any): any => {
     if (Array.isArray(part)) return part.map(sort);
@@ -99,7 +113,7 @@ function publicTaskCommands(): string[] {
   }
 }
 
-/** The vendored command's own help for each verb, as protocol/task-help.json holds it. */
+/** What each verb takes, as protocol/task-help.json holds it. */
 function taskHelp(): { usage: string; choices: string; help: Record<string, string> } {
   const sourcePath = join(SOURCE, "protocol", "task-help.json");
   const runtimePath = join(homedir(), RUNTIME, "protocol", "task-help.json");
@@ -186,12 +200,11 @@ function fileOrText(source: string): string {
 async function taskCommand(root: string, state: string | undefined, rest: string[]): Promise<number> {
   const publicCommands = publicTaskCommands();
   if (rest.some((word) => word === "-h" || word === "--help")) {
-    // What the verb takes, from the protocol (the words the vendored command used to print), so a
-    // verb that is gone still says so.
+    // What the verb takes, from the protocol: one answer for every caller, and no service needed.
     const { usage, choices, help } = taskHelp();
     const verb = rest.find((word) => !word.startsWith("-")) ?? "";
     if (help[verb] === undefined) {
-      process.stderr.write(`${usage}\ncollie task: error: argument cmd: invalid choice: '${verb}' (choose from ${choices})\n`);
+      process.stderr.write(`${usage}\ncollie task: unknown command '${verb}'; choose from ${choices}\n`);
       return 2;
     }
     say(help[verb]);
@@ -222,11 +235,6 @@ async function artifactCommand(root: string, state: string | undefined, flags: R
   }
   say(String(result.text ?? ""));
   return 0;
-}
-
-function adapterCommand(command: string, verbs: string[], rest: string[]): number {
-  if (!rest.length || !verbs.includes(rest[0])) throw new InstallError(`collie ${command} supports only ${verbs.join("/")}`);
-  return vendored(rest);
 }
 
 function secretCommand(rest: string[]): number {
@@ -384,7 +392,7 @@ async function serviceCommand(root: string, state: string | undefined, args: str
   const sub = args[0] ?? "";
   if (INSTALLER_SERVICE.has(sub)) return spawn(process.execPath, [installerPath(root), "service", ...args]);
   if (sub === "tick") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--dry-run"] });
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
     const base = rootOf(flags);
     printJson(await post(base, "/task/tick", {}, text(flags, "state-dir") ?? state));
     return 0;
@@ -399,14 +407,14 @@ async function serviceCommand(root: string, state: string | undefined, args: str
   if (sub === "status") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root"] });
     const base = rootOf(flags);
-    const socket = join(stateDir(base, state), "service.sock");
-    if (!existsSync(socket)) {
-      process.stderr.write(`collie service is not running (no socket at ${socket})\n`);
+    let api: string;
+    try { api = apiBase(base, state); } catch (error) {
+      process.stderr.write(`${(error as Error).message}\n`);
       return 1;
     }
     let response: Response;
     try {
-      response = await fetch("http://localhost/health", { headers: { connection: "close" }, unix: socket, signal: AbortSignal.timeout(3000) });
+      response = await fetch(`${api}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(3000) });
     } catch (error) {
       process.stderr.write(`collie service did not answer: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
@@ -464,7 +472,10 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
 
 const USAGE = `usage: collie [-h] {install,update,doctor,status,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
 
-Offline, manifest-driven installer for the collie add-on.`;
+Collie's command line: every command but the vault asks this machine's service, whose address it
+reads from api.json (or COLLIE_API_URL). install, update, doctor and service control are answered
+by the installer beside it; collie secret is the vault, which answers on its own.
+collie --on <machine> <command…> runs that machine's own collie.`;
 
 async function main(argv: string[]): Promise<number> {
   // --on <machine>: that machine's own collie answers, as the task entry forwarded it.
@@ -510,11 +521,6 @@ async function main(argv: string[]): Promise<number> {
       return artifactCommand(rootOf(flags), text(flags, "state-dir"), flags, words);
     }
     case "secret": return secretCommand(rest);
-    // The vendored task layer used to answer here; it is not part of the runtime any more.
-    case "vendored": throw new UsageError("the vendored task layer is gone; `collie task` answers from the service");
-    // Every pass the vendored tick ran is the service's own now (the queue, the passes over
-    // finished work, the browsers), so there is nothing left for it to do here.
-    case "tick": say(`${JSON.stringify({})}\n`); return 0;
     case "roles": return rolesCommand(homedir(), undefined, rest);
     case "ticket": return ticketCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);

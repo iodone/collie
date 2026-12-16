@@ -1,6 +1,8 @@
 // When: a one-off time in plain words (--at), a span from now (--in), and how people read them.
 // Times are this machine's time zone. Pure: `now` is passed in.
 
+import { quoted } from "./format.ts";
+
 export const AT_HOW = 'Write a time like "2026-11-06 09:00", "tomorrow 9:00", "fri 8:15", "today 18:00" or "18:00" '
   + "(this machine's time zone).";
 export const IN_HOW = 'Write a span like "6h", "90m", "2 days", "6 hours" or "1h 30m".';
@@ -13,13 +15,6 @@ const NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A value the way the vendored command writes it in a refusal: '9x', or "it's" when it holds a quote. */
-export const repr = (value: string): string => {
-  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
-  const body = value.replace(/\\/g, "\\\\").replaceAll(quote, `\\${quote}`);
-  return `${quote}${body}${quote}`;
-};
-
 const squash = (text: string): string => text.trim().toLowerCase().replace(/\s+/g, " ");
 
 /** "9:00", "18.30", "9am", "9:30 pm", "noon", "midnight" -> [hour, minute]. */
@@ -28,15 +23,15 @@ export function parseClock(text: string, how = AT_HOW): [number, number] {
   if (t === "noon" || t === "midday") return [12, 0];
   if (t === "midnight") return [0, 0];
   const m = /^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?$/.exec(t);
-  if (!m || (m[2] === undefined && m[3] === undefined)) throw new Error(`Unknown time ${repr(text.trim())}. ${how}`);
+  if (!m || (m[2] === undefined && m[3] === undefined)) throw new Error(`Unknown time ${quoted(text.trim())}. ${how}`);
   let hour = Number(m[1]);
   const minute = Number(m[2] ?? 0);
   const ap = (m[3] ?? "").replaceAll(".", "");
   if (ap) {
-    if (hour < 1 || hour > 12) throw new Error(`Unknown time ${repr(text.trim())}. ${how}`);
+    if (hour < 1 || hour > 12) throw new Error(`Unknown time ${quoted(text.trim())}. ${how}`);
     hour = (hour % 12) + (ap === "pm" ? 12 : 0);
   }
-  if (hour > 23 || minute > 59) throw new Error(`Unknown time ${repr(text.trim())}. ${how}`);
+  if (hour > 23 || minute > 59) throw new Error(`Unknown time ${quoted(text.trim())}. ${how}`);
   return [hour, minute];
 }
 
@@ -69,7 +64,7 @@ export function parseAt(text: string | null | undefined, nowMs: number, how = AT
     }
     const [hour, minute] = parseClock(clock, how);
     const at = new Date(Number(year), Number(month) - 1, Number(day), hour, minute, 0, 0);
-    // A date that does not exist (Feb 30) is refused, as the vendored command refuses it.
+    // A date that does not exist (Feb 30) is refused.
     if (at.getFullYear() !== Number(year) || at.getMonth() !== Number(month) - 1 || at.getDate() !== Number(day)) {
       throw new Error(`No such date: ${String(text).trim()}`);
     }
@@ -81,7 +76,7 @@ export function parseAt(text: string | null | undefined, nowMs: number, how = AT
   const clock = worded[2];
   if (dayWord === undefined && dayOf(t, now) !== null) throw new Error(`Give a time of day too, like "${t} 9:00". ${how}`);
   const ahead = dayWord ? dayOf(dayWord, now) : null;
-  if (dayWord && ahead === null) throw new Error(`Unknown day ${repr(dayWord)}. ${how}`);
+  if (dayWord && ahead === null) throw new Error(`Unknown day ${quoted(dayWord)}. ${how}`);
   const [hour, minute] = parseClock(clock, how);
   const base = new Date(nowMs);
   base.setHours(hour, minute, 0, 0);
@@ -101,11 +96,11 @@ export function parseIn(text: string | null | undefined, how = IN_HOW): number {
   let total = 0;
   let pos = 0;
   for (const m of t.matchAll(/\s*(\d+(?:\.\d+)?)\s*([a-z]+)\s*/g)) {
-    if (m.index !== pos || !(m[2] in UNITS)) throw new Error(`Unknown span ${repr(String(text).trim())}. ${how}`);
+    if (m.index !== pos || !(m[2] in UNITS)) throw new Error(`Unknown span ${quoted(String(text).trim())}. ${how}`);
     total += Number(m[1]) * UNITS[m[2]];
     pos = m.index + m[0].length;
   }
-  if (pos !== t.length || total <= 0) throw new Error(`Unknown span ${repr(String(text).trim())}. ${how}`);
+  if (pos !== t.length || total <= 0) throw new Error(`Unknown span ${quoted(String(text).trim())}. ${how}`);
   return Math.round(total * 60_000);
 }
 

@@ -7,9 +7,12 @@ import { credentialOf, type ConnectionConfig } from "./ingress-config.ts";
 export type Check = { ok: boolean; error?: string; who?: string; at: string };
 export type ConnectionCheck = { vault: boolean; api?: Check; at: string };
 
-export type FetchLike = (url: string, init: { headers: Record<string, string> }) => Promise<{
+export type FetchLike = (url: string, init: { headers: Record<string, string>; signal?: AbortSignal }) => Promise<{
   ok: boolean; status: number; statusText: string; json: () => Promise<unknown>;
 }>;
+
+/** A check is part of a page's read: a provider that does not answer says so instead of holding it. */
+const CHECK_TIMEOUT_MS = 8_000;
 
 function base(connection: ConnectionConfig): string {
   const value = String(connection.api_base_url ?? "").trim().replace(/\/+$/, "");
@@ -29,7 +32,7 @@ export async function checkConnection(connection: ConnectionConfig, now: Date, f
   const token = credentialOf(connection);
   if (!token) return { vault: false, at };
   try {
-    const response = await fetchFn(`${base(connection)}/user`, { headers: headersFor(connection, token) });
+    const response = await fetchFn(`${base(connection)}/user`, { headers: headersFor(connection, token), signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
     if (!response.ok) return { vault: true, api: { ok: false, error: `${response.status} ${response.statusText}`, at }, at };
     const body = await response.json() as { username?: string; login?: string };
     return { vault: true, api: { ok: true, who: String(body?.username ?? body?.login ?? ""), at }, at };
@@ -42,7 +45,7 @@ export async function checkConnection(connection: ConnectionConfig, now: Date, f
 export async function validateToken(connection: ConnectionConfig, token: string, now: Date, fetchFn: FetchLike = fetch as never): Promise<Check> {
   const at = now.toISOString();
   try {
-    const response = await fetchFn(`${base(connection)}/user`, { headers: headersFor(connection, token) });
+    const response = await fetchFn(`${base(connection)}/user`, { headers: headersFor(connection, token), signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
     if (!response.ok) return { ok: false, error: `${response.status} ${response.statusText}`, at };
     const body = await response.json() as { username?: string; login?: string };
     return { ok: true, who: String(body?.username ?? body?.login ?? ""), at };
@@ -60,7 +63,7 @@ export async function checkRepo(connection: ConnectionConfig, repo: string, now:
     ? `${base(connection)}/repos/${repo}`
     : `${base(connection)}/projects/${encodeURIComponent(repo)}`;
   try {
-    const response = await fetchFn(url, { headers: headersFor(connection, token) });
+    const response = await fetchFn(url, { headers: headersFor(connection, token), signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
     if (response.ok) return { ok: true, at };
     return { ok: false, error: response.status === 404 ? "404 not found" : `${response.status} ${response.statusText}`, at };
   } catch (error) {

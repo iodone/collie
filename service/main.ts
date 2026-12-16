@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -15,12 +15,13 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startAnswerServer, startIngressServer } from "./answer-server.ts";
+import { startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
@@ -83,7 +84,7 @@ import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 import {
   DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeCoordinatorRunner, NOTIFY_KEYS, POLICY_MAX,
-  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner, taskStoreValues,
+  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner,
   setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
 } from "../kernel/settings-model.ts";
 
@@ -97,11 +98,14 @@ const LANE_COOLDOWN_MS = 5 * 60 * 1000;
  * One turn at a time over the task stores. A list is held for as long as its pass runs — a list
  * with tasks stays open while every task's terminals are read — and a second flock in this process
  * would block the whole event loop, so the store refuses it. Callers take turns instead: the tick,
- * the watcher and a read never hold one list at the same time.
+ * the watcher, a read and a spawn never hold one list at the same time. A path that already holds
+ * the turn (a pass that asks the task command itself) runs on: it must not queue behind itself.
  */
+const inStoreTurn = new AsyncLocalStorage<true>();
 let storeTurn: Promise<unknown> = Promise.resolve();
 function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
-  const run = storeTurn.then(body, body);
+  if (inStoreTurn.getStore()) return body();
+  const run = storeTurn.then(() => inStoreTurn.run(true, body), () => inStoreTurn.run(true, body));
   storeTurn = run.then(() => {}, () => {});
   return run;
 }
@@ -124,7 +128,7 @@ function sameRepository(origin: string, expected: string): boolean {
   return left.length > 0 && left === tail(expected);
 }
 
-export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
+export type WorkspaceConfig = { folder: string; cli?: string };
 
 export interface CollieServiceOptions {
   stateDir: string;
@@ -164,14 +168,18 @@ export class CollieService {
   /** The Spaces Collie may act in; an explicit option stands in for workspaces.json. */
   spaces: SpaceRegistry;
   spacesAt = 0;
-  /** Where the optional TCP ingress listens, once it has been started; null when it is not. */
+  /** Where this service's API listens, once it has started; null when it has not. */
   listener: { host: string; port: number } | null = null;
   /** What the last check said about each connection and each repository, kept for the page. */
   #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
   #checksAt = 0;
+  /** Which check round is the newest: an older round that finishes late must not publish. */
+  #checksRound = 0;
   #secretsError: { connection?: string; error: string } | null = null;
   readonly #options: CollieServiceOptions;
   readonly #tasks = new Map<string, Json>();
+  /** A lane flush is judging and spawning; a tick that finds one running leaves the lanes to it. */
+  #lanesFlushing = false;
 
   #watch = newWatchState();
 
@@ -495,17 +503,6 @@ export class CollieService {
     }
   }
 
-  #projectFolder(space: string, project?: string): string {
-    const workspace = this.#options.workspaces?.[space];
-    if (!workspace?.folder) throw new Error(`no driver workspace configured for space ${space}`);
-    if (!project) return workspace.folder;
-    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(project)) throw new Error("invalid project");
-    const configured = workspace.projects?.[project];
-    const folder = resolve(configured ?? join(workspace.folder, "projects", project));
-    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`no project folder configured for ${space}/${project}`);
-    return folder;
-  }
-
   /** What a source declared it wants and refuses; nothing here is inferred. */
   #rulesFor(source: string): RelevanceRules | undefined {
     const declared = loadIngressConfig(this.configDir).sources[source];
@@ -565,7 +562,7 @@ export class CollieService {
       decision_id: decision.id, space: decision.space,
       ticket_ref: taskRef, task_ref: taskRef,
       task_state: this.#tasks.get(taskRef)?.state ?? receipt?.task?.state ?? null,
-      project: decision.project ?? null, playbook: decision.playbook?.name ?? null,
+      playbook: decision.playbook?.name ?? null,
       kind: decision.run?.kind ?? "build", why: decision.why,
       decided_by: decision.decided_by, decided_at: decision.decided_at,
     };
@@ -743,13 +740,19 @@ export class CollieService {
   }
 
   /** Whether the vault holds each connection's token and whether the API takes it, and whether
-   *  each source's first repository can be read. Nothing here ever returns a token. */
-  async refreshChecks(force = false): Promise<void> {
+   *  each source's first repository can be read. Nothing here ever returns a token. Whether a
+   *  round ran: a caller that has to rewrite what the page reads does it only then. */
+  async refreshChecks(force = false): Promise<boolean> {
     const now = (this.#options.now ?? (() => new Date()))();
-    if (!force && now.getTime() - this.#checksAt < 300_000) return;
+    if (!force && now.getTime() - this.#checksAt < 300_000) return false;
     this.#checksAt = now.getTime();
+    // A round reads the config before it awaits the providers, and a save can start a newer round
+    // while this one is still asking. Only the newest round publishes: an older one that finished
+    // late would put the page back to what the config said before the save.
+    this.#checksRound += 1;
+    const round = this.#checksRound;
     let config;
-    try { config = loadIngressConfig(this.configDir); } catch { return; }
+    try { config = loadIngressConfig(this.configDir); } catch { return false; }
     const connections: Record<string, ConnectionCheck> = {};
     for (const [name, connection] of Object.entries(config.connections)) {
       connections[name] = await checkConnection(connection, now, this.#options.check?.fetch as never);
@@ -761,7 +764,9 @@ export class CollieService {
       if (!connection || !repo) continue;
       repos[name] = await checkRepo(connection, repo, now, this.#options.check?.fetch as never);
     }
+    if (round !== this.#checksRound) return false;
     this.#checks = { connections, repos };
+    return true;
   }
 
   /** Everything the page shows about ingress: the three maps of the file, the pace, the last
@@ -771,12 +776,12 @@ export class CollieService {
       const config = loadIngressConfig(this.configDir);
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
-        legacy_clients: config.legacyClients, poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
+        poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
         activity: readActivity(this.stateDir), listener: this.listener,
       };
     } catch {
       return {
-        connections: {}, sources: {}, apps: {}, legacy_clients: [], poll: {}, checks: { connections: {}, repos: {} },
+        connections: {}, sources: {}, apps: {}, poll: {}, checks: { connections: {}, repos: {} },
         activity: { sources: {}, clients: {} }, listener: null,
       };
     }
@@ -791,7 +796,6 @@ export class CollieService {
         name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
         activity: activity[name] ?? null,
       })),
-      legacy_clients: config.legacyClients,
     };
   }
 
@@ -885,7 +889,7 @@ export class CollieService {
     // The person who just saved is waiting: check before this answers, so the page's next read is
     // current. Nothing waits for a tick.
     await this.refreshChecks(true);
-    void this.refreshSettingsSnapshot();
+    await this.refreshSettingsSnapshot();
     return next;
   }
 
@@ -1060,7 +1064,7 @@ export class CollieService {
   #snapshotRunner(): TaskRunner {
     const fallback = this.#runner();
     if (!this.#options.taskStore) return fallback;
-    return async (args: string[]) => {
+    return async (args: string[]) => await withStoreTurn(async () => {
       if (args[0] === "list") {
         const settings = readSettings(settingsPath());
         const ported = await listTasks({
@@ -1084,13 +1088,14 @@ export class CollieService {
         if (ported.ok) return ported.view;
       }
       return fallback(args);
-    };
+    });
   }
 
-  /** What the agent paths run with: this service's own list and show, the vendored command for the rest. */
-  /** The task layer this service asks: the one a test injects, else its own. */
+  /** The task layer this service asks: the one a test injects, else its own. Every call takes its
+   *  turn over the stores, so a projection or a pass that holds a list open is waited for. */
   #runner(): TaskRunner {
-    return this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
+    const run = this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
+    return (args: string[]) => withStoreTurn(async () => await run(args));
   }
 
   #agentOptions(): HerdrAgentOptions {
@@ -1126,7 +1131,7 @@ export class CollieService {
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
-      ...(decision.project ? { project: decision.project } : {}), previousState: "running",
+      previousState: "running",
     }, decision, this.#agentOptions());
     const completed = await this.acceptReceipt(decision.id, receipt, folder);
     return completed.decision ?? decision;
@@ -1150,7 +1155,6 @@ export class CollieService {
     // the role runners go into the brief's Role catalog. A Project names the folder, not a layer.
     const target = { space: decision.space };
     const settings = this.#taskSettings();
-    const taskStore = taskStoreValues(settings, target);
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
       const runner = resolveRoleRunner(settings, target, role.name).value;
@@ -1169,12 +1173,9 @@ export class CollieService {
     const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     const rule = {
       to: {
-        kind: "herdr_task", space: decision.space,
-        ...(decision.project ? { project: decision.project } : {}),
+        kind: "task", space: decision.space,
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
-        // Resolved here, by exact space id: the adapter reads none of these itself.
-        task_store: taskStore,
       },
       agent: {
         ...(driverProfile.agent ? { cli: driverProfile.agent } : {}),
@@ -1186,7 +1187,7 @@ export class CollieService {
     };
     let bound: Json | null = null;
     const spawned = await spawnHerdrTask(effective, rule, {
-      ...this.#options.agent,
+      ...this.#agentOptions(),
       onSpawn: async (task) => {
         // What this Task is about, in the Message object's own words: a later round about the
         // same object has to find it instead of spawning beside it. The spawn's own declaration
@@ -1670,8 +1671,8 @@ export class CollieService {
   async allow(input: { raw: string; command: string }): Promise<{ out: string }> {
     let data: Json = {};
     try { data = JSON.parse(input.raw || "{}"); } catch { return { out: "" }; }
-    if (process.env.HERDR_TASK_HOOK_LOG) {
-      try { appendFileSync(process.env.HERDR_TASK_HOOK_LOG, `${JSON.stringify(data)}\n`); } catch { /* not writable */ }
+    if (process.env.COLLIE_HOOK_LOG) {
+      try { appendFileSync(process.env.COLLIE_HOOK_LOG, `${JSON.stringify(data)}\n`); } catch { /* not writable */ }
     }
     const home = process.env.HOME ?? "";
     const appHome = process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app");
@@ -1695,9 +1696,8 @@ export class CollieService {
   /** `home show|report|pass`: what the home Assistant asks, and one round now. */
   async homeCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.home(this.#commands(), args, ...rest); }
 
-  /** `autopilot progress|complete|check`: what an Assistant on Autopilot saves, and a schedule
-   *  checked without saving. (Switching it on or off, and its settings, stay the vendored
-   *  command's until their slice.) */
+  /** `autopilot`: what an Assistant on Autopilot saves, a schedule checked without saving, and
+   *  switching a Space's Autopilot on or off.
   async autopilotCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.autopilot(this.#commands(), args, ...rest); }
 
   /** `auto ...`: a folder's saved task that a time or an event adds again. */
@@ -1785,7 +1785,8 @@ export class CollieService {
         settings,
         machineHold: () => machineHold({ settings, home: process.env.HOME ?? "", storeDir: this.#options.taskStore!.dir }),
       });
-      // An empty group list is the vendored command's error to raise, not this one's.
+      // A list this pass cannot answer — no store, or an empty one without --all — is left to
+      // the command's own refusal, or to the layer a test injected.
       if (ported.ok && (rest.includes("--all") || ported.groups.length > 0)) {
         return (rest.includes("--all") ? ported.groups : ported.groups[0]) as Json;
       }
@@ -1969,8 +1970,8 @@ export class CollieService {
       return { receipt, decision: completed.decision ?? decision, result: completed };
     }
 
-    // Only accepting and dropping are Decisions; any other command is answered above, or by the
-    // vendored command, and must never fall into the archive reply.
+    // Only accepting and dropping are Decisions; any other command is answered above, or refused,
+    // and must never fall into the archive reply.
     if (command !== "accept" && command !== "done") {
       return other ? await other(forwarded) : { error: `collie task ${command} is not a command this service answers` };
     }
@@ -2043,12 +2044,12 @@ export class CollieService {
       worktreesRoot: process.env.COLLIE_WORKTREES ?? join(home, ".local", "share", "collie", "worktrees"),
       machineHold: () => machineHold({ settings, home, storeDir: this.#options.taskStore!.dir }),
     }).catch(() => ({ ok: false as const, reason: "declined" }));
-    // The queue is the service's own whenever this port answers, whatever it had to start: an
-    // empty report is an answer, not a reason to hand the store back to the vendored tick.
+    // The queue is this service's own whenever its pass answers, whatever it had to start: an
+    // empty report is an answer, not a reason to run the pass again.
     return { owned: ported.ok, report: ported.ok ? ported.report : {} };
   }
 
-  /** What a task's agents are doing, every few seconds: the watch the vendored tracker process did. */
+  /** What a task's agents are doing, every few seconds. */
   async watchTasks(): Promise<Json> {
     return await withStoreTurn(async () => {
 
@@ -2068,10 +2069,27 @@ export class CollieService {
   }
 
   async tickTasks(): Promise<Json> {
-    return await withStoreTurn(async () => await this.#tickOnce());
+    const result = await withStoreTurn(async () => await this.#tickOnce());
+    // Judging a lane and spawning what it decides is not a store pass: it waits on a model and then
+    // on an agent's delivery, and no turn over the stores is held while it does. One flush at a
+    // time — a tick that finds one running reports the passes it just did and leaves the lanes to it.
+    if (this.#lanesFlushing) return { ...result, rejudged: 0 };
+    this.#lanesFlushing = true;
+    try {
+      return { ...result, rejudged: await this.#flushDueLanes() };
+    } catch (error) {
+      console.error(`collie lane flush failed: ${error instanceof Error ? error.message : String(error)}`);
+      return { ...result, rejudged: 0 };
+    } finally {
+      this.#lanesFlushing = false;
+    }
   }
 
   async #tickOnce(): Promise<Json> {
+    // What the Settings page says about a connection and a repository is the checks: the tick keeps
+    // them current (one round per five minutes) and rewrites the snapshot the page reads when one
+    // ran. In the background: a provider that answers slowly must not hold the tick.
+    void this.refreshChecks().then((ran) => { if (ran) void this.refreshSettingsSnapshot(); });
     // The queue is the service's own: a due task joins it and a queued one starts while there is
     // room, and the machine's own answer says whether it has room.
     const { owned: ownsQueue, report: queueReport } = await this.#queueReport();
@@ -2129,7 +2147,7 @@ export class CollieService {
         store: this.#options.taskStore.dir,
       }).catch((error) => console.error(`collie browser pass failed: ${error instanceof Error ? error.message : error}`));
     }
-    // Every pass the vendored tick ran is this service's own now; nothing is left for it to do.
+    // Nothing else in a pass: every step above is the service's own.
     const result: Json = {};
     const live = await this.#liveTerminals().catch(() => []);
     // A machine to tick is one whose Coordinator or resumable agent is live here.
@@ -2156,11 +2174,7 @@ export class CollieService {
     await this.reconcileReadyReceipts().catch((error) => {
       console.error(`collie receipt reconcile failed: ${error instanceof Error ? error.message : error}`);
     });
-    const rejudged = await this.#flushDueLanes().catch((error) => {
-      console.error(`collie lane flush failed: ${error instanceof Error ? error.message : error}`);
-      return 0;
-    });
-    return { ...result, ...report, reaped, rejudged };
+    return { ...result, ...report, reaped };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
@@ -2577,7 +2591,6 @@ export class CollieService {
           first_seen_at: receipt.received_at, occurrences: 1,
         },
         space_candidates: [decision.space],
-        ...(decision.project ? { project: decision.project } : {}),
       };
       this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "message", payload: message }]);
       if (receipt.task?.id) {
@@ -2681,14 +2694,27 @@ if (import.meta.main) {
     coordinator: { settingsPath: coordinatorPath },
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
-  const socketPath = join(stateDir, "service.sock");
-  if (existsSync(socketPath)) unlinkSync(socketPath);
-  startAnswerServer(service, socketPath);
-  const ingressPort = Number(process.env.COLLIE_INGRESS_PORT ?? 0);
-  if (Number.isInteger(ingressPort) && ingressPort > 0) {
-    startIngressServer(service, ingressPort, process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1");
-    console.error(`collie ingress listening on ${process.env.COLLIE_INGRESS_HOST ?? "127.0.0.1"}:${ingressPort}`);
+  // One HTTP API for everything: the CLI's command routes and the ingress route. The service
+  // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
+  // address this process does not own would send every command to whatever does.
+  const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
+  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const api = startApiServer(service, apiPort, apiHost);
+  api.once("error", (error: Error) => {
+    console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`);
+    process.exit(1);
+  });
+  await new Promise<void>((listening) => api.once("listening", () => listening()));
+  const { port: boundPort } = api.address() as { port: number };
+  service.listener = { host: apiHost, port: boundPort };
+  // `code_mtime` is the code this process loaded: a service started before an install is stale.
+  let codeMtime = 0;
+  try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
+  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
+  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
   }
+  console.error(`collie API listening on http://${apiHost}:${boundPort}`);
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {

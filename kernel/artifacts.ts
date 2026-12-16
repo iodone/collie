@@ -2,7 +2,7 @@
 // version as it is asked for, the shape of what a mod folder may hold, and the files an installed
 // mod carries. Pure; the store is IO.
 
-import { pyJson } from "./launch-argv.ts";
+import { fieldText, jsonText } from "./format.ts";
 
 export type Json = Record<string, any>;
 
@@ -46,21 +46,21 @@ export function helperJs(input: { art: Json; mod: string; agent?: string | null;
   return `// Written by collie-artifact each time this artifact is installed. Don't edit: it's replaced.
 import { hc } from "herdr";
 
-export const id = ${pyJson(art.id)};
-export const title = ${pyJson(art.title)};
-export const version = ${pyText(art.version)};
+export const id = ${jsonText(art.id)};
+export const title = ${jsonText(art.title)};
+export const version = ${fieldText(art.version)};
 /** The newest version when this one was installed (an older version shows only when picked). */
-export const latest = ${pyText(art.latest || art.version)};
-export const folder = ${pyJson(art.folder)};
+export const latest = ${fieldText(art.latest || art.version)};
+export const folder = ${jsonText(art.folder)};
 /** The machine the artifact (and its agent) is on, null for this one. */
-export const machine = ${pyJson(input.machine ?? null)};
+export const machine = ${jsonText(input.machine ?? null)};
 /** This mod's folder, for image() and svg(): asset("chart.svg") -> "mods/${input.mod}/chart.svg". */
 export const dir = "mods/${input.mod}";
 export const asset = (name) => \`\${dir}/\${name}\`;
 /** The agent that made it (a terminal address), or null. */
-export const agent = ${pyJson(input.agent ?? null)};
+export const agent = ${jsonText(input.agent ?? null)};
 /** A custom panel (its own main.js), not a recipe: the window keeps a picture of it for the web app. */
-export const custom = ${pyJson(Boolean(input.custom))};
+export const custom = ${jsonText(Boolean(input.custom))};
 
 /** Sends text to the agent that made this artifact, as a message it reads like the person's.
  *  Resolves true when it was delivered, false when that agent is gone. Call it from a click. */
@@ -155,7 +155,7 @@ export function noteBody(input: {
 
 export class ArtifactError extends Error {}
 
-/** A folder's slug in Collie's store (the same rule as herdr-task). */
+/** A folder's slug in Collie's store. */
 export function slugOf(folder: string, home: string): string {
   const under = folder === home || folder.startsWith(`${home}/`);
   const rel = under ? relativeTo(folder, home) : folder;
@@ -182,16 +182,7 @@ export function asVersion(art: Json, v: number | null | undefined, kept: (id: st
   return { ...art, version: v, latest: art.version, files: null };
 }
 
-/** `None`, the way the vendored command prints a missing field. */
-export const pyText = (value: unknown): string => (value === null || value === undefined ? "None" : String(value));
-
-/** Python's `{value!r}` for the ids and names a message quotes. */
-export function pyRepr(value: string): string {
-  if (!/['\\]/.test(value) && !/[\n\r\t]/.test(value)) return `'${value}'`;
-  return JSON.stringify(value);
-}
-
-/** A version's time as the vendored command prints it: %Y-%m-%d %H:%M, this machine's own time. */
+/** A version's time as a line of output shows it: %Y-%m-%d %H:%M, this machine's own time. */
 export function stamp(at: number): string {
   const date = new Date(at);
   const two = (n: number): string => String(n).padStart(2, "0");

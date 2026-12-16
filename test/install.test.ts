@@ -237,7 +237,9 @@ describe("the installer", () => {
     const state = join(root, ".local/state/collie");
     const child = Bun.spawn([BUN, join(root, ".local/share/collie/service/main.ts")], {
       stdout: "pipe", stderr: "pipe",
-      env: { ...process.env as Record<string, string>, HOME: root, HERDR_INBOX_STATE: state, HERDR_INBOX_RULESET: join(state, "ruleset.json") },
+      // Its own port: this machine's own service may be listening on the default one, and a service
+      // that cannot listen does not run.
+      env: { ...process.env as Record<string, string>, HOME: root, HERDR_INBOX_STATE: state, HERDR_INBOX_RULESET: join(state, "ruleset.json"), COLLIE_API_PORT: "0" },
     });
     let early: { out: string; err: string } | null = null;
     const exited = await Promise.race([
@@ -250,6 +252,10 @@ describe("the installer", () => {
     if (early) throw new Error(`service exited early (${child.exitCode})\n${early.out}\n${early.err}`);
     expect(err).toContain("collie service ready");
     expect(isDir(join(state, "incoming"))).toBe(true);
+    // It says where it listens, and the address is one it was given.
+    const api = readJson(join(state, "api.json"));
+    expect(api.state_dir).toBe(state);
+    expect(Number(api.port)).toBeGreaterThan(0);
   }, 30_000);
 
   test("install.sh and --dry-run change nothing", async () => {

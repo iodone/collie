@@ -3,7 +3,7 @@
 // are passed in; what fires them is the flow's work.
 
 import { DAYS, EVENTS, triggerWords, type Rule } from "./schedule.ts";
-import { repr } from "./when.ts";
+import { quoted } from "./format.ts";
 
 export type Json = Record<string, any>;
 
@@ -14,7 +14,7 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function parseOn(text: string | null | undefined): string[] {
   const events = String(text ?? "").split(/[,\s]+/).map((event) => event.trim().toLowerCase()).filter(Boolean);
   const bad = events.find((event) => !EVENTS.includes(event));
-  if (bad) throw new Error(`Unknown event ${repr(bad)}; events are ${EVENTS.join(", ")}.`);
+  if (bad) throw new Error(`Unknown event ${quoted(bad)}; events are ${EVENTS.join(", ")}.`);
   return [...new Set(events)].sort((a, b) => EVENTS.indexOf(a) - EVENTS.indexOf(b));
 }
 
@@ -28,7 +28,7 @@ export const autoRef = (prefix: string, automation: Json): string => `${prefix}-
 export function findAuto(input: { prefix: string; folder: string; automations: Json[] }, ref: string): Json {
   const r = String(ref).trim();
   const m = /^(?:([A-Za-z]+[0-9]*)-)?[Aa]?([0-9]+)$/.exec(r);
-  if (!m) throw new Error(`${repr(ref)} isn't an automation id; use one like ${input.prefix}-A1.`);
+  if (!m) throw new Error(`${quoted(ref)} isn't an automation id; use one like ${input.prefix}-A1.`);
   if (m[1] && m[1].toUpperCase() !== input.prefix) {
     throw new Error(`${r} isn't an automation in ${input.folder} (its are ${input.prefix}-A<n>).`);
   }
@@ -47,7 +47,7 @@ export function autoView(input: { prefix: string; folder: string; automation: Js
   view.ref = autoRef(input.prefix, a);
   view.from = a.from ? fromText(a.from) : null;
   view.folder = input.folder;
-  view.machine = null; // herdr-task --on <machine> names it, so a list across machines says whose it is
+  view.machine = null; // the local list names no machine; a list across machines says whose each one is
   view.prefix = input.prefix;
   view.every = a.every?.text ?? null;
   view.trigger = triggerWords({ every: a.every ?? null, on: a.on ?? undefined, from: a.from ? fromText(a.from) : null, match: a.match ?? null });

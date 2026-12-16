@@ -1,7 +1,6 @@
 // The settings page's model: every layered key resolved with the value in force, the layer it came
-// from, and whether the picked scope sets it itself. Pure. (Ported from main's service/settings.ts,
-// which the settings mod reads through /settings/*; the task layer's own layering stays in
-// kernel/settings.ts.)
+// from, and whether the picked scope sets it itself. Pure. (The settings mod reads it through
+// /settings/*; the task layer's own layering is kernel/settings.ts.)
 
 /**
  * The one settings resolver.
@@ -42,8 +41,8 @@ export const NOTIFY_KEYS = ["level", "alerts"] as const;
 export type NotifyKey = (typeof NOTIFY_KEYS)[number];
 export const NOTIFY_DEFAULTS: Record<NotifyKey, unknown> = { level: "all", alerts: true };
 
-/** A machine's own rows: what the vendored adapter reads from `everywhere.machine` and
- * `machines[<name>].machine` (`vendor/herdr-task/herdr_task/machine.py` HOLD and launch.py).
+/** A machine's own rows: what the machine hold (`kernel/machine.ts`) and the launch check
+ * (`plugins/herdr/launch.ts`) read from `everywhere.machine` and `machines[<name>].machine`.
  * `start_load` is a share of the cores (1 = 100%), the two percentages are shares, and
  * `worker_memory` is in GB (0: off). */
 export const MACHINE_KEYS = ["start_memory", "start_load", "start_disk", "low_priority", "worker_memory"] as const;
@@ -233,10 +232,7 @@ function setLayer(settings: Json, where: Where, layer: Json): Json {
   return { ...next, spaces: { ...object(settings.spaces), [where.space]: layer } };
 }
 
-/**
- * Drop the objects a cleared key leaves empty, so an override that is gone reads as inherited.
- * A Space layer's `projects` is not a layer any more: the next write takes it out.
- */
+/** Drop the objects a cleared key leaves empty, so an override that is gone reads as inherited. */
 function pruneEmpty(settings: Json): Json {
   const out = { ...settings };
   for (const key of ["everywhere", "machines", "spaces"] as const) {
@@ -249,7 +245,6 @@ function pruneEmpty(settings: Json): Json {
       const layer = object(value);
       const next: Json = {};
       for (const [section, part] of Object.entries(layer)) {
-        if (section === "projects") continue;
         const container = object(part);
         if (Object.keys(container).length) next[section] = container;
         else if (part !== null && typeof part !== "object") next[section] = part;

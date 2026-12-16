@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { fromPerson, NUDGE, NUDGE_MARK, providerCut, providerError, said } from "../plugins/agent/provider.ts";
 
 // The judgements that decide whether a cut-off turn is retried or needs the person: the port is compared
-// with the vendored command's answers for fixed inputs (test/goldens/vendor-provider.json, captured once).
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-provider.json", import.meta.url), "utf8"));
+// with the answers recorded for fixed inputs (test/goldens/provider.json, captured once).
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/provider.json", import.meta.url), "utf8"));
 
 describe("provider errors", () => {
-  test("every judgement is the vendored command's", () => {
-    for (const row of vendor.errors) {
+  test("every judgement is the recorded answer", () => {
+    for (const row of recorded.errors) {
       expect({ ...providerError(row.words, row.code, row.status), words: row.words, code: row.code, status: row.status })
         .toEqual({ passing: row.passing, reason: row.reason, words: row.words, code: row.code, status: row.status });
     }
@@ -24,10 +24,10 @@ describe("provider errors", () => {
       { type: "assistant", message: { content: [{ type: "text", text: "working" }] } },
       { type: "event_msg", payload: { type: "task_complete", turn_id: "t1", error: { message: "stream disconnected", codex_error_info: "response_stream_disconnected" } } },
     ];
-    expect(providerCut(entries)).toEqual(vendor.cut);
+    expect(providerCut(entries)).toEqual(recorded.cut);
     // The person wrote in between: the count starts again.
     const afterPerson = [entries[0], entries[1], { type: "user", message: { content: "are you there?" } }, ...entries.slice(2)];
-    expect(providerCut(afterPerson)).toEqual(vendor.cut_after_person);
+    expect(providerCut(afterPerson)).toEqual(recorded.cut_after_person);
     expect(providerCut([])).toBeNull();
   });
 

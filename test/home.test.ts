@@ -7,12 +7,12 @@ import { storeRoot } from "../plugins/task/store.ts";
 import { homeCommand, homePass } from "../service/flows/home.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Home: what changed on a home machine since it was last told. The ported judging and lines are
-// compared with the vendored command's answers for fixed reports (test/goldens/vendor-home.json,
-// captured once), then the round is driven.
-// The vendored command's answers for these fixed inputs, captured once in test/goldens/.
-const vendor = JSON.parse(readFileSync(new URL("./goldens/vendor-home.json", import.meta.url), "utf8"));
-const NOW = vendor.now as number;
+// Home: what changed on a home machine since it was last told. The judging and the lines are
+// compared with the answers recorded for fixed reports (test/goldens/home.json, captured once),
+// then the round is driven.
+// The answers for these fixed inputs, captured once in test/goldens/.
+const recorded = JSON.parse(readFileSync(new URL("./goldens/home.json", import.meta.url), "utf8"));
+const NOW = recorded.now as number;
 
 const HEALTH: Json = {
   at: NOW, cores: 8, load: 14, cpu: 175, mem_total: 1, mem_used: 1, memory: 95, disk: 92,
@@ -37,28 +37,28 @@ const ROWS: Json[] = [
 ];
 
 describe("what changed on a home machine", () => {
-  test("its meters, its tags and its judging are the vendored command's", () => {
-    expect({ busy: metersWords(HEALTH), calm: metersWords(CALM) }).toEqual(vendor.meters_words);
+  test("its meters, its tags and its judging are the recorded ones", () => {
+    expect({ busy: metersWords(HEALTH), calm: metersWords(CALM) }).toEqual(recorded.meters_words);
     expect({
       plain: tagged("herdr-health", 'a <b> & "c"', { machine: "", event: "x" }),
       none: tagged("herdr-overview", "text", { machine: null, space: "Shop" }),
-    }).toEqual(vendor.tagged);
+    }).toEqual(recorded.tagged);
     const over = judge({}, HEALTH, NOW);
     const held = judge(over[0], HEALTH, NOW);
     const late = judge({ ...over[0], cpu: { since: NOW - 200_000 } }, HEALTH, NOW);
-    expect({ over, held, late }).toEqual(vendor.judge);
-    expect(stuckRows(ROWS, NOW, 0)).toEqual(vendor.stuck);
-    expect(topRows(ROWS)).toEqual(vendor.top);
+    expect({ over, held, late }).toEqual(recorded.judge);
+    expect(stuckRows(ROWS, NOW, 0)).toEqual(recorded.stuck);
+    expect(topRows(ROWS)).toEqual(recorded.top);
   });
 
-  test("the lines it is told, once, and again when a meter comes back, are the vendored command's", () => {
+  test("the lines it is told, once, and again when a meter comes back, are the recorded ones", () => {
     const st: Json = {};
     const first = healthLines(null, REP, st, NOW);
     const again = healthLines(null, REP, st, NOW);
     const back = healthLines(null, { ...REP, health: CALM, stuck: [], worktrees: [] }, st, NOW);
     const st2: Json = {};
     const vm = healthLines("vm-b", REP, st2, NOW);
-    expect({ first, again, back, vm, state: st, state_vm: st2 }).toEqual(vendor.health_lines);
+    expect({ first, again, back, vm, state: st, state_vm: st2 }).toEqual(recorded.health_lines);
     // A first look says what is over its limit and what is stuck, in tagged lines.
     expect(first.map(([line]) => line.match(/event="([^"]+)"/)![1])).toEqual(["memory-over", "disk-over", "stuck", "worktrees"]);
     expect(first[0][0]).toContain("Inspect the machine before changing tasks.");

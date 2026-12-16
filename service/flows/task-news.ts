@@ -26,7 +26,7 @@ export type NewsOptions = {
   root: StoreRoot; now: number; run: RuntimeRunner; home: string; report?: Json;
   /** The person's settings file, as read; the settings and reactions passes work from it. */
   settings: Json;
-  /** Only this folder's list, as the vendored pass's --folder. */
+  /** Only this folder's list. */
   folder?: string;
   /** How a terminal's screen is read; the default watches it with `hc attach --observe`. */
   screen?: ScreenReader;

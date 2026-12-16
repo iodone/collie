@@ -1,5 +1,5 @@
-// Whether this is the account's own environment, as the vendored command decides before it touches
-// herdr-app or hc: a changed HOME, HERDR_APP_HOME, HC_SESSION or HC_SOCKET means it is not.
+// Whether this is the account's own environment, decided before anything touches herdr-app or hc:
+// a changed HOME, HERDR_APP_HOME, HC_SESSION or HC_SOCKET means it is not.
 
 import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";

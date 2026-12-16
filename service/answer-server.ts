@@ -4,7 +4,9 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
-const routes = ["/coordinator/result", "/coordinator/retry", "/reply", "/ticket", "/ticket/adopt", "/deliver", "/task", "/task/tick", "/task/switch", "/auto", "/machines", "/autopilot", "/home", "/feedback", "/restore-spaces", "/allow", "/alert", "/assistants", "/tell-assistant", "/reach", "/reach/probe", "/artifact", "/v1/secret", "/app", "/app/rotate", "/app/remove", "/settings/workspace/write", "/source/poll", "/coordinator/restart", "/v1/ingress", "/v1/collaboration/reload"];
+type Json = Record<string, any>;
+/** What a route answers: the parsed body of a POST, or the query of a GET. */
+type Answer = (input: Json, query: URLSearchParams) => unknown;
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -25,131 +27,105 @@ function readBody(request: IncomingMessage): Promise<string> {
   });
 }
 
-/** One HTTP surface for the Unix socket and the optional ingress listener. */
-export function serviceHandler(service: CollieService, { ingressOnly = false }: { ingressOnly?: boolean } = {}) {
+function health(service: CollieService, startedAt: number): Json {
+  return {
+    ok: true, service: "collie", pid: process.pid,
+    uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
+    decisions: service.ledger.decisions.length,
+  };
+}
+
+/** The command routes, one table: a path that is not in it is not a route, whatever the method. */
+function commandRoutes(service: CollieService, startedAt: number): { get: Map<string, Answer>; post: Map<string, Answer> } {
+  return {
+    get: new Map<string, Answer>([
+      ["/health", () => health(service, startedAt)],
+      ["/v1/collaboration", () => service.collaboration.snapshot()],
+      ["/spaces", () => ({ spaces: service.spaceList() })],
+      ["/apps", () => service.appList()],
+      ["/ingress", () => service.ingressView()],
+      ["/ticket/show", (_input, query) => service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined })],
+      ["/inbox", () => service.inboxSnapshot()],
+      ["/receipts", (_input, query) => ({ receipts: service.receiptList(query.get("task") ?? undefined) })],
+      ["/status", () => service.status()],
+      ["/settings/snapshot", () => service.settingsSnapshot()],
+      ["/settings/workspace", (_input, query) => service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined })],
+      ["/settings/machines", (_input, query) => service.machineSettings({ machine: query.get("machine") ?? undefined })],
+    ]),
+    post: new Map<string, Answer>([
+      ["/source/poll", (input) => service.pollSources(typeof input.name === "string" ? input.name : undefined)],
+      ["/app", (input) => service.createApp({ name: input.name, space: input.space })],
+      ["/app/rotate", (input) => service.rotateApp(input.name)],
+      ["/app/remove", (input) => service.removeApp(input.name)],
+      ["/v1/secret", (input) => service.writeSecret(input)],
+      ["/auto", (input) => service.autoCommand(input.argv)],
+      ["/machines", (input) => service.machinesCommand(input.argv)],
+      ["/autopilot", (input) => service.autopilotCommand(input.argv)],
+      ["/home", (input) => service.homeCommand(input.argv)],
+      ["/feedback", (input) => service.feedbackCommand(input.argv)],
+      ["/restore-spaces", (input) => service.restoreSpaces(input.backup)],
+      ["/allow", (input) => service.allow(input)],
+      ["/alert", (input) => service.alert(input)],
+      ["/assistants", (input) => service.assistants(input)],
+      ["/tell-assistant", (input) => service.tellAssistant(input)],
+      ["/reach", (input) => service.reach(input)],
+      ["/reach/probe", (input) => service.reachProbe(input)],
+      ["/coordinator/restart", (input) => service.restartCoordinator(input)],
+      ["/coordinator/result", (input) => service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })],
+      ["/coordinator/retry", (input) => service.retryMessage(input.message)],
+      ["/reply", (input) => service.reply(input)],
+      ["/ticket", (input) => service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })],
+      ["/ticket/adopt", (input) => service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind, folder: input.folder, object: input.object })],
+      ["/deliver", (input) => service.deliver(input.decisionId)],
+      ["/task", (input) => service.taskCommand(input.argv)],
+      ["/task/tick", () => service.tickTasks()],
+      ["/task/switch", (input) => service.switchTask(input)],
+      ["/artifact", (input) => service.artifactCommand(input.argv, input.cwd, input.env)],
+      ["/v1/collaboration/reload", () => service.reloadCollaboration()],
+      ["/settings/workspace/write", (input) => service.writeWorkspaceSetting(input)],
+    ]),
+  };
+}
+
+/** The two routes that name one thing: the id is the rest of the path. */
+function byId(service: CollieService, url: string): Answer | undefined {
+  if (url.startsWith("/receipts/")) return () => service.receiptShow(decodeURIComponent(url.slice("/receipts/".length)));
+  if (url.startsWith("/v1/events/")) return () => service.eventStatus(decodeURIComponent(url.slice("/v1/events/".length)));
+  return undefined;
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+
+/** Whether a request's Host is the address this connection landed on. A name that merely resolves
+ *  here — a page in a browser that pointed its own domain at loopback — is not this API's address,
+ *  and a command route is this machine's own: nothing off this machine may drive it. */
+function hostAllowed(request: IncomingMessage): boolean {
+  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec((request.headers.host ?? "").trim());
+  if (!match) return false;
+  const [, name, port] = match;
+  if (Number(port) !== request.socket.localPort) return false;
+  const local = request.socket.localAddress ?? "";
+  if (name === local || name === `[${local}]`) return true;
+  return LOOPBACK.has(name) && LOOPBACK.has(local);
+}
+
+/** One HTTP API: the CLI's command routes, plus the ingress route that needs an app key. */
+export function apiHandler(service: CollieService) {
   const startedAt = Date.now();
+  const routes = commandRoutes(service, startedAt);
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
-    // The TCP ingress listener exposes only the external ingress contract. Local command routes
-    // (/ticket, /coordinator/result, /reply, ...) stay on the Unix socket.
-    if (ingressOnly && url !== "/v1/ingress" && url !== "/health") {
-      return send(response, 404, { error: "not found" });
-    }
-    let input: Record<string, any> = {};
     try {
-      if (request.method === "GET" && url === "/health") {
-        send(response, 200, {
-          ok: true, service: "collie", pid: process.pid,
-          uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
-          decisions: service.ledger.decisions.length,
-        });
-        return;
-      }
-      if (request.method === "GET" && url === "/v1/collaboration") {
-        return send(response, 200, service.collaboration.snapshot());
-      }
-      if (request.method === "GET" && url === "/ticket/show") {
-        return send(response, 200, service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined }));
-      }
-      if (request.method === "GET" && url === "/settings/snapshot") {
-        return send(response, 200, service.settingsSnapshot());
-      }
-      if (request.method === "GET" && url === "/settings/workspace") {
-        return send(response, 200, service.workspaceSettings({ space: query.get("space") ?? undefined, machine: query.get("machine") ?? undefined }));
-      }
-      if (request.method === "GET" && url === "/settings/machines") {
-        return send(response, 200, await service.machineSettings({ machine: query.get("machine") ?? undefined }));
-      }
-      if (request.method === "GET" && url === "/spaces") return send(response, 200, { spaces: service.spaceList() });
-      if (request.method === "GET" && url === "/apps") return send(response, 200, service.appList());
-      if (request.method === "GET" && url === "/ingress") return send(response, 200, service.ingressView());
-      if (request.method === "GET" && url === "/inbox") {
-        return send(response, 200, await service.inboxSnapshot());
-      }
-      if (request.method === "GET" && url === "/receipts") {
-        return send(response, 200, { receipts: service.receiptList(query.get("task") ?? undefined) });
-      }
-      if (request.method === "GET" && url.startsWith("/receipts/")) {
-        return send(response, 200, service.receiptShow(decodeURIComponent(url.slice("/receipts/".length))));
-      }
-      if (request.method === "GET" && url === "/status") {
-        return send(response, 200, await service.status());
-      }
-      if (request.method === "GET" && url.startsWith("/v1/events/")) {
-        const id = decodeURIComponent(url.slice("/v1/events/".length));
-        const status = service.eventStatus(id);
-        if (!status) return send(response, 404, { error: "event not found" });
-        send(response, 200, status);
-        return;
-      }
-      if (request.method !== "POST") return send(response, 404, { error: "not found" });
-
-      const body = await readBody(request);
-      input = JSON.parse(body || "{}");
-
-      if (!routes.includes(url)) return send(response, 404, { error: "not found" });
-      if (url === "/v1/ingress") return await ingress(service, request, response, input);
-
-      const result = url === "/v1/collaboration/reload"
-        ? service.reloadCollaboration()
-        : url === "/task"
-          ? await service.taskCommand(input.argv)
-        : url === "/task/tick"
-          ? await service.tickTasks()
-        : url === "/task/switch"
-          ? await service.switchTask(input)
-        : url === "/auto"
-          ? await service.autoCommand(input.argv)
-        : url === "/machines"
-          ? await service.machinesCommand(input.argv)
-        : url === "/autopilot"
-          ? await service.autopilotCommand(input.argv)
-        : url === "/home"
-          ? await service.homeCommand(input.argv)
-        : url === "/feedback"
-          ? await service.feedbackCommand(input.argv)
-        : url === "/restore-spaces"
-          ? await service.restoreSpaces(input.backup)
-        : url === "/allow"
-          ? await service.allow(input)
-        : url === "/alert"
-          ? await service.alert(input)
-        : url === "/assistants"
-          ? await service.assistants(input)
-        : url === "/tell-assistant"
-          ? await service.tellAssistant(input)
-        : url === "/reach"
-          ? await service.reach(input)
-        : url === "/reach/probe"
-          ? await service.reachProbe(input)
-        : url === "/settings/workspace/write"
-          ? await service.writeWorkspaceSetting(input)
-        : url === "/source/poll"
-          ? await service.pollSources(typeof input.name === "string" ? input.name : undefined)
-        : url === "/v1/secret"
-          ? await service.writeSecret(input)
-        : url === "/app"
-          ? await service.createApp({ name: input.name, space: input.space })
-        : url === "/app/rotate"
-          ? await service.rotateApp(input.name)
-        : url === "/app/remove"
-          ? await service.removeApp(input.name)
-        : url === "/artifact"
-          ? await service.artifactCommand(input.argv, input.cwd, input.env)
-        : url === "/coordinator/restart"
-          ? await service.restartCoordinator(input)
-        : url === "/coordinator/result"
-          ? await service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })
-        : url === "/coordinator/retry"
-          ? await service.retryMessage(input.message)
-        : url === "/reply"
-          ? await service.reply({ ...input, ...(input.record_only ? { record_only: true } : {}) })
-        : url === "/ticket"
-          ? await service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })
-          : url === "/ticket/adopt"
-            ? await service.adoptTicket({ space: input.space, task_ref: input.task_ref, title: input.title, brief: input.brief, kind: input.kind, folder: input.folder, object: input.object })
-            : await service.deliver(input.decisionId);
+      // Ingress is the one route another machine may call, and it asks for an app key.
+      if (request.method === "POST" && url === "/v1/ingress") return await ingress(service, request, response);
+      if (!hostAllowed(request)) return send(response, 403, { error: "host not allowed" });
+      const answer = request.method === "GET" ? routes.get.get(url) ?? byId(service, url) : request.method === "POST" ? routes.post.get(url) : undefined;
+      if (!answer) return send(response, 404, { error: "not found" });
+      const input = request.method === "POST" ? JSON.parse((await readBody(request)) || "{}") : {};
+      const result = await answer(input, query);
+      // A route that found nothing (an event nobody filed) answers the same way as no route at all.
+      if (result === undefined) return send(response, 404, { error: "not found" });
       send(response, 200, result);
     } catch (error) {
       send(response, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -158,14 +134,15 @@ export function serviceHandler(service: CollieService, { ingressOnly = false }: 
 }
 
 /**
- * Events arrive with an app key, and an app may only file into its own Space. There is no other
- * way in: no socket, no trusted local caller.
+ * Events arrive over HTTP with an app key, and an app may only file into its own Space. There is
+ * no other way in: no socket, no trusted local caller.
  */
-async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse, input: Record<string, any>): Promise<void> {
+async function ingress(service: CollieService, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const config = loadIngressConfig(service.configDir);
   const auth = appAuth(config, request.headers.authorization);
   if (!auth.ok || !auth.app) return send(response, 401, { error: "an app key is required: Authorization: Bearer <key>" });
   const app = config.apps[auth.app];
+  const input = JSON.parse((await readBody(request)) || "{}");
   const named = Array.isArray(input.space_candidates) ? input.space_candidates.map(String) : input.space ? [String(input.space)] : [];
   const foreign = named.filter((space: string) => space !== app.space);
   try {
@@ -181,13 +158,7 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
   }
 }
 
-export function startAnswerServer(service: CollieService, socketPath: string) {
-  return createServer(serviceHandler(service)).listen(socketPath);
-}
-
-/** Optional TCP ingress; intended for clients that cannot reach the local Unix socket. */
-export function startIngressServer(service: CollieService, port: number, host = "127.0.0.1") {
-  const server = createServer(serviceHandler(service, { ingressOnly: true })).listen(port, host);
-  server.once("listening", () => { service.listener = { host, port: (server.address() as { port: number }).port }; });
-  return server;
+/** The one server: HTTP, always on. */
+export function startApiServer(service: CollieService, port: number, host = "127.0.0.1") {
+  return createServer(apiHandler(service)).listen(port, host);
 }

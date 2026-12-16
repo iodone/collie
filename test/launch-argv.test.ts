@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ASK_TIMEOUT, CLEAN_ENV, cleanEnv, inShell, LOW, lowPriority, ownArgv, ownRules, pyJson, resumeArgv, shellQuote,
+  ASK_TIMEOUT, CLEAN_ENV, cleanEnv, inShell, LOW, lowPriority, ownArgv, ownRules, resumeArgv, shellQuote,
 } from "../kernel/launch-argv.ts";
+import { jsonText } from "../kernel/format.ts";
 
-// The words an agent's argv carries, for an entry path as an install puts it. The parity goldens
-// were recorded with the vendored command's own words for the same argv.
+// The words an agent's argv carries, for an entry path as an install puts it. The recorded traces
+// in test/effects/golden carry the same argv.
 
 const ENTRY = "/home/me/.local/bin/collie";
 const RULES = [
@@ -102,12 +103,12 @@ describe("launch argv", () => {
     expect(lowPriority(["claude"], "n", { platform: "linux", scope: ["systemd-run"], memoryCap: null, unitSuffix: "x" }).includes("--property=MemoryHigh=8G")).toBe(false);
   });
 
-  test("JSON is written the way the vendored command writes it", () => {
-    expect(pyJson({ b: 1, a: [true, null, "x"] })).toBe('{"b": 1, "a": [true, null, "x"]}');
-    expect(pyJson({ b: 1, a: 2 }, { sortKeys: true, compact: true })).toBe('{"a":2,"b":1}');
-    expect(pyJson({ a: "é" })).toBe('{"a": "\\u00e9"}');
-    expect(pyJson({ a: "é" }, { ascii: false })).toBe('{"a": "é"}');
-    expect(pyJson("a\"b\\c\n")).toBe('"a\\"b\\\\c\\n"');
+  test("JSON is written the way it is written", () => {
+    expect(jsonText({ b: 1, a: [true, null, "x"] })).toBe('{"b": 1, "a": [true, null, "x"]}');
+    expect(jsonText({ b: 1, a: 2 }, { sortKeys: true, compact: true })).toBe('{"a":2,"b":1}');
+    expect(jsonText({ a: "é" })).toBe('{"a": "\\u00e9"}');
+    expect(jsonText({ a: "é" }, { ascii: false })).toBe('{"a": "é"}');
+    expect(jsonText("a\"b\\c\n")).toBe('"a\\"b\\\\c\\n"');
   });
 
   test("a shell word is quoted only when it has to be", () => {

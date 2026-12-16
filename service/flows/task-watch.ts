@@ -1,5 +1,4 @@
-// Watching the agents a task launched — what the vendored `_track` process did, once, in the
-// service's own loop.
+// Watching the agents a task launched, once, in the service's own loop.
 //
 // For every agent a task in flight still lists: its session is recorded while it runs, its end is
 // marked when its terminal is gone, a resume that never attached gets a fresh agent, and an agent
