@@ -60,8 +60,8 @@ const service = new CollieService({
     message: null,
   }),
   workspaces: Object.fromEntries(SPACES.map((space) => [space.id, { folder: space.folder }])),
-  // The health probe is the vendored machine module; here it answers with a known reading.
-  runtime: { run: async () => JSON.stringify({ health: HEALTH }) },
+  // The health is read in this process, not by a probe: here it answers with a known reading.
+  machine: { health: () => HEALTH },
 });
 await service.refreshSettingsSnapshot();
 
