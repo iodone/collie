@@ -2,15 +2,16 @@
 // sync itself started in the background, and the reach map refreshed every REACH_EVERY_MS, one
 // check at a time — a round never waits on another machine.
 
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { syncDue, type Json } from "../../kernel/machines.ts";
-import { tryLock, withLock, type StoreRoot } from "../task/store.ts";
-import { writeJsonAtomic } from "../state/files.ts";
-import { connectedMachines, readJson, sync, versionHere, type Remote } from "./sync.ts";
-import { probe, REACH_EVERY_MS, type Sh } from "./reach.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
+
+import {homedir} from "node:os";
+
+import {syncDue, type Json} from "../../kernel/machines.ts";
+import type {StoreRoot} from "../task/store.ts";
+import {readPassState, withPassState} from "../state/pass-state.ts";
+import {tryAcquireSpan} from "../state/span.ts";
+import {connectedMachines, sync, versionHere, type Remote} from "./sync.ts";
+import {probe, REACH_EVERY_MS, type Sh} from "./reach.ts";
+import type {RuntimeRunner} from "../runtime/runner.ts";
 
 /** Files changed here: wait until they stay put this long. */
 export const SYNC_DEBOUNCE_MS = 30_000;
@@ -28,16 +29,16 @@ export async function syncRound(input: MachinesPass): Promise<string[]> {
   const machines = await connectedMachines(input.run);
   if (!machines.length) return [];
   const version = versionHere(home);
-  const path = join(input.root.dir, ".machines.json");
   let due: string[] = [];
-  await withLock(path, () => {
-    const next = syncDue(readJson(path) ?? {}, { machines, version, now: input.now, debounce: SYNC_DEBOUNCE_MS, retry: SYNC_RETRY_MS });
+  await withPassState(input.root.db, "machines", (state, touch) => {
+    const next = syncDue(state, { machines, version, now: input.now, debounce: SYNC_DEBOUNCE_MS, retry: SYNC_RETRY_MS });
     due = next.due;
-    writeJsonAtomic(path, next.state);
+    Object.assign(state, next.state);
+    touch();
   });
   if (!due.length) return [];
   if (input.report) input.report.synced = [...(input.report.synced ?? []), ...due];
-  const release = tryLock(join(input.root.dir, ".machines-sync")); // one sync at a time
+  const release = tryAcquireSpan("a machines sync", true); // one sync at a time
   if (!release) return due;
   void sync({ root: input.root, home, run: input.run, now: input.now, names: due, ...(input.remote ? { remote: input.remote } : {}) })
     .catch(() => null)
@@ -48,12 +49,9 @@ export async function syncRound(input: MachinesPass): Promise<string[]> {
 /** Refreshes the reach map when it is older than REACH_EVERY_MS; returns whether it started. */
 export function machinesPass(input: MachinesPass): boolean {
   void syncRound(input).catch(() => null);
-  let at = 0;
-  try {
-    at = JSON.parse(readFileSync(join(input.root.dir, ".reach.json"), "utf8")).at ?? 0;
-  } catch { at = 0; }
+  const at = readPassState(input.root.db, "reach").at ?? 0;
   if (input.now - at < REACH_EVERY_MS) return false;
-  const release = tryLock(join(input.root.dir, ".reach.json")); // one check at a time
+  const release = tryAcquireSpan("the reach pass's state", true); // one check at a time
   if (!release) return false;
   void probe({ root: input.root, run: input.run, now: input.now, ...(input.home ? { home: input.home } : {}), ...(input.sh ? { sh: input.sh } : {}) })
     .catch(() => null)

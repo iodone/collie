@@ -109,7 +109,7 @@ const SCHEMA: string[] = [
      open           INTEGER,
      dispatch       TEXT,
      cooldown_until INTEGER,
-     owed           TEXT,
+     owed           INTEGER,
      decision_ids   TEXT
    )`,
   `CREATE TABLE imported (

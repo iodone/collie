@@ -9,8 +9,8 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verdict, version as digest, type Json } from "../../kernel/machines.ts";
-import { writeJsonAtomic } from "../state/files.ts";
-import { withLock, type StoreRoot } from "../task/store.ts";
+import { withPassState } from "../state/pass-state.ts";
+import type { StoreRoot } from "../task/store.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
 /** Where a sync records what it installed, so a machine that is current is skipped. */
@@ -166,7 +166,7 @@ export async function syncMachine(input: {
 }
 
 /** Every connected machine (or those named), all at once: {version, machines: [...]}; what it
- *  found is kept in .machines.json, under that file's lock. */
+ *  found is kept in the machines pass's own state, under that state's span. */
 export async function sync(input: {
   root: StoreRoot; run: RuntimeRunner; now: number; home?: string; remote?: Remote;
   names?: string[]; op?: "check" | "install"; force?: boolean;
@@ -192,9 +192,7 @@ export async function sync(input: {
       ...(input.op ? { op: input.op } : {}), ...(input.force !== undefined ? { force: input.force } : {}),
     });
   }));
-  const path = join(input.root.dir, ".machines.json");
-  await withLock(path, () => {
-    const state = readJson(path) ?? {};
+  await withPassState(input.root.db, "machines", (state, touch) => {
     const known = state.machines ??= {};
     for (const row of machines) {
       const entry = known[row.machine] ??= {};
@@ -204,7 +202,7 @@ export async function sync(input: {
       if (row.state === "current") entry.synced = m.version;
       else if (entry.synced === m.version) delete entry.synced;
     }
-    writeJsonAtomic(path, state);
+    touch();
   });
   return { version: m.version, machines };
 }

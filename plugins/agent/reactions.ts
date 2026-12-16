@@ -1,19 +1,22 @@
 // Reactions on the wire: what a new session of an agent that isn't an Assistant is taught, and
 // what a running one is told once when the setting changes for its space. IO only.
 
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { LABELS } from "../../kernel/labels.ts";
-import { AGENT_NOTE, feedbackOn, GUIDE, LABEL, OFF, reactionsOn, scopeOf, told } from "../../kernel/reactions.ts";
-import { bare } from "../../kernel/settings.ts";
-import { settingsPath } from "../state/files.ts";
-import { isCoordinator } from "../herdr/launch.ts";
-import { newsSend } from "./news.ts";
-import type { ScreenReader } from "./screen.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
-import type { Json } from "./provider.ts";
+import {statSync} from "node:fs";
+import type {Database} from "bun:sqlite";
+import {realpathSync} from "node:fs";
+import {homedir} from "node:os";
+
+import {LABELS} from "../../kernel/labels.ts";
+import {AGENT_NOTE, feedbackOn, GUIDE, LABEL, OFF, reactionsOn, scopeOf, told} from "../../kernel/reactions.ts";
+import {bare} from "../../kernel/settings.ts";
+import {settingsPath} from "../state/files.ts";
+import {readPassState, writePassState} from "../state/pass-state.ts";
+import type {StoreRoot} from "../task/store.ts";
+import {isCoordinator} from "../herdr/launch.ts";
+import {newsSend} from "./news.ts";
+import type {ScreenReader} from "./screen.ts";
+import type {RuntimeRunner} from "../runtime/runner.ts";
+import type {Json} from "./provider.ts";
 
 const EVERY_MS = 60_000; // looked at again this often, and at once when the settings file changes
 
@@ -59,16 +62,12 @@ export async function agents(run: RuntimeRunner): Promise<string[]> {
 
 /** Whether this look is due: at once when the settings file changed, else every EVERY_MS. Writes
  *  the state file when it is. */
-function looked(input: { path: string; now: number; settings: string }): boolean {
+function looked(input: { db: Database; now: number; settings: string }): boolean {
   let mtime = 0;
   try { mtime = statSync(input.settings).mtimeMs; } catch { mtime = 0; }
-  let state: Json = {};
-  try { state = JSON.parse(readFileSync(input.path, "utf8")); } catch { state = {}; }
+  const state = readPassState(input.db, "reactions");
   if (state.mtime === mtime && input.now - (state.at || 0) < EVERY_MS) return false;
-  try {
-    writeFileSync(`${input.path}.tmp`, JSON.stringify({ mtime, at: input.now }));
-    renameSync(`${input.path}.tmp`, input.path);
-  } catch { /* read-only */ }
+  writePassState(input.db, "reactions", { mtime, at: input.now });
   return true;
 }
 
@@ -77,9 +76,9 @@ function looked(input: { path: string; now: number; settings: string }): boolean
  *  start teaches it. quiet: the news pass's {address: {turn, at}}, so a no-reply leaves a read
  *  chat read. */
 export async function reactionsPass(input: {
-  report: Json; quiet: Json; now: number; run: RuntimeRunner; home: string; root: { dir: string }; d: Json; screen?: ScreenReader;
+  report: Json; quiet: Json; now: number; run: RuntimeRunner; home: string; root: StoreRoot; d: Json; screen?: ScreenReader;
 }): Promise<void> {
-  if (!looked({ path: join(input.root.dir, ".reactions.json"), now: input.now, settings: settingsPath() })) return;
+  if (!looked({ db: input.root.db, now: input.now, settings: settingsPath() })) return;
   for (const address of await agents(input.run)) {
     const terminal = JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null") ?? {};
     if (terminal.state !== "live" || isCoordinator(terminal)) continue;

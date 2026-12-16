@@ -2,14 +2,15 @@
 // most, the worktrees finished tasks left behind, and its news log. IO only; the judging is the
 // kernel's.
 
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
-import { LEFTOVER_MS, stuckRows, topRows, type Json } from "../../kernel/home.ts";
-import { sampleMachine } from "../machine/sample.ts";
-import { coordinatorIn } from "../herdr/launch.ts";
-import { isTaskList, readList, storeFiles, type StoreRoot } from "../task/store.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
+import {spawnSync} from "node:child_process";
+import {readPassState} from "../state/pass-state.ts";
+import {existsSync, readdirSync, realpathSync, statSync} from "node:fs";
+import {basename, join} from "node:path";
+import {LEFTOVER_MS, stuckRows, topRows, type Json} from "../../kernel/home.ts";
+import {sampleMachine} from "../machine/sample.ts";
+import {coordinatorIn} from "../herdr/launch.ts";
+import {isTaskList, readList, storeFiles, type StoreRoot} from "../task/store.ts";
+import type {RuntimeRunner} from "../runtime/runner.ts";
 
 const REMOTE = 'exec "$HOME/.local/bin/collie" "$@"';
 
@@ -100,9 +101,8 @@ export async function localReport(input: {
     out.assistant = await coordinatorIn(input.run, space);
   }
   if (input.since !== null && input.since !== undefined) {
-    let log: Json[] = [];
-    try { log = JSON.parse(readFileSync(join(input.root.dir, ".newslog.json"), "utf8")); } catch { log = []; }
-    out.news = (Array.isArray(log) ? log : []).filter((x) => (x.at ?? 0) > input.since!);
+    const log = readPassState(input.root.db, "newslog").entries;
+    out.news = (Array.isArray(log) ? log : []).filter((x: Json) => (x.at ?? 0) > input.since!);
   }
   if (!input.newsOnly) {
     const rows = processes();

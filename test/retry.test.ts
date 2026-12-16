@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,7 +159,7 @@ describe("a turn the provider cut off", () => {
       expect(stored.tasks[0].retry).toMatchObject({ address: "t1", reason: "Provider overloaded", tries: 1 });
       // A reviewer is left alone; nothing is written for it.
       expect(stored.tasks[1].retry).toBeUndefined();
-      const rows = JSON.parse(readFileSync(join(root.dir, ".retries.json"), "utf8"));
+      const rows = readPassState(root.db, "retries");
       expect(Object.keys(rows)).toEqual(["t1"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -201,7 +202,7 @@ describe("a turn the provider cut off", () => {
       expect(launched.join(" ")).toContain("<herdr-backup");
       expect(launched.join(" ")).toContain("Your task, FOLD-1:");
       // Nothing is left to retry for it (an all-empty table is not written at all).
-      const rows = existsSync(join(root.dir, ".retries.json")) ? JSON.parse(readFileSync(join(root.dir, ".retries.json"), "utf8")) : {};
+      const rows = readPassState(root.db, "retries");
       expect(rows).toEqual({});
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

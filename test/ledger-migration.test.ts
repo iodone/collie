@@ -80,12 +80,15 @@ describe("a service started beside the files an older Collie kept", () => {
       folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
       tasks: [{ id: 1, title: "First", state: "todo", created_at: 1, depends_on: [] }],
     }));
+    // A pass's own state, in the dotfile it used to be.
+    writeFileSync(join(store, ".news.json"), JSON.stringify({ seen: { folder: { _init: true } }, outbox: [] }));
     const service = new CollieService({ stateDir: dir, configDir: join(dir, "config"), ruleset, taskStore: { dir: store } });
     const dump = service.stateDump() as Record<string, Record<string, unknown>[]>;
     expect(dump.facts).toHaveLength(5);
     expect(dump.task_lists.map((list) => list.prefix)).toEqual(["FOLD"]);
     expect(dump.tasks.map((task) => task.title)).toEqual(["First"]);
+    expect(dump.pass_state.map((row) => `${row.pass}/${row.key}`).sort()).toEqual(["news/outbox", "news/seen"]);
     // A second import has nothing to do: the database answers for both files now.
-    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, skipped: [] });
+    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, skipped: [] });
   });
 });

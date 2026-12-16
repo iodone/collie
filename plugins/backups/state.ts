@@ -5,6 +5,8 @@
 // state. A round that finds nothing changed saves nothing. IO only.
 
 import { createHash } from "node:crypto";
+import type { Database } from "bun:sqlite";
+import { readPassState, writePassState } from "../state/pass-state.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RuntimeRunner } from "../runtime/runner.ts";
@@ -77,13 +79,12 @@ export function backups(appHome: string): string[] {
  *  Returns the new backup's folder, or null. */
 export async function backupPass(input: {
   appHome: string; now: number; run: RuntimeRunner; sh: Sh; report?: Json; force?: boolean; notReal?: string | null;
+  db: Database;
 }): Promise<string | null> {
   const dir = join(input.appHome, "data", "backups");
   // Only where the window lives, and only in the account's own environment.
   if (!existsSync(join(input.appHome, "mods")) || input.notReal) return null;
-  const lastPath = join(dir, ".last.json");
-  let last: Json = {};
-  try { last = JSON.parse(readFileSync(lastPath, "utf8")); } catch { last = {}; }
+  const last = readPassState(input.db, "backups");
   if (!input.force && input.now - (last.at || 0) < BACKUP_EVERY_MS) return null;
   const files = await backupNow(input);
   const digest = createHash("sha1").update(JSON.stringify(Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))))).digest("hex");
@@ -101,8 +102,7 @@ export async function backupPass(input: {
     if (input.report) (input.report.backups ??= []).push(made);
   }
   const saved = made ? made.split("/").at(-1)! : last.saved;
-  writeFileSync(`${lastPath}.tmp`, JSON.stringify({ at: input.now, hash: digest, saved }));
-  renameSync(`${lastPath}.tmp`, lastPath);
+  writePassState(input.db, "backups", { at: input.now, hash: digest, saved });
   return made;
 }
 

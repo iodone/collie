@@ -1,17 +1,15 @@
 // Autopilot's state file, read: what applies in a space. IO only; the rules are the kernel's.
 
-import { join } from "node:path";
-import { directionOf, everywhereDefault, migrate, resolve, triggerOf } from "../../kernel/autopilot.ts";
-import { bare } from "../../kernel/settings.ts";
-import type { Json } from "../../kernel/assistant-settings.ts";
-import type { StoreRoot } from "../task/store.ts";
+import {join} from "node:path";
+import {directionOf, everywhereDefault, migrate, resolve, triggerOf} from "../../kernel/autopilot.ts";
+import {bare} from "../../kernel/settings.ts";
+import type {Json} from "../../kernel/assistant-settings.ts";
+import type {StoreRoot} from "../task/store.ts";
 
 /** (on, schedule words, direction) of the space's Autopilot; (false, "", "") when it can't be read. */
 export function autopilotOf(input: { root: StoreRoot; space: string | null | undefined; cfg: Json; now: number }): [boolean, string, string] {
   try {
-    let d: Json = {};
-    try { d = JSON.parse(readFileSync(join(input.root.dir, ".autopilot.json"), "utf8")); } catch { d = {}; }
-    if (!d || typeof d !== "object" || Array.isArray(d)) d = {};
+    const d = readState(input.root);
     d.spaces ??= {};
     migrate(d);
     const everywhere = (d.everywhere ??= {}) as Json;
@@ -26,10 +24,10 @@ export function autopilotOf(input: { root: StoreRoot; space: string | null | und
 
 // ---- the state file, written under its lock; the heartbeat file ---------------------------
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { OLD_STARTERS, STARTER } from "../../kernel/autopilot-text.ts";
-import { withLock } from "../task/store.ts";
+import {mkdirSync, readFileSync, renameSync, writeFileSync} from "node:fs";
+import {dirname} from "node:path";
+import {OLD_STARTERS, STARTER} from "../../kernel/autopilot-text.ts";
+import {readPassState, withPassState} from "../state/pass-state.ts";
 
 /** Everywhere's heartbeat file from before Settings kept it (read while Settings has none). */
 export const heartbeatPath = (home: string): string =>
@@ -62,30 +60,19 @@ export function ensureHeartbeat(home: string, make = true): string {
 
 /** The autopilot state, read as it is. */
 export function readState(root: StoreRoot): Json {
-  try {
-    const value = JSON.parse(readFileSync(join(root.dir, ".autopilot.json"), "utf8"));
-    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  } catch {
-    return {};
-  }
+  return readPassState(root.db, "autopilot");
 }
 
-/** The state, locked: corrected on read (a space's own schedule and events from version 1 go,
- *  Everywhere's defaults fill in), written back when `write`. */
+/** The state under its own span: corrected on read (a space's own schedule and events from version
+ *  1 go, Everywhere's defaults fill in), written back when `write`. */
 export function withState<T>(input: { root: StoreRoot; now: number; write?: boolean }, body: (d: Json) => T | Promise<T>): Promise<T> {
-  return withLock(join(input.root.dir, ".autopilot.json"), async () => {
-    const d = readState(input.root);
+  return withPassState(input.root.db, "autopilot", async (d, touch) => {
     d.spaces ??= {};
     migrate(d);
     const everywhere = (d.everywhere ??= {}) as Json;
     for (const [key, value] of Object.entries(everywhereDefault(input.now))) everywhere[key] ??= value;
     const out = await body(d);
-    if (input.write !== false) {
-      try {
-        writeFileSync(`${join(input.root.dir, ".autopilot.json")}.tmp`, JSON.stringify(d, null, 1));
-        renameSync(`${join(input.root.dir, ".autopilot.json")}.tmp`, join(input.root.dir, ".autopilot.json"));
-      } catch { /* read-only */ }
-    }
+    if (input.write !== false) touch();
     return out;
   });
 }

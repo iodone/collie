@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,9 +99,9 @@ describe("the home round", () => {
         return "";
       };
       // The news this machine's own pass logged, which the round reads as the main machine's.
-      writeFileSync(join(root.dir, ".newslog.json"), JSON.stringify([
+      writePassState(root.db, "newslog", { entries: [
         { at: NOW - 4000, space: "sp0", folder: "home", to: "c1", lines: ['<herdr-news task="HOME-1" event="ready">HOME-1 is ready: Fix the roof</herdr-news>'] },
-      ]));
+      ] });
       // vm-b has a home Assistant of its own (its own setting; unset, only this computer has one).
       const options = { root, cfg: { machines: { "vm-b": { home: true } } }, now: NOW, run, home, appHome, worktrees: join(dir, "worktrees"), screen: async () => "" };
       const report: Json = {};
@@ -116,14 +117,14 @@ describe("the home round", () => {
       expect(toMain).toContain('event="health"');
       expect(report.home?.map((x: Json) => x.to)).toEqual(["c1"]);
       // Its own health lines wait for its Assistant: two meters over, the stuck processes, the worktrees.
-      const waiting = JSON.parse(readFileSync(join(root.dir, ".home.json"), "utf8")).outbox as Json[];
+      const waiting = readPassState(root.db, "home").outbox as Json[];
       expect(waiting.map((x) => x.to)).toEqual(["home:vm-b", "home:vm-b", "home:vm-b", "home:vm-b"]);
       expect(waiting.map((x) => String(x.line).match(/event="([^"]+)"/)![1])).toEqual(["memory-over", "disk-over", "stuck", "worktrees"]);
       // A round within the minute says nothing new.
       const second: Json = {};
       await homePass({ ...options, now: NOW + 1000, report: second });
       expect(second.home).toBeUndefined();
-      expect(JSON.parse(readFileSync(join(root.dir, ".home.json"), "utf8")).machines.local.assistant).toBe("c1");
+      expect(readPassState(root.db, "home").machines.local.assistant).toBe("c1");
 
       // What the home Assistant asks: its role and the machine now.
       const shown = await homeCommand({ ...options, args: ["show"] });

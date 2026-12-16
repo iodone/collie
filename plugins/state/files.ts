@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Ingress } from "../../kernel/ingress.ts";
 
 type Json = Record<string, any>;
 
@@ -13,10 +12,6 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
   renameSync(temporary, path);
-}
-
-export function projectIngress(stateDir: string, ingress: Ingress): void {
-  writeJsonAtomic(join(stateDir, "ingress.json"), ingress.snapshot());
 }
 
 export function projectQueue(stateDir: string, facts: Json): void {

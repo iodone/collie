@@ -2,7 +2,7 @@
 // agent — times (this machine's time zone), task events, or both. Agents make them with
 // `auto ...`; the service's tick fires them.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, fromText, matches, nextRun, parseOn, STALL_MS } from "../../kernel/automations.ts";
 import { EVENTS, HOW, parseEvery, ruleOf, triggerWords } from "../../kernel/schedule.ts";
@@ -249,9 +249,7 @@ export async function automationsPass(input: AutoOptions & { store: Store; seen:
 /** The scheduler's round over the lists that have automations or tasks waiting on something:
  *  fires what is due and keeps each list's record of how its tasks were (.seen.json). */
 export async function automationsRound(input: AutoOptions & { report: Json }): Promise<void> {
-  const seenPath = join(input.root.dir, ".seen.json");
-  let seenAll: Json = {};
-  try { seenAll = JSON.parse(readFileSync(seenPath, "utf8")); } catch { seenAll = {}; }
+  const seenAll = readPassState(input.root.db, "seen");
   const lists = storeFiles(input.root).filter((data): data is Json => Boolean(data) && Boolean(data!.folder) && existsSync(data!.folder));
   const feeds = await feedsFor({ lists, root: input.root, run: input.run, now: input.now, home: input.home });
   for (const data of lists) {
@@ -266,10 +264,7 @@ export async function automationsRound(input: AutoOptions & { report: Json }): P
       store.close(store.dirty);
     }
   }
-  try {
-    writeFileSync(`${seenPath}.tmp`, JSON.stringify(seenAll));
-    renameSync(`${seenPath}.tmp`, seenPath);
-  } catch { /* read-only */ }
+  writePassState(input.root.db, "seen", seenAll);
 }
 
 export { autoLine, autoRef, autoView, findAuto, HOW, parseEvery, parseOn, ruleOf, STALL_MS, triggerWords, machineOf };

@@ -1,28 +1,30 @@
 // Provider retries: a turn the model's provider cut off gets "carry on" after 1, 2, 4 and 8
 // minutes; the fifth cut, or an error waiting can't fix, needs the person — or another CLI.
 //
-// Rows live in .retries.json; a task's row is also on the task (its "retry"), which its status
+// Rows live in the pass's own state; a task's row is also on the task (its "retry"), which its status
 // reads. Reviewers are left alone, as are agents that work, ask (a card Herdr holds) or were
 // written to since.
 
-import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { brief } from "../../kernel/task-brief.ts";
-import { LABELS } from "../../kernel/labels.ts";
-import { fit, statusWord, taskStatus } from "../../kernel/task-status.ts";
-import { progressClock } from "../../kernel/task.ts";
-import { AGENT_NAMES, agentArgv, argvFor } from "../../kernel/task-options.ts";
-import { settingsFor, settingsLayers } from "../../kernel/settings.ts";
-import { agentLog, chatTail, heldAsk, logTail } from "../../plugins/agent/log.ts";
-import { NUDGE, providerCut, providerError, PROVIDER_WAITS } from "../../plugins/agent/provider.ts";
-import { typing, type ScreenReader } from "../../plugins/agent/screen.ts";
-import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
-import { launchAgent, parentFor, roleInstructions, type LaunchMachine } from "../../plugins/herdr/launch.ts";
-import { refreshSessions, sessionOf } from "../../plugins/herdr/sessions.ts";
-import { git } from "../../plugins/task/worktree.ts";
-import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
-import { locate, openStore, prefixesInUse, readList, storePath, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
-import { logReader } from "../../plugins/agent/words.ts";
+
+import {existsSync} from "node:fs";
+import {readPassState, writePassState} from "../../plugins/state/pass-state.ts";
+import {join} from "node:path";
+import {brief} from "../../kernel/task-brief.ts";
+import {LABELS} from "../../kernel/labels.ts";
+import {fit, statusWord, taskStatus} from "../../kernel/task-status.ts";
+import {progressClock} from "../../kernel/task.ts";
+import {AGENT_NAMES, agentArgv, argvFor} from "../../kernel/task-options.ts";
+import {settingsFor, settingsLayers} from "../../kernel/settings.ts";
+import {agentLog, chatTail, heldAsk, logTail} from "../../plugins/agent/log.ts";
+import {NUDGE, providerCut, providerError, PROVIDER_WAITS} from "../../plugins/agent/provider.ts";
+import {typing, type ScreenReader} from "../../plugins/agent/screen.ts";
+import {agentRunning, detail, liveOfTask} from "../../plugins/herdr/agents.ts";
+import {launchAgent, parentFor, roleInstructions, type LaunchMachine} from "../../plugins/herdr/launch.ts";
+import {refreshSessions, sessionOf} from "../../plugins/herdr/sessions.ts";
+import {git} from "../../plugins/task/worktree.ts";
+import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
+import {locate, openStore, prefixesInUse, readList, storePath, type Json, type Store, type StoreRoot} from "../../plugins/task/store.ts";
+import {logReader} from "../../plugins/agent/words.ts";
 
 const STALE_CUT_MS = 30 * 60_000;
 const CHECK_EVERY = 15 * 60_000;
@@ -104,9 +106,7 @@ const cliState = (word: string): string | null => {
 /** Every CHECK_EVERY: this machine's CLIs, and where the window lives every machine herdr-core is
  *  linked to. {"machines": {"": this machine, "<name>": ...}}. */
 export async function cliCheckPass(input: { root: StoreRoot; now: number; run: RuntimeRunner; home: string; force?: boolean }): Promise<Json> {
-  const path = join(dirname(input.root.dir.replace(/\/+$/, "")), "cli-check.json");
-  let data: Json = {};
-  try { data = JSON.parse(readFileSync(path, "utf8")); } catch { data = {}; }
+  const data = readPassState(input.root.db, "cli-check");
   if (!input.force && input.now - (data.at || 0) < CHECK_EVERY) return data;
   data.at = input.now;
   const machines = (data.machines ??= {}) as Json;
@@ -129,7 +129,7 @@ export async function cliCheckPass(input: { root: StoreRoot; now: number; run: R
     if (checked) machines[name] = checked;
     else if (name in machines) machines[name].failed = input.now;
   }
-  try { writeFileSync(`${path}.tmp`, JSON.stringify(data, null, 1)); renameSync(`${path}.tmp`, path); } catch { /* read-only */ }
+  writePassState(input.root.db, "cli-check", data);
   return data;
 }
 
@@ -251,9 +251,7 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
   const report = options.report ?? {};
   report.retries ??= [];
   const { run, now, home } = options;
-  const retriesPath = join(options.root.dir, ".retries.json");
-  let old: Json = {};
-  try { old = JSON.parse(readFileSync(retriesPath, "utf8")); } catch { old = {}; }
+  const old = readPassState(options.root.db, "retries");
   const rows: Json = {};
 
   const coordinators = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
@@ -322,8 +320,6 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
     }
   }
 
-  if (JSON.stringify(rows) !== JSON.stringify(old)) {
-    try { writeFileSync(`${retriesPath}.tmp`, JSON.stringify(rows)); renameSync(`${retriesPath}.tmp`, retriesPath); } catch { /* read-only */ }
-  }
+  if (JSON.stringify(rows) !== JSON.stringify(old)) writePassState(options.root.db, "retries", rows);
   return report;
 }

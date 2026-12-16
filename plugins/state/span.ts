@@ -5,6 +5,12 @@
  *  still share a span, as they always did. */
 const spans = new Map<string, { write: boolean; count: number; first: string }>();
 
+/** Holds `key` until the function it returns is called, or null while another holds it. */
+export function tryAcquireSpan(key: string, write: boolean): (() => void) | null {
+  const current = spans.get(key);
+  return current && (current.write || write) ? null : acquireSpan(key, write);
+}
+
 /** Holds `key` until the function it returns is called. */
 export function acquireSpan(key: string, write: boolean): () => void {
   const current = spans.get(key);

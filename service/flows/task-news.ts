@@ -6,21 +6,22 @@
 // task's last told status is kept in .news.json, so a change is told once, also across restarts.
 // A line goes only if its task still says so when it's sent: a status that flickers tells nothing.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { LABELS } from "../../kernel/labels.ts";
-import { backupNews, newsEvent, newsLine, NEWS_KEEP_MS, NEWS_SETTLE_MS, stallOf } from "../../kernel/news.ts";
-import { STATUSES } from "../../kernel/task.ts";
-import { bare } from "../../kernel/settings.ts";
-import { viewTask } from "../../kernel/task.ts";
-import { settingsPass } from "../../plugins/agent/assistant-settings.ts";
-import { activity, heldPass, logNews, newsRead, newsSend } from "../../plugins/agent/news.ts";
-import { reactionsPass } from "../../plugins/agent/reactions.ts";
-import type { ScreenReader } from "../../plugins/agent/screen.ts";
-import { coordinatorIn } from "../../plugins/herdr/launch.ts";
-import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
-import { locate, openStore, readList, storeFiles, type Json, type StoreRoot } from "../../plugins/task/store.ts";
-import { liveProjection } from "./task-list.ts";
+import {existsSync} from "node:fs";
+import {readPassState, writePassState} from "../../plugins/state/pass-state.ts";
+import {join} from "node:path";
+import {LABELS} from "../../kernel/labels.ts";
+import {backupNews, newsEvent, newsLine, NEWS_KEEP_MS, NEWS_SETTLE_MS, stallOf} from "../../kernel/news.ts";
+import {STATUSES} from "../../kernel/task.ts";
+import {bare} from "../../kernel/settings.ts";
+import {viewTask} from "../../kernel/task.ts";
+import {settingsPass} from "../../plugins/agent/assistant-settings.ts";
+import {activity, heldPass, logNews, newsRead, newsSend} from "../../plugins/agent/news.ts";
+import {reactionsPass} from "../../plugins/agent/reactions.ts";
+import type {ScreenReader} from "../../plugins/agent/screen.ts";
+import {coordinatorIn} from "../../plugins/herdr/launch.ts";
+import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
+import {locate, openStore, readList, storeFiles, type Json, type StoreRoot} from "../../plugins/task/store.ts";
+import {liveProjection} from "./task-list.ts";
 
 export type NewsOptions = {
   root: StoreRoot; now: number; run: RuntimeRunner; home: string; report?: Json;
@@ -56,9 +57,7 @@ async function newsState(input: {
 export async function newsPass(options: NewsOptions): Promise<Json> {
   const report = options.report ?? {};
   const { root, now, run, home } = options;
-  const newsPath = join(root.dir, ".news.json");
-  let state: Json = {};
-  try { state = JSON.parse(readFileSync(newsPath, "utf8")); } catch { state = {}; }
+  const state = readPassState(root.db, "news");
   const seen = (state.seen ??= {}) as Json;
   const outbox = (state.outbox ??= []) as Json[];
   const quiet = (state.quiet ??= {}) as Json;
@@ -166,7 +165,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
       report.news.push({ to, lines: batch.map((item) => item.text) });
       // Kept for the main machine's home Assistant, which keeps every machine's overview.
       try {
-        logNews(join(root.dir, ".newslog.json"), [{
+        logNews(root.db, [{
           at: now, space, folder: batch[0].folder, to, lines: batch.map((item) => item.text),
         }]);
       } catch { /* never stops the news */ }
@@ -191,10 +190,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
     report.reactions_error = String(error instanceof Error ? error.message : error);
   }
   await newsRead({ quiet, run, home, now });
-  await heldPass({ path: join(root.dir, ".held.json"), run, home, now, report, ...(options.screen ? { screen: options.screen } : {}) });
-  try {
-    writeFileSync(`${newsPath}.tmp`, JSON.stringify(state));
-    renameSync(`${newsPath}.tmp`, newsPath);
-  } catch { /* read-only */ }
+  await heldPass({ db: root.db, run, home, now, report, ...(options.screen ? { screen: options.screen } : {}) });
+  writePassState(root.db, "news", state);
   return report;
 }

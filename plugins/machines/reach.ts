@@ -2,14 +2,15 @@
 // live Assistants, the ssh hosts its config and Tailscale name), checked over ssh, and the next
 // hops through each link that works. IO only; the routes are the kernel's.
 
-import { execFile } from "node:child_process";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir, hostname, type as osType } from "node:os";
-import { basename, join } from "node:path";
-import { promisify } from "node:util";
-import { nodes, type Json, type Node } from "../../kernel/reach.ts";
-import { withLock, type StoreRoot } from "../task/store.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
+import {execFile} from "node:child_process";
+import {readFileSync} from "node:fs";
+import {homedir, hostname, type as osType} from "node:os";
+import {basename, join} from "node:path";
+import {promisify} from "node:util";
+import {nodes, type Json, type Node} from "../../kernel/reach.ts";
+import {readPassState, withPassState, writePassState} from "../state/pass-state.ts";
+import type {StoreRoot} from "../task/store.ts";
+import type {RuntimeRunner} from "../runtime/runner.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -165,19 +166,13 @@ export async function probe(input: { root: StoreRoot; run: RuntimeRunner; sh?: S
     throw new Error(`the reach check failed: ${String(error instanceof Error ? error.message : error).slice(-300)}`);
   }
   const map = { at: input.now, graph };
-  try {
-    writeFileSync(`${join(input.root.dir, ".reach.json")}.tmp`, JSON.stringify(map));
-    renameSync(`${join(input.root.dir, ".reach.json")}.tmp`, join(input.root.dir, ".reach.json"));
-  } catch { /* read-only */ }
+  writePassState(input.root.db, "reach", map);
   return map;
 }
 
 const readMap = (root: StoreRoot): Json | null => {
-  try {
-    return JSON.parse(readFileSync(join(root.dir, ".reach.json"), "utf8"));
-  } catch {
-    return null;
-  }
+  const map = readPassState(root.db, "reach");
+  return Object.keys(map).length ? map : null;
 };
 
 /** The map as last checked, or a fresh one when it is older than maxAge (one check at a time; a
@@ -187,7 +182,7 @@ export async function reach(input: {
 }): Promise<Json> {
   let map = readMap(input.root);
   if (input.refresh || !map || input.now - (map.at ?? 0) > (input.maxAge ?? REACH_EVERY_MS * 2)) {
-    map = await withLock(join(input.root.dir, ".reach.json"), async () => {
+    map = await withPassState(input.root.db, "reach", async () => {
       const again = readMap(input.root);
       return again && (again.at ?? 0) > ((map ?? {}).at ?? 0) && !input.refresh
         ? again
