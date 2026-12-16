@@ -95,8 +95,8 @@ export async function spawnHerdrTask(
   const run = options.run;
   const spawn = spawnAction(decision);
   const configuredFolder = rule.to?.cwd?.path;
-  if (rule.to?.kind !== "task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
-    throw new Error("herdr agent requires a task rule with a git cwd");
+  if (rule.to?.kind !== "herdr_task" || rule.to?.cwd?.kind !== "git" || typeof configuredFolder !== "string") {
+    throw new Error("herdr agent requires a herdr_task rule with a git cwd");
   }
   const folder = configuredFolder.startsWith("~/") ? `${homedir()}${configuredFolder.slice(1)}` : configuredFolder;
   const space = rule.to.space ?? decision.space;

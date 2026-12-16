@@ -5,7 +5,7 @@ import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { humanMessage } from "../kernel/message.ts";
-import { coordinate, recordOnlyRequest, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../plugins/state/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
@@ -19,7 +19,8 @@ import { startAnswerServer, startIngressServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { execFile } from "node:child_process";
 import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
@@ -28,7 +29,7 @@ import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
 import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
-import { loadObjects } from "./objects.ts";
+import { loadObjects, recordObject } from "./objects.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
@@ -79,7 +80,7 @@ import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 import {
   DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeCoordinatorRunner, NOTIFY_KEYS, POLICY_MAX,
-  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner,
+  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner, taskStoreValues,
   setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
 } from "../kernel/settings-model.ts";
 
@@ -92,6 +93,20 @@ const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 const FYI_WINDOW_MS = 60 * 60 * 1000;
 // The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
 const WORKSPACE_GUIDE_BYTES = 800;
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Whether a directory's origin is the repository a message names. Both sides are reduced to their
+ * last two path segments, so `git@host:group/project.git`, `https://host/group/project` and
+ * `group/project` all compare equal; a host difference alone is not a different repository.
+ */
+function sameRepository(origin: string, expected: string): boolean {
+  const tail = (value: string): string => value.trim().replace(/\.git$/i, "").replace(/\/+$/, "")
+    .split(/[/:]/).filter(Boolean).slice(-2).join("/").toLowerCase();
+  const left = tail(origin);
+  return left.length > 0 && left === tail(expected);
+}
 
 export type WorkspaceConfig = { folder: string; cli?: string; projects?: Record<string, string> };
 
@@ -339,21 +354,71 @@ export class CollieService {
     return originInfo(this.ledger, fact);
   }
 
-  #rememberTasks(groups: unknown): void {
+  #rememberTasks(groups: unknown, reconcile = false): void {
     if (!Array.isArray(groups)) return;
+    // The store is the truth: a Task a store no longer reports is gone, and keeping it here put
+    // removed Tasks in the Inbox and in queue.json forever. Only a store that reported is
+    // reconciled: a folder the list says nothing about may be one it could not read, and its
+    // Tasks must stay until a list does report them.
+    const reported = new Map<string, Set<string>>();
     for (const group of groups) {
+      const folder = typeof group?.folder === "string" ? group.folder : null;
+      const refs = new Set<string>();
       for (const task of Array.isArray(group?.tasks) ? group.tasks : []) {
-        if (typeof task?.ref === "string") this.#tasks.set(task.ref, structuredClone(task));
+        // A list reports the store's folder once, on the group; a Task inherits it.
+        if (typeof task?.ref === "string") {
+          refs.add(task.ref);
+          this.#tasks.set(task.ref, { ...structuredClone(task), folder: task.folder ?? folder ?? null });
+        }
+      }
+      if (folder) reported.set(folder, refs);
+    }
+    if (!reconcile || groups.length === 0) return;
+    // A list that reports nothing is not evidence: it may have failed, and the Tasks this process
+    // just spawned must stay actionable. Only a list that reported stores is trusted to remove.
+    const unreported = new Set<string>();
+    for (const [ref, task] of [...this.#tasks]) {
+      const folder = String(task.folder ?? "");
+      const refs = reported.get(folder);
+      if (refs) {
+        if (!refs.has(ref)) this.#tasks.delete(ref);
+      } else if (folder) {
+        unreported.add(folder);
       }
     }
+    if (!unreported.size) return;
+    // A folder the list does not report is gone when no store file declares it any more: that is
+    // how a deleted store stops showing its Tasks. A store that still exists but could not be
+    // read keeps them.
+    const declared = this.#storeFolders();
+    for (const [ref, task] of [...this.#tasks]) {
+      const folder = String(task.folder ?? "");
+      if (unreported.has(folder) && !declared.has(folder)) this.#tasks.delete(ref);
+    }
+  }
+
+  #storeFolders(): Set<string> {
+    const directory = process.env.COLLIE_TASK_STORE?.trim() || join(homedir(), ".local", "share", "collie", "tasks");
+    const folders = new Set<string>();
+    let names: string[] = [];
+    try { names = readdirSync(directory); } catch { return folders; }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const data = JSON.parse(readFileSync(join(directory, name), "utf8"));
+        const folder = data?.folder ?? (Array.isArray(data) ? data[0]?.folder : null);
+        if (typeof folder === "string" && folder) folders.add(folder);
+      } catch { /* a file that is not a store */ }
+    }
+    return folders;
   }
 
   #queueFacts(): Json {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
-  #projectQueue(groups?: unknown): void {
-    this.#rememberTasks(groups);
+  #projectQueue(groups?: unknown, reconcile = false): void {
+    this.#rememberTasks(groups, reconcile);
     projectQueue(this.stateDir, this.#queueFacts());
   }
 
@@ -808,7 +873,8 @@ export class CollieService {
   async inboxSnapshot(): Promise<Json> {
     const run = this.#runner();
     const groups = await this.#listAll();
-    this.#projectQueue(groups);
+    // The only full list: every store this machine has. It is the one view allowed to remove.
+    this.#projectQueue(groups, true);
     const queue = this.#queueFacts();
     return {
       ...queue,
@@ -1047,7 +1113,7 @@ export class CollieService {
     return completed.decision ?? decision;
   }
 
-  async #executeSpawn(decision: Json, dispatch: Dispatch): Promise<Json> {
+  async #executeSpawn(decision: Json, dispatch: Dispatch, folder: string): Promise<Json> {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
@@ -1056,21 +1122,24 @@ export class CollieService {
       this.#bindLane(existing);
       return this.#recoverTaskDecision(existing);
     }
-    const workspace = this.#options.workspaces?.[decision.space];
+    const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
-    const folder = this.#projectFolder(decision.space, decision.project);
     const playbook = decision.playbook?.name ? this.collaboration.playbook(decision.playbook.name) : null;
     const driver = this.collaboration.roles.get("driver");
     const driverPrompt = driver?.prompt ? readFileSync(driver.prompt, "utf8") : undefined;
-    const roleSettings = this.#taskSettings();
+    // One resolver for this Space: the task-store keys go to the adapter as explicit arguments,
+    // the role runners go into the brief's Role catalog. A Project names the folder, not a layer.
+    const target = { space: decision.space };
+    const settings = this.#taskSettings();
+    const taskStore = taskStoreValues(settings, target);
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
-      const runner = this.#roleProfile(role.name, roleSettings);
+      const runner = resolveRoleRunner(settings, target, role.name).value;
       if (Object.keys(runner).length) (role as Json).runner = runner;
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(dispatch, join(this.stateDir, "briefs"), playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
@@ -1078,16 +1147,18 @@ export class CollieService {
         ? { ...action, spawn: { ...action.spawn, brief_ref: brief } }
         : action),
     };
-    const driverProfile = this.#roleProfile("driver", roleSettings);
+    const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     const rule = {
       to: {
-        kind: "task", space: decision.space,
+        kind: "herdr_task", space: decision.space,
         ...(decision.project ? { project: decision.project } : {}),
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
+        // Resolved here, by exact space id: the adapter reads none of these itself.
+        task_store: taskStore,
       },
       agent: {
-        ...(driverProfile.agent || workspace.cli ? { cli: driverProfile.agent ?? workspace.cli } : {}),
+        ...(driverProfile.agent ? { cli: driverProfile.agent } : {}),
         ...(driverProfile.model && driverProfile.model !== "default" ? { model: driverProfile.model } : {}),
         ...(driverProfile.effort ? { effort: driverProfile.effort } : {}),
         ...(driverProfile.fast !== undefined ? { fast: Boolean(driverProfile.fast) } : {}),
@@ -1098,6 +1169,14 @@ export class CollieService {
     const spawned = await spawnHerdrTask(effective, rule, {
       ...this.#options.agent,
       onSpawn: async (task) => {
+        // What this Task is about, in the Message object's own words: a later round about the
+        // same object has to find it instead of spawning beside it. The spawn's own declaration
+        // first: a human Message names no object.
+        const declared = decision.actions.find((action: Json) => action.kind === "spawn_task")?.spawn?.object;
+        const object = declared ?? dispatch.message?.object;
+        if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
+          recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id });
+        }
         bound = this.ledger.append("decision", {
           ...decision,
           id: ledgerId("dc"),
@@ -1127,12 +1206,36 @@ export class CollieService {
 
   async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
     this.#notifyResult(result);
+    if (result.dismissed) {
+      // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
+      // person is told once — counted up, never asked to decide. Every caller of `coordinate`
+      // settles a dismissal here, so no path can drop it.
+      try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
+      const message = dispatch.message ?? {};
+      this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
+        "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
+      this.#projectIngress();
+      this.#projectQueue();
+      return result;
+    }
     if (!result.decision) return result;
     let decision = result.decision;
     this.#bindLane(decision, dispatch.laneKey);
     if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
-      decision = await this.#executeSpawn(decision, dispatch);
+      const located = await this.#locateRepoDir(decision, dispatch);
+      if (!located.ok) {
+        const request = this.ledger.append("request", systemQuestion(dispatch, this.#at(), located.prompt, decision.case_ref ?? null));
+        const asked = { decision: null, request, message: null };
+        // The question is pending, not the lane: close it so a later update of this object can be
+        // judged instead of merging into a lane nobody is working on.
+        this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
+        this.#notifyResult(asked);
+        this.#projectIngress();
+        this.#projectQueue();
+        return asked;
+      }
+      decision = await this.#executeSpawn(decision, dispatch, located.folder);
     } else if (decision.run?.task_ref && decision.actions.length === 0) {
       const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
       if (persistedReceipt || recovery) {
@@ -1143,7 +1246,7 @@ export class CollieService {
       await this.#taskCommand(decision, "start");
       const receipt = await waitForHerdrReceipt({
         ref: decision.run.task_ref, folder, space: decision.space,
-        ...(decision.project ? { project: decision.project } : {}), previousState: "ready",
+        previousState: "ready",
       }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
       decision = completed.decision ?? decision;
@@ -2005,17 +2108,107 @@ export class CollieService {
   }
 
   async #taskFolder(decision: Json): Promise<string> {
+    const taskRef = decision.run?.task_ref;
+    const hasRef = typeof taskRef === "string" && taskRef !== "";
+    // A Task's identity is its store: one created in a Project folder keeps that store even when
+    // the Decision that starts or finalizes it names no folder. What the adapter already
+    // reported for it wins.
+    const known = hasRef ? this.#tasks.get(taskRef as string)?.folder : undefined;
+    if (typeof known === "string" && known) return known;
+    let direct: string;
     try {
-      return this.#projectFolder(decision.space, decision.project);
+      direct = typeof decision.project === "string" && decision.project
+        ? this.#projectFolder(decision.space, decision.project)
+        : this.#repoDir(decision.space, decision.repodir);
     } catch (error) {
-      const taskRef = decision.run?.task_ref;
-      if (typeof taskRef !== "string" || !taskRef) throw error;
-      const cachedFolder = this.#tasks.get(taskRef)?.folder;
-      if (typeof cachedFolder === "string" && cachedFolder) return cachedFolder;
-      const view = await this.#runner()(["show", taskRef, "--json"]);
+      if (!hasRef) throw error;
+      const view = await this.#runner()(["show", taskRef as string, "--json"]);
       if (typeof view.folder !== "string" || !view.folder) throw error;
       return view.folder;
     }
+    if (!hasRef) return direct;
+    // The Space's folder is only a guess: confirm which of this Space's folders owns the ref, so
+    // start, release and recovery all reach the Task where it really lives.
+    return await this.#folderOwning(taskRef as string, [direct, ...this.#spaceFolders(decision.space)]) ?? direct;
+  }
+
+  #repoDir(space: string, repodir?: string): string {
+    const folder = this.spaces.get(space)?.folder ?? this.#options.workspaces?.[space]?.folder;
+    if (!folder) throw new Error(`no driver workspace configured for space ${space}`);
+    if (repodir === undefined) return folder;
+    assertRepodir(repodir);
+    const target = resolve(repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(`no repository directory at ${target}`);
+    return target;
+  }
+
+  #spaceFolders(space: string): string[] {
+    const folder = this.spaces.get(space)?.folder ?? this.#options.workspaces?.[space]?.folder;
+    if (!folder) return [];
+    // A Task may live in a folder a Decision named. What Collie already knows about its own Tasks
+    // is evidence; nobody's directory layout is a guess Collie may make.
+    const found: string[] = [folder];
+    for (const task of this.#tasks.values()) {
+      if (task?.space === space && typeof task.folder === "string" && task.folder) found.push(task.folder);
+    }
+    return [...new Set(found)];
+  }
+
+  async #folderOwning(taskRef: string, candidates: string[]): Promise<string | null> {
+    const run = this.#runner();
+    for (const folder of [...new Set(candidates)]) {
+      const view = await run(["show", taskRef, "--folder", folder, "--json"]).catch(() => null);
+      if (view && typeof view === "object" && typeof view.folder === "string" && view.folder) return view.folder;
+    }
+    return null;
+  }
+
+  async #gitOrigin(folder: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 10_000 });
+      const value = String(stdout).trim();
+      return value || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Which directory a spawn runs in — or the question to ask instead. A Decision that names a
+   * Project resolves to that Project's declared folder; one that names a repodir has to be a git
+   * repository whose origin is the repository the message is about; a message that names a
+   * repository nobody gave a directory for is asked about, never guessed into the Space folder.
+   */
+  async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
+    const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
+    if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
+    const message = dispatch.message ?? {};
+    const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
+      : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
+    if (typeof decision.repodir !== "string") {
+      if (typeof decision.project === "string" && decision.project) {
+        try { return { ok: true, folder: this.#projectFolder(decision.space, decision.project) }; }
+        catch (error) { return { ok: false, prompt: error instanceof Error ? error.message : String(error) }; }
+      }
+      if (!named) return { ok: true, folder: workspace.folder };
+      return {
+        ok: false,
+        prompt: `这条消息指向仓库 ${named}，但没有给出它的本地目录；给出 repodir，或在 source 上声明 repo_dirs`,
+      };
+    }
+    const target = resolve(decision.repodir.replace(/^~\//, `${homedir()}/`));
+    if (!existsSync(target) || !statSync(target).isDirectory()) return { ok: false, prompt: `没有仓库目录 ${target}` };
+    if (!existsSync(join(target, ".git"))) return { ok: false, prompt: `${target} 不是 git 仓库` };
+    // The directory has to be the repository the message is about, not merely some repository.
+    if (named) {
+      const origin = await this.#gitOrigin(target);
+      if (origin === null) return { ok: false, prompt: `${target} 没有 origin remote，无法确认它就是 ${named}` };
+      const expected = typeof message.repo?.url === "string" && message.repo.url ? message.repo.url : named;
+      if (!sameRepository(origin, expected)) {
+        return { ok: false, prompt: `${target} 的 origin 是 ${origin}，不是这条消息指向的 ${expected}` };
+      }
+    }
+    return { ok: true, folder: target };
   }
 
   async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human", folderOverride?: string): Promise<Json> {
