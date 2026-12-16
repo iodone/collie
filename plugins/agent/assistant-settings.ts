@@ -3,14 +3,14 @@
 // running one gets one hidden notice line per setting that changed for its space, several at once
 // in one message, never for a save that changed nothing there. IO only; the block is the kernel's.
 
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 import { block, digest, LABEL, notice, NOTICE_END, parseLabel, rows, type Json, type Row } from "../../kernel/assistant-settings.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { GUIDE, LABEL as REACTIONS_LABEL, OFF, reactionsOn } from "../../kernel/reactions.ts";
 import { autopilotOf } from "../autopilot/state.ts";
 import { coordinators, isCoordinator } from "../herdr/launch.ts";
 import { settingsPath } from "../state/files.ts";
+import { readPassState, writePassState } from "../state/pass-state.ts";
 import type { StoreRoot } from "../task/store.ts";
 import { agentNote, spaceOf } from "./reactions.ts";
 import { newsSend } from "./news.ts";
@@ -46,16 +46,11 @@ export async function sessionNote(input: {
 export async function settingsPass(input: {
   report: Json; quiet: Json; now: number; run: RuntimeRunner; home: string; root: StoreRoot; d: Json; screen?: ScreenReader;
 }): Promise<void> {
-  const path = join(input.root.dir, ".assistant-settings.json");
   let mtime = 0;
   try { mtime = statSync(settingsPath()).mtimeMs; } catch { mtime = 0; }
-  let state: Json = {};
-  try { state = JSON.parse(readFileSync(path, "utf8")); } catch { state = {}; }
+  const state = readPassState(input.root.db, "assistant-settings");
   if (state.mtime === mtime && input.now - (state.at || 0) < EVERY_MS) return;
-  try {
-    writeFileSync(`${path}.tmp`, JSON.stringify({ mtime, at: input.now }));
-    renameSync(`${path}.tmp`, path);
-  } catch { /* read-only */ }
+  writePassState(input.root.db, "assistant-settings", { mtime, at: input.now });
 
   for (const address of await coordinators(input.run)) {
     const terminal = JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null") ?? {};

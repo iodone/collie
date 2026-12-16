@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { openStateDb } from "../plugins/state/db.ts";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +67,8 @@ describe("a backup of every machine's spaces", () => {
       let spaces = [{ id: "sp0" }];
       const run: RuntimeRunner = async () => JSON.stringify({ machines: [] });
       const sh: Sh = async () => ({ code: 0, out: state({ spaces }, []), err: "" });
-      const options = { appHome, now: NOW, run, sh, notReal: null };
+      const db = openStateDb(join(dir, "state"));
+      const options = { appHome, now: NOW, run, sh, notReal: null, db };
       const report: Record<string, any> = {};
       // The first round saves, whatever the last one said.
       const first = await backupPass({ ...options, report });
@@ -79,7 +82,7 @@ describe("a backup of every machine's spaces", () => {
       const second = await backupPass({ ...options, now: NOW + 20 * 60_000 });
       expect(second).not.toBe(first);
       expect(backups(appHome)).toEqual(["2023-11-14T22-13-20Z", "2023-11-14T22-33-20Z"]);
-      expect(JSON.parse(readFileSync(join(appHome, "data", "backups", ".last.json"), "utf8"))).toMatchObject({ at: NOW + 20 * 60_000, saved: "2023-11-14T22-33-20Z" });
+      expect(readPassState(db, "backups")).toMatchObject({ at: NOW + 20 * 60_000, saved: "2023-11-14T22-33-20Z" });
       // Only the newest 48 moments stay.
       for (let n = 2; n < 52; n++) {
         spaces = [{ id: `sp${n}` }];

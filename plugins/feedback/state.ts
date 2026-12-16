@@ -1,37 +1,32 @@
 // Feedback's memory of each problem ({key: {line, state, at, space, ...}} under its lock), what
 // the machine says about itself in an issue, and GitHub. IO only; the words are the kernel's.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { hostname, userInfo, type as osType, release } from "node:os";
-import { basename, join } from "node:path";
-import { oneLine, type Json } from "../../kernel/feedback.ts";
-import { withLock, type StoreRoot } from "../task/store.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
+import {execFileSync, spawnSync} from "node:child_process";
+import {readFileSync, writeFileSync} from "node:fs";
+import {hostname, userInfo, type as osType, release} from "node:os";
+import {basename, join} from "node:path";
+import {oneLine, type Json} from "../../kernel/feedback.ts";
+import {withPassState} from "../state/pass-state.ts";
+import type {StoreRoot} from "../task/store.ts";
+import type {RuntimeRunner} from "../runtime/runner.ts";
 
 export const AGAIN_MS = 12 * 3_600_000; // told or offered: not again within this (about a working session)
 export const FILING_MS = 10 * 60_000; // a filing under way: another --file of the same problem waits this long
 export const KEEP_MS = 90 * 24 * 3_600_000; // what's remembered of a problem, the person's No too
 const GH = process.env.COLLIE_GH || "gh";
 
-const statePath = (root: StoreRoot): string => join(root.dir, ".feedback.json");
-
-/** The problems under their lock (an agent and the Assistant may write it at once). state: told
- *  (sent to the Assistant), later (noted on an Autopilot wake), offered, declined, filed. */
+/** The problems under their own span (an agent and the Assistant may write it at once). state:
+ *  told (sent to the Assistant), later (noted on an Autopilot wake), offered, declined, filed. */
 export function withProblems<T>(input: { root: StoreRoot; now: number }, body: (problems: Json) => T | Promise<T>): Promise<T> {
-  return withLock(statePath(input.root), async () => {
-    let data: Json = {};
-    try { data = JSON.parse(readFileSync(statePath(input.root), "utf8")); } catch { data = {}; }
-    const problems: Json = data.problems && typeof data.problems === "object" && !Array.isArray(data.problems) ? data.problems : {};
+  return withPassState(input.root.db, "feedback", async (state, touch) => {
+    const problems: Json = state.problems && typeof state.problems === "object" && !Array.isArray(state.problems) ? state.problems : {};
     for (const key of Object.keys(problems)) {
       const problem = problems[key];
       if (input.now - (problem.at || 0) > KEEP_MS && problem.state !== "filed") delete problems[key];
     }
     const out = await body(problems);
-    try {
-      writeFileSync(`${statePath(input.root)}.tmp`, JSON.stringify({ problems }));
-      renameSync(`${statePath(input.root)}.tmp`, statePath(input.root));
-    } catch { /* read-only */ }
+    state.problems = problems;
+    touch();
     return out;
   });
 }

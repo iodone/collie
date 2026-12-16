@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -219,7 +220,7 @@ describe("the settings and reactions passes", () => {
       const again: Json = {};
       await reactionsPass({ report: again, quiet: {}, now: NOW + 1000, run, home: dir, root, d, screen: async () => "" });
       expect(again.reactions).toBeUndefined();
-      expect(JSON.parse(readFileSync(join(root.dir, ".reactions.json"), "utf8")).at).toBe(NOW);
+      expect(readPassState(root.db, "reactions").at).toBe(NOW);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

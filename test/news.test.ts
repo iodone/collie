@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,14 +116,14 @@ describe("the news pass", () => {
       const first = await newsPass({ ...options, now: NOW });
       expect(first.news).toEqual([]);
       expect([first.settings_error, first.reactions_error]).toEqual([undefined, undefined]);
-      expect(existsSync(join(root.dir, ".news.json"))).toBe(true);
+      expect(Object.keys(readPassState(root.db, "news")).length).toBeGreaterThan(0);
       expect(calls.some((call) => call[0] === "send")).toBe(false);
 
       seed(root, folder, [{ ...ready, state: "done", done_at: NOW, done_by: "human" }, orphan]);
       // Queued, not sent: a line waits for the others of the same moment.
       const queued = await newsPass({ ...options, now: NOW + 1000 });
       expect(queued.news).toEqual([]);
-      const state = JSON.parse(readFileSync(join(root.dir, ".news.json"), "utf8"));
+      const state = readPassState(root.db, "news");
       expect(state.outbox).toHaveLength(1);
       expect(state.outbox[0]).toMatchObject({ key: `${slugOf(root, folder)}#1`, space: "alpha", event: "done", status: "done" });
 
@@ -131,8 +132,8 @@ describe("the news pass", () => {
       expect(sent.news[0].lines[0]).toBe('<herdr-news task="FOLD-1" event="done">FOLD-1 is done (Ship it)</herdr-news>');
       expect(calls.some((call) => call[0] === "send" && call[1] === "c1")).toBe(true);
       // Kept for the main machine's overview, and the Assistant read before it stays read.
-      expect(JSON.parse(readFileSync(join(root.dir, ".newslog.json"), "utf8"))[0]).toMatchObject({ space: "alpha", to: "c1", folder: "folder" });
-      const after = JSON.parse(readFileSync(join(root.dir, ".news.json"), "utf8"));
+      expect(readPassState(root.db, "newslog").entries[0]).toMatchObject({ space: "alpha", to: "c1", folder: "folder" });
+      const after = readPassState(root.db, "news");
       expect(after.outbox).toEqual([]);
       expect(after.quiet.c1).toMatchObject({ turn: 7 });
       // Told once: the next pass has nothing to say.

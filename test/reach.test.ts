@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ const sandbox = () => {
   const dir = mkdtempSync(join(tmpdir(), "collie-reach-"));
   mkdirSync(join(dir, "tasks"), { recursive: true });
   const root = scratchRoot(dir);
-  writeFileSync(join(root.dir, ".reach.json"), JSON.stringify({ at: NOW, graph: GRAPH }));
+  writePassState(root.db, "reach", { at: NOW, graph: GRAPH });
   return { root, dir };
 };
 

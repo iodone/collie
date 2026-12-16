@@ -94,7 +94,7 @@ export async function tell(input: {
   if (!to.route) {
     // While the person writes to it, it waits for them (the news pass's held messages).
     const got = await sendOrHold({
-      path: `${input.root.dir}/.held.json`, run: input.run, address: to.address, text: message, how: "news",
+      db: input.root.db, run: input.run, address: to.address, text: message, how: "news",
       now: input.now, home: input.home, ...(input.screen ? { screen: input.screen } : {}),
     });
     ok = Boolean(got);

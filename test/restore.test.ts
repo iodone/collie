@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,8 +65,8 @@ describe("the machines round", () => {
       expect(machinesPass(options)).toBe(true);
       expect(machinesPass(options)).toBe(false);
       await Bun.sleep(400);
-      expect(existsSync(join(root.dir, ".reach.json"))).toBe(true);
-      const map = JSON.parse(readFileSync(join(root.dir, ".reach.json"), "utf8"));
+      expect(Object.keys(readPassState(root.db, "reach")).length).toBeGreaterThan(0);
+      const map = readPassState(root.db, "reach");
       expect(map.at).toBe(now);
       expect(map.graph).toMatchObject({ core: { id: "c1", name: "here" }, links: [] });
       // A fresh map: nothing to do. Five minutes later it is refreshed again.

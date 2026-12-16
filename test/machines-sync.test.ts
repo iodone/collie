@@ -2,6 +2,7 @@
 // there, and the round that decides who needs it, run against sandbox machines.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -125,7 +126,7 @@ describe("sync, over a link", () => {
     expect(readFileSync(join(other, ".local/bin/collie"), "utf8")).toBe("#!/usr/bin/env bun\n// collie\n");
     expect(statSync(join(other, ".local/bin/collie")).mode & 0o777).toBe(0o755);
     expect(JSON.parse(readFileSync(join(other, STAMP), "utf8"))).toMatchObject({ version: m.version, from: "laptop" });
-    expect(JSON.parse(readFileSync(join(root.dir, ".machines.json"), "utf8"))).toEqual({
+    expect(readPassState(root.db, "machines")).toEqual({
       machines: { vm: { state: "current", checked: NOW, details: [], synced: m.version } },
     });
 
@@ -151,7 +152,7 @@ describe("sync, over a link", () => {
     expect(check.machines[0].details).toEqual(["worker.md: changed there", "collie-sync: behind"]);
     expect(readFileSync(join(other, ".config/collie/roles/worker.md"), "utf8")).toBe("edited there\n");
     // Not current any more: the recorded version is dropped.
-    expect(JSON.parse(readFileSync(join(root.dir, ".machines.json"), "utf8")).machines.vm.synced).toBeUndefined();
+    expect(readPassState(root.db, "machines").machines.vm.synced).toBeUndefined();
 
     const plain = await sync({ root, home, now: NOW + 2, run, remote: localRemote(other) });
     expect(plain.machines[0].state).toBe("drift");
@@ -247,7 +248,7 @@ describe("the round's decision: which machines need the tools", () => {
       expect(done()).toBe(true);
     };
     await until(() => existsSync(join(other, ".local/bin/collie")));
-    await until(() => readJson(join(root.dir, ".machines.json"))?.machines?.vm?.synced === manifest({ home }).version);
+    await until(() => readPassState(root.db, "machines")?.machines?.vm?.synced === manifest({ home }).version);
     // And the next round finds it current.
     expect(await syncRound({ root, home, now: NOW + 2 * SYNC_DEBOUNCE_MS, run, report: {}, remote: localRemote(other, seen) })).toEqual([]);
   });

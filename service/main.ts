@@ -32,7 +32,8 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { projectIngress, projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { projectQueue, readOutcome, readSettings, settingsPath, writeOutcome } from "../plugins/state/files.ts";
+import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { loadObjects, recordObject } from "./objects.ts";
 import { replyInput } from "./reply-input.ts";
 import { projectMessage } from "../kernel/message-shape.ts";
@@ -205,8 +206,9 @@ export class CollieService {
     // does not hold yet.
     this.db = openStateDb(this.stateDir);
     const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists || imported.artifacts) {
-      console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists and ${imported.artifacts} artifact lists into ${join(this.stateDir, "state.db")}`);
+    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes) {
+      console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists, ${imported.artifacts} artifact lists, `
+        + `${imported.lanes} lanes and ${imported.passes} passes' state into ${join(this.stateDir, "state.db")}`);
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
@@ -214,8 +216,8 @@ export class CollieService {
     // deleted/stale projection never leaves the Inbox empty while the Ledger still has work.
     this.#projectQueue();
     this.ingress = new Ingress();
-    const snapshotPath = join(this.stateDir, "ingress.json");
-    if (existsSync(snapshotPath)) this.ingress.restore(JSON.parse(readFileSync(snapshotPath, "utf8")));
+    // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
+    this.ingress.restore(readIngress(this.db));
     this.#seedPolicy();
     // The Settings page reads this when the window cannot run the CLI. At boot it is seeded without
     // the health probe, so starting the service runs nothing but its own bookkeeping.
@@ -356,7 +358,7 @@ export class CollieService {
   }
 
   #projectIngress(): void {
-    projectIngress(this.stateDir, this.ingress);
+    writeLanes(this.db, this.ingress);
   }
 
   #at(): string {
@@ -2151,7 +2153,7 @@ export class CollieService {
       }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
       await backupPass({
         appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
-        sh: defaultSh, notReal: notReal(),
+        sh: defaultSh, notReal: notReal(), db: this.db,
       }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
         await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));

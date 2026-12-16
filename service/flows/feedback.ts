@@ -2,19 +2,19 @@
 // Coordinator gets one news line (held while the person writes to it); a Coordinator is told
 // whether to offer it, and files it — a duplicate search first, then the issue — only on yes.
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { FIELDS, issueBody, keyOf, newsLine, offerWords, oneLine, redact, searchTerms, trim, type Json } from "../../kernel/feedback.ts";
-import { feedbackOn, feedbackRepo, repoOf } from "../../kernel/reactions.ts";
-import { bare } from "../../kernel/settings.ts";
-import { agentKey } from "../../kernel/task-options.ts";
-import { LABELS } from "../../kernel/labels.ts";
-import { hold } from "../../plugins/agent/news.ts";
-import { spaceOf } from "../../plugins/agent/reactions.ts";
-import { coordinatorIn, isCoordinator } from "../../plugins/herdr/launch.ts";
-import { duplicates, environment, FILING_MS, ghWithBody, GH, privateWords, recent, withProblems } from "../../plugins/feedback/state.ts";
-import { readList, storePath, type StoreRoot } from "../../plugins/task/store.ts";
-import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
+
+import {join} from "node:path";
+import {FIELDS, issueBody, keyOf, newsLine, offerWords, oneLine, redact, searchTerms, trim, type Json} from "../../kernel/feedback.ts";
+import {feedbackOn, feedbackRepo, repoOf} from "../../kernel/reactions.ts";
+import {bare} from "../../kernel/settings.ts";
+import {agentKey} from "../../kernel/task-options.ts";
+import {LABELS} from "../../kernel/labels.ts";
+import {hold} from "../../plugins/agent/news.ts";
+import {spaceOf} from "../../plugins/agent/reactions.ts";
+import {coordinatorIn, isCoordinator} from "../../plugins/herdr/launch.ts";
+import {duplicates, environment, FILING_MS, ghWithBody, GH, privateWords, recent, withProblems} from "../../plugins/feedback/state.ts";
+import {readList, type StoreRoot} from "../../plugins/task/store.ts";
+import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
 
 export type FeedbackOptions = {
   root: StoreRoot; cfg: Json; now: number; run: RuntimeRunner; home: string; appHome: string; me?: string | null;
@@ -177,7 +177,7 @@ async function offerOrTell(input: FeedbackOptions & {
   const text = newsLine({ ref, title, line, details: typeof flags.details === "string" ? flags.details : null, key });
   // Held for the Assistant (sent by the next news pass): the lock may be busy for seconds while a
   // send goes out, and a report never waits on it.
-  void hold(join(input.root.dir, ".held.json"), to, text, "news", input.now).catch(() => null);
+  void hold(input.root.db, to, text, "news", input.now).catch(() => null);
   problems[key] = { ...entry, state: "told", by: ref };
   return say({ key, sent: true, to }, "Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.");
 }
@@ -224,4 +224,3 @@ async function fileIt(input: FeedbackOptions & {
   };
 }
 
-export { storePath };

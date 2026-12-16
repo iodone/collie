@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,7 +78,7 @@ describe("the feedback command", () => {
       expect(first.text).toBe("Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.");
       // Held for the Assistant, as the news pass's held messages (sent by its next pass).
       await Bun.sleep(50);
-      const held = JSON.parse(readFileSync(join(root.dir, ".held.json"), "utf8"));
+      const held = readPassState(root.db, "held");
       expect(held.c1).toHaveLength(1);
       expect(held.c1[0]).toMatchObject({ how: "news", at: NOW });
       expect(held.c1[0].text).toContain('<herdr-news task="FOLD-1" event="feedback"');

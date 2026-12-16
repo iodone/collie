@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,8 +110,7 @@ describe("the autopilot pass", () => {
       const options = { root, cfg, now: NOW, run, home, screen: async () => "" };
       // A first look only records: the pass has no schedule to fire until the record is applied.
       const state = { version: 2, everywhere: {}, spaces: { alpha: { on: true, name: "Shop", folder: "/srv/shop", next_run: NOW - 1000 } } };
-      const { writeFileSync } = await import("node:fs");
-      writeFileSync(join(root.dir, ".autopilot.json"), JSON.stringify(state));
+      writePassState(root.db, "autopilot", state);
       const report: Json = {};
       await autopilotPass({ ...options, report });
       expect(report.autopilot).toEqual([{ space: "alpha", to: "c1", why: "schedule" }]);
@@ -119,7 +119,7 @@ describe("the autopilot pass", () => {
       expect(message).toContain("Autopilot wake: schedule, Tue 22:13.");
       expect(message).toContain("Heartbeat (");
       expect(message).toContain("Saved progress: none yet (this is the first wake).");
-      const record = JSON.parse(readFileSync(join(root.dir, ".autopilot.json"), "utf8")).spaces.alpha;
+      const record = readPassState(root.db, "autopilot").spaces.alpha;
       expect(record.pending).toBeUndefined();
       expect(record.inflight).toMatchObject({ to: "c1", reason: "schedule", turn: 1 });
       expect(record.last_wake).toMatchObject({ reason: "schedule", outcome: "Delivered" });
@@ -130,7 +130,7 @@ describe("the autopilot pass", () => {
       const second: Json = {};
       await autopilotPass({ ...options, now: NOW + 60_000, report: second });
       expect(second.autopilot).toBeUndefined();
-      const settled = JSON.parse(readFileSync(join(root.dir, ".autopilot.json"), "utf8")).spaces.alpha;
+      const settled = readPassState(root.db, "autopilot").spaces.alpha;
       expect(settled.inflight).toBeUndefined();
       expect(settled.last_wake.outcome).toBe("Turn ended, no progress saved");
 
@@ -140,7 +140,7 @@ describe("the autopilot pass", () => {
       expect(saved.view.progress).toMatchObject({ text: "Started HAT-4; next: check its review" });
       const done = await completeCommand({ ...options, now: NOW + 180_000, args: ["--space", "alpha", "The goal is met: the release is out."] });
       expect(done.text).toContain("Goal complete: Autopilot is now off in this space.");
-      const off = JSON.parse(readFileSync(join(root.dir, ".autopilot.json"), "utf8")).spaces.alpha;
+      const off = readPassState(root.db, "autopilot").spaces.alpha;
       expect(off).toMatchObject({ on: false, next_run: null, completed: { text: "The goal is met: the release is out." } });
       expect(off.progress.text).toContain("Goal complete:");
     } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -8,6 +8,8 @@ import { basename, join } from "node:path";
 import type { Entry, Kind } from "../../kernel/ledger.ts";
 import { openStore, storePath, storeRoot } from "../task/store.ts";
 import { artifactsStore, storePath as artifactSlug, writeArtifacts } from "../artifacts/store.ts";
+import { saveLanes } from "./ingress.ts";
+import { writePassState } from "./pass-state.ts";
 import { openLedger } from "./ledger.ts";
 
 type Json = Record<string, any>;
@@ -101,12 +103,72 @@ export function migrateArtifacts(db: Database, dir?: string): { moved: number; s
   return { moved, skipped };
 }
 
+/** Imports the lanes an older Collie kept in `ingress.json`. Its dedupe table is the event facts
+ *  the database already holds; only the lanes are new. */
+export function migrateLanes(db: Database, stateDir: string): number {
+  const file = join(stateDir, "ingress.json");
+  if (!existsSync(file) || db.query("SELECT 1 FROM imported WHERE kind = 'lanes' AND store = ? AND key = ?").get(stateDir, "ingress.json")) return 0;
+  let data: Json;
+  try { data = JSON.parse(readFileSync(file, "utf8")); } catch { return 0; }
+  const lanes = (Array.isArray(data?.lanes) ? data.lanes : []) as [string, Json][];
+  db.transaction(() => {
+    saveLanes(db, lanes);
+    db.run("INSERT INTO imported (kind, store, key, at) VALUES ('lanes', ?, 'ingress.json', ?)", stateDir, new Date().toISOString());
+  })();
+  return lanes.length;
+}
+
+/** The dotfiles an older Collie kept a pass's state in, by the pass each one is now. */
+const PASS_FILES: Record<string, string> = {
+  ".assistant-settings.json": "assistant-settings",
+  ".reactions.json": "reactions",
+  ".autopilot.json": "autopilot",
+  ".feedback.json": "feedback",
+  ".newslog.json": "newslog",
+  ".machines.json": "machines",
+  ".reach.json": "reach",
+  ".seen.json": "seen",
+  ".held.json": "held",
+  ".news.json": "news",
+  ".retries.json": "retries",
+  ".home.json": "home",
+};
+
+/** Imports the pass state an older Collie kept as dotfiles in one directory. A pass this import
+ *  already brought in stays as the database has it. */
+export function migratePassState(db: Database, dir: string, files: Record<string, string> = PASS_FILES): number {
+  let moved = 0;
+  for (const [file, pass] of Object.entries(files)) {
+    const path = join(dir, file);
+    if (!existsSync(path)) continue;
+    if (db.query("SELECT 1 FROM imported WHERE kind = 'pass' AND store = ? AND key = ?").get(dir, pass)) continue;
+    let data: Json;
+    try { data = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
+    // The news log was a list of lines; a pass's state is an object of keys.
+    const state = pass === "newslog"
+      ? { entries: Array.isArray(data) ? data : [] }
+      : (data && typeof data === "object" && !Array.isArray(data) ? data : {});
+    db.transaction(() => {
+      writePassState(db, pass, state);
+      db.run("INSERT INTO imported (kind, store, key, at) VALUES ('pass', ?, ?, ?)", dir, pass, new Date().toISOString());
+    })();
+    moved++;
+  }
+  return moved;
+}
+
 /** Imports what an older Collie kept as files: its history when the database holds none, and every
  *  task list and artifact list it does not hold yet. Safe to run again — a file the database already
  *  answers for is left alone — so a start and `collie state migrate` do the same thing. */
-export function migrateState(db: Database, stateDir: string, taskStoreDir?: string): { history: number; lists: number; artifacts: number; skipped: string[] } {
+export function migrateState(db: Database, stateDir: string, taskStoreDir?: string): { history: number; lists: number; artifacts: number; lanes: number; passes: number; skipped: string[] } {
   const history = db.query("SELECT 1 FROM facts LIMIT 1").get() ? 0 : migrateLedger(db, join(stateDir, "ledger.json"));
   const lists = migrateTaskLists(db, taskStoreDir);
   const artifacts = migrateArtifacts(db);
-  return { history, lists: lists.moved, artifacts: artifacts.moved, skipped: [...lists.skipped, ...artifacts.skipped] };
+  const lanes = migrateLanes(db, stateDir);
+  const home = process.env.HOME || homedir();
+  const storeDir = storeRoot(taskStoreDir, db).dir;
+  const passes = migratePassState(db, storeDir)
+    + migratePassState(db, join(storeDir.replace(/\/+$/, ""), ".."), { "cli-check.json": "cli-check" })
+    + migratePassState(db, join(home, ".config", "herdr-app", "data", "backups"), { ".last.json": "backups" });
+  return { history, lists: lists.moved, artifacts: artifacts.moved, lanes, passes, skipped: [...lists.skipped, ...artifacts.skipped] };
 }

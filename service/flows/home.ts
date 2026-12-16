@@ -4,23 +4,22 @@
 // machine's home Assistant also keeps every machine's overview. The main machine's round reads
 // each home machine once a minute, judges, and sends.
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { EVERY_MS, healthLines, KEEP_MS, metersWords, tagged, type Json } from "../../kernel/home.ts";
-import { statusWord } from "../../kernel/task-status.ts";
-import { LABELS } from "../../kernel/labels.ts";
-import { newsRead, newsSend } from "../../plugins/agent/news.ts";
-import type { ScreenReader } from "../../plugins/agent/screen.ts";
-import { homeOn, localReport, mainHere, remoteReport } from "../../plugins/home/report.ts";
-import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
-import type { StoreRoot } from "../../plugins/task/store.ts";
+
+import {readPassState, writePassState} from "../../plugins/state/pass-state.ts";
+import {join} from "node:path";
+import {EVERY_MS, healthLines, KEEP_MS, metersWords, tagged, type Json} from "../../kernel/home.ts";
+import {statusWord} from "../../kernel/task-status.ts";
+import {LABELS} from "../../kernel/labels.ts";
+import {newsRead, newsSend} from "../../plugins/agent/news.ts";
+import type {ScreenReader} from "../../plugins/agent/screen.ts";
+import {homeOn, localReport, mainHere, remoteReport} from "../../plugins/home/report.ts";
+import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
+import type {StoreRoot} from "../../plugins/task/store.ts";
 
 export type HomeOptions = {
   root: StoreRoot; cfg: Json; now: number; run: RuntimeRunner; home: string; appHome: string; worktrees: string;
   report?: Json; screen?: ScreenReader;
 };
-
-const statePath = (root: StoreRoot): string => join(root.dir, ".home.json");
 
 /** Sends one message of lines to an Assistant; false when it can't take it now. idleOnly: not
  *  while it works (the overview alone never steers a turn about something else). */
@@ -45,7 +44,7 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
   const report = input.report ?? {};
   if (!mainHere(input.appHome) && !input.to) return;
   let state: Json = {};
-  try { state = JSON.parse(readFileSync(statePath(input.root), "utf8")); } catch { state = {}; }
+  state = readPassState(input.root.db, "home");
   if (!input.force && input.now - (state.at ?? 0) < EVERY_MS) return;
   state.at = input.now;
   let spaces: Json[] = [];
@@ -154,8 +153,7 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
   if (Object.keys(told).length > 0) report.home_errors = told;
   if (Object.keys(quiet).length > 0) await newsRead({ quiet, run: input.run, home: input.home, now: input.now });
   try {
-    writeFileSync(`${statePath(input.root)}.tmp`, JSON.stringify(state));
-    renameSync(`${statePath(input.root)}.tmp`, statePath(input.root));
+    writePassState(input.root.db, "home", state);
   } catch { /* read-only */ }
 }
 

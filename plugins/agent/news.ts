@@ -2,16 +2,17 @@
 // terminal), read back so an answer of <no-reply> leaves it read, and held while the person is
 // writing to that agent. IO only.
 
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { LABELS } from "../../kernel/labels.ts";
-import { NEWS_KEEP_MS } from "../../kernel/news.ts";
-import { statusWord } from "../../kernel/task-status.ts";
-import { withLock } from "../task/store.ts";
-import type { RuntimeRunner } from "../runtime/runner.ts";
-import { agentLog, logTail } from "./log.ts";
-import { fromPerson, said, type Json } from "./provider.ts";
-import { typing, type ScreenReader } from "./screen.ts";
-import { sessionOf } from "../herdr/sessions.ts";
+import {statSync} from "node:fs";
+import {LABELS} from "../../kernel/labels.ts";
+import {NEWS_KEEP_MS} from "../../kernel/news.ts";
+import {statusWord} from "../../kernel/task-status.ts";
+import {readPassState, withPassState, writePassState} from "../state/pass-state.ts";
+import type {Database} from "bun:sqlite";
+import type {RuntimeRunner} from "../runtime/runner.ts";
+import {agentLog, logTail} from "./log.ts";
+import {fromPerson, said, type Json} from "./provider.ts";
+import {typing, type ScreenReader} from "./screen.ts";
+import {sessionOf} from "../herdr/sessions.ts";
 
 const NO_REPLY = /^\s*(?:<hc\s+no-reply\b[^>]*\/>|<\/?no-reply\b[^\n]*)\s*$/;
 const QUIET_KEEP_MS = 30 * 60_000;
@@ -86,24 +87,19 @@ export async function newsRead(input: { quiet: Json; run: RuntimeRunner; home: s
   }
 }
 
-/** The held messages under their lock (the scheduler and an agent's command may both write it). */
-export function heldMessages<T>(path: string, body: (held: Json) => T | Promise<T>): Promise<T> {
-  return withLock(path, async () => {
-    let held: Json = {};
-    try { held = JSON.parse(readFileSync(path, "utf8")); } catch { held = {}; }
-    const out = body(held);
-    try {
-      writeFileSync(`${path}.tmp`, JSON.stringify(held));
-      renameSync(`${path}.tmp`, path);
-    } catch { /* read-only */ }
+/** The held messages under their own span (the scheduler and an agent's command may both write it). */
+export function heldMessages<T>(db: Database, body: (held: Json) => T | Promise<T>): Promise<T> {
+  return withPassState(db, "held", async (held, touch) => {
+    const out = await body(held);
+    touch();
     return out;
   });
 }
 
 /** Keeps a message for an agent the person is writing to; heldPass sends it once they've stopped.
  *  how: "send" (a plain hc send, as an agent's message) or "news" (newsSend). */
-export async function hold(path: string, address: string, text: string, how: "send" | "news", now: number): Promise<void> {
-  await heldMessages(path, (held) => {
+export async function hold(db: Database, address: string, text: string, how: "send" | "news", now: number): Promise<void> {
+  await heldMessages(db, (held) => {
     (held[address] ??= []).push({ text, how, at: now });
   });
 }
@@ -111,13 +107,13 @@ export async function hold(path: string, address: string, text: string, how: "se
 /** Sends it now, or holds it while the person is writing to that agent. "sent", "held", or null
  *  when it couldn't go (herdr refused it). */
 export async function sendOrHold(input: {
-  path: string; run: RuntimeRunner; address: string; text: string; how?: "send" | "news"; now: number; home: string;
+  db: Database; run: RuntimeRunner; address: string; text: string; how?: "send" | "news"; now: number; home: string;
   screen?: ScreenReader;
 }): Promise<"sent" | "held" | null> {
   const how = input.how ?? "send";
   const screen = input.screen ? { screen: input.screen } : {};
   if (await typing({ run: input.run, address: input.address, now: input.now, ...screen })) {
-    await hold(input.path, input.address, input.text, how, input.now);
+    await hold(input.db, input.address, input.text, how, input.now);
     return "held";
   }
   if (how === "news") return await newsSend({ ...input, how: undefined, check: false }) ? "sent" : null;
@@ -132,13 +128,10 @@ export async function sendOrHold(input: {
 /** Sends what was held for agents the person no longer writes to, one message per agent and kind.
  *  Dropped once its agent has ended, or after NEWS_KEEP_MS. */
 export async function heldPass(input: {
-  path: string; run: RuntimeRunner; home: string; now: number; report: Json; screen?: ScreenReader;
+  db: Database; run: RuntimeRunner; home: string; now: number; report: Json; screen?: ScreenReader;
 }): Promise<void> {
-  let held: Json = {};
-  try { held = JSON.parse(readFileSync(input.path, "utf8")); } catch { return; }
-  const entries = Object.entries(held);
-  if (entries.length === 0) return;
-  await heldMessages(input.path, async (current) => {
+  if (Object.keys(readPassState(input.db, "held")).length === 0) return;
+  await heldMessages(input.db, async (current) => {
     for (const [address, items] of Object.entries(current)) {
       const kept = items.filter((item: Json) => input.now - (item.at || 0) < NEWS_KEEP_MS);
       items.length = 0;
@@ -171,13 +164,7 @@ export async function heldPass(input: {
 
 /** newsPass's sent batches go here too (at most NEWSLOG_KEEP lines): the main machine's home
  *  Assistant reads every machine's. */
-export function logNews(path: string, entries: Json[]): void {
-  let log: Json[] = [];
-  try { log = JSON.parse(readFileSync(path, "utf8")); } catch { log = []; }
-  if (!Array.isArray(log)) log = [];
-  const kept = [...log, ...entries].slice(-NEWSLOG_KEEP);
-  try {
-    writeFileSync(`${path}.tmp`, JSON.stringify(kept));
-    renameSync(`${path}.tmp`, path);
-  } catch { /* read-only */ }
+export function logNews(db: Database, entries: Json[]): void {
+  const log = readPassState(db, "newslog").entries;
+  writePassState(db, "newslog", { entries: [...(Array.isArray(log) ? log : []), ...entries].slice(-NEWSLOG_KEEP) });
 }

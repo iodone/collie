@@ -4,15 +4,14 @@
 // A task's scalar fields are columns; its objects and arrays (`agents`, `backup`, and whatever
 // else a flow sets) are values on its row.
 
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
-import type { Database } from "bun:sqlite";
-import { acquireSpan } from "../state/span.ts";
-import { parseRef } from "../../kernel/task-ref.ts";
-import { dlopen, FFIType } from "bun:ffi";
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {existsSync, realpathSync, statSync} from "node:fs";
+import {homedir} from "node:os";
+import {basename, join, relative} from "node:path";
+import type {Database} from "bun:sqlite";
+import {acquireSpan} from "../state/span.ts";
+import {parseRef} from "../../kernel/task-ref.ts";
 
 export type Json = Record<string, any>;
 export type Loc = { folder: string; kind: "repo" | "folder"; name: string; common: string | null };
@@ -22,77 +21,6 @@ export type StoreData = Json & { tasks: Task[] };
 export type StoreRoot = { dir: string; home: string; db: Database };
 
 const STATES = new Set(["todo", "running", "ready", "done"]);
-
-// A list is flocked while it is read and written, through libc: without it two writers could each
-// read a list and the second save would drop the first one's task.
-const LOCK_SH = 1;
-const LOCK_EX = 2;
-const LOCK_UN = 8;
-const LOCK_NB = 4;
-let flock: ((fd: number, operation: number) => number) | null = null;
-try {
-  flock = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-  }).symbols.flock;
-} catch {
-  flock = null;
-}
-
-/** The lock files this process holds, and how. flock() on a second handle that conflicts with the
- *  first blocks forever — and it blocks the whole event loop, so a service that opens one store
- *  for writing twice stops answering anything. A conflicting second open is refused instead: the
- *  caller gets an error it can log and skip. Two readers still share one lock, as they always did. */
-const held = new Map<string, { write: boolean; count: number; first: string }>();
-
-/** Take a lock file; the function that lets it go. */
-function acquire(lockPath: string, write: boolean): () => void {
-  const current = held.get(lockPath);
-  // The refusal names who holds it: a leaked handle is otherwise invisible until something waits.
-  if (current && (current.write || write)) {
-    throw new Error(`${lockPath} is already locked in this process (held by ${current.first})`);
-  }
-  const handle = openSync(lockPath, "a");
-  flock?.(handle, write ? LOCK_EX : LOCK_SH);
-  const first = current?.first ?? (new Error("acquired").stack ?? "").split("\n").slice(2, 6).map((line) => line.trim()).join(" <- ");
-  held.set(lockPath, { write: current?.write ?? write, count: (current?.count ?? 0) + 1, first });
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const now = held.get(lockPath);
-    if (now && --now.count <= 0) held.delete(lockPath);
-    flock?.(handle, LOCK_UN);
-    closeSync(handle);
-  };
-}
-
-/** A read-modify-write of a file under its own lock (a pass and an agent may both write one):
- *  the lock is a `<path>.lock` file flocked exclusively. */
-/** The lock without waiting: the function that lets it go, or null while another holds it. */
-export function tryLock(path: string): (() => void) | null {
-  mkdirSync(dirname(path), { recursive: true });
-  const handle = openSync(`${path}.lock`, "a");
-  // flock() reports a held lock by returning -1, not by throwing.
-  if (flock && flock(handle, LOCK_EX | LOCK_NB) !== 0) {
-    closeSync(handle);
-    return null;
-  }
-  if (!flock) { closeSync(handle); return () => {}; }
-  return () => {
-    flock?.(handle, LOCK_UN);
-    closeSync(handle);
-  };
-}
-
-export async function withLock<T>(path: string, body: () => T | Promise<T>): Promise<T> {
-  mkdirSync(dirname(path), { recursive: true });
-  const release = acquire(`${path}.lock`, true);
-  try {
-    return await body();
-  } finally {
-    release();
-  }
-}
 
 export function storeRoot(dir: string | undefined, db: Database): StoreRoot {
   const home = process.env.HOME || homedir();
