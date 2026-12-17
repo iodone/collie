@@ -62,7 +62,7 @@ function picture(m, cx) {
     const o = m.origin, s = m.size;
     const dir = NOTES(), file = `${dir}/shot-${Date.now()}.png`;
     exec("sh", ["-c", 'mkdir -p "$1" && exec herdr-app shot "$2"', "shot", dir, file])
-      .then((r) => r.code === 0 && exec(CLI(), ["artifact", "picture", A.id, "--version", String(A.version), "--shot", file,
+      .then((r) => r.code === 0 && exec(CLI(), ["artifact", "_picture", A.id, "--version", String(A.version), "--shot", file,
         "--panel", [o.x, o.y, s.width, s.height].map(Math.round).join(","), "--json", ...(A.machine ? ["--from", A.machine] : [])]))
       .catch(() => {});
   });

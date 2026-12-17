@@ -42,8 +42,8 @@ cat > "$WORK/report/pic.svg" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#2f81f7"/></svg>
 SVG
 
-# ---- --version needs no store --------------------------------------------------------------
-test "$($CLI --version)" = "1" || fail "--version"
+# ---- the guide needs no store --------------------------------------------------------------
+test -n "$($CLI guide)" || fail "guide"
 
 # ---- publish (belongs to the folder it runs in, like a task) --------------------------------
 cd "$WORK"
@@ -52,8 +52,9 @@ test -n "$ID" || fail "publish returned no id"
 LIST=$($CLI list --json)
 test "$(printf '%s' "$LIST" | json 'd["artifacts"].length')" = "1" || fail "list: $LIST"
 test "$(printf '%s' "$LIST" | json 'd["artifacts"][0]["id"]')" = "$ID" || fail "list id"
-# The list lives in the state database now; that file is what a list names as its store.
-case "$LIST" in *'"store": "'"$COLLIE_STATE_DIR"'/state.db"'*) ;; *) fail "list store: $LIST" ;; esac
+# A list says which project's artifacts these are, and nothing about where they are kept.
+test "$(printf '%s' "$LIST" | json 'd["name"]')" = "work" || fail "list project: $LIST"
+case "$LIST" in *'"store"'*|*'"slug"'*|*'"files"'*) fail "list names its storage: $LIST" ;; esac
 
 # ---- show ---------------------------------------------------------------------------------
 SHOW=$($CLI show "$ID" --json)
@@ -81,15 +82,17 @@ test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left
 test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
-SLUG=$($CLI where --folder "$WORK" | json 'd["slug"]')
 # The list this machine's service reads: its task store is the state database, so the list goes in
 # there (an older Collie's list file would be imported on the next start, not under a running one).
-bun --eval "
+# Its key is what a terminal carries as herdr.task.
+SLUG=$(bun --eval "
 import { openStateDb } from '$PROJECT/plugins/state/db.ts';
-import { storeRoot } from '$PROJECT/plugins/task/store.ts';
+import { storePath, storeRoot } from '$PROJECT/plugins/task/store.ts';
 import { seedList } from '$PROJECT/test/support/store.ts';
 const db = openStateDb('$COLLIE_STATE_DIR');
-seedList(storeRoot(undefined, db), '$(cd "$WORK" && pwd -P)', {
+const root = storeRoot(undefined, db);
+const folder = '$(cd "$WORK" && pwd -P)';
+seedList(root, folder, {
   prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', agents: [
     { address: 't88', role: 'worker' },
     { address: 't90', role: 'reviewer' },
@@ -97,8 +100,9 @@ seedList(storeRoot(undefined, db), '$(cd "$WORK" && pwd -P)', {
     { address: 't92', role: 'helper' },
   ] }],
 });
+console.log(storePath(root, folder).slug);
 db.close();
-"
+")
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/hc" <<'SH'
 #!/bin/sh

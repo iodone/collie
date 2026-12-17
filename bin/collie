@@ -458,6 +458,13 @@ async function retriesCommand(root: string, args: string[]): Promise<number> {
   return 0;
 }
 
+/** What happened while the window was closed, taken: each is shown once. */
+async function notificationsCommand(root: string, args: string[]): Promise<number> {
+  const { flags } = parseArgs(args, { value: ["--root", "--state-dir"] });
+  printJson(await get(rootOf(flags), "/notifications", text(flags, "state-dir")));
+  return 0;
+}
+
 async function statusCommand(root: string, args: string[]): Promise<number> {
   const { flags } = parseArgs(args, { value: ["--root"] });
   const base = rootOf(flags);
@@ -483,16 +490,18 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
         ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}) } };
     case "feedback": return { route: "/feedback", payload: { argv: rest } };
     case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
-    case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).join(" ") } };
+    // What is said is every word that is not a flag: `tell-assistant shop "…" --json` must not send `--json`.
+    case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") } };
     case "reach": return { route: "/reach", payload: { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) } };
     case "home": return { route: "/home", payload: { argv: rest } };
-    case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] ? { backup: rest[0] } : {} };
+    // `--json` alone asks for the latest backup, not for a backup named `--json`.
+    case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {} };
     case "autopilot": return { route: "/autopilot", payload: { argv: rest } };
     default: return null;
   }
 }
 
-const USAGE = `usage: collie [-h] {install,update,doctor,status,state,retries,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
+const USAGE = `usage: collie [-h] {install,update,doctor,status,state,retries,notifications,uninstall,service,task,artifact,auto,alert,feedback,secret,roles,ticket,intake,reply,decision,coordinator,machines,reach,home,assistants,tell-assistant,restore-spaces,autopilot,inbox,receipts,api} ...
 
 Collie's command line: every command but the vault asks this machine's service, whose address it
 reads from api.json (or COLLIE_API_URL). install, update, doctor and service control are answered
@@ -552,6 +561,7 @@ async function main(argv: string[]): Promise<number> {
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "status": return statusCommand(homedir(), rest);
     case "retries": return retriesCommand(homedir(), rest);
+    case "notifications": return notificationsCommand(homedir(), rest);
     case "state": return stateCommand(homedir(), undefined, rest);
     // What a mod asks the service for through the client (lib/collie-client.js): by name, or by
     // route. Each answer is one line of JSON, and a refusal is the service's own words on stderr.

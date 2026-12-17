@@ -17,7 +17,7 @@ export const MAX_BYTES = 4 * 1024 * 1024;
 export const ALLOWED = new Set([".js", ".mjs", ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".md", ".txt", ".csv", ".ttf", ".otf"]);
 export const SKIP = new Set(["jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts", "artifact.js", "artifact-main.js", "artifact-markup.js", ".version"]);
 
-const PUBLIC = ["id", "title", "version", "folder", "publisher", "task", "at", "created", "versions", "files"] as const;
+const PUBLIC = ["id", "title", "version", "folder", "publisher", "task", "at", "created", "versions"] as const;
 
 /** What the CLI tells the outside about an artifact (the record itself keeps more). */
 export function publicOf(art: Json): Json {
@@ -38,7 +38,7 @@ export const SHOW = "herdr.show";
 
 /** Collie has no web app of its own yet: this is Shepherdr's, when the machine serves one. */
 export const NO_LINK = "No web link here: Shepherdr's web app isn't served or hasn't linked this machine (collie has no "
-  + "web app yet). The artifact itself is in the collie store; `export` copies its files out.";
+  + "web app yet). It is one of this machine's artifacts; `collie artifact export <id> --out DIR` copies its files out.";
 
 /** artifact.js, written into the installed mod: who made it and how to answer them. */
 export function helperJs(input: { art: Json; mod: string; agent?: string | null; machine?: string | null; custom?: boolean }): string {

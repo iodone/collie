@@ -69,13 +69,10 @@ esac
 
 export const CASES: Case[] = [
   { name: "reads", steps: [
-    { name: "version", args: ["--version"] },
     { name: "guide", args: ["guide"] },
     { name: "list", args: ["list"] },
     { name: "list-json", args: ["list", "--json"] },
     { name: "list-all-json", args: ["list", "--all", "--json"] },
-    { name: "where", args: ["where"] },
-    { name: "where-json", args: ["where", "--json"] },
     { name: "show-missing", args: ["show", "nope"] },
     { name: "show-missing-json", args: ["show", "nope", "--json"] },
   ] },
@@ -93,8 +90,6 @@ export const CASES: Case[] = [
     { name: "export", args: ["export", "{id}", "--out", "{base}/out", "--json"] },
     { name: "export-v1", args: ["export", "{id}", "--version", "1", "--out", "{base}/out2", "--json"] },
     { name: "export-v9", args: ["export", "{id}", "--version", "9", "--out", "{base}/out3", "--json"] },
-    { name: "link", args: ["link", "{id}"], words: true },
-    { name: "link-json", args: ["link", "{id}", "--json"], words: true },
     { name: "rm-json", args: ["rm", "{id}", "--json"] },
     { name: "rm", args: ["rm", "{id}"] },
     { name: "list-after-rm", args: ["list", "--json"] },
@@ -115,15 +110,15 @@ export const CASES: Case[] = [
   ] },
   { name: "pack", steps: [
     { name: "publish", args: ["publish", "./report", "--title", "Coverage by package", "--json"] },
-    { name: "pack", args: ["pack", "{id}"] },
-    { name: "pack-json", args: ["pack", "{id}", "--json"] },
-    { name: "pack-missing", args: ["pack", "nope"] },
+    { name: "pack", args: ["_pack", "{id}"] },
+    { name: "pack-json", args: ["_pack", "{id}", "--json"] },
+    { name: "pack-missing", args: ["_pack", "nope"] },
   ] },
   { name: "pull", steps: [
     { name: "publish", args: ["publish", "./report", "--title", "Coverage by package", "--json"] },
-    { name: "pull", args: ["pull", "{id}"] },
-    { name: "pull-json", args: ["pull", "{id}", "--json"] },
-    { name: "pull-from", args: ["pull", "{id}", "--from", "vm", "--json"] },
+    { name: "pull", args: ["_pull", "{id}"] },
+    { name: "pull-json", args: ["_pull", "{id}", "--json"] },
+    { name: "pull-from", args: ["_pull", "{id}", "--from", "vm", "--json"] },
   ] },
   { name: "task-binding", steps: [
     { name: "publish", args: ["publish", "./report", "--title", "Bound", "--task", "WORK-1", "--json"] },

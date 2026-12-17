@@ -9,21 +9,21 @@ the Artifacts tab of the right sidebar and in your chat.
 collie artifact new ./my-report          # writes a starting recipe.json
 collie artifact publish ./my-report --title "Coverage by package"     # prints its id
 collie artifact update <id> ./my-report --note "adds the API package" # a new version, same artifact
-collie artifact list                     # this folder's artifacts
+collie artifact list                     # this project's artifacts (--all: every project's)
+collie artifact show <id>                # one artifact and its versions
 collie artifact rm <id>
-collie artifact open <id>                # show it to the person where they are, and print its link
-collie artifact link <id>                # only its link in the web app
+collie artifact open <id>                # show it to the person where they are
+collie artifact note <id> --text "…"     # tell the agent that made it something
 collie artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>
 ```
 
-- **Store**: artifacts live in `$COLLIE_ARTIFACTS_HOME` (default `~/.local/share/collie/artifacts`):
-  `<slug>.json` per folder and `files/<id>/v<n>/` per version. Collie reads only this store;
-  Shepherdr's old stores are not read.
+- **Where they live**: an artifact belongs to the project it was published from, and Collie keeps
+  it. `list` shows a project's, `--all` every project's; `export` is the way to take one away.
 - **Download**: `export` copies a version's files to `DIR/<id>-v<n>` and prints the path (or
-  `{"path": ...}` with `--json`); it never changes the store. `pack` (tar on stdout) stays internal.
-- **Web link**: `open`/`link` use Shepherdr's web app when this machine is linked to one. Collie has
-  no web app of its own yet, so with none they print a note and succeed: `export` is the local
-  way to get the files.
+  `{"path": ...}` with `--json`); the artifact itself stays as it is.
+- **Web link**: `open` uses Shepherdr's web app when this machine is linked to one. Collie has no
+  web app of its own yet, so with none it says so and succeeds: `export` is the local way to get
+  the files.
 
 - Change an artifact with `update` (a new version, the same card), not a second `publish`. The
   last 20 versions are kept; the person can step back through them. An open copy reloads by
@@ -31,8 +31,7 @@ collie artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>
 - It belongs to the folder you run in (the repo root), like tasks; `--folder` picks another.
   A task's agent gets its task in front of the title ("HAT-2: Coverage by package").
 - Publish checks it first (every block, every picture there); a broken one is refused with why.
-- Don't open it on the person's screen unasked; tell them it's there. Asked to show it: `open`, and give
-  them the link it prints.
+- Don't open it on the person's screen unasked; tell them it's there. Asked to show it: `open`.
 
 ## The recipe
 

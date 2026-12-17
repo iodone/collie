@@ -100,7 +100,9 @@ describe("the commands the golden suite does not cover", () => {
     const id = JSON.parse(published.out).id as string;
     // The baseline's parser refused both; the port refuses in its own words.
     await expect(exec(["convert", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("convert takes no artifact id") });
-    await expect(exec(["picture", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("--version is needed") });
-    await expect(exec(["picture", id, "--json"], box)).resolves.toMatchObject({ code: 1, out: expect.stringContaining('"error"') });
+    // The window's own verb, and the words a person would type are not it.
+    await expect(exec(["_picture", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("--version is needed") });
+    await expect(exec(["_picture", id, "--json"], box)).resolves.toMatchObject({ code: 1, out: expect.stringContaining('"error"') });
+    await expect(exec(["picture", id], box)).resolves.toMatchObject({ code: 1, err: expect.stringContaining("unknown command: picture") });
   });
 });

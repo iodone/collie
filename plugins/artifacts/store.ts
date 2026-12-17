@@ -535,7 +535,7 @@ export async function pullFrom(input: {
   const dir = mkdtempSync(join(tmpdir(), "collie-artifact-"));
   try {
     const fetched = await spawn("hc", ["exec", "--on", input.machine, "--", "sh", "-c",
-      'exec "$HOME/.local/bin/collie" artifact pack "$@"', "x", input.id,
+      'exec "$HOME/.local/bin/collie" artifact _pack "$@"', "x", input.id,
       ...(input.version ? ["--version", String(input.version)] : [])], { env: input.env });
     if (fetched.code !== 0) {
       throw new ArtifactError(`Couldn't fetch ${input.id} from ${input.machine}: `
