@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { settingsFor, settingsLayers } from "../kernel/settings.ts";
 
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -132,7 +132,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(third).toEqual(first);
     expect(service.ledger.decisions).toEqual([]);
     expect(service.ledger.requests).toEqual([]);
-    expect(service.ledger.messages).toHaveLength(1);
+    expect(service.ledger.inputs).toHaveLength(1);
     expect(notifications(dir)).toEqual([]);
   });
 
@@ -428,14 +428,14 @@ describe("CoordinatorResult service cutover", () => {
     const before = {
       receipts: service.ledger.receipts.length,
       decisions: service.ledger.decisions.length,
-      messages: service.ledger.messages.length,
+      messages: service.ledger.inputs.length,
     };
     const duplicate = receiptFor(linked, "rc_ready0000002");
     const result = await service.acceptReceipt(linked.id, duplicate, "/repo/collie");
     expect(result).toEqual({ decision: linked, request: null, message: null });
     expect(service.ledger.receipts).toHaveLength(before.receipts);
     expect(service.ledger.decisions).toHaveLength(before.decisions);
-    expect(service.ledger.messages).toHaveLength(before.messages);
+    expect(service.ledger.inputs).toHaveLength(before.messages);
   });
 
   test("a continuation reuses the Task and writes a new Decision without spawning", async () => {
@@ -604,13 +604,13 @@ describe("service review regressions", () => {
     await first.acceptReceipt(decision.id, receipt, "/repo");
     const input = { task_ref: "RETRY-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-retry-accept" };
     await expect(first.reply(input)).rejects.toThrow("accept temporarily failed");
-    expect(first.ledger.messages.filter((message) => message.type === "human.reply")).toHaveLength(1);
+    expect(first.ledger.inputs.filter((message) => message.type === "human.reply")).toHaveLength(1);
 
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run } });
     const completed = await restarted.reply(input);
     expect(attempts).toBe(2);
     expect(completed.reply.reply.turn_id).toBe(input.turn_id);
-    expect(restarted.ledger.messages.filter((message) => message.type === "human.reply")).toHaveLength(1);
+    expect(restarted.ledger.inputs.filter((message) => message.type === "human.reply")).toHaveLength(1);
     expect(await restarted.reply(input)).toEqual(completed);
     expect(attempts).toBe(2);
     await expect(restarted.reply({ ...input, message: "different" })).rejects.toThrow("different Reply");
@@ -683,7 +683,7 @@ describe("service review regressions", () => {
       { request_id: requestId, message: "x".repeat(20_001), turn_id: "turn-too-long" },
     ];
     for (const input of invalid) await expect(service.reply(input)).rejects.toThrow();
-    expect(service.ledger.messages.filter((message) => message.type === "human.reply")).toEqual([]);
+    expect(service.ledger.inputs.filter((message) => message.type === "human.reply")).toEqual([]);
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
     expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z").map((request) => request.request_id)).toEqual([requestId]);
     await restarted.reply({ request_id: requestId, message: "Valid answer", turn_id: "turn-valid-answer" });

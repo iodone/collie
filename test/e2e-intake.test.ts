@@ -69,7 +69,7 @@ describe("Collie native client e2e", () => {
     expect(response.results).toHaveLength(1);
     expect(response.results[0].decision).toMatchObject({ why: "e2e intake needs no execution" });
     expect(response.results[0].decision).not.toHaveProperty("state");
-    expect(service.ledger.events).toHaveLength(1);
+    expect(service.ledger.inputs).toHaveLength(1);
     expect(service.ledger.decisions).toHaveLength(1);
   });
 

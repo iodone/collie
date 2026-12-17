@@ -93,10 +93,12 @@ const SCHEMA: string[] = [
      object_key TEXT,
      at         TEXT,
      changed_at TEXT,
+     origin     TEXT,            -- event | human | collie（只对 kind = 'input' 有意义）
+     about      TEXT,            -- claim | receipt（只对 kind = 'input' 有意义）
      body       TEXT NOT NULL
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS facts_id     ON facts(kind, id)`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS facts_event  ON facts(source, key) WHERE kind = 'event'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS facts_event  ON facts(source, key) WHERE kind = 'input' AND origin = 'event'`,
   `CREATE INDEX IF NOT EXISTS facts_message_key    ON facts(key) WHERE kind = 'message'`,
   `CREATE INDEX IF NOT EXISTS facts_points ON facts(kind, points_at)`,
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,

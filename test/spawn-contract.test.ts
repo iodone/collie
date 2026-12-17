@@ -7,7 +7,7 @@ import { CollieService } from "../service/main.ts";
 type Json = Record<string, any>;
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-spawn-contract-"));

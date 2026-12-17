@@ -3,6 +3,7 @@
 
 import type { Database } from "bun:sqlite";
 import { identityOf, Ledger, pointsAtOf, taskRefOf, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
+import { aboutOf, originOf } from "../../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -25,11 +26,14 @@ function indexOf(kind: Kind, payload: Json): (string | null)[] {
     text(kind === "decision" ? payload.occurrence?.object_key : payload.merge?.object_key),
     text(at),
     text(kind === "receipt" ? payload.task?.state_changed_at : null),
+    // An input's two attributes: who said it, and what it is about.
+    kind === "input" ? originOf(payload) : null,
+    kind === "input" ? aboutOf(payload) : null,
   ];
 }
 
-const INSERT = "INSERT INTO facts (kind, id, type, key, source, space, points_at, task_ref, object_key, at, changed_at, body)"
-  + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const INSERT = "INSERT INTO facts (kind, id, type, key, source, space, points_at, task_ref, object_key, at, changed_at, origin, about, body)"
+  + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 /** The history kept in `db`, labelled with where it lives. */
 export function openLedger(db: Database, ref = "state.db"): Ledger {
@@ -38,8 +42,9 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
     (db.query("SELECT body FROM facts WHERE kind = ? ORDER BY seq").all(kind) as { body: string }[]).map((entry) => JSON.parse(entry.body));
   const one = (kind: Kind, id: string): Json | null =>
     row(db.query("SELECT body FROM facts WHERE kind = ? AND id = ?").get(kind, id));
+  // An external system's input is known by what it is about: source and key.
   const eventOf = (source: string, key: string): Json | null =>
-    row(db.query("SELECT body FROM facts WHERE kind = 'event' AND source = ? AND key = ?").get(source, key));
+    row(db.query("SELECT body FROM facts WHERE kind = 'input' AND origin = 'event' AND source = ? AND key = ?").get(source, key));
   // What the projection asks for, from the columns the facts are indexed by: a Task's own history,
   // what answers a fact, and one type of message. Each reads the rows it needs, not a whole kind.
   const rows = (sql: string, ...args: string[]): Json[] =>

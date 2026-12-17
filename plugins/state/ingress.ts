@@ -10,9 +10,9 @@ type Lane = { event: Json; open: boolean; dispatch: Json | null; decisionIds?: s
 /** The snapshot `Ingress.restore` takes, as the database holds it: an event is a fact, and a lane
  *  points at the one it represents. A dispatch names its lane and space; its message is that event. */
 export function readIngress(db: Database): Json {
-  const events = (db.query("SELECT source, key, body FROM facts WHERE kind = 'event' ORDER BY seq").all() as { source: string | null; key: string | null; body: string }[])
+  const events = (db.query("SELECT source, key, body FROM facts WHERE kind = 'input' AND origin = 'event' ORDER BY seq").all() as { source: string | null; key: string | null; body: string }[])
     .map((row) => [`${row.source}:${row.key}`, JSON.parse(row.body)]);
-  const input = db.query("SELECT body FROM facts WHERE kind = 'event' AND id = ?");
+  const input = db.query("SELECT body FROM facts WHERE kind = 'input' AND id = ?");
   const lanes = (db.query("SELECT * FROM lanes").all() as Record<string, any>[]).flatMap((row) => {
     const found = input.get(row.input_id) as { body: string } | null;
     // A lane whose input is gone is not a lane: nothing can judge it.

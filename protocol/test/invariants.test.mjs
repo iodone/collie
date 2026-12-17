@@ -8,7 +8,7 @@ import {
   approvalError,
   assertRulesetGuard,
   checkBudget,
-  checkEventAcceptable,
+  checkInputAcceptable,
   checkHops,
   checkPriorityChange,
   isFinalReply,
@@ -316,10 +316,10 @@ test("长任务 idle 或 stalled 都不是 failure", async () => {
   assert.equal(judgeProgress(receipt, NOW).is_failure, false);
 });
 
-test("Event 不携带执行参数，正文只使用本地绝对路径", async () => {
-  const event = await fixture("event");
-  assert.equal(checkEventAcceptable(event).ok, true);
-  assert.equal(checkEventAcceptable({ ...event, cwd: "/tmp" }).ok, false);
-  assert.equal(checkEventAcceptable({ ...event, data_ref: "https://example.com" }).ok, false);
-  assert.equal(checkEventAcceptable({ ...event, title: "{id}" }).ok, false);
+test("输入不携带执行参数，正文只使用本地绝对路径", async () => {
+  const event = await fixture("input");
+  assert.equal(checkInputAcceptable(event).ok, true);
+  assert.equal(checkInputAcceptable({ ...event, cwd: "/tmp" }).ok, false);
+  assert.equal(checkInputAcceptable({ ...event, data_ref: "https://example.com" }).ok, false);
+  assert.equal(checkInputAcceptable({ ...event, title: "{id}" }).ok, false);
 });

@@ -295,26 +295,26 @@ export function judgeProgress(receipt, now, { idle_ok_minutes = 90 } = {}) {
   };
 }
 
-// What an event may not carry: execution parameters. Its body is `content`, which is data the
+// What an input may not carry: execution parameters. Its body is `content`, which is data the
 // brief only ever references.
-const FORBIDDEN_EVENT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text"];
+const FORBIDDEN_INPUT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text"];
 
-export function checkEventAcceptable(event) {
+export function checkInputAcceptable(input) {
   const reasons = [];
-  if (!event || typeof event !== "object") return { ok: false, reasons: ["事件不是对象"] };
-  for (const key of FORBIDDEN_EVENT_KEYS) {
-    if (key in event) reasons.push(`事件不得自带执行参数 ${key}`);
+  if (!input || typeof input !== "object") return { ok: false, reasons: ["输入不是对象"] };
+  for (const key of FORBIDDEN_INPUT_KEYS) {
+    if (key in input) reasons.push(`输入不得自带执行参数 ${key}`);
   }
-  if (typeof event.data_ref !== "string" || !/^(\/[^\s]+|collie:fact:[a-z]+:[^\s]+)$/.test(event.data_ref)) {
-    reasons.push("data_ref 必须指向本事件（collie:fact:…）或一个绝对文件路径：外部正文不内联、不走 http");
+  if (typeof input.data_ref !== "string" || !/^(\/[^\s]+|collie:fact:[a-z]+:[^\s]+)$/.test(input.data_ref)) {
+    reasons.push("data_ref 必须指向本输入（collie:fact:…）或一个绝对文件路径：外部正文不内联、不走 http");
   }
-  if (typeof event.title === "string") {
-    if (/[{}]/.test(event.title)) reasons.push("title 不得含 {}");
-    if (/^[\s-]/.test(event.title)) reasons.push("title 不得以空白或 - 开头");
+  if (typeof input.title === "string") {
+    if (/[{}]/.test(input.title)) reasons.push("title 不得含 {}");
+    if (/^[\s-]/.test(input.title)) reasons.push("title 不得以空白或 - 开头");
   }
   let hopsVerdict = null;
   try {
-    hopsVerdict = checkHops(event);
+    hopsVerdict = checkHops(input);
   } catch (error) {
     reasons.push(error.message);
   }

@@ -34,7 +34,7 @@ const note = {
 function conforming(message: Json, ingress: Ingress): Verdict {
   expect(identityProblem(message)).toBeNull();
   expect(message.key).toBe(messageKey(message.object, message.revision));
-  const validated = protocol.validate(message, "urn:collie:event:v1");
+  const validated = protocol.validate(message, "urn:collie:input:v1");
   expect(validated.valid ? [] : validated.errors).toEqual([]);
   return judge(message, (input) => ingress.ingest(input));
 }

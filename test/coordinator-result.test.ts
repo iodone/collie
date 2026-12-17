@@ -7,7 +7,7 @@ import { openLedger } from "../plugins/state/ledger.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { humanMessage } from "../kernel/message.ts";
 
-const fixture = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const fixture = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
 const dirs = new Map<object, string>();
@@ -103,14 +103,14 @@ describe("public kernel CoordinatorResult", () => {
     expect(ledger.decisions).toHaveLength(0);
     expect(ledger.requests).toEqual([result.request]);
     expect(ledger.pendingRequests(at().toISOString())).toEqual([result.request]);
-    ledger.append("message", {
+    ledger.append("input", {
       id: "msg_reply0001", type: "human.reply",
       reply: {
         request_id: result.request.request_id, task_ref: null, receipt_ref: null,
         option: "accept", snooze_until: null, message: "", turn_id: "turn-1",
       },
     });
-    expect(ledger.messages[0].reply.request_id).toBe(result.request.request_id);
+    expect(ledger.inputs[0].reply.request_id).toBe(result.request.request_id);
     expect(ledger.pendingRequests(at().toISOString())).toEqual([]);
   });
 

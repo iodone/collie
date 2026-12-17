@@ -148,7 +148,7 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   const digest = hash(body);
   // The body is kept with the event it belongs to: a later delivery of the same identity cannot
   // overwrite what the ledger recorded, and every data_ref keeps matching its own data_digest.
-  const dataRef = factRef("event", id);
+  const dataRef = factRef("input", id);
   const received = now();
   return buildMessage({
     source, type, object, revision,

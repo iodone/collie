@@ -4,9 +4,10 @@
 
 import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
+import { originOf } from "./message-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery";
+export type Kind = "input" | "case" | "decision" | "request" | "receipt" | "delivery";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -22,7 +23,6 @@ export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
   kind === "decision" || kind === "request" ? payload.case_ref
     : kind === "receipt" || kind === "delivery" ? payload.decision_ref
     : kind === "case" ? payload.message?.ref
-    : kind === "message" ? payload.ref
     : null,
 );
 
@@ -67,7 +67,9 @@ export class Ledger {
   }
 
   append(kind: Kind, payload: Json): Json {
-    if (kind === "event") {
+    // An input from an external system is known by what it is about: a redelivery is the same
+    // input, whatever delivery it came in on. A person's or the task layer's input is known by id.
+    if (kind === "input" && originOf(payload) === "event") {
       const duplicate = this.#store.eventOf(String(payload.source ?? ""), String(payload.key ?? ""));
       if (duplicate) {
         if (duplicate.data_digest !== payload.data_digest) throw new Error("event key reused with different content");
@@ -97,8 +99,7 @@ export class Ledger {
     return this.#store.one(kind, id);
   }
 
-  get events(): Json[] { return this.latest("event"); }
-  get messages(): Json[] { return this.latest("message"); }
+  get inputs(): Json[] { return this.latest("input"); }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
   get requests(): Json[] { return this.latest("request"); }
@@ -122,7 +123,7 @@ export class Ledger {
 
   pendingRequests(now: string = new Date().toISOString()): Json[] {
     const requests = this.requests;
-    const replies = this.ofType("message", "human.reply");
+    const replies = this.ofType("input", "human.reply");
     return requests.filter((request) => pendingRequest(request, requests, replies, now));
   }
 }

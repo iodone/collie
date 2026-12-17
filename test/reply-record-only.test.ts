@@ -7,7 +7,7 @@ import { CollieService } from "../service/main.ts";
 type Json = Record<string, any>;
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-reply-record-"));
 
@@ -43,7 +43,7 @@ describe("a Reply that is already with a Coordinator", () => {
       });
 
       // The human Reply is a fact in the ledger…
-      expect(service.ledger.messages.some((m: Json) => m.type === "human.reply" && m.reply?.turn_id === "turn-record-only")).toBe(true);
+      expect(service.ledger.inputs.some((m: Json) => m.type === "human.reply" && m.reply?.turn_id === "turn-record-only")).toBe(true);
       // …and nothing else happened: no second Coordinator run, no Case, no Decision.
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);

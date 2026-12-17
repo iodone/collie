@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { briefText } from "../kernel/brief.ts";
 
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 
 const decision = {
   id: "dc_brief00000001",

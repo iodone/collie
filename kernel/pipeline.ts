@@ -1,4 +1,4 @@
-import { checkEventAcceptable } from "../protocol/invariants.mjs";
+import { checkInputAcceptable } from "../protocol/invariants.mjs";
 import { identityProblem } from "./message-shape.ts";
 import type { Dispatch, Ingested } from "./ingress.ts";
 
@@ -84,7 +84,7 @@ export function relevanceRefusal(message: Json, rules: RelevanceRules | undefine
 export function judge(message: Json, ingest: Ingest, options: JudgeOptions = {}): Verdict {
   const identity = identityProblem(message);
   if (identity) return { stage: "validate", verdict: "refused", reasons: [identity] };
-  const acceptable = checkEventAcceptable(message);
+  const acceptable = checkInputAcceptable(message);
   if (!acceptable.ok) return { stage: "validate", verdict: "refused", reasons: acceptable.reasons };
 
   const ingested = ingest(message);

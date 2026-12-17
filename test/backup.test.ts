@@ -69,7 +69,7 @@ describe("a backup of every machine's spaces", () => {
     const { appHome, dir } = sandbox();
     try {
       const db = openStateDb(join(dir, "state"));
-      openLedger(db, join(dir, "ledger.json")).append("message", { id: "msg_1", source: "collie", key: "rc_1" });
+      openLedger(db, join(dir, "ledger.json")).append("input", { id: "msg_1", source: "collie", key: "rc_1" });
       writePassState(db, "news", { outbox: [] });
       const made = await backupPass({
         appHome, now: NOW, notReal: null, db,

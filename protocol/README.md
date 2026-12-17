@@ -7,8 +7,7 @@
 
 | 对象 | 作用 |
 |:--|:--|
-| **Message** | 进入 Coordinator 或记录人类答复的一条消息：`source` 为 event 或 human；正文只以 `data_ref` 指路径 |
-| **Event** | 外部事实：`source + key` 去重，同对象归并，不可变；它是 `source=event` 的 Message |
+| **Input** | 进入判断面的一条记录（`urn:collie:input:v1`）：外部系统的、人的、任务层的都是它。`origin` 是谁说的（`event` / `human` / `collie`），`source` 是发送者的名字；外部系统的输入按 `source + key` 去重。 |
 | **Case** | 递给 Coordinator 的一次 job：Message + 有界快照 + policy；也是调用失败重试的身份之一 |
 | **CoordinatorResult** | `{ decision, request, message }` 结果信封；至少一项非空，让独立 Question Request 无需伪造 Decision |
 | **Decision** | `urn:collie:decision:v2` 的不可变执行判断：投递、续接、delivery 或 noop；没有生命周期，也不包含 Request |

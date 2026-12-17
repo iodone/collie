@@ -10,7 +10,7 @@ import { buildEvent } from "../service/poll.ts";
 type Json = Record<string, any>;
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-relevance-"));
 /** The FYI notices waiting to be told: the rows the Inbox takes. */
@@ -141,7 +141,7 @@ describe("the same identity arriving again", () => {
       expect(again.status).toBe("duplicate");
       expect(again.results).toEqual([]);
       // The first body is what was judged, and the drift is visible.
-      expect(service.ledger.events[0].data_digest).toBe(event.data_digest);
+      expect(service.ledger.inputs[0].data_digest).toBe(event.data_digest);
       expect(fyi(dir)).toMatchObject([{ count: 1 }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

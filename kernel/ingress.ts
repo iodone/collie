@@ -1,4 +1,4 @@
-import { checkEventAcceptable } from "../protocol/invariants.mjs";
+import { checkInputAcceptable } from "../protocol/invariants.mjs";
 import { laneKeyFor, objectKey } from "./message-shape.ts";
 
 type Json = Record<string, any>;
@@ -49,7 +49,7 @@ export class Ingress {
     // judge() owns the verdict on what a Message may say and refuses before it calls here; what
     // Ingress needs from the same check is which kind of lane this Message gets, so it reads that
     // answer and never throws a verdict of its own.
-    const { record_only: recordOnly } = checkEventAcceptable(input);
+    const { record_only: recordOnly } = checkInputAcceptable(input);
     const dedupeKey = `${input.source}:${input.key}`;
     const previous = this.#events.get(dedupeKey);
     if (previous) {

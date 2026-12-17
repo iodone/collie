@@ -508,7 +508,7 @@ export class CollieService {
   async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
     const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
-    this.ledger.append("event", verdict.message);
+    this.ledger.append("input", verdict.message);
     this.#projectIngress();
     const results: CoordinatorResult[] = [];
     const at = this.#at();
@@ -887,7 +887,7 @@ export class CollieService {
       receipts: this.receiptList(),
       deliveries: this.ledger.deliveries,
       decision_history: this.ledger.history("decision"),
-      replies: this.ledger.ofType("message", "human.reply"),
+      replies: this.ledger.ofType("input", "human.reply"),
     };
   }
 
@@ -990,7 +990,7 @@ export class CollieService {
 
   /** Event status for ingress clients: the durable Event and every Decision it produced. */
   eventStatus(eventId: string): Json | null {
-    const event = this.ledger.factOf("event", eventId);
+    const event = this.ledger.factOf("input", eventId);
     if (!event) return null;
     const key = `${event.source}:${event.key}`;
     const decisions = this.ledger.decisions.filter((item) => item.event_ref === event.id || item.key === key);
@@ -1294,7 +1294,7 @@ export class CollieService {
     if (key) {
       const done = this.#readOutcome("ticket", key);
       if (done) return { ...done, deduped: true };
-      const raised = this.ledger.ofType("message", "human.ticket_requested").find((item) => item.key === `human:ticket:${key}`);
+      const raised = this.ledger.ofType("input", "human.ticket_requested").find((item) => item.key === `human:ticket:${key}`);
       if (raised) {
         const caseOf = this.ledger.pointingAt("case", raised.id).at(-1) ?? null;
         const decision = caseOf ? this.ledger.pointingAt("decision", caseOf.id).at(-1) ?? null : null;
@@ -1306,11 +1306,11 @@ export class CollieService {
     const id = ledgerId("msg");
     const message = humanMessage({
       id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, type: "human.ticket_requested", title,
-      dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
       ...(input.repodir ? { repodir: folder } : {}),
     });
-    this.ledger.append("message", message);
+    this.ledger.append("input", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     // What the Decision carries is a path the protocol accepts; the brief the service renders
     // replaces it before the Task is started.
@@ -1359,7 +1359,7 @@ export class CollieService {
     if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("result must be a CoordinatorResult");
     const turnId = input.turn_id ?? ledgerId("turn");
     const turnKey = `human:turn:${turnId}`;
-    const previousMessage = this.ledger.messages.find((message) => message.key === turnKey);
+    const previousMessage = this.ledger.inputs.find((message) => message.key === turnKey);
     const proposal = output.decision;
     const continued = typeof proposal?.supersedes_ref === "string"
       ? this.ledger.factOf("decision", proposal.supersedes_ref)
@@ -1387,11 +1387,11 @@ export class CollieService {
       message = humanMessage({
         id, space, key: turnKey, type: "human.turn",
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
-        dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
         content: body,
         ...(repodir ? { repodir } : {}),
       });
-      this.ledger.append("message", message);
+      this.ledger.append("input", message);
     }
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     const previousCase = this.ledger.pointingAt("case", message.id).at(-1) ?? null;
@@ -1448,10 +1448,10 @@ export class CollieService {
     const id = ledgerId("msg");
     const message = humanMessage({
       id, space, key: `human:ticket:adopt:${id}`, type: "human.ticket_requested", title,
-      dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
     });
-    this.ledger.append("message", message);
+    this.ledger.append("input", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     const decision = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -2339,7 +2339,7 @@ export class CollieService {
     // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
-    const previous = this.ledger.ofType("message", "human.reply").find((message) => message.reply?.turn_id === input.turn_id);
+    const previous = this.ledger.ofType("input", "human.reply").find((message) => message.reply?.turn_id === input.turn_id);
     const request = input.request_id ? this.ledger.factOf("request", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
     const receipt = input.receipt_ref ? this.ledger.factOf("receipt", input.receipt_ref) : null;
@@ -2377,7 +2377,7 @@ export class CollieService {
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
-      const dataRef = factRef("message", id);
+      const dataRef = factRef("input", id);
       const body = JSON.stringify(reply);
       message = humanMessage({
         id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
@@ -2393,14 +2393,13 @@ export class CollieService {
         message.merge.lane_key = `task:${laneId}`;
         message.merge.object_key = `task:${laneId}`;
       }
-      const completeMessage = projectMessage(message);
-      const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
+      const validation = protocol.validate(message, "urn:collie:input:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
-      message = this.ledger.append("message", message);
+      message = this.ledger.append("input", message);
     }
     const saved = message;
     const savedIdentity = saved.id ?? saved.ref;
-    const priorReplies = this.ledger.ofType("message", "human.reply").filter((item) => (item.id ?? item.ref) !== savedIdentity);
+    const priorReplies = this.ledger.ofType("input", "human.reply").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
       ? pendingRequest(request, this.ledger.requests, priorReplies, this.#at())
       : false;
@@ -2426,8 +2425,7 @@ export class CollieService {
       } else {
         const sourceCase = this.ledger.factOf("case", request.case_ref);
         const sourceRef = sourceCase?.message?.ref;
-        const source = this.ledger.messages.find((item) => (item.id ?? item.ref) === sourceRef)
-          ?? this.ledger.events.find((item) => item.id === sourceRef);
+        const source = this.ledger.inputs.find((item) => (item.id ?? item.ref) === sourceRef);
         if (!source || !sourceCase) throw new Error("approval source Message is unavailable");
         const dispatch: Dispatch = {
           kind: "coordinator", laneKey: source.merge?.lane_key ?? sourceCase.message.lane_key,
@@ -2474,8 +2472,7 @@ export class CollieService {
 
   async retryMessage(messageId: string): Promise<CoordinatorResult> {
     const failedCase = this.ledger.cases.find((item) => item.id === messageId);
-    const source = this.ledger.messages.find((item) => item.id === (failedCase?.message?.ref ?? messageId))
-      ?? this.ledger.events.find((item) => item.id === (failedCase?.message?.ref ?? messageId));
+    const source = this.ledger.inputs.find((item) => item.id === (failedCase?.message?.ref ?? messageId));
     if (!source) throw new Error(`unknown source Message or Case: ${messageId}`);
     const space = failedCase?.space?.primary ?? source.space_candidates?.[0];
     if (typeof space !== "string") throw new Error("source has no resolved space");
@@ -2496,7 +2493,7 @@ export class CollieService {
     const recorded = this.ledger.deliveries.find((item) => item.decision_ref === decision.id && item.action_ref === actionRef);
     if (recorded) return recorded;
 
-    const replies = this.ledger.messages.filter((message) => message.type === "human.reply");
+    const replies = this.ledger.inputs.filter((message) => message.type === "human.reply");
     const requests = this.ledger.requests.filter((request) => request.kind === "approval" && request.action_ref === actionRef);
     const authorized = requests.some((request) => replies.some((reply) => {
       if (reply.reply?.request_id !== request.request_id || reply.reply?.option !== "accept") return false;
@@ -2544,7 +2541,7 @@ export class CollieService {
       : undefined;
     const existing = this.ledger.factOf("receipt", receipt.id);
     const original = existing ?? sameState;
-    let message = this.ledger.ofType("message", "task.ready").find((item) => item.key === original?.id);
+    let message = this.ledger.ofType("input", "task.ready").find((item) => item.key === original?.id);
     if (sameState && !existing) {
       if (!message) return { decision, request: null, message: null };
       receipt = { ...receipt, id: original!.id };
@@ -2576,7 +2573,7 @@ export class CollieService {
         },
         space_candidates: [decision.space],
       };
-      this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "message", payload: message }]);
+      this.ledger.appendMany([{ kind: "receipt", payload: receipt }, { kind: "input", payload: message }]);
       if (receipt.task?.id) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);

@@ -121,7 +121,7 @@ export function buildEvent(input: {
   const digest = hash(body);
   // The body is kept with the event it belongs to: a provider that reports a volatile field for
   // an unchanged revision cannot overwrite what the ledger recorded.
-  const dataRef = factRef("event", id);
+  const dataRef = factRef("input", id);
   const opened = typeof read.created_at === "string" && read.created_at === updatedAt;
   const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
   // A repository's local directory is declared, never inferred: the source says where it lives,

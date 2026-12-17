@@ -518,9 +518,6 @@
         }
       }
     },
-    "message": {
-      "$ref": "urn:collie:message:v1",
-      "description": "被判断的 Message；正文在 data_ref，不在 Case 中复制。"
-    }
+    "message": { "type": "object", "additionalProperties": true, "description": "被判断的输入的投影视图；形状由 kernel/message-shape.ts 的 projectMessage 拥有。" }
   }
 }

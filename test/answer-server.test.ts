@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { serveApi } from "./support/api.ts";
 
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 /** The fixture's body has to be a file inside the state directory: that is the contract. */
 const eventIn = (dir: string): Record<string, any> => ({ ...structuredClone(event), data_ref: join(dir, "event-body.json") });
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();

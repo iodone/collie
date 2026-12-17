@@ -95,6 +95,15 @@ export function projectMessage(message: Json): Json {
   };
 }
 
+/** Who said it: an external system, a person, or the task layer. The sender's own name stays in
+ *  `source`; this is the class the pipeline treats it as. */
+export const originOf = (payload: Json): "event" | "human" | "collie" =>
+  payload?.source === "human" ? "human" : payload?.source === "collie" ? "collie" : "event";
+
+/** What an input is about: a new claim, or the receipt of work already under way. Only the task
+ *  layer's inputs are receipts. */
+export const aboutOf = (payload: Json): "claim" | "receipt" => (originOf(payload) === "collie" ? "receipt" : "claim");
+
 /** Where a Message's body lives: the fact that carries it. The ledger holds the body, so a
  *  Message points at the fact and says what the body's digest is. */
 export const factRef = (kind: string, id: string): string => `collie:fact:${kind}:${id}`;
