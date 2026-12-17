@@ -7,6 +7,28 @@ description: Operate Collie through its CLI. Use when creating, continuing, revi
 
 Use `collie` to judge, create, continue, and deliver Tasks. Read current facts from the command output.
 
+Every command is two words: `collie <group> <operation> [--args…]`. The group is the thing you deal
+with, the operation is what you do with it, and nothing follows the operation but its flags. The
+work surface is eleven groups:
+
+| group | operations | who reaches for it |
+|---|---|---|
+| `task` | add list show edit start status ready accept done rm config switch | the Coordinator creates and steers; the Driver reports and delivers |
+| `ticket` | create adopt show | Coordinator |
+| `decision` | commit retry deliver | Coordinator |
+| `question` | answer | whoever the question is for |
+| `inbox` | list | what is waiting now |
+| `receipt` | list | what was delivered, and its proof |
+| `artifact` | publish list show export remove | the proof a delivery carries |
+| `alert` | send | anyone, for what cannot wait |
+| `feedback` | send | anyone, about Collie itself |
+| `secret` | ask run list set rm | anyone; a value is used by name, never seen |
+| `role` | list reload | the registry playbooks and roles come from |
+
+Answers are JSON, and `--json` is accepted everywhere without changing them. Name things by ref and
+id — Task ref, Space id, artifact id — and pass a folder only when the command cannot infer it: you
+are already standing in the Task's folder, and `collie task ready <ref>` resolves the list from the ref.
+
 ## CoordinatorResult, Decision, and Request
 
 All Coordinator output uses one envelope with at least one non-null output:
@@ -62,6 +84,9 @@ ticket created under the wrong Space attaches its Task to that Space instead.
 - `--key` makes a retry idempotent: the same key raises the ticket it already raised.
 - Output JSON contains `decision_id` and `ticket_ref`.
 
+`collie ticket adopt` gives an existing Task the same anchor a spawn writes, when the work is already
+tracked somewhere and only needs a Decision that points at it.
+
 ## Continue an existing Task
 
 Read `snapshot.active` in the current Case. When the input belongs to an existing target, commit a new immutable Decision referencing the same `task_ref`. Optionally set `supersedes_ref` to the prior Decision:
@@ -94,14 +119,20 @@ collie decision commit --space <space> --file <path|-> [--repodir <dir>] [--turn
 - `run.kind` describes the current action: `build`, `review`, or `verify`.
 - A human Reply does not itself create a Decision. Commit a continuation only after the Coordinator judges that work should continue.
 
-## Read Task and Ticket state
+## Read what is there
 
 ```sh
 collie ticket show --decision <decision_id>
 collie ticket show --ticket <task_ref>
 collie task list --json
 collie task show <task> --json
+collie inbox list
+collie receipt list [--task <task_ref>]
 ```
+
+`collie inbox list` is what is waiting now: the Tasks, the Decisions that still mean something, the
+Questions, the Receipts. `collie receipt list` is the deliveries themselves, each with the proof it
+carries. Read both instead of guessing from chat.
 
 ## Work on a Task
 
@@ -125,7 +156,7 @@ Message's own object stand) and let the service decide.
 
 Drivers record `status` and finish each round at `ready`. Every ready round adds its own Receipt; earlier rounds remain available in Receipts and the Detail delivery history.
 
-## Reply to Requests and Tasks
+## Answer a Question or a Task
 
 Answer a Question Request with free-form text, approve an Approval Request, or snooze a Request:
 
@@ -143,12 +174,12 @@ collie question answer --task <task_ref> --option archive --turn-id <id>
 collie question answer --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
 ```
 
-- Reply is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
+- An answer is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
 - Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior Request or new Decision; service writes human Reply + Task `done`.
-- Task finalization never implicitly resolves or supersedes linked Requests. Only an explicit final non-`later` Reply answers a Request, or an explicit later Request supersedes it with `supersedes_ref`. Otherwise linked Requests remain pending; Settled = Task `done` AND no current pending Request.
+- Task finalization never implicitly resolves or supersedes linked Requests. Only an explicit final non-`later` answer resolves a Request, or an explicit later Request supersedes it with `supersedes_ref`. Otherwise linked Requests remain pending; Settled = Task `done` AND no current pending Request.
 - Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Coordinator judgment to dispatch, continue, or deliver does.
-- A final Reply matches `request_id` and has a non-`later` option or a substantive answer. `later` only snoozes. Inbox active items derive from Tasks and pending Requests: no final Reply, not superseded, and the current time is later than the latest `snooze_until` across all `later` Replies (immediately pending when none exists). Expiry makes the same Request pending again despite the retained later Reply.
-- High-risk execution requires the Approval Request to remain current, unsuperseded, unsnoozed, and valid, plus a structured final Reply matching `request_id` and the original immutable `action_ref`. Late Replies to superseded or snoozed Requests are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
+- A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending Requests: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same Request pending again despite the retained later answer.
+- High-risk execution requires the Approval Request to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed Requests are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
 - Pending Coordinator invocations and internal failures create no Decision, Request, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable Request notifies.
 
 ## Retry an authorized delivery
@@ -157,7 +188,10 @@ collie question answer --task <task_ref> --receipt <receipt_ref> --message "<ste
 collie decision deliver --decision <decision_id>
 ```
 
-Use this only to retry the same authorized `emit_command`. The Approval Request must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final Reply against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late Replies to superseded or snoozed Requests are history only. Retry does not rewrite the Decision, create a Request, or advance the Task.
+Use this only to retry the same authorized `emit_command`. The Approval Request must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final answer against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late answers to superseded or snoozed Requests are history only. Retry does not rewrite the Decision, create a Request, or advance the Task.
+
+`collie decision retry --message <message_id>` asks the Coordinator to judge a message again; it is
+not a delivery retry.
 
 ## Publish and inspect Artifacts
 
@@ -166,9 +200,33 @@ collie artifact publish <folder> --title "<title>" --task <task_ref> --json
 collie artifact list --json
 collie artifact show <artifact_id> --json
 collie artifact export <artifact_id> --out <directory> --json
+collie artifact remove <artifact_id>
 ```
 
 Use the returned Artifact id as the `proof` value for `collie task ready`. The Artifact remains linked to the same Task ref.
+
+## Say what cannot wait, and report a problem
+
+```sh
+collie alert send "<what, a few words>" --body "<why>" [--task <task_ref>]
+collie feedback send "<one line>" --details "<goal, what was tried, what went wrong, expected, suggested fix>"
+```
+
+An alert reaches the person at once — a toast and a sound — so it is for what truly cannot wait; a
+question waits in the chat instead. Feedback is about Collie itself, not the task's own code: it
+returns at once and the Coordinator offers the person to file it. Carry on either way, and put no
+secrets, private paths or whole logs in either.
+
+## Secrets
+
+```sh
+collie secret ask NAME --why "…"
+collie secret run NAME -- <command>
+collie secret list
+```
+
+A secret is used by name and never seen: `ask` ends your turn while the person answers, `run` runs
+a command with the value in its environment.
 
 ## Return the result
 
