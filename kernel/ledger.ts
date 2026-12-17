@@ -7,7 +7,7 @@ import { pendingRequest } from "../protocol/invariants.mjs";
 import { originOf } from "./message-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "input" | "case" | "decision" | "request" | "receipt" | "delivery";
+export type Kind = "input" | "decision" | "request" | "receipt" | "delivery";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -20,9 +20,8 @@ export const identityOf = (payload: Json): string | undefined => payload.request
 
 /** What a fact points at, by kind: the fact it continues or answers. */
 export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
-  kind === "decision" || kind === "request" ? payload.case_ref
+  kind === "decision" || kind === "request" ? payload.input_ref
     : kind === "receipt" || kind === "delivery" ? payload.decision_ref
-    : kind === "case" ? payload.message?.ref
     : null,
 );
 

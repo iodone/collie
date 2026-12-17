@@ -116,23 +116,29 @@ export function nextHops(decision, { max_hops = MAX_HOPS } = {}) {
   };
 }
 
-export function usedBudget(cases, now, { window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
+export function usedBudget(judgments, now, { window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
   const end = ms(now);
   const start = end - window_minutes * 60 * 1000;
-  return (cases || []).filter((item) => {
+  const seen = new Set();
+  return (judgments || []).filter((item) => {
     if (!item || item.origin !== "event") return false;
-    const time = ms(item.created_at);
-    return time > start && time <= end;
+    const time = ms(item.decided_at ?? item.created_at);
+    if (!(time > start && time <= end)) return false;
+    // One wake-up per input: a Decision and the Request it raised are one judgment.
+    const key = item.input_ref ?? item.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 
-export function checkBudget(cases, now, { limit = BUDGET_PER_HOUR, window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
+export function checkBudget(judgments, now, { limit = BUDGET_PER_HOUR, window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
   const end = ms(now);
-  const inWindow = usedBudget(cases, now, { window_minutes });
+  const inWindow = usedBudget(judgments, now, { window_minutes });
   const used = inWindow.length;
   const remaining = Math.max(0, limit - used);
   const allowed = used < limit;
-  const oldest = inWindow.length ? Math.min(...inWindow.map((item) => ms(item.created_at))) : end;
+  const oldest = inWindow.length ? Math.min(...inWindow.map((item) => ms(item.decided_at ?? item.created_at))) : end;
   return {
     scope: "global",
     limit,

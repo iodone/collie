@@ -56,8 +56,8 @@ describe("public kernel CoordinatorResult", () => {
     const ledger = scratch();
     const result = await coordinate(dispatchFor(1), {
       ledger, ruleset, now: at, decide: () => envelope({
-        ...noop(), id: "dc_attacker01", key: "attacker", space: "other", event_ref: "ev_attacker",
-        case_ref: "ca_attacker", decided_at: "2020-01-01T00:00:00Z", decided_by: "human",
+        ...noop(), id: "dc_attacker01", key: "attacker", space: "other", input_ref: "ev_attacker",
+        decided_at: "2020-01-01T00:00:00Z", decided_by: "human",
       }),
     });
     expect(result.request).toBeNull();
@@ -68,7 +68,7 @@ describe("public kernel CoordinatorResult", () => {
       risk: { tags: [], requires_approval: false },
     });
     expect(result.decision.id).toStartWith("dc_");
-    expect(result.decision.case_ref).toBe(ledger.cases[0].id);
+    expect(result.decision.input_ref).toBe(dispatchFor(1).message.id);
     expect(result.decision).not.toHaveProperty("state");
     expect(ledger.decisions).toEqual([result.decision]);
     expect(() => ledger.append("decision", result.decision)).toThrow("duplicate decision id");
@@ -102,7 +102,6 @@ describe("public kernel CoordinatorResult", () => {
       ledger, ruleset, now: at,
       decide: () => ({ decision: null, request: null, message: null }),
     })).rejects.toThrow("at least one");
-    expect(ledger.cases).toHaveLength(1);
     expect(ledger.decisions).toHaveLength(0);
     expect(ledger.requests).toHaveLength(0);
   });
@@ -117,7 +116,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(result.message).toBeNull();
     expect(result.request).toMatchObject({
       kind: "question", prompt: "需要选择哪个目标？", space: "alpha",
-      case_ref: ledger.cases[0].id, created_by: "coordinator", created_at: at().toISOString(),
+      input_ref: dispatchFor(3).message.id, created_by: "coordinator", created_at: at().toISOString(),
     });
     expect(result.request.request_id).toStartWith("req_");
     expect(ledger.decisions).toHaveLength(0);
@@ -197,7 +196,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(result.decision.risk).toEqual({ tags: ["change_permission"], requires_approval: true });
     expect(result.request).toMatchObject({
       kind: "approval", action_ref: `${result.decision.id}:0`, created_by: "system",
-      case_ref: result.decision.case_ref, space: "alpha",
+      input_ref: result.decision.input_ref, space: "alpha",
     });
     expect(ledger.requests).toEqual([result.request]);
   });
@@ -397,8 +396,9 @@ describe("public kernel CoordinatorResult", () => {
 
   test("budget exhaustion returns a system noop without waking the Coordinator", async () => {
     const ledger = scratch();
-    ledger.append("case", {
-      id: "ca_budget01", origin: "event", created_at: "2026-12-03T09:30:00Z",
+    ledger.append("decision", {
+      id: "dc_budget01", origin: "event", input_ref: "ev_budget01", decided_at: "2026-12-03T09:30:00Z",
+      occurrence: { object_key: "none:budget01", kind: "none", round: 1, hops: 0 },
     });
     const result = await coordinate(dispatchFor(15), {
       ledger, ruleset: { ...ruleset, budget: { ...ruleset.budget, per_hour: 1 } }, now: at,
@@ -406,10 +406,10 @@ describe("public kernel CoordinatorResult", () => {
     });
     expect(result).toMatchObject({
       request: null, message: null,
-      decision: { decided_by: "system", case_ref: null, actions: [{ kind: "noop" }] },
+      decision: { decided_by: "system", input_ref: dispatchFor(15).message.id, actions: [{ kind: "noop" }] },
     });
     expect(result.decision).not.toHaveProperty("state");
-    expect(ledger.cases).toHaveLength(1);
+    expect(ledger.decisions).toHaveLength(2);
   });
 });
 

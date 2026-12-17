@@ -10,8 +10,7 @@
     "key",
     "space",
     "origin",
-    "event_ref",
-    "case_ref",
+    "input_ref",
     "why",
     "decided_by",
     "decided_at",
@@ -77,15 +76,10 @@
       "maxItems": 8,
       "description": "Ingress 解算出的候选 space。"
     },
-    "event_ref": {
+    "input_ref": {
       "type": ["string", "null"],
       "maxLength": 240,
-      "description": "来源 Event 引用；人类或系统输入为 null。"
-    },
-    "case_ref": {
-      "type": ["string", "null"],
-      "maxLength": 240,
-      "description": "触发本次判断的 Case 引用。"
+      "description": "被判断的输入的 id。"
     },
     "why": {
       "type": "string",

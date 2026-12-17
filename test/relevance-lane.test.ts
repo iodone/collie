@@ -87,7 +87,8 @@ describe("what does not belong on the work surface", () => {
       );
       expect(outcome.status).toBe("dismissed");
       expect(asked).toBe(0);
-      expect(service.ledger.cases).toEqual([]);
+      expect(service.ledger.decisions).toEqual([]);
+      expect(service.ledger.requests).toEqual([]);
       expect(fyi(dir)).toMatchObject([{ count: 1 }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -121,7 +122,8 @@ describe("what does not belong on the work surface", () => {
       clock = new Date("2026-11-13T10:10:00Z");
       expect((await service.tickTasks()).rejudged).toBe(1);
       expect(fyi(dir)).toMatchObject([{ count: 2 }]);
-      expect(service.ledger.cases).toEqual([]);
+      expect(service.ledger.decisions).toEqual([]);
+      expect(service.ledger.requests).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

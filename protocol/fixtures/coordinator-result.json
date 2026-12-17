@@ -4,7 +4,7 @@
     "kind": "question",
     "request_id": "req_scope01",
     "space": "collie",
-    "case_ref": "ca_01h9z3k7m2n4p6q8",
+    "input_ref": "ev_01h9z3k7m2n4p6q8",
     "prompt": "这次修改应保持哪个接口兼容？",
     "context_ref": "ca_01h9z3k7m2n4p6q8",
     "task_ref": null,

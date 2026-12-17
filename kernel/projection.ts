@@ -8,15 +8,15 @@ type Json = Record<string, any>;
 
 /** Where a fact came from: its first Case's message, never rewritten by later facts. */
 export function originInfo(ledger: Ledger, fact: Json): Json | null {
-  const sourceCase = fact.case_ref ? ledger.factOf("case", fact.case_ref) : null;
-  const message = sourceCase?.message;
-  if (!message) return null;
+  const input = fact.input_ref ? ledger.factOf("input", fact.input_ref) : null;
+  if (!input) return null;
+  const human = input.source === "human";
   return {
-    kind: sourceCase.origin ?? fact.origin ?? "event",
-    source: sourceCase.origin === "human" ? "chat" : message.source ?? "event",
-    title: message.title ?? null,
-    received_at: message.received_at ?? null,
-    occurrences: message.occurrences ?? 1,
+    kind: human ? "human" : fact.origin ?? "event",
+    source: human ? "chat" : input.source ?? "event",
+    title: input.title ?? null,
+    received_at: input.received_at ?? null,
+    occurrences: input.merge?.occurrences ?? 1,
   };
 }
 

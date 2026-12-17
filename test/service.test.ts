@@ -167,12 +167,10 @@ describe("CoordinatorResult service cutover", () => {
     await expect(service.process(event)).rejects.toThrow("coordinator unavailable");
     expect(service.ledger.decisions).toEqual([]);
     expect(service.ledger.requests).toEqual([]);
-    expect(service.ledger.cases).toHaveLength(1);
     expect(notifications(dir)).toEqual([]);
     fail = false;
     const retried = await service.retryMessage(event.id);
     expect(retried.decision?.actions[0].kind).toBe("noop");
-    expect(service.ledger.cases).toHaveLength(2);
     expect(service.ledger.decisions).toHaveLength(1);
     expect(notifications(dir)).toEqual([]);
   });
@@ -402,13 +400,11 @@ describe("CoordinatorResult service cutover", () => {
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const first = receiptFor(linked);
     await service.acceptReceipt(linked.id, first, "/repo/collie");
-    const cases = service.ledger.cases.length;
     const decisions = service.ledger.decisions.length;
     await service.acceptReceipt(linked.id, first, "/repo/collie");
     const duplicate = receiptFor(linked, "rc_ready0000002", false);
     await service.acceptReceipt(linked.id, duplicate, "/repo/collie");
     expect(service.ledger.receipts).toHaveLength(1);
-    expect(service.ledger.cases).toHaveLength(cases);
     expect(service.ledger.decisions).toHaveLength(decisions);
     expect(coordinated).toBe(1);
     expect(calls.some((call) => call[0] === "accept" || call[0] === "done")).toBe(false);
@@ -462,7 +458,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(continuation.id).not.toBe(binding.id);
     expect(continuation.run.task_ref).toBe("HAT-42");
     expect(replied.result).not.toBeNull();
-    expect(continuationService.ledger.cases.find((item) => item.message.ref === replied.reply.id)?.message.reply)
+    expect(continuationService.ledger.inputs.find((item) => item.id === replied.reply.id)?.reply)
       .toMatchObject({ turn_id: "turn-rework", task_ref: "HAT-42" });
     expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(beforeAdds);
     expect(agent.calls.filter((call) => call[0] === "start").at(-1)?.[1]).toBe("HAT-42");
@@ -523,7 +519,7 @@ describe("CoordinatorResult service cutover", () => {
       revision: { kind: "git", value: "delivery-next" },
     });
     expect(next).toHaveLength(1);
-    expect(next[0].decision?.event_ref).toBe("ev_deliverylane1");
+    expect(next[0].decision?.input_ref).toBe("ev_deliverylane1");
     expect(service.ledger.history("decision")).toHaveLength(2);
     expect(external).toHaveLength(1);
     expectImmutableDecisions(service);
@@ -573,7 +569,7 @@ describe("CoordinatorResult service cutover", () => {
     writeFileSync(join(incoming, "02-second.json"), JSON.stringify(source(2)));
     writeFileSync(join(incoming, "01-first.json"), JSON.stringify(source(1)));
     const drained = await service.drain(incoming);
-    expect(drained.map((result) => result.decision?.event_ref)).toEqual(["ev_drain0001", "ev_drain0002"]);
+    expect(drained.map((result) => result.decision?.input_ref)).toEqual(["ev_drain0001", "ev_drain0002"]);
     // Taken in: the Ledger holds the Event and `intake/` its body, so no marker file is left.
     expect(readdirSync(incoming)).toEqual([]);
     expect(await service.drain(incoming)).toEqual([]);
@@ -731,7 +727,7 @@ describe("service review regressions", () => {
       revision: { kind: "git", value: "next-lane" },
     });
     expect(next).toHaveLength(1);
-    expect(service.ledger.decisions.some((decision) => decision.event_ref === "ev_nextlane00001"
+    expect(service.ledger.decisions.some((decision) => decision.input_ref === "ev_nextlane00001"
       && decision.actions.some((action) => action.kind === "spawn_task"))).toBe(true);
     expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(2);
   });
@@ -856,12 +852,10 @@ describe("service review regressions", () => {
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const receipt = receiptFor(linked);
     await expect(service.acceptReceipt(linked.id, receipt, "/repo/collie")).rejects.toThrow("Coordinator failed after Receipt");
-    const cases = service.ledger.cases.length;
     const decisions = service.ledger.decisions.length;
     const recovered = await service.acceptReceipt(linked.id, { ...receipt, id: "rc_ready0000002" }, "/repo/collie");
     expect(recovered.decision.actions[0].kind).toBe("noop");
     expect(service.ledger.receipts).toHaveLength(1);
-    expect(service.ledger.cases.length).toBe(cases + 1);
     expect(service.ledger.decisions.length).toBe(decisions + 1);
   });
 
@@ -878,7 +872,7 @@ describe("service review regressions", () => {
       const [pending] = await service.process(event);
       const replied = await service.reply({ request_id: pending.request!.request_id, message: "Done", turn_id: `turn-${mode}-lane` });
       expect(replied.result).not.toBeNull();
-      const sourceLane = service.ledger.cases[0].message.lane_key;
+      const sourceLane = service.ledger.factOf("input", pending.request!.input_ref)?.merge.lane_key;
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
       if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);

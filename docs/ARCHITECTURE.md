@@ -115,7 +115,7 @@ flowchart TB
 
 | 类 | 判据 | 存法 | 谁 |
 |:--|:--|:--|
-| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`case`、`decision`、`request`、`receipt`、`delivery` |
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`request`、`receipt`、`delivery` |
 | **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
 | **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
 
@@ -141,7 +141,6 @@ flowchart TB
 | 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
 | 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcomes` 是幂等记录；`lanes.decision_ids` 可由事实推导 |
 | 备忘一个 owner 一行 | 已落地：17 个 pass 走 `memos`；`notifications` 有自己的表；`outcomes` 是幂等记录，等判断面能说出「已执行过」之后删 |
-| 没有 `case` | case 仍是事实的一种，13 处读 |
 | 界面标签跟词汇 | 界面仍把条目标成 "Ticket" / "Work" |
 
 ---

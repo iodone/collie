@@ -34,7 +34,7 @@ describe("a Reply that is already with a Coordinator", () => {
       });
       const [asked] = await service.process(event);
       expect(asked.request?.kind).toBe("question");
-      const casesBefore = service.ledger.cases.length;
+      const factsBefore = service.ledger.decisions.length + service.ledger.requests.length;
       const judgedBefore = judged;
 
       const outcome = await service.reply({
@@ -47,7 +47,7 @@ describe("a Reply that is already with a Coordinator", () => {
       // …and nothing else happened: no second Coordinator run, no Case, no Decision.
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);
-      expect(service.ledger.cases.length).toBe(casesBefore);
+      expect(service.ledger.decisions.length + service.ledger.requests.length).toBe(factsBefore);
       // The question is answered, so its lane closes and a later update can be judged.
       const lane = (service.ingress.snapshot().lanes as [string, any][])
         .find(([key]) => key === "coordinator:mr:mr!93")?.[1];

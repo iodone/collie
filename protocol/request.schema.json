@@ -9,7 +9,7 @@
     "kind",
     "request_id",
     "space",
-    "case_ref",
+    "input_ref",
     "prompt",
     "context_ref",
     "task_ref",
@@ -34,10 +34,15 @@
       "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
       "description": "Request 所属 space。"
     },
-    "case_ref": {
+    "origin": {
+      "type": "string",
+      "enum": ["event", "human"],
+      "description": "谁说的话：外部系统还是人。"
+    },
+    "input_ref": {
       "type": ["string", "null"],
       "maxLength": 240,
-      "description": "触发请求的 Case；系统直接创建的请求可为 null。"
+      "description": "触发请求的输入的 id；系统直接创建的请求可为 null。"
     },
     "prompt": {
       "type": "string",

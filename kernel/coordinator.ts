@@ -100,16 +100,18 @@ export function assertRepodir(value: unknown): string {
 function buildRequest(
   dispatch: Dispatch,
   at: string,
-  caseRef: string | null,
+  inputRef: string | null,
   createdBy: "coordinator" | "system",
   proposal: Json,
 ): Json {
   if (!dispatch.space) throw new Error("request requires a resolved space");
+  const message = messageOf(dispatch);
   return {
     kind: proposal.kind,
     request_id: ledgerId("req"),
     space: dispatch.space,
-    case_ref: caseRef,
+    origin: message.source === "human" ? "human" : "event",
+    input_ref: inputRef,
     prompt: proposal.prompt,
     context_ref: proposal.context_ref ?? null,
     task_ref: proposal.task_ref ?? null,
@@ -125,7 +127,7 @@ function buildDecision(
   dispatch: Dispatch,
   options: CoordinateOptions,
   at: string,
-  caseRef: string | null,
+  inputRef: string | null,
   proposal: Json,
   round: number,
   decidedBy: "system" | "coordinator" | "human" = options.decided_by ?? "coordinator",
@@ -148,8 +150,7 @@ function buildDecision(
     origin: options.origin ?? (message.source === "human" ? "human" : "event"),
     playbook: proposal.playbook ?? options.playbook ?? null,
     space_candidates: message.space_candidates ?? [dispatch.space],
-    event_ref: message.source === "human" ? null : message.id,
-    case_ref: caseRef,
+    input_ref: inputRef,
     why: proposal.why,
     decided_by: decidedBy,
     decided_at: at,
@@ -186,10 +187,10 @@ export function systemQuestion(
   dispatch: Dispatch,
   at: string,
   prompt: string,
-  caseRef: string | null = null,
+  inputRef: string | null = null,
   refs: { task_ref?: string | null; receipt_ref?: string | null } = {},
 ): Json {
-  const request = buildRequest(dispatch, at, caseRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
+  const request = buildRequest(dispatch, at, inputRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
   assertValid(request, "urn:collie:request:v1");
   return request;
 }
@@ -204,11 +205,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const objectKeyOfMessage = occurrenceKey(message);
   const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfMessage).length + 1;
 
-  const budget = checkBudget(ledger.cases, at, {
+  // What the budget counts is wake-ups: every Decision and Request an earlier judgment left, one
+  // per input.
+  const budget = checkBudget([...ledger.decisions, ...ledger.requests], at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
-    const candidate = buildDecision(dispatch, { ...options, origin }, at, null, {
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, message.id ?? null, {
       why: `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 coordinator`,
       actions: [{ kind: "noop", risk_tags: [] }],
       run: { kind: "build", task_ref: null },
@@ -244,7 +247,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     task_ref: item.task_ref, request_id: item.request_id, goal: item.goal,
   }));
   const job: Json = {
-    id: ledgerId("ca"), created_at: at, origin, playbook: options.playbook ?? null,
+    created_at: at, origin, playbook: options.playbook ?? null,
     ...(options.catalog ? { catalog: options.catalog } : {}),
     space: {
       primary: dispatch.space, candidates,
@@ -291,9 +294,6 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   }
   job.snapshot.bytes = Buffer.byteLength(JSON.stringify(job.snapshot));
   if (job.snapshot.bytes > SNAPSHOT_BYTES_MAX) throw new Error("coordinator snapshot exceeds 4KB");
-  assertValid(job, "urn:collie:case:v1");
-  ledger.append("case", job);
-
   const output = await decide(structuredClone(job));
   if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("CoordinatorResult must be an object");
   const proposal = output.decision ?? null;
@@ -341,7 +341,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest) {
-      request = buildRequest(dispatch, at, job.id, "system", {
+      request = buildRequest(dispatch, at, message.id ?? null, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
@@ -365,7 +365,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       )
       : [];
     if (bound.length) {
-      request = buildRequest(dispatch, at, job.id, "system", {
+      request = buildRequest(dispatch, at, message.id ?? null, "system", {
         kind: "question",
         prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
@@ -381,12 +381,12 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     if (proposal.supersedes_ref && !target) throw new Error(`unknown supersedes_ref: ${proposal.supersedes_ref}`);
     if (target && target.space !== dispatch.space) throw new Error("supersedes_ref must belong to the current space");
     const round = target ? target.occurrence.round + 1 : nextRound();
-    const candidate = buildDecision(dispatch, { ...options, origin }, at, job.id, proposal, round);
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, message.id ?? null, proposal, round);
     if (spawns.length) {
       const step = nextHops(candidate, { max_hops: ruleset.max_hops });
       if (!step.dispatch) {
         if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator Request");
-        request = buildRequest(dispatch, at, job.id, "system", {
+        request = buildRequest(dispatch, at, message.id ?? null, "system", {
           kind: "question", prompt: step.reason.slice(0, 200), task_ref: null,
         });
         const overflow = { decision: null, request, message: naturalMessage };
@@ -410,7 +410,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     });
     decision = guarded.decision;
     if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a coordinator Request");
-    if (guarded.approval) request = buildRequest(dispatch, at, job.id, "system", guarded.approval);
+    if (guarded.approval) request = buildRequest(dispatch, at, message.id ?? null, "system", guarded.approval);
   }
   if (outputRequest) {
     if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("CoordinatorResult.request must be an object or null");
@@ -419,7 +419,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       if (!target) throw new Error(`unknown request supersedes_ref: ${outputRequest.supersedes_ref}`);
       if (target.space !== dispatch.space) throw new Error("request supersedes_ref must belong to the current space");
     }
-    request = buildRequest(dispatch, at, job.id, "coordinator", outputRequest);
+    request = buildRequest(dispatch, at, message.id ?? null, "coordinator", outputRequest);
   }
   validateApproval(request, decision);
   const result = { decision, request, message: naturalMessage };

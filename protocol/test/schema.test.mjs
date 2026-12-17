@@ -25,7 +25,6 @@ function assertInvalid(data, target, keyword) {
 }
 
 const ids = {
-  case: "urn:collie:case:v1",
   result: "urn:collie:coordinator-result:v1",
   decision: "urn:collie:decision:v2",
   delivery: "urn:collie:delivery:v1",
@@ -36,9 +35,8 @@ const ids = {
   task: "urn:collie:task:v1",
 };
 
-test("九个 schema 完整装载，Card 不再是持久协议", () => {
+test("八个 schema 完整装载，Card 不再是持久协议", () => {
   assert.deepEqual(docs.map((doc) => doc.name), [
-    "case.schema.json",
     "coordinator-result.schema.json",
     "decision.schema.json",
     "delivery.schema.json",
@@ -52,7 +50,7 @@ test("九个 schema 完整装载，Card 不再是持久协议", () => {
   assert.ok(docs.every((doc) => doc.schema.$id));
 });
 
-test("十个 fixtures 全部通过各自 schema", async () => {
+test("九个 fixtures 全部通过各自 schema", async () => {
   for (const [name, target] of Object.entries(ids)) {
     assertValid(await fixture(name === "result" ? "coordinator-result" : name), target);
   }
@@ -75,13 +73,13 @@ test("schema 卫生检查拒绝空描述、占位词、未知关键字和失效�
   assert.ok(checkHygiene(unknown).problems.some((problem) => problem.includes("未知关键字")));
 
   const badRef = clone(docs);
-  badRef[0].schema.properties.message.$ref = "urn:missing:v1";
+  badRef.find((doc) => doc.name === "coordinator-result.schema.json").schema.properties.decision.anyOf[0].$ref = "urn:missing:v1";
   assert.ok(checkHygiene(badRef).problems.some((problem) => problem.includes("$ref")));
-  const badRefData = await fixture("case");
-  assert.throws(() => createValidator(badRef).validate(badRefData, ids.case), /\$ref 无法解析/);
+  const badRefData = await fixture("coordinator-result");
+  assert.throws(() => createValidator(badRef).validate(badRefData, ids.result), /\$ref 无法解析/);
 
   const loaded = await loadSchemaDocs(protocolDir);
-  assert.equal(loaded.length, 9);
+  assert.equal(loaded.length, 8);
 });
 
 test("输入保持指令数据分离", async () => {
@@ -243,35 +241,6 @@ test("CoordinatorResult 拒绝全空、空白 message 和未知字段", async ()
   assertInvalid({ decision: null, request: null, message: "  \n" }, ids.result, "pattern");
   assertInvalid({ decision: null, request: null }, ids.result, "required");
   assertInvalid({ decision: null, request: null, message: "ok", card: null }, ids.result, "additionalProperties");
-});
-
-test("Case 使用 CoordinatorResult，快照包含 pending Request 身份", async () => {
-  const value = await fixture("case");
-  assertValid(value, ids.case);
-  assert.equal(value.instruction.output_contract, ids.result);
-
-  const oldOutput = clone(value);
-  oldOutput.instruction.output_contract = "urn:collie:decision:v1";
-  assertInvalid(oldOutput, ids.case, "const");
-
-  const oldQueue = clone(value);
-  oldQueue.snapshot.queue = [{ key: "old", why: "old" }];
-  assertInvalid(oldQueue, ids.case, "additionalProperties");
-
-  const activeRequest = clone(value);
-  activeRequest.snapshot.active = [{
-    decision_id: null,
-    task_ref: null,
-    request_id: "req_scope01",
-    context_ref: "ca_01h9z3k7m2n4p6q8",
-    kind: null,
-    goal: "选择接口兼容范围",
-    detail_ref: null,
-    task_state: null,
-  }];
-  assertValid(activeRequest, ids.case);
-  activeRequest.snapshot.active[0].decision_state = "waiting";
-  assertInvalid(activeRequest, ids.case, "additionalProperties");
 });
 
 test("Receipt 与 Task fixtures 保持四态执行和 ready 凭据约束", async () => {

@@ -164,7 +164,7 @@ export function validateCoordinatorResult(
     ...result,
     decision: decision === null ? null : {
       id: "dc_00000000", key: "coordinator:validate", space: options.space,
-      origin: "event", event_ref: null, case_ref: null,
+      origin: "event", input_ref: null,
       decided_by: "coordinator", decided_at: options.at,
       occurrence: { object_key: "none:coordinator", kind: "none", round: 1, hops: 0 },
       risk: { tags: [], requires_approval: false },
@@ -172,7 +172,7 @@ export function validateCoordinatorResult(
       ...decision,
     },
     request: request === null ? null : {
-      request_id: "req_validation", space: options.space, case_ref: null,
+      request_id: "req_validation", space: options.space, origin: "event", input_ref: null,
       context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
       created_at: options.at, created_by: "coordinator",
       ...request,

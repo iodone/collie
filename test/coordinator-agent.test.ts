@@ -53,10 +53,7 @@ describe("Coordinator Host", () => {
     const created = await service.createTicket({
       space: "collie", title: "Build request", brief: "实现 New Build", kind: "build",
     });
-    expect(service.ledger.cases[0]).toMatchObject({ origin: "human" });
-    expect(service.ledger.cases[0].snapshot.budget.used).toBe(0);
-    expect(service.ledger.cases[0].catalog.playbooks.some((book: any) => book.name === "feature")).toBe(true);
-    expect(service.ledger.cases[0].instruction.role_prompt_ref).toBe(rolePromptRef);
+    expect(service.ledger.decisions[0]).toMatchObject({ origin: "human" });
     expect(created.ticket_ref).toBe("HAT-42");
     expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
   });

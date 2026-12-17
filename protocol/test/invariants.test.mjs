@@ -290,13 +290,14 @@ test("hops 第 8 跳可派发，第 9 跳只记录并要求 Request", () => {
 test("预算全局每小时 100 次，人类消息不计费", () => {
   const cases = Array.from({ length: 100 }, (_, index) => ({
     origin: "event",
+    input_ref: `ev_${index}`,
     created_at: minutesAgo(index % 30),
     space: `space-${index % 3}`,
   }));
   assert.equal(checkBudget(cases, NOW).allowed, false);
-  assert.equal(checkBudget([...cases, { origin: "human", created_at: NOW }], NOW).used, 100);
+  assert.equal(checkBudget([...cases, { origin: "human", input_ref: "msg_1", created_at: NOW }], NOW).used, 100);
   assert.equal(checkBudget(cases.slice(1), NOW).allowed, true);
-  assert.equal(checkBudget([{ origin: "event", created_at: minutesAgo(61) }], NOW).used, 0);
+  assert.equal(checkBudget([{ origin: "event", input_ref: "ev_old", created_at: minutesAgo(61) }], NOW).used, 0);
 });
 
 test("长任务 idle 或 stalled 都不是 failure", async () => {
