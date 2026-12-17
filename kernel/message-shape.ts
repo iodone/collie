@@ -87,6 +87,9 @@ export function projectMessage(message: Json): Json {
     occurrences: message.merge?.occurrences ?? 1,
     ...(message.space_candidates ? { space_candidates: message.space_candidates } : {}),
     ...(message.revision ? { revision: message.revision } : {}),
+    // What the person asked for, and the repository they named: the judge sees both.
+    ...(message.intent ? { intent: message.intent } : {}),
+    ...(message.repodir ? { repodir: message.repodir } : {}),
     // What the source says about the object, and what changed this time: the Coordinator judges
     // from these, not from the body.
     ...carried("state"), ...carried("author"), ...carried("labels"), ...carried("draft"),

@@ -86,7 +86,7 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/reach", (input) => service.reach(input)],
       ["/reach/probe", (input) => service.reachProbe(input)],
       ["/coordinator/restart", (input) => service.restartCoordinator(input)],
-      ["/coordinator/result", (input) => service.commitCoordinatorResult({ space: input.space, repodir: input.repodir, result: input.result, turn_id: input.turn_id })],
+      ["/chat/turn", (input) => service.chatTurn({ space: input.space, repodir: input.repodir, message: input.message, title: input.title, turn_id: input.turn_id })],
       ["/coordinator/retry", (input) => service.retryMessage(input.message)],
       ["/reply", (input) => service.reply(input)],
       ["/ticket", (input) => service.createTicket({ space: input.space, repodir: input.repodir, title: input.title, brief: input.brief, kind: input.kind, playbook: input.playbook, key: input.key })],

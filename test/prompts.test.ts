@@ -13,10 +13,10 @@ describe("role prompts", () => {
       .toContain("collie artifact publish");
   });
 
-  test("Coordinator prompt commits through the injected CLI skill", () => {
+  test("Coordinator prompt leaves the judging to the service", () => {
     const text = prompt("coordinator");
-    expect(text).toContain("Collie CLI skill");
-    expect(text).toContain("collie decision commit");
+    // The service runs the judge and appends what it returns; no command commits a judgment.
+    expect(text).not.toContain("collie decision commit");
     expect(text).not.toContain("collie coordinator commit");
     expect(text).not.toContain("collie ticket create");
     expect(text).not.toContain("collie-task");
@@ -27,7 +27,8 @@ describe("role prompts", () => {
     expect(text).toContain("name: collie-cli");
     expect(text).toContain("collie role list");
     expect(text).toContain("collie ticket create");
-    expect(text).toContain("collie decision commit");
+    expect(text).toContain("collie chat turn");
+    expect(text).not.toContain("collie decision commit");
     expect(text).not.toContain("collie coordinator commit");
     expect(text).toContain("collie task ready");
     expect(text).not.toContain("/ticket");

@@ -35,7 +35,7 @@ describe("CoordinatorResult and Reply command transport", () => {
     paths.push(dir);
     const service = {
       stateDir: dir,
-      commitCoordinatorResult: async (input: unknown) => ({ committed: input }),
+      chatTurn: async (input: unknown) => ({ committed: input }),
       reply: async (input: unknown) => ({ replied: input }),
     // Partial service double: this route test exercises only these two methods.
     } as unknown as CollieService;
@@ -50,15 +50,15 @@ describe("CoordinatorResult and Reply command transport", () => {
       return JSON.parse(stdout);
     };
 
-    const coordinatorResult = { decision: null, request: null, message: "Chat only" };
-    const resultPath = join(dir, "coordinator-result.json");
-    writeFileSync(resultPath, JSON.stringify(coordinatorResult));
+    const words = "Chat only";
+    const turnPath = join(dir, "turn.txt");
+    writeFileSync(turnPath, words);
     const committed = await run([
-      "decision", "commit", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
-      "--file", resultPath, "--turn-id", "turn-commit",
+      "chat", "turn", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
+      "--file", turnPath, "--turn-id", "turn-commit",
     ]);
     expect(committed).toEqual({ committed: {
-      space: "collie", repodir: "/repo/collie", result: coordinatorResult, turn_id: "turn-commit",
+      space: "collie", repodir: "/repo/collie", message: words, title: null, turn_id: "turn-commit",
     } });
 
     const replied = await run([
@@ -95,12 +95,12 @@ describe("Coordinator invocation errors", () => {
     paths.push(dir);
     const service = {
       stateDir: dir,
-      commitCoordinatorResult: async () => { throw new Error("coordinator invocation failed"); },
+      chatTurn: async () => { throw new Error("coordinator invocation failed"); },
     // Partial service double: only the failing commit route is exercised.
     } as unknown as CollieService;
     const { base, server } = await serveApi(service);
     servers.push(server);
-    const response = await post(base, { space: "collie", result: { decision: null, request: null, message: "hello" } }, "/coordinator/result");
+    const response = await post(base, { space: "collie", message: "hello" }, "/chat/turn");
     expect(response).toEqual({ status: 400, body: { error: "coordinator invocation failed" } });
   });
 });

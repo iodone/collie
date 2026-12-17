@@ -435,7 +435,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       if (!target) throw new Error(`unknown supersedes_ref: ${outputRequest.supersedes_ref}`);
       if (target.space !== dispatch.space) throw new Error("ask supersedes_ref must belong to the current space");
     }
-    request = buildAsk(dispatch, at, message.id ?? null, "coordinator", outputRequest);
+    request = buildAsk(dispatch, at, message.id ?? null, options.decided_by === "system" ? "system" : "coordinator", outputRequest);
     assertValid(request, "urn:collie:decision:v2");
   }
   validateApproval(request, decision);

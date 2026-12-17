@@ -322,6 +322,27 @@
           "description": "该泳道累计事件数（含自身）。4 个 commit 推同一 MR 就是 occurrences=4、判一次。"
         }
       }
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "人在这条输入里要求的 Task 动作。入口只记录它；做不做、怎么做由判断面给。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "build",
+            "review",
+            "verify"
+          ],
+          "description": "要求的 Task 动作。"
+        },
+        "task_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "要接入的已有 Task；给了它就不再新建。"
+        }
+      }
     }
   },
   "allOf": [

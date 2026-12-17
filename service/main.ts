@@ -9,7 +9,7 @@ import { receiptOf } from "../kernel/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { factRef, parseFactRef } from "../kernel/message-shape.ts";
+import { aboutOf, factRef, parseFactRef } from "../kernel/message-shape.ts";
 import { briefText } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
@@ -1310,40 +1310,18 @@ export class CollieService {
       id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
+      intent: { kind },
       ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("input", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
-    // What the Decision carries is a path the protocol accepts; the brief the service renders
-    // replaces it before the Task is started.
-    const briefRef = join(this.stateDir, "briefs", `${message.id}.md`);
+    const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "human", decided_by: "human", policy: this.#policy(space),
+      origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
       spaceNote: `新建 ticket：${title}`,
-      decide: () => ({
-        decision: {
-          why: `新建 ticket：${title}`.slice(0, 140),
-          actions: [{
-            kind: "spawn_task", risk_tags: [],
-            spawn: {
-              title, brief_ref: briefRef, base: "current",
-              access: kind === "build" ? "edit" : "read",
-              // A human ticket names its own repository when it names one; otherwise the Space
-              // folder is the repository, and the brief says so instead of leaving it open.
-              repodir: input.repodir ? folder : null,
-              acceptance: ["brief 里写的目标全部达成"],
-              // A build has to have committed; a review or a verification changes nothing, so it
-              // carries no commit and no changed file, and the person checks the proof they open.
-              proof_required: kind === "build" ? ["commit:*"] : [],
-            },
-          }],
-          run: { kind },
-          playbook: { name: playbook.name, version: playbook.version },
-        },
-        request: null,
-        message: null,
-      }),
+      playbook: { name: playbook.name, version: playbook.version },
+      decide: judge.decide,
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
@@ -1353,72 +1331,56 @@ export class CollieService {
     return outcome;
   }
 
-  /** Persist and execute one Chat CoordinatorResult; independent Questions need no Decision. */
-  async commitCoordinatorResult(input: { space?: string; repodir?: string; result?: CoordinatorResult; turn_id?: string }): Promise<CoordinatorResult> {
+  /** A person's turn in Chat: one input, judged like any other. The turn id makes a retry the same
+   *  turn — the same words get back the judgment they already got. */
+  async chatTurn(input: { space?: string; repodir?: string; turn_id?: string; message?: string; title?: string }): Promise<CoordinatorResult> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
-    const output = input.result;
-    if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("result must be a CoordinatorResult");
+    const words = input.message;
+    if (typeof words !== "string" || !words.trim() || words.length > 200_000) throw new Error("message must be 1–200000 chars");
+    if (input.repodir !== undefined) assertRepodir(input.repodir);
     const turnId = input.turn_id ?? ledgerId("turn");
     const turnKey = `human:turn:${turnId}`;
-    const previousMessage = this.ledger.inputs.find((message) => message.key === turnKey);
-    const proposal = output.decision;
-    const continued = typeof proposal?.supersedes_ref === "string"
-      ? this.ledger.factOf("decision", proposal.supersedes_ref)
-      : null;
-    const repodir = input.repodir ?? proposal?.repodir ?? continued?.repodir;
-    if (repodir !== undefined) assertRepodir(repodir);
-    const playbookName = proposal?.playbook?.name ?? continued?.playbook?.name;
-    const playbook = proposal ? (playbookName
-      ? this.collaboration.playbook(playbookName)
-      : proposal.run?.kind === "review" ? this.collaboration.playbook("review") : this.collaboration.playbook("feature")) : null;
+    const asked = input.title ?? words.split("\n")[0].trim();
+    const title = /^(?![\s-])[^{}\r\n]{1,80}$/.test(asked) ? asked : "human turn";
 
-    let message = previousMessage;
+    const previous = this.ledger.inputs.find((message) => message.key === turnKey);
+    let message = previous;
     if (message) {
       if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
-      const stored = JSON.parse(String(message.content ?? "{}"));
-      if (!isDeepStrictEqual(stored.result, output) || (message.repodir ?? null) !== (repodir ?? null)) {
-        throw new Error("turn_id reused with a different CoordinatorResult");
+      if (String(message.content ?? "") !== words || (message.repodir ?? null) !== (input.repodir ?? null)) {
+        throw new Error("turn_id reused with different words");
       }
-      const completed = this.#readOutcome("commit", turnId);
+      const completed = this.#readOutcome("turn", turnId);
       if (completed) return completed as CoordinatorResult;
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
-      const body = JSON.stringify({ origin: "human", result: output });
       message = humanMessage({
-        id, space, key: turnKey,
-        title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
-        dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
-        content: body,
-        ...(repodir ? { repodir } : {}),
+        id, space, key: turnKey, title,
+        dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(words).digest("hex")}`, at,
+        content: words,
+        ...(input.repodir ? { repodir: input.repodir } : {}),
       });
       this.ledger.append("input", message);
     }
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
-    // What a judgment of this input already left: a retried commit gets that back.
+    // What a judgment of this turn already left: a retried turn gets that back.
     const persistedDecision = this.ledger.pointingAt("decision", message.id)[0] ?? null;
     const persistedRequest = this.ledger.pointingAt("decision", message.id).find((item) => askOf(item)) ?? null;
-    let result: CoordinatorResult;
-    if (persistedDecision || persistedRequest) {
-      result = { decision: persistedDecision, request: persistedRequest, message: output.message ?? null };
-    } else {
-      result = await this.#coordinate(dispatch, {
+    const judge = this.#judge(space);
+    const result = persistedDecision || persistedRequest
+      ? { decision: persistedDecision, request: persistedRequest, message: null }
+      : await this.#coordinate(dispatch, {
         ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-        origin: "human", decided_by: "coordinator",
-        ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
-        policy: this.#policy(space),
+        origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
         spaceNote: `Coordinator chat：${message.title}`,
-        decide: () => ({
-          ...output,
-          ...(proposal ? { decision: { ...proposal, playbook: { name: playbook!.name, version: playbook!.version } } } : {}),
-        }),
+        decide: judge.decide,
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
       });
-    }
-    const executed = await this.#executeResult(result, dispatch, false, Boolean(previousMessage));
-    this.#writeOutcome("commit", turnId, executed);
+    const executed = await this.#executeResult(result, dispatch, false, Boolean(previous));
+    this.#writeOutcome("turn", turnId, executed);
     return executed;
   }
 
@@ -1446,32 +1408,114 @@ export class CollieService {
     const brief = typeof input.brief === "string" && input.brief.trim()
       ? input.brief.slice(0, 200_000)
       : task?.prompt ?? `# ${title}\n\nAdopted existing task ${taskRef}.`;
+    const dispatch = this.#adoptInput(space, taskRef, title, brief, kind);
+    const judge = this.#judge(space);
+    const decision = await this.#coordinate(dispatch, {
+      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+      origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
+      spaceNote: `接入已有 task：${title}`,
+      decide: judge.decide,
+      ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+    });
+    return { decision_id: decision.decision?.id ?? null, ticket_ref: taskRef, adopted: true };
+  }
+
+  /** The input an adoption is: a person says which Task already exists. The Decision is the judge's. */
+  #adoptInput(space: string, taskRef: string, title: string, brief: string, kind: string): Dispatch {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const message = humanMessage({
       id, space, key: `human:ticket:adopt:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
+      intent: { kind, task_ref: taskRef },
     });
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
-    const decision = await this.#coordinate(dispatch, {
-      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "human", decided_by: "human", policy: this.#policy(space),
-      spaceNote: `接入已有 task：${title}`,
-      decide: () => ({
+    return { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+  }
+
+  /** The one judgment path: whoever asks, the space's judge answers. No caller brings its own
+   *  decision — the Coordinator when one is configured, the deterministic fallback when none is. */
+  #judge(space: string): { decide: (job: Json) => Promise<CoordinatorResult>; decided_by: "coordinator" | "system" } {
+    const inner = this.#options.decide
+      ?? (this.#options.coordinator
+        ? (job: Json) => this.#decideWithCoordinator(job, space)
+        : async (job: Json) => this.#fallback(job));
+    return {
+      decided_by: this.#options.decide || this.#options.coordinator ? "coordinator" : "system",
+      decide: async (job: Json) => {
+        const result = await inner(job);
+        // A judgment that names a playbook this collaboration does not have is refused before it
+        // becomes a fact.
+        const playbook = result?.decision?.playbook?.name;
+        if (typeof playbook === "string") this.collaboration.playbook(playbook);
+        return result;
+      },
+    };
+  }
+
+  /** No judge is configured: what the input itself says is enough to act on, or it is asked about. */
+  #fallback(job: Json): CoordinatorResult {
+    // The job carries a projection of its input; the rule reads the input itself.
+    const projected = (job.message ?? {}) as Json;
+    const message = (typeof projected.ref === "string" ? this.ledger.factOf("input", projected.ref) : null) ?? projected;
+    const intent = message.intent as { kind?: string; task_ref?: string } | undefined;
+    const title = String(message.title ?? "这条输入");
+    if (intent?.task_ref) {
+      return {
         decision: {
           why: `接入已有 task：${title}`.slice(0, 140),
-          actions: [],
-          run: { task_ref: taskRef, kind },
+          actions: [], run: { task_ref: intent.task_ref, kind: intent.kind ?? "build" },
         },
-        request: null,
-        message: null,
-      }),
-      ...(this.#options.now ? { now: this.#options.now } : {}),
-      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-    });
-    return { decision_id: decision.decision!.id, ticket_ref: taskRef, adopted: true };
+        request: null, message: null,
+      };
+    }
+    if (intent?.kind) {
+      const build = intent.kind === "build";
+      return {
+        decision: {
+          why: `新建 ticket：${title}`.slice(0, 140),
+          actions: [{
+            kind: "spawn_task", risk_tags: [],
+            spawn: {
+              title, base: "current",
+              // What the Decision carries is a path the protocol accepts; the brief the service
+              // renders replaces it before the Task is started.
+              brief_ref: join(this.stateDir, "briefs", `${message.id}.md`),
+              access: build ? "edit" : "read",
+              repodir: message.repodir ?? null,
+              acceptance: ["brief 里写的目标全部达成"],
+              // A build has to have committed; a review or a verification changes nothing, so it
+              // carries no commit and no changed file, and the person checks the proof they open.
+              proof_required: build ? ["commit:*"] : [],
+            },
+          }],
+          run: { kind: intent.kind },
+        },
+        request: null, message: null,
+      };
+    }
+    if (aboutOf(message) === "receipt") {
+      const taskRef = receiptOf(message)?.task?.id ?? null;
+      const last = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) : null;
+      return {
+        decision: {
+          why: "任务已 ready，等待人验收",
+          actions: [{ kind: "noop", risk_tags: [] }],
+          run: { kind: last?.run?.kind ?? "build", task_ref: taskRef },
+        },
+        request: null, message: null,
+      };
+    }
+    return {
+      decision: null,
+      request: {
+        kind: "question", prompt: "这条事件需要怎么处理？",
+        context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
+      },
+      message: null,
+    };
   }
 
   /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
@@ -1522,17 +1566,7 @@ export class CollieService {
           },
           message: null,
         })
-        : this.#options.decide ?? (async (job: Json): Promise<CoordinatorResult> => {
-          if (this.#options.coordinator) return this.#decideWithCoordinator(job, job.space.primary);
-          return {
-            decision: null,
-            request: {
-              kind: "question", prompt: "这条事件需要怎么处理？",
-              context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
-            },
-            message: null,
-          };
-        });
+        : this.#judge(dispatch.space ?? "").decide;
       const result = await this.#coordinate(dispatch, {
         ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
         policy: this.#policy(dispatch.space ?? ""),
@@ -1587,11 +1621,17 @@ export class CollieService {
     this.#tasks.set(ref, structuredClone(task));
     const existing = this.ledger.ofTask("decision", ref).at(-1);
     if (existing) return existing;
-    const adopted = await this.adoptTicket({
-      space: task.space, task_ref: ref, title: task.title ?? ref,
-      brief: task.prompt ?? `Continue ${ref}`, kind: "build",
+    // The inner loop's repair, not an entry to the judgment surface: the Task already exists, so
+    // the ledger records which Decision it belongs to by the same rule the fallback uses.
+    const dispatch = this.#adoptInput(task.space, ref, task.title ?? ref, task.prompt ?? `Continue ${ref}`, "build");
+    const decision = await this.#coordinate(dispatch, {
+      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+      origin: "human", decided_by: "system", policy: this.#policy(task.space),
+      decide: async (job: Json) => this.#fallback(job),
+      ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
-    return this.ledger.factOf("decision", adopted.decision_id)!;
+    return decision.decision!;
   }
 
   async #showTask(ref: string, folder?: string): Promise<Json> {
@@ -2447,7 +2487,7 @@ export class CollieService {
         ? { decision: persistedDecision, request: persistedRequest, message: null }
         : await this.#coordinate(dispatch, {
           ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-          decide: this.#options.decide ?? ((job: Json) => this.#decideWithCoordinator(job, space)),
+          decide: this.#judge(space).decide,
           origin: "human", decided_by: "coordinator", policy: this.#policy(space),
           ...(this.#options.now ? { now: this.#options.now } : {}),
           ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -2618,19 +2658,10 @@ export class CollieService {
     if (persistedDecision || persistedRequest) {
       result = { decision: persistedDecision, request: persistedRequest, message: null };
     } else {
-      const decide = this.#options.decide ?? (this.#options.coordinator
-        ? async (job: Json) => this.#decideWithCoordinator(job, decision.space)
-        : () => ({
-          decision: {
-            why: "任务已 ready，等待人验收",
-            actions: [{ kind: "noop", risk_tags: [] }],
-            run: { kind: decision.run?.kind ?? "build", task_ref: receipt.task.id },
-          },
-          request: null,
-          message: null,
-        }));
+      const judge = this.#judge(decision.space);
       result = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
+        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+        decide: judge.decide, decided_by: judge.decided_by,
         origin: decision.origin, policy: this.#policy(decision.space),
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),

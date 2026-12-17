@@ -321,22 +321,6 @@ async function questionCommand(root: string, state: string | undefined, args: st
 
 async function decisionCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
-  if (sub === "commit") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--file", "--turn-id"] });
-    const base = rootOf(flags);
-    const file = text(flags, "file") ?? "-";
-    const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
-    let result: any;
-    try {
-      result = JSON.parse(raw);
-    } catch (error) {
-      throw new InstallError(`invalid CoordinatorResult JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    printJson(await post(base, "/coordinator/result", {
-      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
-    }, text(flags, "state-dir") ?? state));
-    return 0;
-  }
   if (sub === "retry") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--message"] });
     const base = rootOf(flags);
@@ -349,7 +333,24 @@ async function decisionCommand(root: string, state: string | undefined, args: st
     printJson(await post(base, "/deliver", { decisionId: required(flags, "decision") }, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie decision takes commit, retry or deliver");
+  throw new UsageError("collie decision takes retry or deliver");
+}
+
+/** A person's turn in Chat. The service judges it; this command only carries the words. */
+async function chatCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "turn") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--message", "--file", "--title", "--turn-id"] });
+    const base = rootOf(flags);
+    const file = text(flags, "file");
+    const message = file ? (file === "-" ? await stdinText() : readFileSync(file, "utf8")) : required(flags, "message");
+    printJson(await post(base, "/chat/turn", {
+      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null,
+      message, title: text(flags, "title") ?? null, turn_id: text(flags, "turn-id") ?? null,
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie chat takes turn");
 }
 
 /** What the installer beside this entry answers, by the verb a person types. Installing Collie's
@@ -564,7 +565,8 @@ Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches
   task         add list show edit start status ready accept done rm config switch
   ticket       create adopt show
   question     answer
-  decision     commit retry deliver
+  decision     retry deliver
+  chat         turn
   message      read
   inbox        list
   receipt      list
@@ -638,6 +640,7 @@ async function main(argv: string[]): Promise<number> {
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
+    case "chat": return chatCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "message": return messageCommand(homedir(), undefined, rest);
     case "inbox": return inboxCommand(homedir(), rest);
