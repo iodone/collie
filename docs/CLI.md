@@ -29,32 +29,32 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 
 | 命令 | 用途 |
 |---|---|
-| `collie roles list` | 读取当前 Role / Playbook registry |
-| `collie roles reload` | 让 service 重新读取 Role / Playbook 文件 |
+| `collie role list` | 读取当前 Role / Playbook registry |
+| `collie role reload` | 让 service 重新读取 Role / Playbook 文件 |
 | `collie ticket create` | 从 title + brief 创建 Ticket 和不可变 spawn Decision |
 | `collie ticket adopt` | 给已有 task 补一条引用该 Task 的不可变 Decision |
 | `collie ticket show` | 由 service 返回关联 Decision、Task、Request 与 Receipt 的一致投影 |
-| `collie coordinator commit` | 校验并提交 CoordinatorResult envelope（Decision / Request / chat message） |
-| `collie reply` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
+| `collie decision commit` | 校验并提交 CoordinatorResult envelope（Decision / Request / chat message） |
+| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
 | `collie decision deliver` | 重试仍具 current valid Approval Request 和结构化 final Reply 授权的 `emit_command` |
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
 | `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`);没有 key 直接报错 |
 | `collie api GET /apps`；`collie api POST /app` / `/app/rotate` / `/app/remove` | 管理可以发事件的 app;`create` / `rotate` 只打印一次明文 key |
 | `collie api POST /source/poll`（body `{"name": "…"}` 可选） | 立刻读一个 source（或所有到点的 source）；外部事件只走轮询，没有 webhook 入站面 |
 | `collie api GET /ingress` | 连接、source 与轮询计数 / 最近错误 |
-| `collie status` | 查看 service / Herdr / Coordinator 概览 |
-| `collie service status` | 只查 service 健康 |
-| `collie service install/start/stop/uninstall` | 管理 service 生命周期 |
-| `collie doctor` | 校验安装完整性 |
-| `collie update` | 按 manifest 更新已安装文件 |
+| `collie service status` | 查看 service / Herdr / Coordinator 概览 |
+| `collie service health` | 只查 service 健康 |
+| `collie service install/start/stop/remove` | 管理 service 生命周期 |
+| `collie setup check` | 校验安装完整性 |
+| `collie setup update` | 按 manifest 更新已安装文件 |
 | `collie coordinator restart` | 由 service 接管 handoff 并原地重启 Coordinator agent |
 
 ## 3. Coordinator 命令
 
-### 3.1 `collie roles list`
+### 3.1 `collie role list`
 
 ```sh
-collie roles list
+collie role list
 ```
 
 输出当前 registry：
@@ -84,7 +84,7 @@ collie ticket create \
 - `--brief`：brief 文件路径、`-`（stdin），或直接内联文本
 - `--kind`：`build` | `review` | `verify`
 - `--repodir`：可选，Task 运行的仓库目录
-- `--playbook`：可选，必须来自 `collie roles list`
+- `--playbook`：可选，必须来自 `collie role list`
 
 行为：
 
@@ -106,10 +106,10 @@ stdout 是 JSON：
 
 一个命令只创建一个 Decision 和 task。标题或 brief 不合法时返回非零退出码，stderr 是错误原因。
 
-### 3.3 `collie coordinator commit`
+### 3.3 `collie decision commit`
 
 ```sh
-collie coordinator commit \
+collie decision commit \
   --space <space> \
   --file /tmp/coordinator-result.json \
   --turn-id turn-123
@@ -163,22 +163,22 @@ Decision 只表示 dispatch / continuation / delivery / noop 判断，不包含 
 
 Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox Work，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
 
-### 3.4 `collie reply / collie decision deliver`
+### 3.4 `collie question answer / collie decision deliver`
 
 回答独立 Question Request、批准 Approval Request，或 snooze 一个 Request：
 
 ```sh
-collie reply \
+collie question answer \
   --request-id req_question_... \
   --message "采用方案 B，并保留现有接口" \
   --turn-id turn-124
 
-collie reply \
+collie question answer \
   --request-id req_approval_... \
   --option accept \
   --turn-id turn-125
 
-collie reply \
+collie question answer \
   --request-id req_snooze_... \
   --option later \
   --snooze 2026-11-18T09:00:00Z \
@@ -188,18 +188,18 @@ collie reply \
 普通 ready Task 不需要 Request；可直接接受交付、归档 Task，或发送自由文本 steering：
 
 ```sh
-collie reply \
+collie question answer \
   --task COLL-42 \
   --receipt rc_... \
   --option accept \
   --turn-id turn-127
 
-collie reply \
+collie question answer \
   --task COLL-42 \
   --option archive \
   --turn-id turn-128
 
-collie reply \
+collie question answer \
   --task COLL-42 \
   --receipt rc_... \
   --message "继续修改：补充边界条件检查" \
@@ -310,7 +310,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 `collie artifact` 的每个命令（publish / update / list / show / export / guide / new / open / note / rm / convert）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；窗口自己的管道是 `_pull` / `_picture` / `_pack`，没有人会敲。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
-Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert`，产品问题反馈使用 `collie feedback`。
+Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert send`，产品问题反馈使用 `collie feedback send`。
 
 ## 6. Event Ingress
 
@@ -355,13 +355,13 @@ collie intake event \
 ## 7. 运维命令
 
 ```sh
-collie status
+collie service status
 collie service status
 collie service install
 collie service stop
 collie service start
-collie doctor
-collie update --yes
+collie setup check
+collie setup update --yes
 collie coordinator restart <terminal>
 ```
 

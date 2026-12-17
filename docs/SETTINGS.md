@@ -181,7 +181,7 @@ Machines
 - **读**：页面 `GET /settings/snapshot`（service 把同一份内容写成 `$HOME/.local/state/collie/settings-snapshot.json`）。service 在启动与每次写入之后重写它，内容是每个作用域的解析结果（`workspace.everywhere`、`workspace.<spaceId>`、`machines`）、协作模式要显示的 `collaboration`（Everywhere 的 Coordinator runner 与每个角色 runner，带 provenance 和本层是否设置）、Ingress 页要显示的 `ingress`（connections / sources / apps / poll / checks / activity / listener），以及上一次写入的回执 `last_write`。页面自己不打开任何配置文件。
 - **写**：页面逐条 `POST /settings/workspace/write`，service 当场应用并刷新快照后返回，页面随后重读。CLI 走 `collie api POST /settings/workspace/write --body …`。
 - **所有配置写入只有 service 一个写者**：`settings.json`（task / notify / machine / role）、`coordinator.json`（Coordinator runner，CLI / effort 的校验和 model 的规整也在 service 一处）、`sources.json`（连接、source 与 client）。
-- **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接写文件，保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie roles reload`（`POST /v1/collaboration/reload`）。
+- **例外**：`~/.config/collie/roles/*.md` 和 `playbooks/*.md` 是人自己定义的文件，页面直接写文件，保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie role reload`（`POST /v1/collaboration/reload`）。
 
 ---
 
@@ -208,7 +208,7 @@ version: 5
 - 整个文件原样写回。
 - 新建时自动选择不冲突的文件名，不覆盖已有文件。
 - 文件名必须留在当前目录，不能包含路径分隔符或 `..`。
-- 保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie roles reload`（`POST /v1/collaboration/reload`）。
+- 保存后重读 `GET /v1/collaboration`；要让运行中的 catalog 立刻生效需另行 `collie role reload`（`POST /v1/collaboration/reload`）。
 - 文件写成功但重读 catalog 失败时，错误留在页面上；文件本身不删除，可直接继续编辑。
 - `Delete` 使用独立确认框，确认后删除文件并重读 catalog。
 

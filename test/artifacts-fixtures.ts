@@ -90,10 +90,10 @@ export const CASES: Case[] = [
     { name: "export", args: ["export", "{id}", "--out", "{base}/out", "--json"] },
     { name: "export-v1", args: ["export", "{id}", "--version", "1", "--out", "{base}/out2", "--json"] },
     { name: "export-v9", args: ["export", "{id}", "--version", "9", "--out", "{base}/out3", "--json"] },
-    { name: "rm-json", args: ["rm", "{id}", "--json"] },
-    { name: "rm", args: ["rm", "{id}"] },
+    { name: "rm-json", args: ["remove", "{id}", "--json"] },
+    { name: "rm", args: ["remove", "{id}"] },
     { name: "list-after-rm", args: ["list", "--json"] },
-    { name: "rm-missing", args: ["rm", "nope", "--json"] },
+    { name: "rm-missing", args: ["remove", "nope", "--json"] },
   ] },
   { name: "new", steps: [
     { name: "new", args: ["new", "{base}/fresh"] },

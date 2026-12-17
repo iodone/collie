@@ -91,15 +91,15 @@ describe("collie, the command line", () => {
   });
 
   test("status, roles and the service's own health", async () => {
-    const status = await cli(["status", "--root", join(base, "root")]);
+    const status = await cli(["service", "status", "--root", join(base, "root")]);
     expect(status.code).toBe(0);
     expect(JSON.parse(status.out)).toMatchObject({ service: { running: true } });
 
-    const roles = await cli(["roles", "list", "--root", join(base, "root")]);
+    const roles = await cli(["role", "list", "--root", join(base, "root")]);
     expect(roles.code).toBe(0);
     expect(JSON.parse(roles.out)).toBeTypeOf("object");
 
-    const health = await cli(["service", "status", "--root", join(base, "root")]);
+    const health = await cli(["service", "health", "--root", join(base, "root")]);
     expect(health.code).toBe(0);
     expect(JSON.parse(health.out)).toMatchObject({ ok: true });
   });
@@ -115,7 +115,7 @@ describe("collie, the command line", () => {
   });
 
   test("a reply without a turn is refused before the service is asked", async () => {
-    const result = await cli(["reply", "--root", join(base, "root"), "--message", "hello"]);
+    const result = await cli(["question", "answer", "--root", join(base, "root"), "--message", "hello"]);
     expect(result.code).toBe(2);
     expect(result.err).toContain("--turn-id");
   });
@@ -128,7 +128,7 @@ describe("collie, the command line", () => {
 
   test("alert is the service's; secret is still its own entry", async () => {
     // The alert goes on the caller's own terminal, as `collie alert` always did.
-    const alert = await cli(["alert", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
+    const alert = await cli(["alert", "send", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
     expect(alert.err).toBe("");
     expect(alert.code).toBe(0);
     expect(JSON.parse(alert.out)).toMatchObject({ title: "Deploy is down", body: "checks fail on main" });

@@ -102,7 +102,7 @@ async function runCli(args: string[], options: { source?: string; expected?: num
 }
 
 const install = (extra: string[] = [], options: { expected?: number; path?: string } = {}): Promise<Result> =>
-  runCli(["install", "--root", root, "--yes", ...extra], options);
+  runCli(["setup", "install", "--root", root, "--yes", ...extra], options);
 
 describe("the installer", () => {
   test("a fresh install's manifest and doctor are green", async () => {
@@ -146,7 +146,7 @@ describe("the installer", () => {
     // Nothing Collie runs is Python: the baselines the tests compare against are not installed.
     const shipped = Object.keys(manifest.files).filter((relative) => relative.endsWith(".py"));
     expect(shipped).toEqual([]);
-    const result = await runCli(["doctor", "--root", root]);
+    const result = await runCli(["setup", "check", "--root", root]);
     expect(result.out).toContain("doctor: all checks passed");
   }, 30_000);
 
@@ -154,7 +154,7 @@ describe("the installer", () => {
     await install();
     const env = { HOME: root, PATH: sandboxPath() };
     const entry = join(root, ".config/herdr-app/bin/collie");
-    for (const args of [["inbox"], ["receipts", "list", "--json"]]) {
+    for (const args of [["inbox", "list"], ["receipt", "list", "--json"]]) {
       const result = await spawn([BUN, entry, ...args], { env });
       expect(result.err).not.toContain("ModuleNotFoundError");
       expect(result.err).toMatch(/can't reach collie service|collie service is not running/);
@@ -184,7 +184,7 @@ describe("the installer", () => {
 
   test("the installed reply CLI loads without the source tree", async () => {
     await install();
-    const result = await spawn([BUN, join(root, ".local/bin/collie"), "reply", "--root", root,
+    const result = await spawn([BUN, join(root, ".local/bin/collie"), "question", "answer", "--root", root,
       "--request-id", "req_test", "--option", "later", "--turn-id", "turn_test"], { env: { HOME: root, PATH: sandboxPath() } });
     expect(result.code).not.toBe(0);
     expect(result.err).toMatch(/can't reach collie service|collie service is not running/);
@@ -274,7 +274,7 @@ describe("the installer", () => {
     const layout = readJson(join(source, "layouts/collie.json"));
     layout.title = "v2";
     writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(layout));
-    await runCli(["update", "--root", root, "--yes"]);
+    await runCli(["setup", "update", "--root", root, "--yes"]);
     expect(readJson(target).title).toBe("v2");
     const backups = join(root, ".config/herdr-app/.collie-backup");
     const saved = existsSync(backups)
@@ -293,10 +293,10 @@ describe("the installer", () => {
     const incoming = readJson(join(source, "layouts/collie.json"));
     incoming.title = "upstream";
     writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(incoming));
-    await runCli(["update", "--root", root, "--yes"], { expected: 1 });
+    await runCli(["setup", "update", "--root", root, "--yes"], { expected: 1 });
     expect(readJson(target).local).toBe(true);
     expect(readJson(join(root, ".config/herdr-app/layouts/collie.json.new")).title).toBe("upstream");
-    const result = await runCli(["doctor", "--root", root], { expected: 1 });
+    const result = await runCli(["setup", "check", "--root", root], { expected: 1 });
     expect(result.out).toContain("pending update");
   }, 30_000);
 
@@ -323,7 +323,7 @@ describe("the installer", () => {
     writeFileSync(keys, JSON.stringify({ "ctrl-shift-l": "mine", existing: 1 }));
     await install(["--keys", "keep"]);
     expect(readJson(keys)["ctrl-shift-l"]).toBe("mine");
-    await runCli(["update", "--root", root, "--yes", "--keys", "ours"]);
+    await runCli(["setup", "update", "--root", root, "--yes", "--keys", "ours"]);
     expect(readJson(keys)).toEqual({ "ctrl-shift-l": "layout inbox", existing: 1 });
   }, 30_000);
 
@@ -336,7 +336,7 @@ describe("the installer", () => {
     writeFileSync(keys, JSON.stringify({ "ctrl-shift-l": "mine" }));
     await install([], { expected: 2 });
     expect(readJson(keys)["ctrl-shift-l"]).toBe("mine");
-    await runCli(["install", "--root", root], { input: "o\ny\n" });
+    await runCli(["setup", "install", "--root", root], { input: "o\ny\n" });
     expect(readJson(keys)["ctrl-shift-l"]).toBe("layout inbox");
   }, 30_000);
 
@@ -354,9 +354,9 @@ describe("the installer", () => {
     const layout = join(root, ".config/herdr-app/layouts/collie.json");
     const template = join(root, ".config/herdr-core/templates/coordinator.md");
     writeFileSync(template, "local notes\n");
-    await runCli(["uninstall", "--root", root, "--dry-run"]);
+    await runCli(["setup", "remove", "--root", root, "--dry-run"]);
     expect(existsSync(layout)).toBe(true);
-    await runCli(["uninstall", "--root", root, "--yes"]);
+    await runCli(["setup", "remove", "--root", root, "--yes"]);
     expect(existsSync(layout)).toBe(false);
     expect(readFileSync(template, "utf8")).toBe("local notes\n");
     const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));

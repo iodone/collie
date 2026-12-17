@@ -449,7 +449,7 @@ export function sendsOf(command) {
     const prog = String(a[0] ?? "").split("/").pop();
     let rest = null, how = null;
     if (prog === "hc" && a[1] === "send") { rest = a.slice(2); how = "hc"; }
-    else if (prog === "collie" && a.includes("tell-assistant")) { rest = a.slice(a.indexOf("tell-assistant") + 1); how = "assistant"; }
+    else if (prog === "collie" && a.includes("assistant") && a.includes("tell")) { rest = a.slice(a.indexOf("tell") + 1); how = "assistant"; }
     if (!rest) continue;
     const args = [];
     for (let j = 0; j < rest.length; j++) {

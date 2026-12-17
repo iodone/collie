@@ -31,7 +31,7 @@ import { migrateArtifacts } from "../../plugins/state/migrate.ts";
  *  plumbing — installing another machine's artifact, capturing a panel, the tar that carries one —
  *  and the underscore says no person types them. */
 const COMMANDS = new Set([
-  "list", "show", "export", "guide", "rm", "new", "open", "publish", "update", "note", "convert",
+  "list", "show", "export", "guide", "remove", "new", "open", "publish", "update", "note", "convert",
   "_pull", "_picture", "_pack",
 ]);
 
@@ -139,7 +139,7 @@ async function answer(
     return out(path);
   }
 
-  if (command === "rm") {
+  if (command === "remove") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const loc = findAnywhere(input.db, root.store, ref);

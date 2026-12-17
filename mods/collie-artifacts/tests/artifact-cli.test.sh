@@ -76,10 +76,10 @@ $CLI update "$ID" ./report --note "adds a line" --json >/dev/null
 $CLI export "$ID" --version 1 --out "$TMP/out-old" >/dev/null
 test -f "$TMP/out-old/$ID-v1/recipe.json" || fail "older export"
 
-# ---- rm ------------------------------------------------------------------------------------
-$CLI rm "$ID" --json >/dev/null
-test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left it listed"
-test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
+# ---- remove --------------------------------------------------------------------------------
+$CLI remove "$ID" --json >/dev/null
+test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "remove left it listed"
+test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "remove left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
 # The list this machine's service reads: its task store is the state database, so the list goes in
@@ -158,4 +158,4 @@ test "$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI list --json | json 'd["ar
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
 
-echo "ok: collie artifact publish/list/show/export/rm, collie store"
+echo "ok: collie artifact publish/list/show/export/remove, collie store"

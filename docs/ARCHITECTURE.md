@@ -1,6 +1,6 @@
 # Collie · 架构
 
-> 公开命令面：`collie ticket` / `collie decision` / `collie task` / `collie reply` / `collie coordinator` / `collie roles`。
+> 公开命令面：`collie ticket` / `collie decision` / `collie task` / `collie question` / `collie coordinator` / `collie role`。
 > task store 由 service 自己写（`plugins/task/`）；没有独立的内部 task CLI，也不是用户或 role prompt 的契约。
 >
 > **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 role agent。
@@ -67,7 +67,7 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Request、Reply、Task、Receipt、Delivery、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
-UI 的聚合读取只经过 `lib/collie-client.js` 这一个门。mod 运行在没有网络权限的沙盒里（Herdr.app 没有 `network.client` entitlement，mod 自己的 `fetch` 连不上 127.0.0.1），所以 client 通过 Herdr 的 bridge 运行已安装的 `collie`（`collie inbox` / `collie receipts` / `collie api …`），由 CLI 去问 service。返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件，也不自己拼 CLI 参数。
+UI 的聚合读取只经过 `lib/collie-client.js` 这一个门。mod 运行在没有网络权限的沙盒里（Herdr.app 没有 `network.client` entitlement，mod 自己的 `fetch` 连不上 127.0.0.1），所以 client 通过 Herdr 的 bridge 运行已安装的 `collie`（`collie inbox list` / `collie receipt list` / `collie api …`），由 CLI 去问 service。返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件，也不自己拼 CLI 参数。
 
 ### 1.3 双循环
 
@@ -265,7 +265,7 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 - 每次调用都要 `Authorization: Bearer <app key>`；app 只能把事件投进它自己的 Space，事件里写了别的 Space 就拒绝。
 - 外部系统的事件由 service **拉取**，没有 vendor webhook 入站面：轮询按机器级 `poll.every` 触发（所有 source 同一个节奏），读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即 `duplicate`，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 写独立的 Question Request 让人确认，不静默选边，也不伪造 Decision。
-- Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie coordinator commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
+- Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie decision commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
 - Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
 
 Event 正文只通过 `data_ref` 读取；人的消息不需要伪造 Event。
@@ -282,7 +282,7 @@ type CoordinatorResult = {
 }
 ```
 
-至少一个字段非空；noop 用带 `noop` action 的 Decision 表达。service 分别追加 Decision / Request，只有 Decision actions 进入分发，`message` 只回到 Chat。`collie coordinator commit` 提交同一信封；自然语言回复不需要生成 Decision。
+至少一个字段非空；noop 用带 `noop` action 的 Decision 表达。service 分别追加 Decision / Request，只有 Decision actions 进入分发，`message` 只回到 Chat。`collie decision commit` 提交同一信封；自然语言回复不需要生成 Decision。
 
 Decision 是执行判断的正式机器输出，写入后不可变：
 
@@ -736,7 +736,7 @@ herdr.chat.slot=<slot>
 
 一次性 Coordinator 的 CLI 启动失败、输出无效或超时，属于 service 内部调用失败。service 不创建 Decision 或 waiting Card，只在来源 Message / Case 上记录失败并提供 Retry。自动重试不进入 Inbox；最终失败需要人处理时，也只在来源消息上显示分发失败。
 
-交互式 Chat 不走这条 headless 调用路径；它通过 `collie coordinator commit` 把已经形成的 CoordinatorResult 提交给 service。
+交互式 Chat 不走这条 headless 调用路径；它通过 `collie decision commit` 把已经形成的 CoordinatorResult 提交给 service。
 
 ### 8.2 role agent 与 Task 失败
 
@@ -817,7 +817,7 @@ user config
 
 完整命令、参数和状态迁移以 [`CLI.md`](CLI.md) 为准；注入 Coordinator / Driver 的 `skills/cli/SKILL.md` 保持自包含，不依赖本文表格。
 
-运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie coordinator commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task` 的十二个子命令全部由 service 自己执行（`service/flows/task-*`），调用方不得绕过 service 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令是 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch` 十二个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
+运行期命令统一由 service 接管：人通过 `collie ticket create` 明确建 Ticket，Coordinator 用 `collie decision commit` 提交判断，Driver 只用 `collie task status/ready` 记录进度和交付。`collie task` 的十二个子命令全部由 service 自己执行（`service/flows/task-*`），调用方不得绕过 service 修改 Task store。accept / drop 后由 service 终结 Task，rework 对同一 Task 调 `start`。公开 `collie task` 子命令是 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch` 十二个；`drop` 是 Card 选项，不是 task 子命令。Artifact 命令经 `/artifact` 执行；agent switch 与 tick 使用 service 内部接口。
 
 运行期只有 service 自己回答：task、tick / revive / scheduler、artifact、browser 都是 `service/flows/*` 与 `plugins/*` 的实现，tick / revive / scheduler 不进入公开契约。`collie task <verb> --help` 读 `protocol/task-help.json`，不需要解释器。Chat 只使用 `collie` CLI，不直接调用 service 的本地 HTTP 路由；这些路由是 CLI 的实现细节。对外 ingress 只有 `/v1/ingress`。安装、升级、doctor、service 进程控制是启动与运维例外；Secret vault 保持独立安全边界。
 
@@ -836,21 +836,21 @@ skill 只描述 `collie` 命令面，不描述 service 的内部路由或传输�
 
 | 能力 | CLI | service 内部路由 | 说明 |
 |---|---|---|---|
-| 读 registry | `collie roles list` | `GET /v1/collaboration` | 选择 playbook / role 前读取 |
+| 读 registry | `collie role list` | `GET /v1/collaboration` | 选择 playbook / role 前读取 |
 | 新建 Ticket | `collie ticket create` | `POST /ticket` | 由 service 构造确定性 `spawn_task` |
-| 提交 CoordinatorResult | `collie coordinator commit` | `POST /coordinator/result` | Coordinator 已在 chat 中形成 Decision / Request / message |
+| 提交 CoordinatorResult | `collie decision commit` | `POST /coordinator/result` | Coordinator 已在 chat 中形成 Decision / Request / message |
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | 结构化 Reply 授权后 delivery 失败时使用 |
 | 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Task + Request / Reply + Receipt / Delivery 一致视图 |
 | 执行 Task 命令 | `collie task ...` | `POST /task` | 十二个子命令统一接管；service 自己执行（`service/main.ts` → `service/flows/task-*`），没有内部 Task CLI |
-| 读 Receipt | `collie receipts [--task T]`（`/receipts/:id` 经 `collie api`） | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
+| 读 Receipt | `collie receipt list [--task T]`（`/receipts/:id` 经 `collie api`） | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
 | 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
-| 聚合状态 | `collie status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
+| 聚合状态 | `collie service status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
 | 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 自己执行（`service/flows/artifacts.ts`）；远端走远端 service |
 | 切换 Task agent | `collie service switch` | `POST /task/switch` | service 内部 restart / handoff 边界，不增加公开 Task 子命令 |
 | 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
 | 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
-`collie ticket create` / `collie coordinator commit` 不是 ingress；它们调用同一个 HTTP API 的命令路由，不需要 app key。API 常开（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），命令路由与 `POST /v1/ingress`、`GET /v1/events/:id`、`GET /health` 都在上面；service 把端点写进 `api.json`，CLI 与设置页都从那里读。
+`collie ticket create` / `collie decision commit` 不是 ingress；它们调用同一个 HTTP API 的命令路由，不需要 app key。API 常开（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），命令路由与 `POST /v1/ingress`、`GET /v1/events/:id`、`GET /health` 都在上面；service 把端点写进 `api.json`，CLI 与设置页都从那里读。
 
 ### 9.6 Event 投递序列
 
@@ -901,7 +901,7 @@ sequenceDiagram
   participant T as plugins/task
   participant I as Inbox
   P->>C: 对话消息
-  C->>CLI: collie roles list
+  C->>CLI: collie role list
   CLI->>S: GET /v1/collaboration
   S-->>CLI: roles / playbooks
   C->>CLI: collie ticket create / coordinator commit
@@ -917,7 +917,7 @@ sequenceDiagram
   C-->>P: 自然语言回复（若有）
 ```
 
-Chat 不经过 `/v1/ingress`。它通过 `collie coordinator commit` 提交 CoordinatorResult；事件由 ingress 交给一次性 Coordinator 并返回同一信封。两条路径共用 `coordinate()` / Decision / Request / Ledger / Inbox，独立 Question Request 直接写入 Ledger，不需要伪造 Decision。
+Chat 不经过 `/v1/ingress`。它通过 `collie decision commit` 提交 CoordinatorResult；事件由 ingress 交给一次性 Coordinator 并返回同一信封。两条路径共用 `coordinate()` / Decision / Request / Ledger / Inbox，独立 Question Request 直接写入 Ledger，不需要伪造 Decision。
 
 ### 9.8 持久化存储
 

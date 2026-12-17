@@ -25,8 +25,8 @@ describe("the client a mod talks to the service through", () => {
     expect(await collie.get("/settings/snapshot")).toEqual({ ok: true });
     await collie.post("/settings/space", { space: "s" });
     expect(seen).toEqual([
-      ["inbox"],
-      ["receipts", "--task", "MIER-1"],
+      ["inbox", "list"],
+      ["receipt", "list", "--task", "MIER-1"],
       ["api", "POST", "/reply", "--body", JSON.stringify({ turn_id: "t1", message: "hi", record_only: true })],
       ["task", "show", "MIER-1", "--folder", "/f", "--json"],
       ["api", "GET", "/settings/snapshot"],

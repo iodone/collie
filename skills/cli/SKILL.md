@@ -19,7 +19,7 @@ type CoordinatorResult = {
 }
 ```
 
-Use `collie coordinator commit` for this envelope. The service appends a valid Decision and / or Request directly and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent Question Request; neither may fabricate a Decision just to ask. Natural-language `message` is Chat-only and must be null for Event.
+Use `collie decision commit` for this envelope. The service appends a valid Decision and / or Request directly and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent Question Request; neither may fabricate a Decision just to ask. Natural-language `message` is Chat-only and must be null for Event.
 
 A Decision is an immutable judgment only about dispatching or continuing work, delivery, or noop. It has no lifecycle state and never contains a Question, Approval Request, Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
 
@@ -30,7 +30,7 @@ Requests never persist reply options or Suggestions. `context_ref` points to imm
 ## Read the registry
 
 ```sh
-collie roles list
+collie role list
 ```
 
 Choose a playbook from the returned registry.
@@ -58,7 +58,7 @@ ticket created under the wrong Space attaches its Task to that Space instead.
 - `verify`: check explicit criteria and record evidence.
 - `--brief -` reads stdin. Inline brief text is also accepted.
 - `--repodir` is the repository directory the Task runs in (absolute, or `~/…`); it defaults to the Space's folder.
-- `--playbook` is a playbook **name** from `collie roles list`.
+- `--playbook` is a playbook **name** from `collie role list`.
 - `--key` makes a retry idempotent: the same key raises the ticket it already raised.
 - Output JSON contains `decision_id` and `ticket_ref`.
 
@@ -82,7 +82,7 @@ Read `snapshot.active` in the current Case. When the input belongs to an existin
 ```
 
 ```sh
-collie coordinator commit --space <space> --file <path|-> [--repodir <dir>] [--turn-id <id>]
+collie decision commit --space <space> --file <path|-> [--repodir <dir>] [--turn-id <id>]
 ```
 
 - `--file -` reads the CoordinatorResult envelope from stdin.
@@ -130,17 +130,17 @@ Drivers record `status` and finish each round at `ready`. Every ready round adds
 Answer a Question Request with free-form text, approve an Approval Request, or snooze a Request:
 
 ```sh
-collie reply --request-id <request_id> --message "<answer>" --turn-id <id>
-collie reply --request-id <approval_request_id> --option accept --turn-id <id>
-collie reply --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
+collie question answer --request-id <request_id> --message "<answer>" --turn-id <id>
+collie question answer --request-id <approval_request_id> --option accept --turn-id <id>
+collie question answer --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
 ```
 
 An ordinary ready Task needs no Request. Accept its Receipt, archive it, or send steering directly:
 
 ```sh
-collie reply --task <task_ref> --receipt <receipt_ref> --option accept --turn-id <id>
-collie reply --task <task_ref> --option archive --turn-id <id>
-collie reply --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
+collie question answer --task <task_ref> --receipt <receipt_ref> --option accept --turn-id <id>
+collie question answer --task <task_ref> --option archive --turn-id <id>
+collie question answer --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
 ```
 
 - Reply is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
