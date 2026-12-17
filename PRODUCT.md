@@ -1,6 +1,6 @@
 # Collie · Product Requirements Document
 
-> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 > 状态：已确认。视觉方向与运行时参数见 `DESIGN.md`、`design/direction.md` 和 `design/tokens.js`。  
 > 本文从当前代码、`docs/ARCHITECTURE.md` 与测试逆向整理。

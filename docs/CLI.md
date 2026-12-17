@@ -1,6 +1,6 @@
 # Collie CLI
 
-> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 

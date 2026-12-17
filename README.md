@@ -1,6 +1,6 @@
 # collie
 
-> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 **herdr 的双循环插件：事件进，判断，行动出。**
 

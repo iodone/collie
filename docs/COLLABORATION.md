@@ -1,6 +1,6 @@
 # Collie Collaboration Protocol
 
-> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 **核心：** Coordinator 判断，Driver 执行，Role agent 承担局部 role，Task 记录事实。
 

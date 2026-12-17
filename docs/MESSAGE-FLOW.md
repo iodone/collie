@@ -1,7 +1,7 @@
 # Collie · 消息处理流程
 
 > 一条消息从外面走到人看见结果：来源 → 边界 → 判断 → 事实 → 执行 → 投影 → 交付。
-> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准：输入只有 `source` 与 `about` 两个属性；本文的 event / message / ticket 按那里的定义读。
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准：输入只有 `source` 与 `about` 两个属性；本文的 event / message / ticket 按那里的定义读；ticket 是入口不是输入，Inbox = Task 的状态 + 待确认的 Decision。
 > 本文只讲**流转与落点**。对象语义见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；Task 状态机见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)；Event / Chat 两条投递序列的简版见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §§9.6–9.7。
 
 ---

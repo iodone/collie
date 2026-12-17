@@ -1,6 +1,6 @@
 # Collie · Task 生命周期
 
-> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 > Decision、Request、Reply、Receipt 和 Delivery 是不可变事实；Task 记录执行状态。
 > Work、Attention 和 Card 是 Inbox 的只读投影。人的统一动作是 **Accept / Reply / Archive / Drop**。
