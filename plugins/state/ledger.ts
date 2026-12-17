@@ -2,7 +2,7 @@
 // table. IO only; the rules of the history are the kernel's.
 
 import type { Database } from "bun:sqlite";
-import { identityOf, Ledger, ledgerId, pointsAtOf, taskRefOf, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
+import { identityOf, Ledger, pointsAtOf, taskRefOf, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
 import { aboutOf, originOf } from "../../kernel/message-shape.ts";
 import { receiptOf } from "../../kernel/ledger.ts";
 
@@ -34,67 +34,8 @@ function indexOf(kind: Kind, payload: Json): (string | null)[] {
 const INSERT = "INSERT INTO facts (kind, id, type, key, source, space, points_at, task_ref, object_key, at, changed_at, origin, about, body)"
   + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-/** A Request became a Decision that asks. Rows of the old kind are rewritten once, in place: the
- *  facts table has no version, so those rows are what says this has not run yet. A person's reply
- *  keeps answering the same ask — it now names the Decision that ask became. */
-function migrateAsks(db: Database): void {
-  const rows = db.query("SELECT seq, id, body FROM facts WHERE kind = 'request' ORDER BY seq")
-    .all() as { seq: number; id: string; body: string }[];
-  if (!rows.length) return;
-  const ids = new Map(rows.map((row) => [row.id, ledgerId("dc")]));
-  const sourceOf = db.query("SELECT body FROM facts WHERE kind = 'input' AND id = ?");
-  const update = db.query("UPDATE facts SET kind = 'decision', id = ?, type = ?, key = ?, source = ?, space = ?,"
-    + " points_at = ?, task_ref = ?, object_key = ?, at = ?, changed_at = ?, origin = ?, about = ?, body = ? WHERE seq = ?");
-  const rewrite = db.query("UPDATE facts SET body = ? WHERE seq = ?");
-  db.transaction(() => {
-    for (const row of rows) {
-      const request = JSON.parse(row.body) as Json;
-      const found = request.input_ref ? sourceOf.get(request.input_ref) as { body: string } | null : null;
-      const message = found ? JSON.parse(found.body) as Json : null;
-      const decision = {
-        id: ids.get(row.id)!,
-        key: message ? (message.source === "human" ? message.key : `${message.source}:${message.key}`) : row.id,
-        space: request.space,
-        origin: request.origin ?? "event",
-        input_ref: request.input_ref ?? null,
-        why: String(request.prompt ?? "需要人回答").slice(0, 140),
-        decided_by: request.created_by ?? "coordinator",
-        decided_at: request.created_at,
-        occurrence: {
-          object_key: message?.merge?.object_key ?? `ask:${row.id}`,
-          kind: message?.object?.kind ?? "none",
-          round: 1,
-          hops: message?.hops ?? 0,
-        },
-        actions: [{
-          kind: "ask", risk_tags: [],
-          ask: {
-            kind: request.kind, prompt: request.prompt,
-            context_ref: request.context_ref ?? null, task_ref: request.task_ref ?? null,
-            receipt_ref: request.receipt_ref ?? null, action_ref: request.action_ref ?? null,
-          },
-        }],
-        risk: { tags: [], requires_approval: false },
-        run: { kind: "build", task_ref: null },
-        ...(request.supersedes_ref ? { supersedes_ref: ids.get(request.supersedes_ref) ?? request.supersedes_ref } : {}),
-      };
-      update.run(decision.id, ...indexOf("decision", decision), JSON.stringify(decision), row.seq);
-    }
-    const replies = db.query("SELECT seq, body FROM facts WHERE kind = 'input' AND json_extract(body, '$.reply.request_id') IS NOT NULL")
-      .all() as { seq: number; body: string }[];
-    for (const row of replies) {
-      const fact = JSON.parse(row.body) as Json;
-      const mapped = ids.get(fact.reply.request_id);
-      if (!mapped) continue;
-      fact.reply.request_id = mapped;
-      rewrite.run(JSON.stringify(fact), row.seq);
-    }
-  })();
-}
-
 /** The history kept in `db`, labelled with where it lives. */
 export function openLedger(db: Database, ref = "state.db"): Ledger {
-  migrateAsks(db);
   const row = (found: unknown): Json | null => (found ? JSON.parse((found as { body: string }).body) : null);
   const read = (kind: Kind): Json[] =>
     (db.query("SELECT body FROM facts WHERE kind = ? ORDER BY seq").all(kind) as { body: string }[]).map((entry) => JSON.parse(entry.body));
