@@ -91,11 +91,11 @@ flowchart TB
 |:--|:--|
 | poll | service 按 source 轮询 GitLab / GitHub |
 | intake | client `POST /v1/ingress`，或把文件丢进 `incoming/` |
-| `collie ticket create` | 人要一份 work：发一条 human Message，带 brief / kind / playbook 提示 |
-| `collie decision commit` | 聊天侧把已经跑完的判断结果落账 |
-| `collie reply` | 人回答一个待确认的 Decision |
+| 人 | 人在 chat 或 CLI 里说话：要一份 work、回答一个待确认的 Decision、提交一次已经跑完的判断 |
 | receipt | 任务层交回执行结果 |
 | automation | 定时产生一条诉求 |
+
+入口的命令名与代码位置见 [`CLI.md`](CLI.md) 与 [`MESSAGE-FLOW.md`](MESSAGE-FLOW.md)；架构层不点名命令。
 
 ### 2.5 策略
 
@@ -124,7 +124,6 @@ flowchart TB
 | 词 | 只指 |
 |:--|:--|
 | Message | 任何进入判断面的记录（**含** event） |
-| ticket | 命令名 `collie ticket create`。它产生的那条输入不叫 ticket |
 | Task | 执行单元。不再用 Work 指代任何东西 |
 | Inbox 条目 | Task 的状态，或待确认的 Decision |
 | 任务层 | 指 herdr；文档里不再用 herdr 指代它 |
@@ -139,7 +138,7 @@ flowchart TB
 |:--|:--|
 | 输入只有 `source` + `about` | 还有 `kind`（event / message，与 `source` 冗余）、`type`（外部事件类型与 Collie 自己的四个标签混在一个字段）；能力只有 `acceptReceipt` 里一句 throw，`retryMessage` 漏了 |
 | 回执是一个事实 | receipt 事实 + `task.ready` message，两个事实描述同一件事 |
-| 一个 space 只有一个判断者 | 五条 `decide` 来源：ticket / ticket adopt 写死 spawn、turn 用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
+| 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
 | 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
 | 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcome` 是事实的缓存；`lanes.decision_ids` 可由事实推导 |
 | 实体只存当前状态 | task 35 列里只有 4 列被查；`rest` / `absent` / 三个值列并存 |

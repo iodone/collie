@@ -85,6 +85,8 @@ Coordinator 在选择 playbook 前应先执行它，不要凭聊天记忆猜 pla
 
 ### 3.2 `collie ticket create`
 
+它是一个入口，不是概念：发一条 human Message（title + brief），判断面决定它变成什么。
+
 ```sh
 collie ticket create \
   --space <space> \
