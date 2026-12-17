@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import type { Entry, Kind } from "../../kernel/ledger.ts";
 import { openStore, readList, storePath, storeRoot } from "../task/store.ts";
 import { artifactsStore, folderArtifacts, storePath as artifactSlug, writeArtifacts } from "../artifacts/store.ts";
-import { SCHEMA_VERSION, upgradeSchema } from "./db.ts";
+import { checkIntegrity, SCHEMA_VERSION, upgradeSchema } from "./db.ts";
 import { saveLanes } from "./ingress.ts";
 import { recordObject } from "../task/objects.ts";
 import { readPassState, writePassState } from "./pass-state.ts";
@@ -295,6 +295,11 @@ export function migrateState(db: Database, stateDir: string, taskStoreDir?: stri
   const passes = migratePassState(db, storeDir)
     + migratePassState(db, join(storeDir.replace(/\/+$/, ""), ".."), { "cli-check.json": "cli-check" })
     + migratePassState(db, join(home, ".config", "herdr-app", "data", "backups"), { ".last.json": "backups" });
+  // What came in has to be consistent: every page and every constraint holds, or the import is
+  // refused while the files it read are still there.
+  if (history || lists.moved || artifacts.moved || lanes || passes || notifications || objects) {
+    checkIntegrity(db, join(stateDir, "state.db"));
+  }
   // What an earlier Collie kept beside itself as `<name>.pre-sqlite` goes with them: the database
   // answers for it now.
   for (const dir of [stateDir, storeDir, join(storeDir.replace(/\/+$/, ""), ".."), join(home, ".config", "herdr-app", "data", "backups"), artifactsStore(process.env, home)]) {
@@ -342,6 +347,7 @@ export function importDatabase(db: Database, file: string): number {
         rows += Number((db.query(`SELECT COUNT(*) AS n FROM main.${name}`).get() as { n: number }).n);
       }
     })();
+    checkIntegrity(db, file);
     return rows;
   } finally {
     db.run("DETACH DATABASE snapshot");
@@ -382,5 +388,6 @@ export function importState(db: Database, tables: Json): number {
       count++;
     }
   })();
+  checkIntegrity(db, "this dump");
   return count;
 }

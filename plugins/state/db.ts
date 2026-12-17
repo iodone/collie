@@ -190,6 +190,16 @@ export function dumpState(db: Database): Record<string, Record<string, unknown>[
   return Object.fromEntries(tables.map(({ name }) => [name, db.query(`SELECT * FROM ${name} ORDER BY rowid`).all() as Record<string, unknown>[]]));
 }
 
+/** What SQLite itself says about this database after something was imported into it: every page
+ *  and every constraint holds. An import that left the database inconsistent says so here, when
+ *  the file it read can still be read again. */
+export function checkIntegrity(db: Database, what: string): void {
+  const problems = (db.query("PRAGMA integrity_check").all() as { integrity_check: string }[]).map((row) => row.integrity_check);
+  if (problems.length !== 1 || problems[0] !== "ok") throw new Error(`${what}: the database fails its integrity check: ${problems.join("; ")}`);
+  const broken = (db.query("PRAGMA foreign_key_check").all() as { table: string; rowid: number | null }[]);
+  if (broken.length) throw new Error(`${what}: ${broken.length} row(s) break a foreign key, the first in ${broken[0].table}`);
+}
+
 /** The state directory's database: created with its schema when it is new, and refused when a
  *  newer Collie wrote it. */
 export function openStateDb(stateDir: string): Database {
