@@ -87,7 +87,7 @@ function receiptFor(decision: Record<string, any>, id = "rc_ready0000001", advan
 /** What is waiting to be told, by id: the rows the Inbox takes. */
 function notifications(dir: string): string[] {
   const db = openStateDb(dir);
-  try { return Object.keys(readPassState(db, "notifications")).sort(); } finally { db.close(); }
+  try { return (db.query("SELECT id FROM notifications ORDER BY id").all() as { id: string }[]).map((row) => row.id); } finally { db.close(); }
 }
 
 function expectImmutableDecisions(service: CollieService): void {
@@ -225,7 +225,7 @@ describe("CoordinatorResult service cutover", () => {
 
     expect(notifications(dir)).toHaveLength(1);
     const db = openStateDb(dir);
-    const note = Object.values(readPassState(db, "notifications"))[0] as { title: string; body: string };
+    const note = JSON.parse((db.query("SELECT data FROM notifications LIMIT 1").get() as { data: string }).data) as { title: string; body: string };
     db.close();
     expect(note.title).toBe("事件没有 space 归属");
     expect(note.body).toContain("olap/materialize!113");

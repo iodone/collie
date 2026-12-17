@@ -17,7 +17,8 @@ const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-relevance-"));
 const fyi = (dir: string): Json[] => {
   const db = openStateDb(dir);
   try {
-    return Object.values(readPassState(db, "notifications")).filter((note: Json) => String(note.id).startsWith("fyi-"));
+    return (db.query("SELECT data FROM notifications WHERE id LIKE 'fyi-%' ORDER BY id").all() as { data: string }[])
+      .map((row) => JSON.parse(row.data) as Json);
   } finally { db.close(); }
 };
 

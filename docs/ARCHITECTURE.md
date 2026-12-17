@@ -236,7 +236,7 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 | 类 | 表 | 存法 |
 |:--|:--|:--|
 | 事实 | `facts` | 12 个索引列 + `body`；形状归 `protocol/*.schema.json` |
-| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes` | 身份列 + 被查的列 + 一个 JSON 值 |
+| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes`、`notifications` | 身份列 + 被查的列 + 一个 `data`——行本身就是那个实体 |
 | 备忘 | `pass_state` | `(pass, scope, key, value, at)` |
 
 写：事实是一次 `INSERT`；实体是行级 upsert；备忘是整体替换。

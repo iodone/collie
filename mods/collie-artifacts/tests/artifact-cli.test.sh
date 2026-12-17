@@ -85,7 +85,7 @@ const db = openStateDb('$COLLIE_STATE_DIR');
 const root = storeRoot(undefined, db);
 const folder = '$(cd "$WORK" && pwd -P)';
 seedList(root, folder, {
-  prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', agents: [
+  prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', state: 'todo', agents: [
     { address: 't88', role: 'worker' },
     { address: 't90', role: 'reviewer' },
     { address: 't91', role: 'verifier' },

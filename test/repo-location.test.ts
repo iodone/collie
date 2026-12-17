@@ -16,7 +16,7 @@ const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-repo-location-"
 /** What is waiting to be told, by id: the rows the Inbox takes. */
 const notifications = (dir: string): string[] => {
   const db = openStateDb(dir);
-  try { return Object.keys(readPassState(db, "notifications")).sort(); } finally { db.close(); }
+  try { return (db.query("SELECT id FROM notifications ORDER BY id").all() as { id: string }[]).map((row) => row.id); } finally { db.close(); }
 };
 
 /** A message about a repository whose local directory Collie was never told. */

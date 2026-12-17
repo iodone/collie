@@ -22,60 +22,64 @@ const automationsIndex = (schema: string): string =>
   `CREATE INDEX IF NOT EXISTS ${schema}.automations_id ON automations(list_id, id)`;
 
 const SCHEMA: string[] = [
+  // Entities: what identifies a row and what it is filtered by are columns; the row itself is
+  // `data`, so a key it has is there and a key it never had is not.
   `CREATE TABLE IF NOT EXISTS task_lists (
      list_id INTEGER PRIMARY KEY,
      folder  TEXT NOT NULL UNIQUE,
-     kind    TEXT NOT NULL,
-     name    TEXT NOT NULL,
      slug    TEXT NOT NULL,
      prefix  TEXT NOT NULL,
      next    INTEGER NOT NULL,
-     rest    TEXT
+     data    TEXT NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS tasks (
      list_id     INTEGER NOT NULL REFERENCES task_lists(list_id) ON DELETE CASCADE,
      id          INTEGER NOT NULL,
-     title       TEXT,
-     prompt      TEXT,
-     mode        TEXT,
-     state       TEXT CONSTRAINT task_state CHECK (state IN ('todo','running','ready','done')),
-     created_at  INTEGER,
-     started_at  INTEGER,
-     ready_at    INTEGER,
-     done_at     INTEGER,
-     done_by     TEXT,
+     state       TEXT NOT NULL CONSTRAINT task_state CHECK (state IN ('todo','running','ready','done')),
      space       TEXT,
-     project     TEXT,
-     worktree    TEXT,
-     branch      TEXT,
-     base        TEXT,
-     head        TEXT,
-     ended_at    INTEGER,
-     summary     TEXT,
-     details     TEXT,
-     proof_id    TEXT,
-     proof_title TEXT,
-     archived    INTEGER,
-     playbook    TEXT,
-     agents_md   TEXT,
-     base_set    INTEGER,
-     agent       TEXT,
-     model       TEXT,
-     ready_turns TEXT,
-     queued_at   INTEGER,
-     scheduled_for INTEGER,
-     attention   TEXT,
      object_kind TEXT,
      object_id   TEXT,
-     agents      TEXT,
-     backup      TEXT,
-     rest        TEXT,
-     absent      TEXT,
+     created_at  INTEGER,
+     data        TEXT NOT NULL,
      PRIMARY KEY (list_id, id)
    )`,
-  `CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, space)`,
-  automationsTable("main"),
-  automationsIndex("main"),
+  `CREATE INDEX IF NOT EXISTS tasks_state  ON tasks(state, space)`,
+  `CREATE INDEX IF NOT EXISTS tasks_object ON tasks(object_kind, object_id)`,
+  `CREATE TABLE IF NOT EXISTS automations (
+     list_id  INTEGER NOT NULL REFERENCES task_lists(list_id) ON DELETE CASCADE,
+     position INTEGER NOT NULL,
+     id       INTEGER,
+     data     TEXT NOT NULL,
+     PRIMARY KEY (list_id, position)
+   )`,
+  `CREATE INDEX IF NOT EXISTS automations_id ON automations(list_id, id)`,
+  `CREATE TABLE IF NOT EXISTS artifacts (
+     store    TEXT NOT NULL,
+     folder   TEXT NOT NULL,
+     id       TEXT NOT NULL,
+     slug     TEXT,
+     position INTEGER NOT NULL,
+     task     TEXT,
+     data     TEXT NOT NULL,
+     PRIMARY KEY (store, folder, id)
+   )`,
+  `CREATE INDEX IF NOT EXISTS artifacts_id   ON artifacts(store, id)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_slug ON artifacts(store, slug)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(store, task)`,
+  `CREATE TABLE IF NOT EXISTS lanes (
+     lane_key       TEXT PRIMARY KEY,
+     input_id       TEXT NOT NULL,
+     open           INTEGER NOT NULL,
+     cooldown_until TEXT,
+     owed           INTEGER,
+     data           TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS notifications (
+     id   TEXT PRIMARY KEY,
+     at   TEXT NOT NULL,
+     data TEXT NOT NULL
+   )`,
+  // Facts: the append-only history. What a fact is about is a column; the fact itself is `body`.
   `CREATE TABLE IF NOT EXISTS facts (
      seq        INTEGER PRIMARY KEY,
      kind       TEXT NOT NULL,
@@ -98,35 +102,7 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,
   `CREATE INDEX IF NOT EXISTS facts_object ON facts(kind, object_key)`,
   `CREATE INDEX IF NOT EXISTS facts_space  ON facts(kind, space, at)`,
-  `CREATE TABLE IF NOT EXISTS artifacts (
-     store     TEXT NOT NULL,
-     folder    TEXT NOT NULL,
-     id        TEXT NOT NULL,
-     slug      TEXT NOT NULL,
-     position  INTEGER NOT NULL,
-     title     TEXT,
-     task      TEXT,
-     created   INTEGER,
-     version   INTEGER,
-     at        INTEGER,
-     publisher TEXT,
-     versions  TEXT,
-     files     TEXT,
-     rest      TEXT,
-     PRIMARY KEY (store, folder, id)
-   )`,
-  `CREATE INDEX IF NOT EXISTS artifacts_id     ON artifacts(store, id)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_slug   ON artifacts(store, slug)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_task   ON artifacts(store, task)`,
-  `CREATE TABLE IF NOT EXISTS lanes (
-     lane_key       TEXT PRIMARY KEY,
-     event_id       TEXT,
-     open           INTEGER,
-     dispatch       TEXT,
-     cooldown_until INTEGER,
-     owed           INTEGER,
-     decision_ids   TEXT
-   )`,
+  // Memos: what a pass keeps between its rounds, one row per owner.
   `CREATE TABLE IF NOT EXISTS pass_state (
      pass  TEXT NOT NULL,
      scope TEXT NOT NULL,

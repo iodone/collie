@@ -80,28 +80,13 @@ const real = (path: string): string => {
   try { return realpathSync(path); } catch { return resolve(path); }
 };
 
-const ARTIFACT_COLUMNS = ["title", "task", "created", "version", "at", "publisher"] as const;
-const ARTIFACT_VALUES = ["versions", "files"] as const;
-const parse = (value: unknown): Json | null => (typeof value === "string" ? JSON.parse(value) : null);
-
+/** What an artifact is filtered by, as columns. The artifact itself is the row's `data`. */
 function artifactOf(row: Record<string, any>): Json {
-  const art: Json = { id: row.id, folder: row.folder };
-  for (const name of ARTIFACT_COLUMNS) if (row[name] !== null && row[name] !== undefined) art[name] = row[name];
-  for (const name of ARTIFACT_VALUES) if (row[name] !== null && row[name] !== undefined) art[name] = parse(row[name]);
-  return Object.assign(art, parse(row.rest) ?? {});
+  return JSON.parse(row.data);
 }
 
 function rowOf(art: Json): (string | number | null)[] {
-  const rest: Json = {};
-  for (const [key, value] of Object.entries(art)) {
-    if (key === "id" || key === "folder" || (ARTIFACT_COLUMNS as readonly string[]).includes(key) || (ARTIFACT_VALUES as readonly string[]).includes(key)) continue;
-    rest[key] = value;
-  }
-  return [
-    ...ARTIFACT_COLUMNS.map((name) => (art[name] === undefined ? null : art[name])),
-    ...ARTIFACT_VALUES.map((name) => (art[name] === undefined ? null : JSON.stringify(art[name]))),
-    JSON.stringify(rest),
-  ];
+  return [art.task === undefined ? null : art.task];
 }
 
 /** A folder's slug in one artifact store: a slug another folder in that store already holds gets a
@@ -187,9 +172,8 @@ export async function spawn(file: string, args: string[], options: {
 export function writeArtifacts(db: Database, store: string, folder: string, slug: string, artifacts: Json[]): void {
   db.transaction(() => {
     db.run("DELETE FROM artifacts WHERE store = ? AND folder = ?", store, folder);
-    const insert = db.query(`INSERT INTO artifacts (store, folder, id, slug, position, ${ARTIFACT_COLUMNS.join(", ")}, ${ARTIFACT_VALUES.join(", ")}, rest)
-      VALUES (?, ?, ?, ?, ?, ${ARTIFACT_COLUMNS.map(() => "?").join(", ")}, ${ARTIFACT_VALUES.map(() => "?").join(", ")}, ?)`);
-    artifacts.forEach((art, position) => insert.run(store, folder, art.id, slug, position, ...rowOf(art)));
+    const insert = db.query("INSERT INTO artifacts (store, folder, id, slug, position, task, data) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    artifacts.forEach((art, position) => insert.run(store, folder, art.id, slug, position, ...rowOf(art), JSON.stringify({ ...art, folder })));
   })();
 }
 
