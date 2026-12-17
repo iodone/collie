@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
+import { aboutOf, occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -331,6 +331,12 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
     if (continuation && proposal.run?.task_ref == null) throw new Error("continuation requires run.task_ref");
     if (continuation && spawns.length) throw new Error("continuation cannot spawn_task; continue the existing Task");
+    // What an input is about decides what may be done with it. A receipt reports work already
+    // under way: it can be continued, delivered, answered or left, never turned into a second
+    // Task. One place says so, so every entry that judges a receipt is held to it.
+    if (aboutOf(message) === "receipt" && spawns.length) {
+      throw new Error("a receipt cannot spawn a Task; it continues the one it reports on");
+    }
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);

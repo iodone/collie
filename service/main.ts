@@ -2639,9 +2639,6 @@ export class CollieService {
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
       });
     }
-    if (result.decision?.actions?.some((action: Json) => action.kind === "spawn_task")) {
-      throw new Error("a ready receipt must continue the same task, not spawn another");
-    }
     return this.#executeResult(result, dispatch, false, Boolean(existing));
   }
 

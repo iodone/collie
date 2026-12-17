@@ -76,6 +76,26 @@ describe("public kernel CoordinatorResult", () => {
     expect(reopen(ledger).decisions).toEqual([result.decision]);
   });
 
+  test("a receipt cannot spawn a Task: what an input is about decides what may be done with it", async () => {
+    const ledger = scratch();
+    // The task layer's input: work already under way.
+    const receipt = {
+      ...structuredClone(fixture), id: "msg_receipt0001", key: "rc_1", source: "collie",
+      space_candidates: ["alpha"], hops: 0,
+    };
+    await expect(coordinate({ kind: "coordinator", laneKey: "lane:receipt", space: "alpha", message: receipt }, {
+      ledger, ruleset, now: at,
+      decide: () => envelope({ why: "再来一个", actions: [spawn()], run: { kind: "build", task_ref: null } }),
+    })).rejects.toThrow(/receipt cannot spawn/);
+
+    // The same Decision from a person's input is an ordinary spawn.
+    const judged = await coordinate(dispatchFor(2, "human"), {
+      ledger, ruleset, now: at,
+      decide: () => envelope({ why: "开工", actions: [spawn()], run: { kind: "build", task_ref: null } }),
+    });
+    expect(judged.decision?.actions[0].kind).toBe("spawn_task");
+  });
+
   test("rejects an all-null result without appending an output fact", async () => {
     const ledger = scratch();
     await expect(coordinate(dispatchFor(2), {
