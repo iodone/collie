@@ -8,7 +8,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** The trusted brief a dispatch was rendered into, by the message it was rendered for. */
 const briefsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS ${schema}.briefs (
@@ -46,6 +46,7 @@ const UPGRADES: Record<number, (schema: string) => string[]> = {
     `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
   ],
   3: (schema) => [briefsTable(schema)],
+  4: (schema) => [`DROP TABLE IF EXISTS ${schema}.imported`],
 };
 
 /** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
@@ -162,13 +163,6 @@ const SCHEMA: string[] = [
      owed           INTEGER,
      decision_ids   TEXT
    )`,
-  `CREATE TABLE IF NOT EXISTS imported (
-     kind  TEXT NOT NULL,
-     store TEXT NOT NULL,
-     key   TEXT NOT NULL,
-     at    TEXT,
-     PRIMARY KEY (kind, store, key)
-   )`,
   `CREATE TABLE IF NOT EXISTS pass_state (
      pass  TEXT NOT NULL,
      scope TEXT NOT NULL,
@@ -179,8 +173,6 @@ const SCHEMA: string[] = [
    )`,
 ];
 
-/** The files this database replaced, under one state directory and one task store. A machine that
- *  still has them has not been migrated, and saying so beats starting empty beside them. */
 /** Every table, as it is kept: what `collie service export` prints and what a backup holds. */
 export function dumpState(db: Database): Record<string, Record<string, unknown>[]> {
   const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];

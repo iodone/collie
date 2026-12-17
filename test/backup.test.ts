@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { importDatabase } from "../plugins/state/migrate.ts";
+import { importDatabase } from "../plugins/state/restore.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

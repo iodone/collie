@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { seedList } from "./support/store.ts";
+import { writeArtifacts } from "../plugins/artifacts/store.ts";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,14 +184,14 @@ describe("service-owned Task commands", () => {
     const folder = realpathSync(join(base, "folder"));
     const store = join(base, "tasks");
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, `${slugOf(storeRoot(store), folder)}.json`), JSON.stringify({
-      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
-      tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
-    }));
     const calls: string[][] = [];
     const agent = { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } };
 
     const ported = new CollieService({ stateDir: scratch(), ruleset, agent, taskStore: { dir: store } });
+    seedList(storeRoot(store, ported.db), folder, {
+      version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+      tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
+    });
     const listed = await ported.taskCommand(["list", "--folder", folder]);
     expect(calls).toEqual([]);
     expect(listed.tasks[0].ref).toBe("FOLD-1");
@@ -455,10 +457,6 @@ describe("service-owned Task commands", () => {
     const store = join(home, "artifacts");
     mkdirSync(folder, { recursive: true });
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, "project.json"), JSON.stringify({
-      version: 1, folder, kind: "folder", name: "project", slug: "project",
-      artifacts: [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }],
-    }));
     const service = new CollieService({
       stateDir: scratch(), ruleset,
       runtime: { run: async (file, args, options) => {
@@ -466,6 +464,8 @@ describe("service-owned Task commands", () => {
         return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";
       } },
     });
+    writeArtifacts(service.db, store, folder, "project",
+      [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }]);
     // The store's slug is a folder's path under the person's home: the sandbox is that home.
     const before = process.env.HOME;
     process.env.HOME = home;

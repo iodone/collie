@@ -6,10 +6,11 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { importDatabase, importState, migrateState } from "../plugins/state/migrate.ts";
+import { importDatabase, importState } from "../plugins/state/restore.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { readBrief, renderBrief } from "../plugins/state/brief.ts";
+import { removeLegacy } from "../plugins/state/legacy.ts";
 import { argvFor } from "../core/agents.js";
 import {
   spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
@@ -203,15 +204,10 @@ export class CollieService {
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
     // One database holds what the service keeps between runs. What an older Collie kept as files
-    // comes in the first time: its history when this database holds none, and every task list it
-    // does not hold yet.
+    // is not read: those files go, and this database starts as what it holds.
     this.db = openStateDb(this.stateDir);
-    const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes || imported.notifications || imported.objects) {
-      console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists, ${imported.artifacts} artifact lists, `
-        + `${imported.lanes} lanes, ${imported.passes} passes' state, ${imported.notifications} notifications and ${imported.objects} task objects into ${join(this.stateDir, "state.db")}`);
-    }
-    for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
+    const removed = removeLegacy(this.stateDir, this.#options.taskStore?.dir);
+    if (removed.length) console.error(`collie: removed ${removed.length} file(s) an older Collie kept; ${join(this.stateDir, "state.db")} is what this service keeps`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
     this.ingress = new Ingress();
     // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
@@ -919,11 +915,6 @@ export class CollieService {
   }
 
   /** What the command adapters need from this service. */
-  /** `collie service migrate`: what the files beside the database still hold, imported now. */
-  stateMigrate(): Json {
-    return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-  }
-
   /** `collie service restore <file>`: the database becomes what a dump holds. */
   stateImport(dump: Json): Json {
     // `collie service export` prints the tables themselves; a backup's JSON holds them under

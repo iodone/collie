@@ -1,5 +1,5 @@
-// A history written while the task layer's messages still said they came from `herdr-task`:
-// importing it moves that namespace, and the keys derived from it, to what Collie writes now.
+// Reading a backup back into the database, and what a machine that still has an older Collie's
+// files looks like when it starts.
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { dumpState, openStateDb, SCHEMA_VERSION } from "../plugins/state/db.ts";
 import { loadObjects } from "../plugins/task/objects.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { importDatabase, importState, migrateLedger, migrateTaskLists } from "../plugins/state/migrate.ts";
+import { importDatabase, importState } from "../plugins/state/restore.ts";
 import { writeArtifacts } from "../plugins/artifacts/store.ts";
 import { writePassState } from "../plugins/state/pass-state.ts";
 import { storeRoot } from "../plugins/task/store.ts";
@@ -17,115 +17,6 @@ import { CollieService } from "../service/main.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
-
-const old = (): { version: number; entries: unknown[] } => ({
-  version: 1,
-  entries: [
-    { seq: 1, kind: "message", payload: { id: "msg_1", source: "herdr-task", key: "rc_1", type: "task.ready" } },
-    { seq: 2, kind: "case", payload: { id: "ca_1", message: { ref: "msg_1", key: "rc_1", source: "herdr-task", type: "task.ready" } } },
-    { seq: 3, kind: "decision", payload: { id: "dc_1", key: "herdr-task:rc_1", space: "alpha" } },
-    { seq: 4, kind: "receipt", payload: { id: "rc_1", origin: "herdr-task ready" } },
-    { seq: 5, kind: "message", payload: { id: "msg_2", source: "human", key: "turn_1", type: "human.reply" } },
-  ],
-});
-
-const scratch = (): { dir: string; file: string } => {
-  const dir = mkdtempSync(join(tmpdir(), "collie-ledger-"));
-  return { dir, file: join(dir, "ledger.json") };
-};
-
-describe("a ledger written under the old namespace", () => {
-  test("is moved to the new one when it is imported", () => {
-    const { dir, file } = scratch();
-    writeFileSync(file, JSON.stringify(old()));
-    const db = openStateDb(dir);
-    expect(migrateLedger(db, file)).toBe(5);
-    const ledger = openLedger(db, file);
-    expect(ledger.messages[0].source).toBe("collie");
-    expect(ledger.cases[0].message.source).toBe("collie");
-    expect(ledger.decisions[0].key).toBe("collie:rc_1");
-    // What is not that namespace stays as it was: a receipt's origin as it was written, and a
-    // human's message.
-    expect(ledger.receipts[0].origin).toBe("herdr-task ready");
-    expect(ledger.messages[1].source).toBe("human");
-  });
-
-  test("is imported once: the file it read is kept aside, and a second import is refused", () => {
-    const { dir, file } = scratch();
-    writeFileSync(file, JSON.stringify(old()));
-    const db = openStateDb(dir);
-    migrateLedger(db, file);
-    expect(existsSync(file)).toBe(false);
-    expect(existsSync(`${file}.pre-sqlite`)).toBe(false);
-    // Offered again, the same history is refused: this database already holds one.
-    writeFileSync(file, JSON.stringify(old()));
-    expect(() => migrateLedger(db, file)).toThrow("already holds a history");
-  });
-
-  test("a history that says nothing old comes in as it is", () => {
-    const { dir, file } = scratch();
-    const current = { version: 1, entries: [{ seq: 1, kind: "message", payload: { id: "msg_1", source: "collie", key: "rc_1" } }] };
-    writeFileSync(file, JSON.stringify(current));
-    const db = openStateDb(dir);
-    expect(migrateLedger(db, file)).toBe(1);
-    expect(openLedger(db, file).messages).toEqual([{ id: "msg_1", source: "collie", key: "rc_1" }]);
-  });
-
-  test("a list the database would keep differently is left as a file and named", () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-list-digest-"));
-    const store = join(dir, "tasks");
-    const good = join(dir, "good");
-    const odd = join(dir, "odd");
-    for (const path of [store, good, odd]) mkdirSync(path, { recursive: true });
-    const list = (folder: string, id: unknown) => ({
-      folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
-      tasks: [{ id, title: "First", state: "todo", created_at: 1, depends_on: [] }],
-    });
-    // Two lists: one id is a number, as Collie writes it; the other is the word of one, which the
-    // database would keep as a number. Counts alone would not notice.
-    writeFileSync(join(store, "a-good.json"), JSON.stringify(list(good, 1)));
-    writeFileSync(join(store, "b-odd.json"), JSON.stringify(list(odd, "1")));
-    const db = openStateDb(join(dir, "state"));
-
-    expect(migrateTaskLists(db, store)).toEqual({ moved: 1, skipped: ["b-odd.json"] });
-    expect(existsSync(join(store, "b-odd.json"))).toBe(true);
-    expect(existsSync(join(store, "b-odd.json.pre-sqlite"))).toBe(false);
-    expect(db.query("SELECT task_lists.folder AS folder, tasks.id AS id FROM tasks JOIN task_lists USING (list_id)").all())
-      .toEqual([{ folder: good, id: 1 }]);
-  });
-
-  test("a file that is not a version 1 ledger is refused", () => {
-    const { dir, file } = scratch();
-    writeFileSync(file, JSON.stringify({ version: 2, entries: [] }));
-    expect(() => migrateLedger(openStateDb(dir), file)).toThrow("invalid collie ledger");
-  });
-});
-
-describe("a service started beside the files an older Collie kept", () => {
-  test("imports its history and its task lists, and has nothing left to import after that", () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-state-import-"));
-    const store = join(dir, "tasks");
-    const folder = join(dir, "folder");
-    for (const path of [store, folder]) mkdirSync(path, { recursive: true });
-    writeFileSync(join(dir, "ledger.json"), JSON.stringify(old()));
-    // The list file's name is not what a list is keyed by: its folder is.
-    writeFileSync(join(store, "legacy-list.json"), JSON.stringify({
-      folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
-      tasks: [{ id: 1, title: "First", state: "todo", created_at: 1, depends_on: [] }],
-    }));
-    // A pass's own state, in the dotfile it used to be.
-    writeFileSync(join(store, ".news.json"), JSON.stringify({ seen: { folder: { _init: true } }, outbox: [] }));
-    const service = new CollieService({ stateDir: dir, configDir: join(dir, "config"), ruleset, taskStore: { dir: store } });
-    const dump = service.stateDump() as Record<string, Record<string, unknown>[]>;
-    expect(dump.facts).toHaveLength(5);
-    expect(dump.task_lists.map((list) => list.prefix)).toEqual(["FOLD"]);
-    expect(dump.tasks.map((task) => task.title)).toEqual(["First"]);
-    expect(dump.pass_state.map((row) => `${row.pass}/${row.key}`).sort()).toEqual(["news/outbox", "news/seen"]);
-    expect(service.db.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
-    // A second import has nothing to do: the database answers for both files now.
-    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, notifications: 0, objects: 0, skipped: [] });
-  });
-});
 
 describe("a database an older Collie wrote", () => {
   test("is brought up to this one when it is opened, and still answers what it answered", () => {
@@ -173,7 +64,13 @@ describe("a state dump", () => {
     });
     writeArtifacts(db, join(dir, "artifacts"), folder, "folder", [{ id: "art-1", title: "Proof", created: 1, versions: [] }]);
     writePassState(db, "news", { seen: { folder: { _init: true } }, outbox: [] });
-    migrateLedger(db, (() => { const file = join(dir, "ledger.json"); writeFileSync(file, JSON.stringify(old())); return file; })());
+    openLedger(db, join(dir, "state.db")).appendMany([
+      { kind: "message", payload: { id: "msg_1", source: "collie", key: "rc_1", type: "task.ready" } },
+      { kind: "case", payload: { id: "ca_1", message: { ref: "msg_1", key: "rc_1", source: "collie", type: "task.ready" } } },
+      { kind: "decision", payload: { id: "dc_1", key: "collie:rc_1", space: "alpha" } },
+      { kind: "receipt", payload: { id: "rc_1", origin: "collie ready" } },
+      { kind: "message", payload: { id: "msg_2", source: "human", key: "turn_1", type: "human.reply" } },
+    ]);
 
     const dump = dumpState(db);
     const other = openStateDb(join(dir, "other"));
@@ -227,9 +124,10 @@ describe("a state dump", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("is refused when it holds a table this Collie does not have", () => {
+  test("a table this Collie no longer has is not read", () => {
     const db = openStateDb(mkdtempSync(join(tmpdir(), "collie-state-import-")));
-    expect(() => importState(db, { nonsense: [] })).toThrow("does not have: nonsense");
+    // What an older Collie dumped and this one dropped: it is left where it is, not refused.
+    expect(importState(db, { nonsense: [{ a: 1 }], pass_state: [] })).toBe(0);
   });
 });
 
@@ -262,5 +160,34 @@ describe("a restore into a running service", () => {
       await other.handleEvent(event);
       expect(other.stateDump().lanes).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("a machine that still has an older Collie's files", () => {
+  test("loses them when the service starts, and the database is what it holds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-legacy-"));
+    const store = join(dir, "tasks");
+    mkdirSync(store, { recursive: true });
+    mkdirSync(join(dir, "briefs"), { recursive: true });
+    writeFileSync(join(dir, "ledger.json"), JSON.stringify({ version: 1, entries: [{ seq: 1, kind: "message", payload: { id: "msg_1" } }] }));
+    writeFileSync(join(dir, "queue.json"), "{}");
+    writeFileSync(join(dir, "ingress.json"), "{}");
+    writeFileSync(join(dir, "task-objects.json"), "{}");
+    writeFileSync(join(dir, "briefs", "msg_1.md"), "an old brief");
+    writeFileSync(join(store, "list.json"), JSON.stringify({ folder: "/repo", tasks: [{ id: 1, title: "First" }] }));
+    writeFileSync(join(store, ".news.json"), "{}");
+    writeFileSync(join(store, "list.json.pre-sqlite"), "{}");
+
+    const service = new CollieService({
+      stateDir: dir, configDir: join(dir, "config"), ruleset, taskStore: { dir: store },
+      agent: { run: async () => [] },
+    });
+    for (const path of [join(dir, "ledger.json"), join(dir, "queue.json"), join(dir, "ingress.json"), join(dir, "task-objects.json"),
+      join(dir, "briefs"), join(store, "list.json"), join(store, ".news.json"), join(store, "list.json.pre-sqlite")]) {
+      expect(existsSync(path)).toBe(false);
+    }
+    // Nothing came in: the database holds what it held, which was nothing.
+    expect(service.stateDump().facts).toEqual([]);
+    expect(service.stateDump().task_lists).toEqual([]);
   });
 });

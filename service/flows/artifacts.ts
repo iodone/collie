@@ -23,7 +23,6 @@ import {
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import type { StoreRoot } from "../../plugins/task/store.ts";
 import type { Database } from "bun:sqlite";
-import { migrateArtifacts } from "../../plugins/state/migrate.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
@@ -87,7 +86,6 @@ async function answer(
 ): Promise<string | { tar: Buffer }> {
   const root = artifactsHome({ env: input.env ?? {}, home: input.home, modDir: input.modDir, db: input.db });
   // A store this machine has not read before may still hold an older Collie's lists.
-  migrateArtifacts(input.db, root.store);
 
   if (command === "guide") return guide(root.modDir);
 

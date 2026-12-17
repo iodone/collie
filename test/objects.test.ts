@@ -1,12 +1,11 @@
 // What a Task is about: two columns on its own row. The gate that stops a second Task spawning
-// beside the first reads them, and an older Collie's side index is imported into them.
+// beside the first reads them.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStateDb } from "../plugins/state/db.ts";
-import { migrateState } from "../plugins/state/migrate.ts";
 import { loadObjects, recordObject } from "../plugins/task/objects.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import { seedList } from "./support/store.ts";
@@ -39,30 +38,6 @@ describe("what a Task is about", () => {
       recordObject(root.db, "OTHER-9", { kind: "mr", id: "nope" });
       recordObject(root.db, "not a ref", { kind: "mr", id: "nope" });
       expect(Object.keys(loadObjects(root.db)).sort()).toEqual(["HAT-1", "HAT-2"]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test("an older Collie's task-objects.json is imported, and kept aside", () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-objects-import-"));
-    try {
-      const stateDir = join(dir, "state");
-      const db = openStateDb(stateDir);
-      const root = storeRoot(join(dir, "tasks"), db);
-      const folder = join(dir, "folder");
-      mkdirSync(folder, { recursive: true });
-      seedList(root, folder, list(folder));
-      writeFileSync(join(stateDir, "task-objects.json"), JSON.stringify({
-        version: 1,
-        tasks: { "HAT-1": { kind: "mr", id: "olap/x!1" }, "GONE-1": { kind: "mr", id: "olap/y!2" } },
-      }));
-
-      const imported = migrateState(db, stateDir, join(dir, "tasks"));
-      // The entry that names a Task here is bound; the one that names none is not the gate's business.
-      expect(imported.objects).toBe(1);
-      expect(loadObjects(db)).toEqual({ "HAT-1": { kind: "mr", id: "olap/x!1" } });
-      expect(existsSync(join(stateDir, "task-objects.json"))).toBe(false);
-      expect(existsSync(join(stateDir, "task-objects.json.pre-sqlite"))).toBe(false);
-      db.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

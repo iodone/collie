@@ -76,7 +76,6 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/auto", (input) => service.autoCommand(input.argv, callerOf(input))],
       ["/machines", (input) => service.machinesCommand(input.argv)],
       ["/autopilot", (input) => service.autopilotCommand(input.argv, callerOf(input))],
-      ["/state/migrate", () => service.stateMigrate()],
       ["/state/import", (input) => service.stateImport(input)],
       ["/home", (input) => service.homeCommand(input.argv, callerOf(input))],
       ["/feedback", (input) => service.feedbackCommand(input.argv, callerOf(input))],

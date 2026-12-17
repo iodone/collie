@@ -45,7 +45,7 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 | `collie service install` / `update` / `check` / `remove` | 整机装、升、查、卸（installer 回答） |
 | `collie service enable` / `disable` | 写 / 撤后台 unit 并启动（installer 回答） |
 | `collie service start` / `stop` / `status` / `health` / `switch` | 启停、service 与 Coordinator 概览、健康探针、把 Task 的 agent 切回来 |
-| `collie service backup` / `restore` / `export` / `migrate` / `rebuild` | 现在存一份快照 / 恢复（收 dump 也收快照）/ 导出可 grep 可 diff 的文本 / 老文件搬进库 / 按备份重建空间 |
+| `collie service backup` / `restore` / `export` / `rebuild` | 现在存一份快照 / 恢复（收 dump 也收快照）/ 导出可 grep 可 diff 的文本 / 按备份重建空间 |
 | `collie machine sync` / `reach` / `tell` | 把 Collie 同步到连着的机器 / 可达图（`--assistants` 是图里的 Assistant 行，`--map` 是图本身）/ 给另一个 Assistant 带话 |
 | `collie autopilot …` | Autopilot 自己的操作（`on` `off` `set` `progress` `complete` `run-now` `heartbeat`）；它唤醒的 agent 按它的 prompt 用 |
 
@@ -61,6 +61,8 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 `collie api` 是 mod 的门（`lib/collie-client.js`），不是给人的命令面；人排查时可以直接用。
 
 ### 离开命令面的
+
+老版本留在磁盘上的文件（ledger、queue、ingress、task list、artifact list、pass 的 dotfile、briefs）service 启动时直接删掉，不导入：数据库从它自己有的内容开始。
 
 `retry`、`notification`、`home`、`automation`、`coordinator restart` 都不再是命令：全仓库没有调用方，路由留给窗口与 service 自己。mod 用 `collie api POST /coordinator/restart` 重启协调者；automations 在 Settings 里配。`autopilot` 留着：它唤醒的 agent 按它的 prompt 用 `collie autopilot progress` / `complete`。
 
@@ -383,7 +385,6 @@ collie service remove --yes     # 卸掉 Collie 的文件
 collie service backup           # 现在存一份快照，不等十分钟的轮次
 collie service export           # 可 grep、可 diff 的文本
 collie service restore <file>   # 收 dump，也收快照
-collie service migrate          # 老版本的文件搬进库，一次性
 collie service rebuild [backup] # 按备份重建空间
 collie machine sync [--check] [--force] [machine…]
 collie machine reach [--refresh] [--map] [--assistants]

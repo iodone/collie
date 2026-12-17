@@ -411,8 +411,8 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(health)}\n`);
     return 0;
   }
-  // This machine's own data: a snapshot now, a restore, the text a person diffs, the one-shot
-  // import of an older Collie's files, and the spaces a backup would recreate.
+  // This machine's own data: a snapshot now, a restore, the text a person diffs, and the spaces
+  // a backup would recreate.
   if (sub === "backup") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
     printJson(await post(rootOf(flags), "/backup", {}, text(flags, "state-dir") ?? state));
@@ -435,18 +435,13 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(await get(rootOf(flags), "/state/dump", text(flags, "state-dir") ?? state), 2)}\n`);
     return 0;
   }
-  if (sub === "migrate") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
-    printJson(await post(rootOf(flags), "/state/migrate", {}, text(flags, "state-dir") ?? state));
-    return 0;
-  }
   if (sub === "rebuild") {
     // No backup named: the latest one.
     const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
     printJson(await post(rootOf(flags), "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export, migrate or rebuild");
+  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export or rebuild");
 }
 
 /** Whether a file is a SQLite database: what a backup round saves Collie's own state as. */
@@ -550,8 +545,8 @@ function hookVerb(command: string, rest: string[]): { route: string; payload: Re
  *  refused with the one that replaced it, never answered twice. */
 const MOVED: Record<string, string> = {
   install: "service install", update: "service update", doctor: "service check", uninstall: "service remove",
-  status: "service status", state: "service export, service restore or service migrate",
-  backup: "service backup, service restore, service export, service migrate or service rebuild",
+  status: "service status", state: "service export or service restore",
+  backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
   machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
   "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
@@ -592,7 +587,7 @@ Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches
 
 This machine — operations
   service      install update check remove enable disable start stop status health switch
-               backup restore export migrate rebuild
+               backup restore export rebuild
   machine      sync reach tell
   autopilot    (its own operations)
 
