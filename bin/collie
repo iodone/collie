@@ -561,7 +561,7 @@ const USAGE = `usage: collie [-h] <group> <operation> [--args…]
 Every command is two words: a group is the thing a person deals with, an operation is what to do
 with it. Nothing follows the operation but its flags, and the one object the operation names.
 
-Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches all of it
+Collie's surface — the coordinator's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
   ticket       create adopt show
   question     answer

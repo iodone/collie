@@ -1443,7 +1443,7 @@ export class CollieService {
   /**
    * Repair entry: a task entry exists but has no Decision (the coordinator used the task
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
-   * project the existing Work without duplicating it.
+   * project the existing Task without duplicating it.
    */
   async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: { kind: string; id: string } }): Promise<Json> {
     const space = input.space;
@@ -2702,7 +2702,7 @@ export class CollieService {
         : "交付里没有可以打开的凭据";
       const request = this.ledger.append("decision", systemQuestion(
         dispatch, this.#at(), `${receipt.task.id} ${reason}`, decision.input_ref ?? null,
-        // Named, so the question composes into the Task's own Work item instead of standing
+        // Named, so the question composes into the Task's own Inbox item instead of standing
         // beside it as a second thing to answer.
         { task_ref: receipt.task.id, receipt_ref: receipt.id },
       ));
