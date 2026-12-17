@@ -4,10 +4,10 @@
 
 import { randomUUID } from "node:crypto";
 import { pendingRequest } from "../protocol/invariants.mjs";
-import { originOf } from "./message-shape.ts";
+import { aboutOf, originOf } from "./message-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "input" | "decision" | "request" | "receipt" | "delivery";
+export type Kind = "input" | "decision" | "request" | "delivery";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -15,22 +15,29 @@ export const ledgerId = id;
 
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
+/** What an input's body says. A receipt is an input whose body is the task layer's report. */
+const bodyOf = (payload: Json): Json => {
+  if (typeof payload.content !== "string") return payload;
+  try { return JSON.parse(payload.content) as Json; } catch { return payload; }
+};
+/** The receipt an input carries, or null when it carries none. */
+export const receiptOf = (payload: Json): Json | null => (aboutOf(payload) === "receipt" ? bodyOf(payload) : null);
+
 /** The identity a payload is known by: a Request's request_id, else its id. */
 export const identityOf = (payload: Json): string | undefined => payload.request_id ?? payload.id;
 
 /** What a fact points at, by kind: the fact it continues or answers. */
 export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
   kind === "decision" || kind === "request" ? payload.input_ref
-    : kind === "receipt" || kind === "delivery" ? payload.decision_ref
-    : null,
+    : kind === "delivery" ? payload.decision_ref
+    : receiptOf(payload)?.decision_ref ?? null,
 );
 
 /** The Task a fact is about, by kind. */
 export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
   kind === "decision" ? payload.run?.task_ref
-    : kind === "receipt" ? payload.task?.id
     : kind === "request" ? payload.task_ref
-    : null,
+    : receiptOf(payload)?.task?.id ?? null,
 );
 
 /** What a history is kept in. An append is all of a batch or none of it. */
@@ -52,6 +59,8 @@ export type LedgerStore = {
   byKey?(kind: Kind, key: string): Json[];
   /** The entries of one kind that carry a reply, oldest first. */
   withReply?(kind: Kind): Json[];
+  /** The entries of one kind that are about this, oldest first. */
+  ofAbout?(kind: Kind, about: string): Json[];
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -103,10 +112,15 @@ export class Ledger {
   }
 
   get inputs(): Json[] { return this.latest("input"); }
+
+  /** The task layer's reports: the inputs about a receipt, as the receipts they carry. A projection
+   *  over the inputs, not a kind of its own. */
+  get receipts(): Json[] {
+    return this.ofAbout("input", "receipt").map((input) => receiptOf(input)!);
+  }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
   get requests(): Json[] { return this.latest("request"); }
-  get receipts(): Json[] { return this.latest("receipt"); }
   get deliveries(): Json[] { return this.latest("delivery"); }
 
   /** The entries of one kind about one Task, oldest first: a Task's own history. */
@@ -132,6 +146,12 @@ export class Ledger {
   /** The entries of one kind that carry a reply, oldest first. */
   withReply(kind: Kind): Json[] {
     return this.#store.withReply?.(kind) ?? this.read(kind).filter((entry) => entry.reply);
+  }
+
+  /** The entries of one kind that are about this, oldest first: the task layer's receipts are the
+   *  inputs about a receipt. */
+  ofAbout(kind: Kind, about: string): Json[] {
+    return this.#store.ofAbout?.(kind, about) ?? this.read(kind).filter((entry) => aboutOf(entry) === about);
   }
 
   pendingRequests(now: string = new Date().toISOString()): Json[] {

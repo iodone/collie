@@ -115,7 +115,7 @@ flowchart TB
 
 | 类 | 判据 | 存法 | 谁 |
 |:--|:--|:--|
-| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`request`、`receipt`、`delivery` |
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`request`、`delivery` |
 | **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
 | **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
 
@@ -136,7 +136,6 @@ flowchart TB
 
 | 架构 | 代码现状 |
 |:--|:--|
-| 回执是一个事实 | receipt 事实 + `task.ready` input，两个事实描述同一件事 |
 | 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
 | 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
 | 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcomes` 是幂等记录；`lanes.decision_ids` 可由事实推导 |
@@ -204,6 +203,8 @@ role agent 的 findings / verdict 是局部输出，不回写 Task 状态。
 ### 4.2 回执
 
 Task 结束时 driver 只交 task-level receipt，三个字段：`summary`、`details`、`proof`。`proof` 是可核验引用；review / verify 的过程证据只能通过 proof 引用。
+
+回执是一个事实：它是任务层说的那条输入（`origin = collie`、`about = receipt`），正文就是回执本身。账本里没有单独的 receipt kind。
 
 回执回到 service，作为一条新输入再走一遍判断面：续接、返工、投递或不动。**回执不能开新 Task。**
 

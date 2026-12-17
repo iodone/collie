@@ -46,7 +46,7 @@
     },
     "ref": {
       "type": "string",
-      "pattern": "^(ev|msg)_[0-9a-z]{8,32}$",
+      "pattern": "^(ev|msg|rc)_[0-9a-z]{8,32}$",
       "description": "Message 的不可变标识。"
     },
     "key": {
@@ -286,7 +286,7 @@
     },
     "id": {
       "type": "string",
-      "pattern": "^(ev|msg)_[0-9a-z]{8,32}$",
+      "pattern": "^(ev|msg|rc)_[0-9a-z]{8,32}$",
       "description": "事件标识，ev_ 前缀加 8–32 位小写字母数字。由 Ingress 生成，写入后不变。"
     },
     "merge": {

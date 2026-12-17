@@ -255,11 +255,15 @@ describe("service-owned Task commands", () => {
     expect(service.receiptList("MIER-14")).toHaveLength(1);
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptShow(first.receipt.id).number).toBe(1);
-    service.ledger.append("receipt", {
-      ...first.receipt,
-      id: "rc_1234567890abcdef",
-      received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
-      task: { ...first.receipt.task, id: "OTHER-1" },
+    // A second report from the task layer: an input whose body is the receipt.
+    service.ledger.append("input", {
+      id: "rc_1234567890abcdef", source: "collie", key: "rc_1234567890abcdef",
+      content: JSON.stringify({
+        ...first.receipt,
+        id: "rc_1234567890abcdef",
+        received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
+        task: { ...first.receipt.task, id: "OTHER-1" },
+      }),
     });
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptList("OTHER-1")[0].number).toBe(2);
