@@ -516,6 +516,11 @@ async function machineCommand(root: string, args: string[]): Promise<number> {
   throw new UsageError("collie machine takes sync, reach or tell");
 }
 
+/** The autopilot's own operations: its prompt tells the agent it wakes to run them. */
+async function autopilotCommand(root: string, args: string[]): Promise<number> {
+  return sayText(args, await post(root, "/autopilot", { argv: args, ...caller() }));
+}
+
 /** The hooks' own commands: no person types them, and they are not part of the command surface. */
 function hookVerb(command: string, rest: string[]): { route: string; payload: Record<string, unknown> } | null {
   switch (command) {
@@ -549,7 +554,6 @@ const GONE: Record<string, string> = {
   home: "this machine's overview is `collie service status`",
   auto: "automations are configured in Settings",
   automation: "automations are configured in Settings",
-  autopilot: "the autopilot is configured in Settings",
   coordinator: "a mod restarts one with `collie api POST /coordinator/restart`",
 };
 
@@ -575,6 +579,7 @@ This machine — operations
   service      install update check remove enable disable start stop status health switch
                backup restore export migrate rebuild
   machine      sync reach tell
+  autopilot    (its own operations)
 
 External systems
   intake       event
@@ -638,6 +643,7 @@ async function main(argv: string[]): Promise<number> {
     case "inbox": return inboxCommand(homedir(), rest);
     case "receipt": return receiptCommand(homedir(), rest);
     case "machine": return machineCommand(homedir(), rest);
+    case "autopilot": return autopilotCommand(homedir(), rest);
     case "alert": return alertCommand(homedir(), rest);
     case "feedback": return feedbackCommand(homedir(), rest);
     case "api": {

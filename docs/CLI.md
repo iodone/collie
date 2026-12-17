@@ -47,6 +47,7 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 | `collie service start` / `stop` / `status` / `health` / `switch` | 启停、service 与 Coordinator 概览、健康探针、把 Task 的 agent 切回来 |
 | `collie service backup` / `restore` / `export` / `migrate` / `rebuild` | 现在存一份快照 / 恢复（收 dump 也收快照）/ 导出可 grep 可 diff 的文本 / 老文件搬进库 / 按备份重建空间 |
 | `collie machine sync` / `reach` / `tell` | 把 Collie 同步到连着的机器 / 可达图（`--assistants` 是图里的 Assistant 行，`--map` 是图本身）/ 给另一个 Assistant 带话 |
+| `collie autopilot …` | Autopilot 自己的操作（`on` `off` `set` `progress` `complete` `run-now` `heartbeat`）；它唤醒的 agent 按它的 prompt 用 |
 
 ### 外部系统
 
@@ -61,7 +62,7 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 
 ### 离开命令面的
 
-`retry`、`notification`、`home`、`automation`、`autopilot`、`coordinator restart` 都不再是命令：全仓库没有调用方，路由留给窗口与 service 自己。mod 用 `collie api POST /coordinator/restart` 重启协调者；automations 与 autopilot 在 Settings 里配。
+`retry`、`notification`、`home`、`automation`、`coordinator restart` 都不再是命令：全仓库没有调用方，路由留给窗口与 service 自己。mod 用 `collie api POST /coordinator/restart` 重启协调者；automations 在 Settings 里配。`autopilot` 留着：它唤醒的 agent 按它的 prompt 用 `collie autopilot progress` / `complete`。
 
 ## 3. Coordinator 命令
 

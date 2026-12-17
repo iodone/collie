@@ -1,4 +1,4 @@
-// The commands that only hand a flow what it needs: what the service answers for `collie auto`,
+// The commands that only hand a flow what it needs: what the service answers for `collie autopilot`,
 // `collie feedback send` and `collie artifact`. The orchestration
 // (what a tick does, what an Accept writes) stays in CollieService; this is the adapter layer
 // between its runtime and those flows.

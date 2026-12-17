@@ -449,7 +449,7 @@ export class CollieService {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
-  /** What is waiting to be told, taken (`collie notifications`): the Inbox shows each once. */
+  /** What is waiting to be told, taken: the Inbox shows each once. */
   takeNotifications(): Json {
     return { notifications: takeNotifications(this.db) };
   }
@@ -1721,7 +1721,7 @@ export class CollieService {
    *  links to. */
   async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
 
-  /** Every live Assistant on every machine reachable from here (`collie assistants`). */
+  /** Every live Assistant on every machine reachable from here (`collie machine reach --assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
@@ -1731,7 +1731,7 @@ export class CollieService {
   }
 
   /** A message to another Assistant, here or on a machine reachable from here
-   *  (`collie tell-assistant <target> <text>`). */
+   *  (`collie machine tell <target> <text>`). */
   async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
       target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(),
@@ -1752,7 +1752,7 @@ export class CollieService {
     return input.map ? map : reachView(map);
   }
 
-  /** What the retry pass remembers of each terminal it is carrying (`collie retries`). */
+  /** What the retry pass remembers of each terminal it is carrying: the pass's own rows. */
   retryRows(): Json {
     return readPassState(this.db, "retries");
   }
