@@ -19,7 +19,7 @@ kernel/                  # 纯域：无 IO，bun test 直接跑
   task.ts                # Task 状态机 todo / running / ready / done 与合法转移
   task-proof.ts          # Proof 模型
   labels.ts              # herdr.* 标签 schema：写、校验、读
-  task-status.ts         # 状态 / Work / Attention 推导
+  task-status.ts         # 状态 / Inbox 条目 / Attention 推导
 plugins/                 # 只做 IO，不做判断
   agent/herdr.ts         # herdr 终端与 Receipt 等待
   agent/coordinator.ts   delivery/*

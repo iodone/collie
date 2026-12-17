@@ -1,5 +1,6 @@
 # Collie · Design Specification
 
+
 > 规则源：`design/tokens.js` 是 Collie 几何、字阶与状态色的唯一参数源；`design/direction.md` 锁定视觉方向；本文解释结构与理由。Herdr `theme()` 是宿主颜色的外部真源。
 
 ## 0. 规则源与改动方向
