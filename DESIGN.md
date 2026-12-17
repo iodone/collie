@@ -1,5 +1,7 @@
 # Collie · Design Specification
 
+> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+
 > 规则源：`design/tokens.js` 是 Collie 几何、字阶与状态色的唯一参数源；`design/direction.md` 锁定视觉方向；本文解释结构与理由。Herdr `theme()` 是宿主颜色的外部真源。
 
 ## 0. 规则源与改动方向

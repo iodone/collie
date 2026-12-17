@@ -1,5 +1,7 @@
 # collie
 
+> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+
 **herdr 的双循环插件：事件进，判断，行动出。**
 
 ```

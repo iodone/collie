@@ -1,5 +1,7 @@
 # Collie Collaboration Protocol
 
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是输入，Work 是视图）。
+
 **核心：** Coordinator 判断，Driver 执行，Role agent 承担局部 role，Task 记录事实。
 
 ## 0. Autoloop

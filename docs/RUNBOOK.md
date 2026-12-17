@@ -125,7 +125,7 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 
 ## 状态与队列
 
-只有实际创建新 Task 或可行动 Request 时才发送一次通知：service 写入 `$HOME/.local/state/collie/notifications/<work-or-request.id>.json`，Inbox 读取后立即消费删除。续接同一 Task、Todo / Working / Needs you / Settled 投影变化、noop 判断、pending Coordinator invocation、内部调用失败、刷新、重启和历史扫描都不通知；已消费文件不会重放，未消费文件在下次 Inbox 打开时仍可提示。
+只有实际创建新 Task 或可行动 Request 时才发送一次通知：service 在 `pass_state` 里写一行通知，Inbox 读取后立即消费删除。续接同一 Task、Todo / Working / Needs you / Settled 投影变化、noop 判断、pending Coordinator invocation、内部调用失败、刷新、重启和历史扫描都不通知；已消费文件不会重放，未消费文件在下次 Inbox 打开时仍可提示。
 
 - Decision 只表示 dispatch / continuation / delivery / noop 的不可变判断，记录 why、actions、来源 / Task 等 refs、`decided_by` 和 `decided_at`。Decision 没有生命周期状态，也不包含 Question、Approval、Request 或 Card。
 - Request 是独立、不可变的人类输入 fact，包含 `kind: question | approval`、`request_id`、prompt、可选 `context_ref`、Task / Receipt refs、`action_ref` 和 `supersedes_ref`。`context_ref` 指向 UI 用于推导 choices 的不可变来源 facts；Request 不保存 reply options 或 Suggestions。Question Request 可以由 Coordinator 产生且不关联 Task 或 Decision；Approval Request 由 service guard 为 Decision 中精确的 guarded action 产生，并以不可变 `action_ref` 链接该 action。
@@ -135,7 +135,7 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 - 匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze。Pending Request 由 Request 与 Reply 事实推导：没有 final Reply、未被后续 Request 的 `supersedes_ref` 取代，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）时才待答复。snooze 到期后同一 Request 重新 pending，即使 later Reply 仍存在；UI 展开或本地关闭只是视图状态。
 - Inbox active items 只来自 Task 和 pending Requests。pending Coordinator invocation、noop 判断、内部 invocation failure 和已被取代的历史不创建 active Work；orphan Task 与没有 Task 或 Decision 的有效 Question Request 仍保持可见。
 - Work 的 Todo / Working / Needs you / Settled 是 Task、pending Request、Reply、Receipt、Delivery、live agent 与 UI Suggestions 的只读投影，不写回 Ledger 或 task store。精确规则见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)；running 且 live agent 明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
-- `~/.local/state/collie/queue.json` 是 Ledger 与 Task store 的用户态投影，包含 Task 和 pending Requests，**不是**内部调用记录或全部 Decision 的镜像；Todo / Working 也不是等待 Decision 的队列。
+- Inbox 是 Ledger 与 task 库的用户态读时投影（`kernel/projection.ts`），包含 Task 和 pending Requests，**不是**内部调用记录或全部 Decision 的镜像；Todo / Working 也不是等待 Decision 的队列。
 - Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。
 - Settled 必须同时满足 Task `done` 和没有 current pending Request；Task done 但仍有 pending Request 时不投影 Settled。Accept / Archive 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
 - Ticket 默认打开最左侧 Detail，展示 Task 元信息、pending Request / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。

@@ -67,7 +67,7 @@ CollieService 是运行状态的唯一写入者与查询协调者。`collie` 是
 
 Decision、Request、Reply、Task、Receipt、Delivery、调度与恢复由 service 统一接管。查询也由 service 汇总后返回一致视图，CLI 和 Inbox 不分别拼接存储事实。安装、升级、doctor、service 进程控制属于启动与运维边界；Secret vault 保留独立的安全边界，秘密值不进入普通业务状态流。
 
-UI 的聚合读取只经过 `lib/collie-client.js` 这一个门。mod 运行在没有网络权限的沙盒里（Herdr.app 没有 `network.client` entitlement，mod 自己的 `fetch` 连不上 127.0.0.1），所以 client 通过 Herdr 的 bridge 运行已安装的 `collie`（`collie inbox list` / `collie receipt list` / `collie api …`），由 CLI 去问 service。返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。UI 不直接读取 `queue.json`、`ledger.json` 或 Receipt 文件，也不自己拼 CLI 参数。
+UI 的聚合读取只经过 `lib/collie-client.js` 这一个门。mod 运行在没有网络权限的沙盒里（Herdr.app 没有 `network.client` entitlement，mod 自己的 `fetch` 连不上 127.0.0.1），所以 client 通过 Herdr 的 bridge 运行已安装的 `collie`（`collie inbox list` / `collie receipt list` / `collie api …`），由 CLI 去问 service。返回带 origin 的 Task、pending Request、orphan Ticket、Task groups、Receipts / Delivery 和不可变 Decision / Reply history。UI 不直接读数据库，也不自己拼 CLI 参数。
 
 ### 1.3 双循环
 
@@ -115,40 +115,101 @@ flowchart TB
 
 ## 2. 基础概念
 
+这一节是词汇的唯一真源。别的文档用到这些词，按这里的定义读。
+
+### 2.1 核心六个
+
+双循环只需要六个概念，少一个循环就断：
+
 | 概念 | 含义 | 边界 |
-|---|---|---|
-| **Space** | 协作域：Coordinator、policy、Inbox、用户上下文 | 不是 git repo |
-| **Project** | 执行域：repo、folder、worktree、task store | 不决定谁来判断 |
-| **Message** | 进入 Coordinator 的一条消息；正文落 data_ref | 不是指令 |
-| **Event** | `source=event` 的 Message；按 source + key 去重 | 不是指令 |
-| **Human message** | `source=human` 的 Message；人在 chat / IM 里说的话 | 不伪造 Event |
-| **Decision** | 不可变业务判断：是否投递、续接、delivery 或 noop，含 actions、引用、作者和时间 | 没有生命周期，也不包含 Request / Card；Driver 不写入 |
-| **Request** | 独立不可变的 `question / approval` 人类请求，含稳定 `request_id` | 不属于 Decision；approval 通过 `action_ref` 引用具体动作 |
-| **Reply** | 不可变的人类 Message；回答 Request 时携带 `request_id` | 是答复事实，不自动生成 Decision |
-| **Suggestion** | 根据 Task / Request 现状动态生成的回复建议 | 只是 UI 提示，不持久化，也不是 Decision |
-| **Work / Ticket** | 一个 Task 或 pending Request 要交付的工作 | Task + Request + Receipt + live agent 的只读投影 |
-| **Task** | Work 的执行事实：worktree、driver、status、receipt | 唯一执行状态机：`todo / running / ready / done`，由 service（`plugins/task/`）维护 |
-| **Driver** | Task 的执行所有者；读 playbook，自己工作或启动 role agent | 不是 Coordinator |
-| **Playbook** | 交给 driver 的工作编排 prompt | driver 的本地执行说明 |
-| **Role** | 职责、禁项、输入输出 | 不是 agent 名 |
-| **Policy** | 内置规则 + per-space 用户规则 | Coordinator 只能起草，不能自改 |
-| **Inbox** | Task 和 pending Request 的用户态读时投影 | 不展示控制面，不写回 Ledger |
-| **Ledger** | 只追加的协调事实日志 | Message / Case / Decision / Request / Receipt / Delivery 的真源；Task 持久事实在 task store |
+|:--|:--|:--|
+| **输入（Message）** | 进入判断面的一条记录 | 不是指令；正文是资料，只按引用取 |
+| **判断（Decision）** | 不可变的一次判断，含 actions | 没有生命周期，不含 Request |
+| **动作（Action）** | 判断的输出，四种：`spawn_task` / `ask` / `egress` / `noop` | 不是状态 |
+| **执行（Task）** | 唯一执行状态机 `todo / running / ready / done` | 由 service 维护；driver 不写判断 |
+| **回执（Receipt）** | 内循环交回的结果 | 只能续接同一个 Task，不能开新 Task |
+| **人（Human）** | 裁决者 | 只有需要决定、授权、验收时才被问 |
+
+### 2.2 一条输入只有两个属性
+
+| 属性 | 取值 | 决定什么 |
+|:--|:--|:--|
+| `source` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
+| `about` | 新诉求 / 已有 work 的回执 | **能力**：能不能开 Task |
+
+来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是**适配器**，不是输入的种类。
+
+### 2.3 归属四类
+
+不在「输入 → 判断 → 动作 → 执行 → 回执」这条链上的概念，一律降级：
+
+| 类 | 判据 | 成员 |
+|:--|:--|:--|
+| **适配器** | 只把世界发生的事变成输入，不判断 | poll、intake（HTTP 与 `incoming/` 丢文件）、ticket、turn、reply、receipt、automation |
+| **流转控制** | 决定什么时候判、判几次、要不要再问 | lane、ingress 去重、pending Request、supersedes |
+| **策略** | 可替换的判断依据 | ruleset / policy、playbook、role、driver、settings、catalog |
+| **特性** | 自带状态、骑在循环上，循环不依赖它 | pass、artifact、machine、assistant、feedback、backup、vault、install |
+
+下面这些名字仍然要用，它们是上面四类的成员，不是第七类：
+
+| 概念 | 含义 | 归属 |
+|:--|:--|:--|
+| **Space** | 协作域：Coordinator、policy、Inbox、用户上下文 | 策略的边界 |
+| **Project** | 执行域：repo、folder、worktree、task 库 | 执行的环境 |
+| **Driver** | Task 的执行所有者；读 playbook，自己工作或启动 role agent | 策略（执行侧） |
+| **Playbook** | 交给 driver 的工作编排 prompt | 策略 |
+| **Role** | 职责、禁项、输入输出 | 策略 |
+| **Inbox** | Task 和 pending Request 的用户态读时投影 | 视图 |
+| **Work** | 一个 Task 或 pending Request 要交付的工作 | 视图：Task + Request + Receipt + live agent |
+| **Suggestion** | 根据现状动态生成的回复建议 | 视图，不持久化 |
+| **Ledger** | 只追加的协调事实日志 | 事实的容器 |
 
 关系：
 
 ```text
 Space
   └── Project
-        └── Work / Ticket
+        └── Work（视图）
               ├── Task
               │     ├── Driver
               │     └── Role agents
-              ├── Decision / Request / Reply history
+              ├── Decision / Request / Reply 历史
               └── Receipt / Delivery
 ```
 
----
+### 2.4 状态三类
+
+| 类 | 判据 | 存法 | 谁 |
+|:--|:--|:--|
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | event、message、case、decision、request、receipt、delivery |
+| **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
+| **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
+
+### 2.5 命名约定
+
+| 词 | 只指 |
+|:--|:--|
+| Message | 伞概念：任何进入判断面的记录（**含** event） |
+| event / message | 账本 kind（现状见 §2.6） |
+| ticket | 输入：人直接要一份 work。**不指视图**——视图在文档里叫 Work；UI 上仍标着 "Ticket"，待改 |
+| 任务层 | 指 herdr；文档里不再用 herdr 指代它 |
+| store | 只指 task 库；artifact 的叫 artifact 库，state 的叫 state 库 |
+| pass / flow / lane | pass = 一次调度里跑的东西；flow = 一个命令的实现；lane = 一个对象的串行槽 |
+
+### 2.6 待落地
+
+本文写的是架构的语言；代码还有几处没跟上。改完一项划掉一行：
+
+| 架构 | 代码现状 |
+|:--|:--|
+| 输入只有 `source` + `about` | 还有 `kind`（event / message，与 `source` 冗余）、`type`（外部事件类型与 Collie 自己的四个标签混在一个字段）；能力只有 `acceptReceipt` 里一句 throw，`retryMessage` 漏了 |
+| 回执是一个事实 | receipt 事实 + `task.ready` message，两个事实描述同一件事 |
+| 一个 space 只有一个判断者 | 五条 `decide` 来源：ticket / ticket adopt 写死、turn 用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 task，连输入都不产生 |
+| 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcome` 是事实的缓存；`lanes.decision_ids` 可由事实推导 |
+| 实体只存当前状态 | task 35 列里只有 4 列被查；`rest` / `absent` / 三个值列并存 |
+| 备忘一个 owner 一行 | `pass_state` 是键级行，一张表混了三种用法 |
+| 没有 `case` 这个概念 | case 仍是事实的一种，13 处读 |
+| 视图叫 Work | Inbox / Ticket Detail 等界面仍把视图标成 "Ticket"（`PRODUCT.md` 19 处） |
 
 ## 3. 架构层次
 
@@ -256,19 +317,20 @@ Coordinator 分析中只在来源 Event 或 Chat 上显示 Coordinating，不形
 
 ### 4.1 输入
 
-| 输入                | 入口                                                | 处理                                           |
-| ----------------- | ------------------------------------------------- | -------------------------------------------- |
-| **Event**         | `POST /v1/ingress`（HTTP，app key），或 service 按 source **轮询**外部 API（`service/poll.ts`） | 归一成同一个内部 Message（身份 = `object.id @ revision.value`），`source + key` 去重、归并、space 解析；随后进入一次性 Coordinator job |
-| **Human message** | Coordinator chat（UI） | 直接进入该 space 的 Coordinator；写 human Message，不经过 ingress、Event dedupe/merge/hops |
+一条输入只有两个属性（§2.2）；入口是适配器，管道是同一条：
 
-- `/v1/ingress` 是唯一的对外 ingress contract，而且只走 HTTP：Collie 只有一个 HTTP API，命令路由与 ingress 路由都在上面，没有 Unix socket。human Message 不走它。
+| 输入 | `source` | `about` | 入口 | 处理 |
+|:--|:--|:--|:--|:--|
+| 外部事件 | `event` | 新诉求 | `POST /v1/ingress`、`incoming/` 丢文件、service 按 source 轮询 | 按 `source + key` 去重、归并、计 hops、解析 space；随后进 Coordinator |
+| 人的话 | `human` | 新诉求 | `collie ticket create`、`collie decision commit`、`collie reply` | 直接进该 space 的 Coordinator，不走 ingress |
+| 回执 | `collie` | 已有 work 的回执 | 任务层交回 | 只能续接 / 投递 / 问 / 不动，**不能开新 Task** |
+
+- `/v1/ingress` 是唯一的对外 HTTP ingress；丢文件是它的另一种传输，不是另一种输入。
 - 每次调用都要 `Authorization: Bearer <app key>`；app 只能把事件投进它自己的 Space，事件里写了别的 Space 就拒绝。
 - 外部系统的事件由 service **拉取**，没有 vendor webhook 入站面：轮询按机器级 `poll.every` 触发（所有 source 同一个节奏），读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即 `duplicate`，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作为 primary，但 service 写独立的 Question Request 让人确认，不静默选边，也不伪造 Decision。
-- Chat 的判断通过 `collie` CLI 落库：`collie ticket create` / `collie decision commit` 调用 service 的本地 `/ticket` / `/coordinator/result` 路由，不是 ingress。
-- Event 由 ingress 交给一次性 Coordinator；chat 直接进入交互式 Coordinator。两者使用同一套 Message / Case / Decision 契约，但会话和投递目标不同。
-
-Event 正文只通过 `data_ref` 读取；人的消息不需要伪造 Event。
+- 人的话通过 `collie` CLI 落库（`/ticket`、`/coordinator/result`、`/reply` 路由），不是 ingress。
+- 正文在承载它的事实里（`content`），`data_ref` 指向那个事实；agent 用 `collie message read <ref>` 读，命令核对摘要。
 
 ### 4.2 输出
 
@@ -842,7 +904,7 @@ skill 只描述 `collie` 命令面，不描述 service 的内部路由或传输�
 | 重试 delivery | `collie decision deliver` | `POST /deliver` | 结构化 Reply 授权后 delivery 失败时使用 |
 | 读 Ticket | `collie ticket show` | `GET /ticket/show` | service 返回 Task + Request / Reply + Receipt / Delivery 一致视图 |
 | 执行 Task 命令 | `collie task ...` | `POST /task` | 十二个子命令统一接管；service 自己执行（`service/main.ts` → `service/flows/task-*`），没有内部 Task CLI |
-| 读 Receipt | `collie receipt list [--task T]`（`/receipts/:id` 经 `collie api`） | `GET /receipts`、`GET /receipts/:id` | Receipt 文件只由 service 写入和查询 |
+| 读 Receipt | `collie receipt list [--task T]`（`/receipts/:id` 经 `collie api`） | `GET /receipts`、`GET /receipts/:id` | Receipt 是事实，只由 service 写入和查询 |
 | 接入 orphan task | `collie ticket adopt` | `POST /ticket/adopt` | service 读取 Task 后建立关联，不重复 spawn |
 | 聚合状态 | `collie service status` | `GET /status` | service 汇总 Herdr / Coordinator / Task 状态 |
 | 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 自己执行（`service/flows/artifacts.ts`）；远端走远端 service |
@@ -921,79 +983,43 @@ Chat 不经过 `/v1/ingress`。它通过 `collie decision commit` 提交 Coordin
 
 ### 9.8 持久化存储
 
-Collie 的状态分三类，不混在同一个文件里：
+一个 SQLite 数据库（`~/.local/state/collie/state.db`）持有全部运行状态。配置、内容和密钥仍然是文件。
 
-1. **协调记忆**：Message / Case / Decision / Request / Receipt / Delivery；Reply 是 source=human 的 Message
-2. **执行事实**：task store、worktree、artifact
-3. **投影与 IPC**：queue、ingress snapshot、brief、job、receipt 文件
+#### 三类状态怎么落
 
-#### 状态目录 `~/.local/state/collie/`
+| 类 | 表 | 存法 |
+|:--|:--|:--|
+| 事实 | `facts` | 12 个索引列 + `body`；形状归 `protocol/*.schema.json` |
+| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes` | 身份列 + 被查的列 + 一个 JSON 值 |
+| 备忘 | `pass_state` | `(pass, scope, key, value, at)` |
 
-| 路径 | 写入者 | 作用 | 可否重建 |
-|---|---|---|---|
-| `ledger.json` | service / `Ledger` | Message、Case、Decision、Request、Receipt、Delivery 的 append-only 历史 | 否，是协调记忆的唯一真源 |
-| `queue.json` | service | Task 和 pending Request 的 Inbox 用户态投影 | 是，service 启动时从 Ledger 与 Task store 重写 |
-| `ingress.json` | service / `Ingress` | 去重、归并 lane、事件代表快照 | 运行态；用于重启后继续去重 |
-| `intake/ev_*.json` | `service/intake.ts` | generic intake 的 Event 正文 | 外部数据，不重建 |
-| `event-bodies/ev_*.md` | `service/poll.ts` / native client | 归一后的 Event 正文 | 外部数据，不重建 |
-| `ingress-activity.json` | service | 每个 source 与 app 的上次时间、计数与最近错误 | 运行态；丢了只是少一次计数 |
-| `tickets/msg_*.md` | `createTicket` | human ticket 的 brief 正文 | 人提供的输入 |
-| `turns/msg_*.json` | `commitCoordinatorResult` | Coordinator chat 提交的 CoordinatorResult 输入 | 人/agent 提供的输入 |
-| `briefs/*.md` | `renderBrief` | 渲染后的可信 task brief（playbook / role 按路径引用） | 可由 Decision 与当时的 playbook / role 文件、driver 模板、CLI skill、runner 配置重建；任一改动后不可复现 |
-| `receipts/rc_*.json` | `acceptReceipt` | task ready 的三件套（summary/details/proof） | 与 Ledger Receipt 对应 |
-| `notifications/<work-or-request.id>.json` | `#notifyNewTicket` | 新 Task 或可行动 Request 的 pending 通知 | Inbox 消费后删除；不是业务历史或持久去重状态 |
-| `ruleset.json` | installer / 人 | 护栏、预算、hops 配置 | 配置，不是运行历史。预算耗尽由 Task `todo` + hold metadata 表达；Reply 建议“立即执行这个任务”，由新 Decision 续接；Archive 完成当前 Task 并保留 Reply 事实，不生成 Needs you Request |
-| `api.json`、`service.log` | service / 运维 | HTTP API 端点、日志、Coordinator 运行时指针 | 运行态，不是业务事实 |
+写：事实是一次 `INSERT`；实体是行级 upsert；备忘是整体替换。
 
-写文件的方式：
+正文（事件、ticket、turn、reply、receipt）不落盘：正文在承载它的事实里，`data_ref` 指向那个事实，`collie message read <ref>` 按 `(kind, id)` 点查并核对摘要。
 
-- `ledger.json`：进程内追加后写临时文件，再 `rename` 成正式文件；不直接原地改历史。
-- `queue.json` / `ingress.json`：同样临时文件 + `rename`，避免读到半截 JSON。
-- 正文文件使用 `0600`；Event 正文用 `sha256` 校验，读取后先核对。
-
-#### 执行事实 `~/.local/share/collie/`
+#### 仍然是文件的
 
 | 路径 | 写入者 | 作用 |
 |---|---|---|
-| `tasks/<slug>.json` | service | 每个 folder/repo 的 task 列表、生命周期、agents、worktree 指针 |
-| `tasks/.*.json`、`tasks/.*.lock` | service | 各 pass 的 metadata（.news / .held / .seen / .home / .retries / .reactions / .autopilot）、锁与临时文件 |
-| `worktrees/<repo>/<branch>` | service / git | task 的隔离 worktree；可能含未提交改动 |
-| `artifacts/` | `collie artifact` | proof 和产物文件；Task/Receipt 只保存引用 |
+| `api.json` | service | HTTP 端点；CLI 靠它找到 service |
+| `settings-snapshot.json` | service | Settings 页的读时快照 |
+| `policy-initialized` | service | 一次性标记 |
+| `incoming/` | 外部 | 丢文件式的输入，service 轮询消费 |
+| `service.log`、`settings-page.log` | service / mod | 日志 |
+| `~/.config/collie/**` | 人 / installer | 配置：`roles/`、`playbooks/`、`skills/`、`coordinator.json`、`settings.json`、`sources.json`、`workspaces.json`、`ruleset.json` |
+| `~/.local/share/collie/templates/` | installer | system role prompt |
+| `artifacts/files/`、worktrees | `collie artifact` / git | 内容与未提交代码 |
+| vault | 三个写入者 | 密钥；自己的文件、自己的权限，不进业务状态 |
 
-`tasks/<slug>.json` 是 **service 写的执行事实**，不是 Ledger 的副本；Inbox 读它来做投影。
+#### 备份与恢复
 
-#### 配置目录 `~/.config/collie/`
+- 备份轮次用 `VACUUM INTO` 存一份数据库快照（`collie-state.db`）。
+- `collie state dump` 导出全部表——排序、缩进的文本，可 grep、可 diff；`collie state import` 接受快照或 dump，导入后跑 `PRAGMA integrity_check` 与外键检查。
+- 导入是破坏性的：它替换全部表。
 
-配置不是运行历史：
+#### 清理粒度
 
-```text
-roles/*.md
-playbooks/*.md
-skills/cli/SKILL.md
-coordinator.json
-settings.json
-sources.json
-workspaces.json
-```
-
-system role prompt 在 `~/.local/share/collie/templates/`；布局和 Herdr 自身状态在 `~/.config/herdr-app/`。
-
-#### Work 状态不落盘
-
-`Todo / Working / Needs you / Settled` 以及 `Working · reviewing`、`Working · verifying` 都是读时投影：
-
-```text
-Work = f(Task.state, pending Request, Reply, Receipt, Delivery, task.live, Herdr terminals)
-```
-
-- Task `state` / `live` 来自 `~/.local/share/collie/tasks/<slug>.json` 与 Herdr labels。
-- Request、Reply、Receipt 和 Delivery 来自 Ledger；Pending Request 由 request_id 匹配、supersession 和 snooze 事实推导。
-- terminal / pane / agent 的实时状态来自 Herdr core（`hc ls` / `hc get` / labels）。
-- `ticketStage()` 在 `lib/inbox-queue.js` 计算，不写第二个状态机。
-
-因此删除 `queue.json` 只会让 Inbox 暂时失去投影；删除 `ledger.json` 会丢失协调历史；删除 task JSON 会丢失执行事实；删除 worktree 会丢失未提交代码。三者不能用同一个清理动作处理。
-
----
+协调记忆和执行事实现在共用一个文件，删掉它两者都没了；清理粒度落在表上。删 `facts` 丢协调历史，删 `tasks` 丢执行事实，删 worktree 丢未提交代码——三者不能用同一个动作。
 
 ## 10. 结论
 
