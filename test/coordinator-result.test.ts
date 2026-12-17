@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { coordinate } from "../kernel/coordinator.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { openStateDb } from "../plugins/state/db.ts";
-import { humanMessage } from "../kernel/message.ts";
+import { humanInput } from "../kernel/input.ts";
 import { askOf } from "../protocol/invariants.mjs";
 
 const fixture = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
@@ -30,13 +30,13 @@ const noop = () => ({
 const envelope = (decision: Record<string, unknown> = noop()) => ({ decision, request: null, message: null });
 const dispatchFor = (n: number, origin: "event" | "human" = "event") => {
   const id = `msg_result${String(n).padStart(8, "0")}`;
-  const message = origin === "human" ? humanMessage({
+  const message = origin === "human" ? humanInput({
     id, space: "alpha", key: `human:${n}`, type: "human.turn", title: "Chat",
     dataRef: "/tmp/chat.md", dataDigest: `sha256:${"0".repeat(64)}`, at: at().toISOString(),
   }) : {
     ...structuredClone(fixture), id, key: `result:${n}`, space_candidates: ["alpha"], hops: 0,
   };
-  return { kind: "coordinator" as const, laneKey: `lane:${n}`, space: "alpha", message };
+  return { kind: "coordinator" as const, laneKey: `lane:${n}`, space: "alpha", input: message };
 };
 const spawn = (access = "edit", object?: { kind: string; id: string }) => ({
   kind: "spawn_task", risk_tags: [],
@@ -69,7 +69,7 @@ describe("public kernel CoordinatorResult", () => {
       risk: { tags: [], requires_approval: false },
     });
     expect(result.decision.id).toStartWith("dc_");
-    expect(result.decision.input_ref).toBe(dispatchFor(1).message.id);
+    expect(result.decision.input_ref).toBe(dispatchFor(1).input.id);
     expect(result.decision).not.toHaveProperty("state");
     expect(ledger.decisions).toEqual([result.decision]);
     expect(() => ledger.append("decision", result.decision)).toThrow("duplicate decision id");
@@ -84,7 +84,7 @@ describe("public kernel CoordinatorResult", () => {
       ...structuredClone(fixture), id: "msg_receipt0001", key: "rc_1", source: "collie",
       space_candidates: ["alpha"], hops: 0,
     };
-    await expect(coordinate({ kind: "coordinator", laneKey: "lane:receipt", space: "alpha", message: receipt }, {
+    await expect(coordinate({ kind: "coordinator", laneKey: "lane:receipt", space: "alpha", input: receipt }, {
       ledger, ruleset, now: at,
       decide: () => envelope({ why: "再来一个", actions: [spawn()], run: { kind: "build", task_ref: null } }),
     })).rejects.toThrow(/receipt cannot spawn/);
@@ -117,7 +117,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(result.message).toBeNull();
     expect(askOf(result.request)).toMatchObject({ kind: "question", prompt: "需要选择哪个目标？" });
     expect(result.request).toMatchObject({
-      space: "alpha", input_ref: dispatchFor(3).message.id,
+      space: "alpha", input_ref: dispatchFor(3).input.id,
       decided_by: "coordinator", decided_at: at().toISOString(),
     });
     expect(result.request?.id).toStartWith("dc_");
@@ -220,7 +220,7 @@ describe("public kernel CoordinatorResult", () => {
   test("hops overflow returns a Question Request and no dispatchable Decision", async () => {
     const ledger = scratch();
     const dispatch = dispatchFor(14);
-    dispatch.message.hops = ruleset.max_hops;
+    dispatch.input.hops = ruleset.max_hops;
     const result = await coordinate(dispatch, {
       ledger, ruleset, now: at,
       decide: () => envelope({ why: "尝试继续委派", actions: [spawn()], run: { kind: "build", task_ref: null } }),
@@ -263,7 +263,7 @@ describe("public kernel CoordinatorResult", () => {
     const ledger = scratch();
     let job: any = null;
     const dispatch = dispatchFor(90);
-    dispatch.message.revision = { kind: "git", value: "814d388a", ref: "feat/x" };
+    dispatch.input.revision = { kind: "git", value: "814d388a", ref: "feat/x" };
     await coordinate(dispatch, {
       ledger, ruleset, now: at,
       activeTasks: [
@@ -289,13 +289,13 @@ describe("public kernel CoordinatorResult", () => {
     const jobs: any[] = [];
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
     const withoutRevision = dispatchFor(91);
-    delete withoutRevision.message.revision;
+    delete withoutRevision.input.revision;
     await coordinate(withoutRevision, {
       ledger, ruleset, now: at, activeTasks,
       decide: (job) => { jobs.push(job); return envelope(); },
     });
     const other = dispatchFor(92);
-    other.message.revision = { kind: "etag", value: "W/\"abc\"" };
+    other.input.revision = { kind: "etag", value: "W/\"abc\"" };
     await coordinate(other, {
       ledger, ruleset, now: at, activeTasks,
       decide: (job) => { jobs.push(job); return envelope(); },
@@ -308,7 +308,7 @@ describe("public kernel CoordinatorResult", () => {
   test("a stale Task cannot be closed silently: the kernel asks instead", async () => {
     const ledger = scratch();
     const dispatch = dispatchFor(95);
-    dispatch.message.revision = { kind: "git", value: "814d388a" };
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
 
     const asked = await coordinate(dispatch, {
@@ -329,7 +329,7 @@ describe("public kernel CoordinatorResult", () => {
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
     const withRevision = (n: number) => {
       const dispatch = dispatchFor(n);
-      dispatch.message.revision = { kind: "git", value: "814d388a" };
+      dispatch.input.revision = { kind: "git", value: "814d388a" };
       return dispatch;
     };
 
@@ -375,7 +375,7 @@ describe("public kernel CoordinatorResult", () => {
 
     const other = dispatchFor(42);
     other.space = "beta";
-    other.message.space_candidates = ["beta"];
+    other.input.space_candidates = ["beta"];
     await expect(coordinate(other, {
       ledger, ruleset, now: at,
       decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request?.id }, message: null }),
@@ -412,7 +412,7 @@ describe("public kernel CoordinatorResult", () => {
     });
     expect(result).toMatchObject({
       request: null, message: null,
-      decision: { decided_by: "system", input_ref: dispatchFor(15).message.id, actions: [{ kind: "noop" }] },
+      decision: { decided_by: "system", input_ref: dispatchFor(15).input.id, actions: [{ kind: "noop" }] },
     });
     expect(result.decision).not.toHaveProperty("state");
     expect(ledger.decisions).toHaveLength(2);
@@ -427,7 +427,7 @@ describe("a spawn about an object an active Task already covers", () => {
   const taskObjects = { "SD-2": { kind: "mr", id: "olap/sol-datum!90" } };
   const about = (n: number, id = "olap/sol-datum!90") => {
     const dispatch = dispatchFor(n);
-    dispatch.message.object = { kind: "mr", id };
+    dispatch.input.object = { kind: "mr", id };
     return dispatch;
   };
   const review = () => envelope({ why: "复审这条 MR", actions: [spawn()], run: { kind: "review", task_ref: null } });

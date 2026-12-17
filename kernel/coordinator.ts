@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { aboutOf, occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
+import { aboutOf, occurrenceKey, projectInput, sameObject } from "./input-shape.ts";
 import { askOf } from "../protocol/invariants.mjs";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
@@ -41,7 +41,7 @@ const assertValid = (value: unknown, urn: string) => {
   const result = protocol.validate(value, urn);
   if (!result.valid) throw new Error(`${urn}: ${JSON.stringify(result.errors)}`);
 };
-const messageOf = (dispatch: Dispatch): Json => dispatch.message;
+const inputOf = (dispatch: Dispatch): Json => dispatch.input;
 
 function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
@@ -110,19 +110,19 @@ function buildAsk(
   proposal: Json,
 ): Json {
   if (!dispatch.space) throw new Error("an ask requires a resolved space");
-  const message = messageOf(dispatch);
+  const input = inputOf(dispatch);
   const prompt = String(proposal.prompt ?? "").slice(0, 200);
   return {
     id: ledgerId("dc"),
-    key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
+    key: input.source === "human" ? input.key : `${input.source}:${input.key}`,
     space: dispatch.space,
-    origin: message.source === "human" ? "human" : "event",
+    origin: input.source === "human" ? "human" : "event",
     input_ref: inputRef,
     why: (prompt || "需要人回答").slice(0, 140),
     decided_by: createdBy,
     decided_at: at,
     occurrence: {
-      object_key: occurrenceKey(message), kind: message.object?.kind ?? "none", round: 1, hops: message.hops ?? 0,
+      object_key: occurrenceKey(input), kind: input.object?.kind ?? "none", round: 1, hops: input.hops ?? 0,
     },
     actions: [{
       kind: "ask", risk_tags: [],
@@ -148,7 +148,7 @@ function buildDecision(
   decidedBy: "system" | "coordinator" | "human" = options.decided_by ?? "coordinator",
 ): Json {
   if (!dispatch.space) throw new Error("decision requires a resolved space");
-  const message = messageOf(dispatch);
+  const input = inputOf(dispatch);
   const run = { kind: proposal.run?.kind ?? "build", task_ref: proposal.run?.task_ref ?? null };
   const proposalAction = proposal.actions?.find((action: Json) => action.kind === "propose_policy");
   // The repository directory a Task runs in: the Decision may name one, the spawn action says it
@@ -156,24 +156,24 @@ function buildDecision(
   const spawnRepodir = proposal.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn?.repodir;
   const repodir = proposal.repodir
     ?? (typeof spawnRepodir === "string" ? spawnRepodir : undefined)
-    ?? message.repodir;
+    ?? input.repodir;
   if (repodir !== undefined) assertRepodir(repodir);
   return {
     id: ledgerId("dc"),
-    key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
+    key: input.source === "human" ? input.key : `${input.source}:${input.key}`,
     space: dispatch.space,
-    origin: options.origin ?? (message.source === "human" ? "human" : "event"),
+    origin: options.origin ?? (input.source === "human" ? "human" : "event"),
     playbook: proposal.playbook ?? options.playbook ?? null,
-    space_candidates: message.space_candidates ?? [dispatch.space],
+    space_candidates: input.space_candidates ?? [dispatch.space],
     input_ref: inputRef,
     why: proposal.why,
     decided_by: decidedBy,
     decided_at: at,
     occurrence: {
-      object_key: occurrenceKey(message),
-      kind: message.object?.kind ?? "none",
+      object_key: occurrenceKey(input),
+      kind: input.object?.kind ?? "none",
       round,
-      hops: message.hops ?? 0,
+      hops: input.hops ?? 0,
     },
     ...(repodir ? { repodir } : {}),
     actions: proposal.actions,
@@ -195,7 +195,7 @@ function validateApproval(request: Json | null, decision: Json | null): void {
 }
 
 export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
-  return systemQuestion(dispatch, at, `hops ${messageOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
+  return systemQuestion(dispatch, at, `hops ${inputOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
 }
 
 /** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
@@ -216,10 +216,10 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   if (!dispatch.space) throw new Error("coordinate requires a resolved space");
   const { ledger, ruleset, decide } = options;
   const at = (options.now ?? (() => new Date()))().toISOString();
-  const message = messageOf(dispatch);
-  const origin = options.origin ?? (message.source === "human" ? "human" : "event");
-  const objectKeyOfMessage = occurrenceKey(message);
-  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfMessage).length + 1;
+  const input = inputOf(dispatch);
+  const origin = options.origin ?? (input.source === "human" ? "human" : "event");
+  const objectKeyOfInput = occurrenceKey(input);
+  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfInput).length + 1;
 
   // What the budget counts is wake-ups: every Decision and Request an earlier judgment left, one
   // per input.
@@ -227,19 +227,19 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
-    const candidate = buildDecision(dispatch, { ...options, origin }, at, message.id ?? null, {
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, input.id ?? null, {
       why: `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 coordinator`,
       actions: [{ kind: "noop", risk_tags: [] }],
       run: { kind: "build", task_ref: null },
     }, nextRound(), "system");
-    const decision = applyGuard(candidate, ruleset, { authoritative: { hops: message.hops ?? 0 } }).decision;
+    const decision = applyGuard(candidate, ruleset, { authoritative: { hops: input.hops ?? 0 } }).decision;
     const result = { decision, request: null, message: null };
     assertValid(result, "urn:collie:coordinator-result:v1");
     ledger.append("decision", decision);
     return result;
   }
 
-  const candidates = message.space_candidates ?? [dispatch.space];
+  const candidates = input.space_candidates ?? [dispatch.space];
   const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
@@ -249,7 +249,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const active = activeAll.slice(0, RECENT_DECISIONS_MAX);
   // A source declares the current version of what it talks about; a Task declares what it covered.
   // Same kind and different value means the Task's conclusion is out of date.
-  const eventRevision = message.revision ?? null;
+  const eventRevision = input.revision ?? null;
   const stale = eventRevision
     ? active.filter((item) => item.task_ref && item.covered_revision
       && item.covered_revision.kind === eventRevision.kind
@@ -269,7 +269,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       primary: dispatch.space, candidates,
       resolution: candidates.length === 1 ? "single" : "remembered",
     },
-    message: projectMessage(message),
+    message: projectInput(input),
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
       bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
@@ -350,14 +350,14 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     // What an input is about decides what may be done with it. A receipt reports work already
     // under way: it can be continued, delivered, answered or left, never turned into a second
     // Task. One place says so, so every entry that judges a receipt is held to it.
-    if (aboutOf(message) === "receipt" && spawns.length) {
+    if (aboutOf(input) === "receipt" && spawns.length) {
       throw new Error("a receipt cannot spawn a Task; it continues the one it reports on");
     }
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest) {
-      request = buildAsk(dispatch, at, message.id ?? null, "system", {
+      request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
@@ -370,7 +370,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     // What this spawn is about: its own declaration first, then the Message's object. A human
     // Message names no object, so a spawn from chat declares one for this gate to see it.
     const declared = spawns[0]?.spawn?.object;
-    const subject = declared && typeof declared.kind === "string" ? declared : message.object;
+    const subject = declared && typeof declared.kind === "string" ? declared : input.object;
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
     const bound = spawns.length && !outputRequest
@@ -381,7 +381,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       )
       : [];
     if (bound.length) {
-      request = buildAsk(dispatch, at, message.id ?? null, "system", {
+      request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
@@ -397,12 +397,12 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     if (proposal.supersedes_ref && !target) throw new Error(`unknown supersedes_ref: ${proposal.supersedes_ref}`);
     if (target && target.space !== dispatch.space) throw new Error("supersedes_ref must belong to the current space");
     const round = target ? target.occurrence.round + 1 : nextRound();
-    const candidate = buildDecision(dispatch, { ...options, origin }, at, message.id ?? null, proposal, round);
+    const candidate = buildDecision(dispatch, { ...options, origin }, at, input.id ?? null, proposal, round);
     if (spawns.length) {
       const step = nextHops(candidate, { max_hops: ruleset.max_hops });
       if (!step.dispatch) {
         if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator ask");
-        request = buildAsk(dispatch, at, message.id ?? null, "system", {
+        request = buildAsk(dispatch, at, input.id ?? null, "system", {
           kind: "question", prompt: step.reason.slice(0, 200), task_ref: null,
         });
         const overflow = { decision: null, request, message: naturalMessage };
@@ -426,7 +426,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     });
     decision = guarded.decision;
     if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a coordinator Request");
-    if (guarded.approval) request = buildAsk(dispatch, at, message.id ?? null, "system", guarded.approval);
+    if (guarded.approval) request = buildAsk(dispatch, at, input.id ?? null, "system", guarded.approval);
   }
   if (outputRequest) {
     if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("CoordinatorResult.request must be an object or null");
@@ -435,7 +435,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       if (!target) throw new Error(`unknown supersedes_ref: ${outputRequest.supersedes_ref}`);
       if (target.space !== dispatch.space) throw new Error("ask supersedes_ref must belong to the current space");
     }
-    request = buildAsk(dispatch, at, message.id ?? null, options.decided_by === "system" ? "system" : "coordinator", outputRequest);
+    request = buildAsk(dispatch, at, input.id ?? null, options.decided_by === "system" ? "system" : "coordinator", outputRequest);
     assertValid(request, "urn:collie:decision:v2");
   }
   validateApproval(request, decision);

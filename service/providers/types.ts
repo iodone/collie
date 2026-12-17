@@ -1,5 +1,5 @@
 import type { ConnectionConfig } from "../ingress-config.ts";
-import type { ObjectFacts } from "../../kernel/message-shape.ts";
+import type { ObjectFacts } from "../../kernel/input-shape.ts";
 
 /** What one item says in this provider's own shape: what identifies it, and the fields a body
  * quotes — the branches an MR runs between and the description it carries. */

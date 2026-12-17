@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { askOf, pendingAsk } from "../protocol/invariants.mjs";
-import { aboutOf, originOf } from "./message-shape.ts";
+import { aboutOf, originOf } from "./input-shape.ts";
 
 type Json = Record<string, any>;
 export type Kind = "input" | "decision" | "delivery";

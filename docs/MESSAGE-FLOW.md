@@ -74,7 +74,7 @@ flowchart LR
 | 入口 | 做了什么 | 位置 |
 |:--|:--|:--|
 | poll | provider 决定 `listUrl` / `headers`；repo × kind × state 三重循环；`key = 对象@updated_at`，`id = ev_` + sha256(`source:key`)[:16]；对象事实由 provider 归一；`change` 由记住的上一次版本算出（第一次 `opened`，之后给变了的字段）；source 声明的 `repo_dirs[repo]` 直接落到 `repodir`（只声明、不推断）；正文进事实的 `content`（含 `raw` 原始对象）；没有 Space 映射则拒绝 | `service/poll.ts`、`service/poll-state.ts`、`service/providers/*.ts` |
-| intake | app key 校验；1 MiB 硬上限；app 只能投进自己绑定的 Space；身份 = 对象 + 版本（`key = object.id @ revision.value`）；**Space 必填**、**revision 必填**（没有版本就分不清重投与更新，宁拒收）；正文进事实的 `content`，且**不含** `native_id` / `key`——投递 id 属于投递 | `service/intake.ts`、`service/answer-server.ts`、`kernel/message-shape.ts` |
+| intake | app key 校验；1 MiB 硬上限；app 只能投进自己绑定的 Space；身份 = 对象 + 版本（`key = object.id @ revision.value`）；**Space 必填**、**revision 必填**（没有版本就分不清重投与更新，宁拒收）；正文进事实的 `content`，且**不含** `native_id` / `key`——投递 id 属于投递 | `service/intake.ts`、`service/answer-server.ts`、`kernel/input-shape.ts` |
 | `collie ticket create` | 发一条 human Message，带 brief / kind / playbook 提示 | `service/main.ts#createTicket` |
 | `collie chat turn` | 聊天侧把人说的话交给 service 判断：一条 human Message（正文是原话）+ 幂等（同一个 `turn_id` 重试返回已存判断，话不同则拒绝） | `service/main.ts` |
 | `collie reply` | 人回答一个待确认的 Decision：一条 human Message，带 `reply.request_id` | `service/main.ts` |

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Ingress } from "../kernel/ingress.ts";
-import { identityProblem, messageKey } from "../kernel/message-shape.ts";
+import { identityProblem, inputKey } from "../kernel/input-shape.ts";
 import { judge, type Verdict } from "../kernel/pipeline.ts";
 import { buildEvent } from "../service/poll.ts";
 import { intakeEvent } from "../service/intake.ts";
@@ -33,7 +33,7 @@ const note = {
 /** Every adapter's output has to be a Message the pipeline can judge, and a valid Event. */
 function conforming(message: Json, ingress: Ingress): Verdict {
   expect(identityProblem(message)).toBeNull();
-  expect(message.key).toBe(messageKey(message.object, message.revision));
+  expect(message.key).toBe(inputKey(message.object, message.revision));
   const validated = protocol.validate(message, "urn:collie:input:v1");
   expect(validated.valid ? [] : validated.errors).toEqual([]);
   return judge(message, (input) => ingress.ingest(input));

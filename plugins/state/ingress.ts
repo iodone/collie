@@ -8,21 +8,21 @@ type Json = Record<string, any>;
 type Lane = { event: Json; open: boolean; dispatch: Json | null; decisionIds?: string[]; cooldown_until?: string; owed?: boolean };
 
 /** The snapshot `Ingress.restore` takes, as the database holds it: an event is a fact, and a lane
- *  points at the one it represents. A dispatch names its lane and space; its message is that event. */
+ *  points at the one it represents. A dispatch names its lane and space; its input is that event. */
 export function readIngress(db: Database): Json {
   const events = (db.query("SELECT source, key, body FROM facts WHERE kind = 'input' AND origin = 'event' ORDER BY seq").all() as { source: string | null; key: string | null; body: string }[])
     .map((row) => [`${row.source}:${row.key}`, JSON.parse(row.body)]);
-  const input = db.query("SELECT body FROM facts WHERE kind = 'input' AND id = ?");
+  const inputRow = db.query("SELECT body FROM facts WHERE kind = 'input' AND id = ?");
   const lanes = (db.query("SELECT * FROM lanes").all() as Record<string, any>[]).flatMap((row) => {
-    const found = input.get(row.input_id) as { body: string } | null;
+    const found = inputRow.get(row.input_id) as { body: string } | null;
     // A lane whose input is gone is not a lane: nothing can judge it.
     if (!found) return [];
-    const message = JSON.parse(found.body);
+    const input = JSON.parse(found.body);
     const data = JSON.parse(row.data) as { dispatch?: Json; decisionIds?: string[] };
     const lane: Lane = {
-      event: message,
+      event: input,
       open: Boolean(row.open),
-      dispatch: data.dispatch ? { ...data.dispatch, message } : null,
+      dispatch: data.dispatch ? { ...data.dispatch, input } : null,
       ...(data.decisionIds ? { decisionIds: data.decisionIds } : {}),
       cooldown_until: row.cooldown_until ?? undefined,
       ...(row.owed === null ? {} : { owed: Boolean(row.owed) }),

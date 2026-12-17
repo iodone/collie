@@ -3,7 +3,7 @@
 
 import type { Database } from "bun:sqlite";
 import { identityOf, Ledger, pointsAtOf, taskRefOf, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
-import { aboutOf, originOf } from "../../kernel/message-shape.ts";
+import { aboutOf, originOf } from "../../kernel/input-shape.ts";
 import { receiptOf } from "../../kernel/ledger.ts";
 
 type Json = Record<string, any>;

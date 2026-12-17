@@ -7,9 +7,9 @@ import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { receiptOf } from "../kernel/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { humanMessage } from "../kernel/message.ts";
+import { humanInput } from "../kernel/input.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { aboutOf, factRef, parseFactRef } from "../kernel/message-shape.ts";
+import { aboutOf, factRef, parseFactRef } from "../kernel/input-shape.ts";
 import { briefText } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
@@ -38,7 +38,7 @@ import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "../plugins/task/objects.ts";
 import { replyInput } from "./reply-input.ts";
-import { projectMessage } from "../kernel/message-shape.ts";
+import { projectInput } from "../kernel/input-shape.ts";
 import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
@@ -509,25 +509,25 @@ export class CollieService {
   async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
     const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
-    this.ledger.append("input", verdict.message);
+    this.ledger.append("input", verdict.input);
     this.#projectIngress();
     const results: CoordinatorResult[] = [];
     const at = this.#at();
     if (verdict.stage === "relevance") {
-      this.#dismiss(verdict.message, verdict.reason, verdict.laneKey, verdict.message.space_candidates?.[0] ?? null, at, verdict.opened);
+      this.#dismiss(verdict.input, verdict.reason, verdict.laneKey, verdict.input.space_candidates?.[0] ?? null, at, verdict.opened);
       this.#projectIngress();
     } else if (verdict.stage === "lane" && verdict.verdict === "duplicate") {
       if (verdict.drift) {
-        this.#notifyFyi(verdict.message.source, verdict.message.merge.object_key, "同一版本的内容变了",
-          `${verdict.message.source} · ${verdict.message.merge.object_key} 的正文与第一次投递不同；第一次的正文仍然有效`,
-          verdict.message.space_candidates?.[0] ?? null, at);
+        this.#notifyFyi(verdict.input.source, verdict.input.merge.object_key, "同一版本的内容变了",
+          `${verdict.input.source} · ${verdict.input.merge.object_key} 的正文与第一次投递不同；第一次的正文仍然有效`,
+          verdict.input.space_candidates?.[0] ?? null, at);
       }
     } else if (verdict.stage !== "lane" || verdict.verdict === "recorded") {
       const result = await this.#dispatch(verdict.dispatch, verdict);
       // A covered object produces no judgment at all: only judgments are reported.
       if (result.decision || result.request || result.message || result.dismissed) results.push(result);
     }
-    return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.message, results };
+    return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.input, results };
   }
 
   async process(event: Json): Promise<CoordinatorResult[]> {
@@ -955,7 +955,7 @@ export class CollieService {
       },
     };
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -1227,7 +1227,7 @@ export class CollieService {
     };
     const driverProfile = resolveRoleRunner(settings, target, "driver").value;
     // How the request that led here asked for the Task to be launched, when it did.
-    const intent = (dispatch.message?.intent ?? {}) as { mode?: string; agent?: string; parent?: string };
+    const intent = (dispatch.input?.intent ?? {}) as { mode?: string; agent?: string; parent?: string };
     const rule = {
       to: {
         kind: "task", space: decision.space,
@@ -1252,7 +1252,7 @@ export class CollieService {
         // same object has to find it instead of spawning beside it. The spawn's own declaration
         // first: a human Message names no object.
         const declared = decision.actions.find((action: Json) => action.kind === "spawn_task")?.spawn?.object;
-        const object = declared ?? dispatch.message?.object;
+        const object = declared ?? dispatch.input?.object;
         if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
           recordObject(this.db, task.ref, { kind: object.kind, id: object.id });
         }
@@ -1289,7 +1289,7 @@ export class CollieService {
       // person is told once — counted up, never asked to decide. Every caller of `coordinate`
       // settles a dismissal here, so no path can drop it.
       try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
-      const message = dispatch.message ?? {};
+      const message = dispatch.input ?? {};
       this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
         "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
       this.#projectIngress();
@@ -1362,7 +1362,7 @@ export class CollieService {
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
-    const message = humanMessage({
+    const message = humanInput({
       id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
@@ -1370,7 +1370,7 @@ export class CollieService {
       ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -1412,7 +1412,7 @@ export class CollieService {
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
-      message = humanMessage({
+      message = humanInput({
         id, space, key: turnKey, title,
         dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(words).digest("hex")}`, at,
         content: words,
@@ -1420,7 +1420,7 @@ export class CollieService {
       });
       this.ledger.append("input", message);
     }
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
     // What a judgment of this turn already left: a retried turn gets that back.
     const persistedDecision = this.ledger.pointingAt("decision", message.id)[0] ?? null;
     const persistedRequest = this.ledger.pointingAt("decision", message.id).find((item) => askOf(item)) ?? null;
@@ -1481,14 +1481,14 @@ export class CollieService {
   #adoptInput(space: string, taskRef: string, title: string, brief: string, kind: string): Dispatch {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
-    const message = humanMessage({
+    const message = humanInput({
       id, space, key: `human:ticket:adopt:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
       intent: { kind, task_ref: taskRef },
     });
     this.ledger.append("input", message);
-    return { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    return { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
   }
 
   /** The one judgment path: whoever asks, the space's judge answers. No caller brings its own
@@ -1608,10 +1608,10 @@ export class CollieService {
   async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
     if (dispatch.kind === "coordinator") {
-      const candidates = dispatch.message?.space_candidates ?? [];
+      const candidates = dispatch.input?.space_candidates ?? [];
       // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
       // same question from the Message itself.
-      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.message ?? {});
+      const choose = verdict ? verdict.stage === "attribute" : needsSpaceChoice(dispatch.input ?? {});
       const decide = choose
         ? () => ({
           decision: null,
@@ -1651,7 +1651,7 @@ export class CollieService {
         this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
         continue;
       }
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, message: lane.event };
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, input: lane.event };
       try {
         await this.#dispatch(dispatch);
       } catch (error) {
@@ -2365,7 +2365,7 @@ export class CollieService {
   async #locateRepoDir(decision: Json, dispatch: Dispatch): Promise<{ ok: true; folder: string } | { ok: false; prompt: string }> {
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace?.folder) return { ok: false, prompt: `space ${decision.space} 没有配置 driver workspace` };
-    const message = dispatch.message ?? {};
+    const message = dispatch.input ?? {};
     const named = typeof message.repo?.path === "string" && message.repo.path ? message.repo.path
       : typeof message.repo?.name === "string" && message.repo.name ? message.repo.name : null;
     if (typeof decision.repodir !== "string") {
@@ -2480,7 +2480,7 @@ export class CollieService {
       const id = ledgerId("msg");
       const dataRef = factRef("input", id);
       const body = JSON.stringify(reply);
-      message = humanMessage({
+      message = humanInput({
         id, space, key: `human:reply:${input.turn_id}`,
         title: (words || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
@@ -2529,7 +2529,7 @@ export class CollieService {
         if (!source) throw new Error("approval source input is unavailable");
         const dispatch: Dispatch = {
           kind: "coordinator", laneKey: source.merge?.lane_key ?? `input:${source.id}`,
-          space, message: source,
+          space, input: source,
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
@@ -2538,7 +2538,7 @@ export class CollieService {
       const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
       const sourceLane = request ? requestInput?.merge?.lane_key : saved.merge.lane_key;
       if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, message: saved };
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, input: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
       const persistedRequest = this.ledger.pointingAt("decision", savedIdentity).find((item) => askOf(item)) ?? null;
       const coordinated = persistedDecision || persistedRequest
@@ -2569,13 +2569,13 @@ export class CollieService {
     return outcome;
   }
 
-  async retryMessage(messageId: string): Promise<CoordinatorResult> {
-    const source = this.ledger.factOf("input", messageId);
-    if (!source) throw new Error(`unknown input: ${messageId}`);
+  async retryMessage(inputId: string): Promise<CoordinatorResult> {
+    const source = this.ledger.factOf("input", inputId);
+    if (!source) throw new Error(`unknown input: ${inputId}`);
     const space = source.space_candidates?.[0];
     if (typeof space !== "string") throw new Error("source has no resolved space");
     const dispatch: Dispatch = {
-      kind: "coordinator", laneKey: source.merge?.lane_key ?? `message:${source.id}`, space, message: source,
+      kind: "coordinator", laneKey: source.merge?.lane_key ?? `input:${source.id}`, space, input: source,
     };
     return this.#dispatch(dispatch);
   }
@@ -2683,7 +2683,7 @@ export class CollieService {
       : [];
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, input: message! };
     // A delivery has to be checkable by someone: by the anchors its Decision demanded, or by the
     // person, who opens the proof and reads the conclusion. A review changes nothing, so it has no
     // commit and no changed file — refusing it says "cannot be checked" about something the person

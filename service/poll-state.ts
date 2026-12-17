@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { ObjectFacts } from "../kernel/message-shape.ts";
+import type { ObjectFacts } from "../kernel/input-shape.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 
 type Json = Record<string, any>;

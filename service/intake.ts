@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, resolve, sep } from "node:path";
-import { buildMessage, factRef, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
+import { buildInput, factRef, inputId, inputKey, type InputObject } from "../kernel/input-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -54,7 +54,7 @@ function factsOf(input: Json): Json {
 }
 
 /** What the envelope says the message is about. A source that names no object says `none`. */
-function objectOf(input: Json): MessageObject {
+function objectOf(input: Json): InputObject {
   const value = input.object;
   if (value !== undefined && value !== null) {
     if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid object");
@@ -144,13 +144,13 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   const revision = revisionOf(input.revision);
   if (!revision) throw new Error("intake requires revision {kind, value}: identity is the object plus its version");
 
-  const id = messageId(source, messageKey(object, revision));
+  const id = inputId(source, inputKey(object, revision));
   const digest = hash(body);
   // The body is kept with the event it belongs to: a later delivery of the same identity cannot
   // overwrite what the ledger recorded, and every data_ref keeps matching its own data_digest.
   const dataRef = factRef("input", id);
   const received = now();
-  return buildMessage({
+  return buildInput({
     source, type, object, revision,
     title: `${type} ${object.id}`.slice(0, 200),
     ...(repoOf(input) ? { repo: repoOf(input) } : {}),

@@ -1,8 +1,8 @@
-import { laneKeyFor, objectKey } from "./message-shape.ts";
+import { laneKeyFor, objectKey } from "./input-shape.ts";
 
 type Json = Record<string, any>;
 
-export interface HumanMessageInput {
+export interface HumanInput {
   id: string;
   space: string;
   key: string;
@@ -17,8 +17,8 @@ export interface HumanMessageInput {
   intent?: { kind?: string; task_ref?: string };
 }
 
-/** The one envelope for a person's words. It is a Message, never a synthetic Event. */
-export function humanMessage(input: HumanMessageInput): Json {
+/** The one envelope for a person's words: an input like any other. */
+export function humanInput(input: HumanInput): Json {
   return {
     id: input.id,
     source: "human",
