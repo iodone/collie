@@ -35,6 +35,6 @@ image viewer; collie has no artifacts sidebar.
 - `open`/`link`: keep Shepherdr's web app when one is linked, but a missing link is a message, not a
   failure. `open` exits 0 when the artifact exists.
 - New `export <id> [--version] [--out DIR]`: copies a version's files to `DIR/<id>-v<n>`, prints
-  `{path}` with `--json`, and never changes the store. `pack` stays internal.
+  `{path}` with `--json`, and never changes the artifact library. `pack` stays internal.
 - Remote installs target `~/.local/bin/collie-artifact` (never Shepherdr's `herdr-artifact`).
 - `tests/artifact-cli.test.sh`: temp-HOME CLI test, no Shepherdr mod required.

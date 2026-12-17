@@ -11,7 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { slugOf, storeFiles, storeRoot, type StoreRoot } from "../../plugins/task/store.ts";
-import { storePath as artifactSlug, writeArtifacts } from "../../plugins/artifacts/store.ts";
+import { libraryPath as artifactSlug, writeArtifacts } from "../../plugins/artifacts/library.ts";
 import { openStateDb } from "../../plugins/state/db.ts";
 import { seedList } from "../support/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";

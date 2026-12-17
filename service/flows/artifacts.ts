@@ -1,5 +1,5 @@
 // `collie artifact <command>`: every command the CLI asks for, answered here — what only reads the
-// store (a folder's artifacts, where they are listed, one artifact and its versions, a version's
+// library (a folder's artifacts, where they are listed, one artifact and its versions, a version's
 // files copied out, the guide) and what writes (publish, update, rm, convert, note, picture, pull,
 // link, open, new, pack). The words are the artifact CLI's own: the mod parses the --json answer,
 // and a person reads the rest.
@@ -17,14 +17,14 @@ import { liveParts, NARROW, NOT_RECIPE, PROOF, recipeFromSpec } from "../../kern
 import {
   artifactsHome, checkArtifact, copyFiles, cropShot, drawSpec, expandUser, findAnywhere, findArtifact, gather,
   guide, keeper,
-  everyArtifact, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
-  removeArtifact, spawn, storePath, versionDir, versionKept, versionKind, writeMod, writeStore,
-} from "../../plugins/artifacts/store.ts";
+  everyArtifact, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readLibrary,
+  removeArtifact, spawn, libraryPath, versionDir, versionKept, versionKind, writeMod, writeLibrary,
+} from "../../plugins/artifacts/library.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import type { StoreRoot } from "../../plugins/task/store.ts";
 import type { Database } from "bun:sqlite";
 
-/** The commands the service answers itself: what only reads the store, and the writes that need no
+/** The commands the service answers itself: what only reads the library, and the writes that need no
  *  check by the Herdr app and no picture. */
 /** What a person asks of their artifacts. `_pull`, `_picture` and `_pack` are the window's own
  *  plumbing — installing another machine's artifact, capturing a panel, the tar that carries one —
@@ -90,18 +90,18 @@ async function answer(
 
   if (command === "list") {
     if (flags.all === true) {
-      const all = everyArtifact(input.db, root.store).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+      const all = everyArtifact(input.db, root.library).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
       const payload = { artifacts: all.map(publicOf) };
       if (json) return out(jsonText(payload));
       return listText(payload.artifacts);
     }
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
+    const library = readLibrary({ db: input.db, library: root.library, loc, home: input.home });
     // Which project's artifacts these are, and the artifacts: where the list is kept is not theirs
     // to know.
     const payload = {
       folder: loc.folder, name: loc.name,
-      artifacts: (store.data.artifacts ?? []).map(publicOf),
+      artifacts: (library.data.artifacts ?? []).map(publicOf),
     };
     if (json) return out(jsonText(payload));
     return listText(payload.artifacts);
@@ -110,9 +110,9 @@ async function answer(
   if (command === "show") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(input.db, root.store, ref);
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
-    const art = findArtifact(store, ref);
+    const loc = findAnywhere(input.db, root.library, ref);
+    const library = readLibrary({ db: input.db, library: root.library, loc, home: input.home });
+    const art = findArtifact(library, ref);
     if (json) return out(jsonText(publicOf(art)));
     const lines = [`${fieldText(art.title)}  (${fieldText(art.id)}, v${fieldText(art.version)})`];
     for (const version of [...(art.versions ?? [])].reverse()) {
@@ -124,10 +124,10 @@ async function answer(
   if (command === "remove") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(input.db, root.store, ref);
-    writeStore({ db: input.db, store: root.store, loc, home: input.home }, (store, touch) => {
-      const art = findArtifact(store, ref);
-      store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+    const loc = findAnywhere(input.db, root.library, ref);
+    writeLibrary({ db: input.db, library: root.library, loc, home: input.home }, (library, touch) => {
+      const art = findArtifact(library, ref);
+      library.data.artifacts.splice(library.data.artifacts.indexOf(art), 1);
       touch();
     });
     removeArtifact({ files: root.files, app: root.app, id: ref });
@@ -143,9 +143,9 @@ async function answer(
   if (command === "_pack") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(input.db, root.store, ref);
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
-    const art = asVersion(findArtifact(store, ref), versionFlag(flags), versionKept(root.files));
+    const loc = findAnywhere(input.db, root.library, ref);
+    const library = readLibrary({ db: input.db, library: root.library, loc, home: input.home });
+    const art = asVersion(findArtifact(library, ref), versionFlag(flags), versionKept(root.files));
     return { tar: await packVersion({ root, art }) };
   }
 
@@ -169,7 +169,7 @@ async function answer(
     let image = typeof flags.image === "string" ? flags.image : null;
     if (typeof flags.shot === "string") {
       // A window shot is cut down to the panel with the spot outlined, and the shot itself goes.
-      const notes = join(root.store, "notes");
+      const notes = join(root.library, "notes");
       pruneNotes(notes, Date.now());
       const out = join(notes, `${ref}-v${version ?? 0}-${Date.now()}.png`);
       try {
@@ -207,9 +207,9 @@ async function answer(
       out.to = `${machine}/${out.to}`;
       return json ? out(jsonText(out)) : out(`Sent to ${out.to}.`);
     }
-    const loc = findAnywhere(input.db, root.store, ref);
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
-    const art = findArtifact(store, ref);
+    const loc = findAnywhere(input.db, root.library, ref);
+    const library = readLibrary({ db: input.db, library: root.library, loc, home: input.home });
+    const art = findArtifact(library, ref);
     const seen = version ?? art.version;
     const { to, why } = await keeper({ art, folder: loc.folder, root, env: input.env, taskRoot: input.taskRoot });
     const body = noteBody({
@@ -229,7 +229,7 @@ async function answer(
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const version = versionFlag(flags);
     if (version === null) throw new ArtifactError("--version is needed: the version the picture shows");
-    const notes = join(root.store, "notes");
+    const notes = join(root.library, "notes");
     let src: string | null = typeof flags.image === "string" ? expandUser(flags.image, input.home) : null;
     let cut: string | null = null;
     if (typeof flags.shot === "string") {
@@ -268,9 +268,9 @@ async function answer(
         if (far.error) throw new ArtifactError(String(far.error));
         return json ? out(jsonText(far)) : out(`Kept on ${machine}.`);
       }
-      const loc = findAnywhere(input.db, root.store, ref);
-      const kept = await writeStore({ db: input.db, store: root.store, loc, home: input.home }, (store, touch) => {
-        const art = findArtifact(store, ref);
+      const loc = findAnywhere(input.db, root.library, ref);
+      const kept = await writeLibrary({ db: input.db, library: root.library, loc, home: input.home }, (library, touch) => {
+        const art = findArtifact(library, ref);
         const entry = (art.versions ?? []).find((version_: Json) => version_.v === version) ?? null;
         const dir = versionDir(root.files, art.id, version);
         if (!entry || !dir) throw new ArtifactError(`v${version} of ${ref} isn't kept.`);
@@ -305,7 +305,7 @@ async function answer(
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     // Known here, unless --from says it is on another machine (that machine decides).
-    if (typeof flags.from !== "string") findAnywhere(input.db, root.store, ref);
+    if (typeof flags.from !== "string") findAnywhere(input.db, root.library, ref);
     const screen = await askScreen(ref, input);
     let window: string | null = null;
     let why: string | null = null;
@@ -351,14 +351,14 @@ async function publish(
   if (custom && flags.custom !== true) throw new ArtifactError(NOT_RECIPE.replace("{src}", src));
   const who = options.asMaker ? { terminal: null, task: null } : await me(input.env ?? {}, input.taskRoot);
   const loc = id && typeof flags.folder !== "string"
-    ? findAnywhere(input.db, root.store, id)
+    ? findAnywhere(input.db, root.library, id)
     : await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
 
-  const outcome = await writeStore({ db: input.db, store: root.store, loc, home: input.home }, async (store, touch) => {
+  const outcome = await writeLibrary({ db: input.db, library: root.library, loc, home: input.home }, async (library, touch) => {
     let art: Json;
     let title: string;
     if (id) {
-      art = findArtifact(store, id);
+      art = findArtifact(library, id);
       title = (typeof flags.title === "string" && flags.title) || art.title;
     } else {
       if (typeof flags.title !== "string" || !flags.title) throw new ArtifactError('Give it a title: --title "Coverage by package".');
@@ -369,13 +369,13 @@ async function publish(
         aid = `${base}-${randomBytes(2).toString("hex")}`;
       } while (existsSync(join(root.files, aid)));
       art = { id: aid, created: Date.now(), versions: [] };
-      store.data.artifacts.unshift(art);
+      library.data.artifacts.unshift(art);
     }
     // A task's agent names its task first: "HAT-2: Coverage by package".
     const task = (typeof flags.task === "string" && flags.task) || art.task || who.task;
     if (task && !title.toUpperCase().startsWith(task.toUpperCase())) title = `${task}: ${title}`;
     const drop = (): never => {
-      if (!id) store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      if (!id) library.data.artifacts.splice(library.data.artifacts.indexOf(art), 1);
       throw new ArtifactError("A task's proof is always a recipe (recipe.json), so the person can open it on their phone too. "
         + "`collie artifact guide` shows how (A task's proof).");
     };
@@ -384,7 +384,7 @@ async function publish(
     const draft = { ...art, title, version, folder: loc.folder };
     const { error, warnings } = await checkArtifact({ src, files, art: draft, modDir: root.modDir, env: input.env });
     if (error) {
-      if (!id) store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
+      if (!id) library.data.artifacts.splice(library.data.artifacts.indexOf(art), 1);
       throw new ArtifactError(`herdr-app check failed, nothing was published:\n${error}`);
     }
     const keep = join(root.files, art.id, `v${version}`);
@@ -408,8 +408,8 @@ async function publish(
     art.versions = art.versions.slice(-KEEP);
     // Newest first; a conversion keeps the artifact's time and place in the list.
     if (!options.asMaker) {
-      store.data.artifacts.splice(store.data.artifacts.indexOf(art), 1);
-      store.data.artifacts.unshift(art);
+      library.data.artifacts.splice(library.data.artifacts.indexOf(art), 1);
+      library.data.artifacts.unshift(art);
     }
     touch();
     const installed = options.noInstall ? null : writeMod({
@@ -501,9 +501,9 @@ async function convert(
   if (typeof flags.recipe === "string") {
     const ref = typeof flags.id === "string" ? flags.id : null;
     if (!ref) throw new ArtifactError("--recipe needs --id: the artifact it's for.");
-    const loc = findAnywhere(input.db, root.store, ref);
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
-    const art = findArtifact(store, ref);
+    const loc = findAnywhere(input.db, root.library, ref);
+    const library = readLibrary({ db: input.db, library: root.library, loc, home: input.home });
+    const art = findArtifact(library, ref);
     const { files } = gather(flags.recipe, input.home, input.cwd);
     if (!isRecipe(files)) throw new ArtifactError(`${flags.recipe} has no recipe.json (or has a main.js).`);
     await publish("publish", [], {}, true, root, input, { asMaker: true, noInstall: true, dir: flags.recipe, id: art.id, note });
@@ -517,7 +517,7 @@ async function convert(
   const skipped: string[] = [];
   const hand: [string, string][] = [];
   const failed: [string, string][] = [];
-  for (const art of everyArtifact(input.db, root.store)) {
+  for (const art of everyArtifact(input.db, root.library)) {
     if (typeof flags.id === "string" && art.id !== flags.id) continue;
     const files: string[] = art.files ?? [];
     if (files.includes("recipe.json") && !files.includes("main.js")) {

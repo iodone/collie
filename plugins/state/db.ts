@@ -54,18 +54,18 @@ const SCHEMA: string[] = [
    )`,
   `CREATE INDEX IF NOT EXISTS automations_id ON automations(list_id, id)`,
   `CREATE TABLE IF NOT EXISTS artifacts (
-     store    TEXT NOT NULL,
+     library  TEXT NOT NULL,
      folder   TEXT NOT NULL,
      id       TEXT NOT NULL,
      slug     TEXT,
      position INTEGER NOT NULL,
      task     TEXT,
      data     TEXT NOT NULL,
-     PRIMARY KEY (store, folder, id)
+     PRIMARY KEY (library, folder, id)
    )`,
-  `CREATE INDEX IF NOT EXISTS artifacts_id   ON artifacts(store, id)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_slug ON artifacts(store, slug)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(store, task)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_id   ON artifacts(library, id)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_slug ON artifacts(library, slug)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(library, task)`,
   `CREATE TABLE IF NOT EXISTS lanes (
      lane_key       TEXT PRIMARY KEY,
      input_id       TEXT NOT NULL,

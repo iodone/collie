@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { storeRoot } from "../plugins/task/store.ts";
-import { storePath, writeArtifacts } from "../plugins/artifacts/store.ts";
+import { libraryPath, writeArtifacts } from "../plugins/artifacts/library.ts";
 import { seedList } from "./support/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -467,7 +467,7 @@ describe("service-owned Task commands", () => {
     // Artifacts are rows in the service's own database, under the slug the store resolves.
     const stateDir = scratch();
     const seeded = openStateDb(stateDir);
-    writeArtifacts(seeded, store, folder, storePath(seeded, store, folder, home).slug, [
+    writeArtifacts(seeded, store, folder, libraryPath(seeded, store, folder, home).slug, [
       { id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] },
     ]);
     seeded.close();
