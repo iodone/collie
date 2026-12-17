@@ -471,7 +471,7 @@ function caller(): Record<string, string> {
 }
 
 /** What a command that answers in words prints: its text, or the answer itself with --json. A check
- *  that found something out of date says so with its status (`collie machines sync --check`). */
+ *  that found something out of date says so with its status (`collie machine sync --check`). */
 function sayText(args: string[], data: any): number {
   if (args.includes("--json") || data?.text === undefined) console.log(JSON.stringify(data));
   else console.log(data.text);
@@ -494,8 +494,9 @@ async function alertCommand(root: string, args: string[]): Promise<number> {
 }
 
 async function feedbackCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "send") throw new UsageError("collie feedback takes send");
-  return sayText(args, await post(root, "/feedback", { argv: args.slice(1), ...caller() }));
+  const sub = args[0];
+  if (sub !== "send" && sub !== "list") throw new UsageError("collie feedback takes send or list");
+  return sayText(args, await post(root, "/feedback", { argv: sub === "list" ? ["--list", ...args.slice(1)] : args.slice(1), ...caller() }));
 }
 
 async function machineCommand(root: string, args: string[]): Promise<number> {

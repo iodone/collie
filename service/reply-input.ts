@@ -17,7 +17,7 @@ export interface ReplyInput {
  * The Reply input contract, shared with whoever builds a payload — the CLI and the Inbox mod.
  *
  * A Reply's words are optional, the field is not: an absent `message` becomes `""`, exactly as
- * `collie reply` fills an absent `--message`. Anything else that is not a string is still refused.
+ * `collie question answer` fills an absent `--message`. Anything else that is not a string is still refused.
  */
 export function replyInput(input: Json): ReplyInput {
   if (typeof input?.turn_id !== "string" || !input.turn_id.trim()) throw new Error("reply requires turn_id");

@@ -217,8 +217,8 @@ Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 - session log 不存在时新建 session，并带 handover，不伪造恢复成功。
 - 调度与恢复由 service 每 15 秒执行 `tickTasks()`，包括 `.remote` 与 Coordinator 所在机器的远端 tick；窗口只通过 `collie service tick` 触发同一路径，没有旁路的 tick 命令，service 不可用时不提供旁路调度。
 - 普通关闭 Coordinator Tab 不能直接 `tab.settle`；有 driver 时问 stop/keep，无 driver 也只会关 tab。
-- 停止就是显式关闭 tab，或 `hc rm` 掉终端；没有 `collie coordinator stop`，因为 service 不做 auto-ensure。
-- 没有 `collie coordinator ensure`；终端被删后不自动重建，人重新打开 coordinator tab。
+- 停止就是显式关闭 tab，或 `hc rm` 掉终端；没有停协调者的命令，因为 service 不做 auto-ensure。
+- 也没有确保协调者在的命令；终端被删后不自动重建，人重新打开 coordinator tab。
 
 Coordinator 的 CLI 用法见 [`CLI.md`](CLI.md)。安装器把 agent 版契约写到 `~/.config/collie/skills/cli/SKILL.md`；Coordinator 启动和 Driver brief 渲染时自动注入，不依赖 prompt 自行读取。
 

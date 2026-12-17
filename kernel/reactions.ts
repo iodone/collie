@@ -25,7 +25,7 @@ export const CARRY_ON = "Nothing to answer: carry on with what you were doing; i
 
 export const AGENT_NOTE = ("Feedback for Shepherdr (on in Settings): when Shepherdr itself misbehaves, not the project's own code (a Shepherdr, "
   + "task service, web app or window feature that doesn't work as meant, a Herdr command failing like a bug, the person "
-  + "frustrated with Shepherdr), run collie feedback \"<one line>\" --details \"<goal, what was tried, what went wrong, "
+  + "frustrated with Shepherdr), run collie feedback send \"<one line>\" --details \"<goal, what was tried, what went wrong, "
   + "expected, suggested fix>\" once per problem and carry on: it returns at once and the space's Coordinator asks the "
   + "person whether to file it. Never file an issue yourself; no secrets, private paths or whole logs.");
 

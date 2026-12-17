@@ -919,14 +919,14 @@ export class CollieService {
   }
 
   /** What the command adapters need from this service. */
-  /** `collie state migrate`: what the files beside the database still hold, imported now. */
+  /** `collie service migrate`: what the files beside the database still hold, imported now. */
   stateMigrate(): Json {
     return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
   }
 
-  /** `collie state import <file>`: the database becomes what a dump holds. */
+  /** `collie service restore <file>`: the database becomes what a dump holds. */
   stateImport(dump: Json): Json {
-    // `collie state dump` prints the tables themselves; a backup holds them under `tables`.
+    // `collie service export` prints the tables themselves; a backup holds them under `tables`.
     const rows = importState(this.db, dump?.tables ?? dump);
     // What this process holds is what it loaded at boot: the lanes are rows now, and the next
     // projection would write the old ones back.
@@ -934,7 +934,7 @@ export class CollieService {
     return { rows };
   }
 
-  /** `collie state dump`: every table, as it is kept. */
+  /** `collie service export`: every table, as it is kept. */
   stateDump(): Json {
     return dumpState(this.db);
   }
@@ -1703,7 +1703,7 @@ export class CollieService {
     return { ...plan, text };
   }
 
-  /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
+  /** `collie feedback send "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
    *  its Coordinator offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
@@ -2365,7 +2365,7 @@ export class CollieService {
     record_only?: boolean;
   }): Promise<Json> {
     // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
-    // message is "", as `collie reply` fills an absent --message. `message` below is the human
+    // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
     const previous = this.ledger.messages.find((message) => message.type === "human.reply" && message.reply?.turn_id === input.turn_id);

@@ -3,7 +3,9 @@
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
 `collie` is the only public runtime command surface. Task commands are answered by CollieService itself (`service/flows/task-*`); a caller never reaches a flow directly. A state-changing command fails when the service is unavailable. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
-service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI 包装，不给 Coordinator 或外部客户端直接使用；人排查时用 `collie api` 直接调用。
+service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI 包装，不给 Coordinator 或外部客户端直接使用；mod 走 `collie api`。
+
+每个命令都是两个词：`collie <组> <操作> [--args…]`。组是人打交道的东西，操作是对它做什么；操作之后只有 flag（外加操作自己点名的那个对象，如 `task show <ref>`）。名字搬过家的命令会被拒绝并告诉你新名字，离开命令面的会告诉你它现在在哪，没有别名。
 
 ## 1. 安装位置
 
@@ -14,40 +16,52 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 ~/.config/herdr-app/bin/collie
 ```
 
-`--root` 是通用参数；`--state-dir` 只被直接问 service 的子命令接受（`status` / `service status` 只认 `--root`）：
-
-```text
---root <dir>       隔离的 HOME，用于测试安装
---state-dir <dir>  Ledger / queue / api.json 所在目录
-```
-
-默认 `--root` 是当前 HOME，默认 state 是 `~/.local/state/collie`。
+安装与测试另有两个参数，它们不属于命令面，调用方不需要知道：`--root <dir>`（隔离的 HOME）与
+`--state-dir <dir>`（service 的状态目录）。默认是当前 HOME 与 `~/.local/state/collie`。
 
 ## 2. 命令总览
 
-除安装、升级、doctor、service 进程控制，以及 secret 的本地安全操作外，所有运行期命令都经过 service（alert / feedback 走 `/alert`、`/feedback`）。状态变更命令只经过 service；service 不可用时命令失败。
+除 secret 的本地安全操作外，所有命令都经过 service；状态变更命令在 service 不可用时失败。
+
+### 工作面（Coordinator 与人；`skills/cli/SKILL.md` 教的就是这一面）
 
 | 命令 | 用途 |
 |---|---|
-| `collie role list` | 读取当前 Role / Playbook registry |
-| `collie role reload` | 让 service 重新读取 Role / Playbook 文件 |
-| `collie ticket create` | 从 title + brief 创建 Ticket 和不可变 spawn Decision |
-| `collie ticket adopt` | 给已有 task 补一条引用该 Task 的不可变 Decision |
-| `collie ticket show` | 由 service 返回关联 Decision、Task、Request 与 Receipt 的一致投影 |
-| `collie decision commit` | 校验并提交 CoordinatorResult envelope（Decision / Request / chat message） |
-| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
-| `collie decision deliver` | 重试仍具 current valid Approval Request 和结构化 final Reply 授权的 `emit_command` |
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
-| `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`);没有 key 直接报错 |
-| `collie api GET /apps`；`collie api POST /app` / `/app/rotate` / `/app/remove` | 管理可以发事件的 app;`create` / `rotate` 只打印一次明文 key |
+| `collie ticket create` / `adopt` / `show` | 从 title + brief 建 Ticket 与不可变 spawn Decision / 给已有 Task 补同一种锚点 / 一致投影 |
+| `collie decision commit` / `retry` / `deliver` | 校验并提交 CoordinatorResult envelope / 重判一条消息 / 重试仍具 current valid Approval Request 与结构化 final Reply 授权的 `emit_command` |
+| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
+| `collie inbox list` | 现在有什么在等：Task、仍有意义的 Decision、Question、Receipt |
+| `collie receipt list [--task T]` | 交付回执与它带的凭据 |
+| `collie artifact publish` / `list` / `show` / `export` / `remove` | 凭据；`export --out <dir>` 把文件拷出来 |
+| `collie alert send` / `collie feedback send` | 叫人（真不能等的）/ 报 Collie 自己的问题 |
+| `collie secret ask` / `run` / `list` / `set` / `rm` | 密钥；值只用名字、不看见 |
+| `collie role list` / `reload` | 读取 / 重新读取 Role 与 Playbook registry |
+
+### 这台机器（运维）
+
+| 命令 | 用途 |
+|---|---|
+| `collie service install` / `update` / `check` / `remove` | 整机装、升、查、卸（installer 回答） |
+| `collie service enable` / `disable` | 写 / 撤后台 unit 并启动（installer 回答） |
+| `collie service start` / `stop` / `status` / `health` / `switch` | 启停、service 与 Coordinator 概览、健康探针、把 Task 的 agent 切回来 |
+| `collie service backup` / `restore` / `export` / `migrate` / `rebuild` | 现在存一份快照 / 恢复（收 dump 也收快照）/ 导出可 grep 可 diff 的文本 / 老文件搬进库 / 按备份重建空间 |
+| `collie machine sync` / `reach` / `tell` | 把 Collie 同步到连着的机器 / 可达图（`--assistants` 是图里的 Assistant 行，`--map` 是图本身）/ 给另一个 Assistant 带话 |
+
+### 外部系统
+
+| 命令 | 用途 |
+|---|---|
+| `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`)；没有 key 直接报错 |
+| `collie api GET /apps`；`collie api POST /app` / `/app/rotate` / `/app/remove` | 管理可以发事件的 app；`create` / `rotate` 只打印一次明文 key |
 | `collie api POST /source/poll`（body `{"name": "…"}` 可选） | 立刻读一个 source（或所有到点的 source）；外部事件只走轮询，没有 webhook 入站面 |
 | `collie api GET /ingress` | 连接、source 与轮询计数 / 最近错误 |
-| `collie service status` | 查看 service / Herdr / Coordinator 概览 |
-| `collie service health` | 只查 service 健康 |
-| `collie service enable/disable/start/stop` | 管理 service 生命周期 |
-| `collie service check` | 校验安装完整性 |
-| `collie service update` | 按 manifest 更新已安装文件 |
-| `collie api POST /coordinator/restart` | 由 service 接管 handoff 并原地重启 Coordinator agent |
+
+`collie api` 是 mod 的门（`lib/collie-client.js`），不是给人的命令面；人排查时可以直接用。
+
+### 离开命令面的
+
+`retry`、`notification`、`home`、`automation`、`autopilot`、`coordinator restart` 都不再是命令：全仓库没有调用方，路由留给窗口与 service 自己。mod 用 `collie api POST /coordinator/restart` 重启协调者；automations 与 autopilot 在 Settings 里配。
 
 ## 3. Coordinator 命令
 
@@ -308,7 +322,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 ## 5. Artifact 与 Secret 边界
 
-`collie artifact` 的每个命令（publish / update / list / show / export / guide / new / open / note / rm / convert）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；窗口自己的管道是 `_pull` / `_picture` / `_pack`，没有人会敲。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
+`collie artifact` 的每个命令（publish / update / list / show / export / guide / new / open / note / remove / convert）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；窗口自己的管道是 `_pull` / `_picture` / `_pack`，没有人会敲。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
 Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert send`，产品问题反馈使用 `collie feedback send`。
 
@@ -355,24 +369,32 @@ collie intake event \
 ## 7. 运维命令
 
 ```sh
-collie service status
-collie service status
-collie service install
+collie service install          # 装 Collie 的文件
+collie service enable           # 写后台 unit 并启动
+collie service status           # service、Herdr core、app、Coordinator 概览
+collie service health           # 只读 /health：ok、service、pid、uptime_ms、state_dir
 collie service stop
 collie service start
-collie service check
-collie service update --yes
-collie api POST /coordinator/restart <terminal>
+collie service disable          # 撤 unit
+collie service check            # 只检查安装完整性，不代表运行正常
+collie service update --yes     # 按 manifest 更新；本地修改保留为 .new 并让 check 报红
+collie service remove --yes     # 卸掉 Collie 的文件
+collie service backup           # 现在存一份快照，不等十分钟的轮次
+collie service export           # 可 grep、可 diff 的文本
+collie service restore <file>   # 收 dump，也收快照
+collie service migrate          # 老版本的文件搬进库，一次性
+collie service rebuild [backup] # 按备份重建空间
+collie machine sync [--check] [--force] [machine…]
+collie machine reach [--refresh] [--map] [--assistants]
+collie machine tell <target> "<text>"
 ```
 
-- `status`：service、Herdr core、app、Coordinator 概览。
-- `service status`：只读 `/health`，返回 `ok`、`service`、`pid`、`uptime_ms`、`state_dir`。
-- `doctor`：只检查安装完整性，不代表运行正常。
-- `update`：按 manifest 更新；本地修改会保留为 `.new` 并让 doctor 报红。
+`service tick` 与 `service switch` 是 service 内部动作（调度一轮、把 Task 的 agent 切回来），mod 用，不进帮助。
 
 ## 8. 输出与错误约定
 
-- 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
+- 每个命令两个词（`collie <组> <操作>`）；操作之后只有 flag。搬过家的名字被拒绝并给出新名字，离开命令面的给出它现在在哪。
+- 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。读命令（`inbox` / `receipt` / `retry` 之外的工作面读命令）也接受 `--json`，不改变答案。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。

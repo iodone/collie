@@ -1,5 +1,5 @@
 // The commands that only hand a flow what it needs: what the service answers for `collie auto`,
-// `collie autopilot`, `collie home`, `collie feedback` and `collie artifact`. The orchestration
+// `collie feedback send` and `collie artifact`. The orchestration
 // (what a tick does, what an Accept writes) stays in CollieService; this is the adapter layer
 // between its runtime and those flows.
 
@@ -82,7 +82,7 @@ export async function feedback(ctx: CommandContext, args: string[], caller: Call
   return { ...result.view, text: result.text };
 }
 
-/** `collie machines sync [machine…] [--check] [--force]`: the same Collie on every machine
+/** `collie machine sync [machine…] [--check] [--force]`: the same Collie on every machine
  *  herdr-core links to. --check reports only, and answers 1 unless every machine is current. */
 export async function machines(ctx: CommandContext, args: string[]): Promise<Json> {
   const [sub, ...rest] = args;

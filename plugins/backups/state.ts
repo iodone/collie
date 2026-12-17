@@ -155,7 +155,7 @@ export function restorePlan(folder: string): Json {
   let names: string[] = [];
   try { names = readdirSync(folder).sort((a, b) => (a === `${THIS}.json` ? -1 : b === `${THIS}.json` ? 1 : a < b ? -1 : 1)); } catch { names = []; }
   for (const name of names) {
-    // Collie's own state is not a machine's document: it is restored with `collie state import`.
+    // Collie's own state is not a machine's document: it is restored with `collie service restore`.
     if (!name.endsWith(".json") || name === "sidebar.json" || name === "collie-state.json") continue;
     const data = readJson(join(folder, name)) ?? {};
     const machine = data.machine ?? null;

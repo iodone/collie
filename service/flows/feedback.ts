@@ -1,4 +1,4 @@
-// `collie feedback`: an agent that isn't a Coordinator reports a problem in Shepherdr and its
+// `collie feedback send`: an agent that isn't a Coordinator reports a problem in Shepherdr and its
 // Coordinator gets one news line (held while the person writes to it); a Coordinator is told
 // whether to offer it, and files it — a duplicate search first, then the issue — only on yes.
 
@@ -66,7 +66,7 @@ function taskRef(root: StoreRoot, labels: Json): [string, string | null] | null 
 
 const callerSpace = (labels: Json): string | null => labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
 
-/** `collie feedback "<one line>" --details "…"`: what the command answers, and its words. */
+/** `collie feedback send "<one line>" --details "…"`: what the command answers, and its words. */
 export async function feedbackCommand(input: FeedbackOptions & { args: string[] }): Promise<{ view: Json; text: string }> {
   const { flags, words } = parseArgs(input.args);
   const line = oneLine(words.join(" "));
@@ -85,10 +85,10 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
     });
   }
   if (!line && !flags.key) {
-    throw new Error('Say the problem in one line: collie feedback "Ready refused my proof" --details "…"');
+    throw new Error('Say the problem in one line: collie feedback send "Ready refused my proof" --details "…"');
   }
   if ((flags.file || flags.no || flags.later) && !assistant) {
-    throw new Error("Only a Coordinator asks the person and files feedback: run collie feedback \"<one line>\" --details \"…\" "
+    throw new Error("Only a Coordinator asks the person and files feedback: run collie feedback send \"<one line>\" --details \"…\" "
       + "and your Coordinator offers it. Carry on with your work.");
   }
   const key = String(flags.key ?? "") || keyOf(line);
@@ -160,7 +160,7 @@ async function offerOrTell(input: FeedbackOptions & {
     if (state === "offered" && recent(p, input.now)) return say({ key, offer: false, why: "offered" }, "Already offered: don't offer it again.");
     if (flags.later) {
       problems[key] = { ...entry, state: "later" };
-      return say({ key, state: "later" }, "Noted: offer it once the person is back (collie feedback --list).");
+      return say({ key, state: "later" }, "Noted: offer it once the person is back (collie feedback list).");
     }
     problems[key] = { ...entry, state: "offered" };
     return say({ key, offer: true }, offerWords(line, key));

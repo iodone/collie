@@ -1,6 +1,6 @@
 # Collie · 架构
 
-> 公开命令面：`collie ticket` / `collie decision` / `collie task` / `collie question` / `collie coordinator` / `collie role`。
+> 公开命令面：`collie <组> <操作>`，两组词。工作面是 `task` / `ticket` / `decision` / `question` / `inbox` / `receipt` / `artifact` / `alert` / `feedback` / `secret` / `role`；这台机器是 `service` / `machine`；外部系统是 `intake`。
 > task store 由 service 自己写（`plugins/task/`）；没有独立的内部 task CLI，也不是用户或 role prompt 的契约。
 >
 > **双循环。** 外循环判断，内循环交付；外部事件和人共用同一个 Coordinator。内循环由一个 task driver 负责，driver 可以在同一个 task 下启动 role agent。
@@ -904,7 +904,7 @@ sequenceDiagram
   C->>CLI: collie role list
   CLI->>S: GET /v1/collaboration
   S-->>CLI: roles / playbooks
-  C->>CLI: collie ticket create / coordinator commit
+  C->>CLI: collie ticket create / collie decision commit
   CLI->>S: POST /ticket 或 /coordinator/result
   S->>S: humanMessage()
   S->>K: coordinate(Case, origin=human)

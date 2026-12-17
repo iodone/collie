@@ -13,11 +13,11 @@ describe("role prompts", () => {
       .toContain("collie artifact publish");
   });
 
-  test("Coordinator prompt uses coordinator commit through the injected CLI skill", () => {
+  test("Coordinator prompt commits through the injected CLI skill", () => {
     const text = prompt("coordinator");
     expect(text).toContain("Collie CLI skill");
-    expect(text).toContain("collie coordinator commit");
-    expect(text).not.toContain("collie decision commit");
+    expect(text).toContain("collie decision commit");
+    expect(text).not.toContain("collie coordinator commit");
     expect(text).not.toContain("collie ticket create");
     expect(text).not.toContain("collie-task");
   });
