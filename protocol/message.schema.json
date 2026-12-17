@@ -84,8 +84,12 @@
     },
     "data_ref": {
       "type": "string",
-      "pattern": "^/[^\\s]+$",
+      "pattern": "^(/[^\\s]+|collie:fact:[a-z]+:[^\\s]+)$",
       "description": "正文的本地绝对路径，不内联外部正文。"
+    },
+    "content": {
+      "type": "string",
+      "description": "正文本身，与本事实一起不可变地记录；data_ref 指向本事实，data_digest 是它的摘要。绝不内联进 brief：正文只按引用取。"
     },
     "data_digest": {
       "type": "string",

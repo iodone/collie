@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
 import type { ProviderItem } from "./providers/types.ts";
-import { buildMessage, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
+import { buildMessage, factRef, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
 import { changedFields, readPollState, type Sighting } from "./poll-state.ts";
 
 type Json = Record<string, any>;
@@ -121,12 +119,9 @@ export function buildEvent(input: {
   const body = canonicalBody(kind, repo, item, read, facts);
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
   const digest = hash(body);
-  const directory = join(stateDir, "event-bodies");
-  mkdirSync(directory, { recursive: true });
-  // Named by its own digest: a provider that reports a volatile field for an unchanged revision
-  // cannot overwrite the body the ledger recorded.
-  const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.md`);
-  writeFileSync(dataRef, body, { mode: 0o600 });
+  // The body is kept with the event it belongs to: a provider that reports a volatile field for
+  // an unchanged revision cannot overwrite what the ledger recorded.
+  const dataRef = factRef("event", id);
   const opened = typeof read.created_at === "string" && read.created_at === updatedAt;
   const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
   // A repository's local directory is declared, never inferred: the source says where it lives,
@@ -150,6 +145,7 @@ export function buildEvent(input: {
         : opened || !input.previous ? { action: "opened", fields: [] } : "unknown",
       data_ref: dataRef,
       data_digest: `sha256:${digest}`,
+      content: body,
       received_at: now,
     }),
   };

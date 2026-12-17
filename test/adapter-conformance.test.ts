@@ -156,15 +156,15 @@ describe("adapter conformance", () => {
       };
       const first = intakeEvent(envelope, dir);
       const second = intakeEvent({ ...envelope, native_id: "delivery-2", payload: { note: "second" } }, dir);
-      // Same identity, different body: the recorded body is not overwritten, and each data_ref
-      // still hashes to its own data_digest.
+      // Same identity, different body: the recorded body is not overwritten. Each delivery carries
+      // its own body, and each body still hashes to its own data_digest.
       expect(second.id).toBe(first.id);
-      expect(second.data_ref).not.toBe(first.data_ref);
+      expect(second.data_digest).not.toBe(first.data_digest);
       for (const message of [first, second]) {
-        const digest = `sha256:${createHash("sha256").update(readFileSync(message.data_ref)).digest("hex")}`;
+        const digest = `sha256:${createHash("sha256").update(String(message.content)).digest("hex")}`;
         expect(message.data_digest).toBe(digest);
       }
-      expect(readFileSync(first.data_ref, "utf8")).toContain("first");
+      expect(first.content).toContain("first");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

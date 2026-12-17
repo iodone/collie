@@ -460,6 +460,14 @@ function isSnapshot(path: string): boolean {
 }
 
 /** What happened while the window was closed, taken: each is shown once. */
+async function messageCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  if (args[0] !== "read") throw new UsageError("collie message takes read");
+  const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+  const ref = rest[0];
+  if (!ref) throw new UsageError("collie message read needs the ref a Message carries");
+  return sayText(args, await get(rootOf(flags), `/message/read?ref=${encodeURIComponent(ref)}`, text(flags, "state-dir") ?? state));
+}
+
 async function inboxCommand(root: string, args: string[]): Promise<number> {
   if (args[0] !== "list") throw new UsageError("collie inbox takes list");
   const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
@@ -582,6 +590,7 @@ Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches
   ticket       create adopt show
   question     answer
   decision     commit retry deliver
+  message      read
   inbox        list
   receipt      list
   artifact     publish list show export remove
@@ -655,6 +664,7 @@ async function main(argv: string[]): Promise<number> {
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
+    case "message": return messageCommand(homedir(), undefined, rest);
     case "inbox": return inboxCommand(homedir(), rest);
     case "receipt": return receiptCommand(homedir(), rest);
     case "machine": return machineCommand(homedir(), rest);

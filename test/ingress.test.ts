@@ -42,7 +42,7 @@ describe("pull sources", () => {
       expect(event.repo).toEqual({ path: "olap/miergo", name: "miergo", url: "https://git.n.xiaomi.com/olap/miergo.git" });
       expect(event.space_candidates).toEqual(["spf57"]);
       expect(event.data_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
-      expect(readFileSync(event.data_ref, "utf8")).toContain("\"updated_at\": \"2026-12-07T11:38:58.555+08:00\"");
+      expect(event.content).toContain("\"updated_at\": \"2026-12-07T11:38:58.555+08:00\"");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -107,7 +107,7 @@ describe("pull sources", () => {
       });
       // A first sighting says "opened"; nothing the API returned is lost from the body.
       expect(event.change).toEqual({ action: "opened", fields: [] });
-      expect(readFileSync(event.data_ref, "utf8")).toContain("\"raw\"");
+      expect(event.content).toContain("\"raw\"");
 
       // One version later, with a label moved: the source says which fields changed.
       const second = await read([{ ...item, labels: ["a", "c"], updated_at: "2026-12-07T13:00:00.000+08:00" }], "2026-12-07T13:05:00.000Z");

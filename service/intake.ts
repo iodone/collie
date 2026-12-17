@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { buildMessage, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
+import { buildMessage, factRef, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -147,12 +146,9 @@ export function intakeEvent(input: Json, stateDir: string): Json {
 
   const id = messageId(source, messageKey(object, revision));
   const digest = hash(body);
-  const directory = join(stateDir, "intake");
-  mkdirSync(directory, { recursive: true });
-  // Named by its own digest: a later delivery of the same identity cannot overwrite the body the
-  // ledger recorded, and every data_ref keeps matching its own data_digest.
-  const dataRef = join(directory, `${id}.${digest.slice(0, 16)}.json`);
-  writeFileSync(dataRef, body, { mode: 0o600 });
+  // The body is kept with the event it belongs to: a later delivery of the same identity cannot
+  // overwrite what the ledger recorded, and every data_ref keeps matching its own data_digest.
+  const dataRef = factRef("event", id);
   const received = now();
   return buildMessage({
     source, type, object, revision,
@@ -163,6 +159,7 @@ export function intakeEvent(input: Json, stateDir: string): Json {
     space_candidates: spaces,
     data_ref: dataRef,
     data_digest: `sha256:${digest}`,
+    content: body,
     received_at: received,
   });
 }

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readBrief } from "../plugins/state/brief.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { readPassState } from "../plugins/state/pass-state.ts";
 import { createHash } from "node:crypto";
@@ -243,7 +242,7 @@ describe("CoordinatorResult service cutover", () => {
     const agent = worker();
     const briefs: string[] = [];
     const run = async (args: string[]) => {
-      if (args[0] === "add") briefs.push(readBrief(openStateDb(dir), args[args.indexOf("--prompt-ref") + 1]) ?? "");
+      if (args[0] === "add") briefs.push(args[args.indexOf("--prompt") + 1] ?? "");
       return agent.run(args);
     };
     const guardedSpawn = () => {
@@ -963,7 +962,7 @@ describe("service review regressions", () => {
     }));
     const briefs: string[] = [];
     const run = async (args: string[]) => {
-      if (args[0] === "add") briefs.push(readBrief(openStateDb(dir), args[args.indexOf("--prompt-ref") + 1]) ?? "");
+      if (args[0] === "add") briefs.push(args[args.indexOf("--prompt") + 1] ?? "");
       return agent.run(args);
     };
     const service = new CollieService({
