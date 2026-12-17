@@ -6,10 +6,12 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
+import { bodiesOnDisk, importBodies } from "../plugins/state/content.ts";
 import { importDatabase, importState, migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { readBrief, renderBrief } from "../plugins/state/brief.ts";
+import { factRef, parseFactRef } from "../kernel/message-shape.ts";
+import { briefText } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
   spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
@@ -212,6 +214,12 @@ export class CollieService {
         + `${imported.lanes} lanes, ${imported.passes} passes' state, ${imported.notifications} notifications and ${imported.objects} task objects into ${join(this.stateDir, "state.db")}`);
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
+    // Bodies an older Collie wrote next to the ledger are moved into the facts that carry them.
+    if (bodiesOnDisk(this.stateDir)) {
+      const bodies = importBodies(this.db, this.stateDir);
+      console.error(`collie: moved ${bodies.moved} message bodies into ${join(this.stateDir, "state.db")}`
+        + (bodies.left.length ? `; ${bodies.left.length} could not be verified and are left on disk` : ""));
+    }
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
     this.ingress = new Ingress();
     // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
@@ -937,6 +945,24 @@ export class CollieService {
     return { rows };
   }
 
+  /** The body a Message ref names (`collie message read`): what the fact holds, and whether it is
+   *  still the body the Message's digest says. One fact, by its identity. */
+  messageRead(ref: string): Json {
+    const named = parseFactRef(ref);
+    if (!named) throw new Error(`${ref} is not a message ref; a Message carries one like collie:fact:message:msg_…`);
+    const fact = this.ledger.factOf(named.kind, named.id);
+    if (!fact) throw new Error(`no ${named.kind} ${named.id}`);
+    const content = typeof fact.content === "string" ? fact.content : JSON.stringify(fact);
+    const digest = `sha256:${createHash("sha256").update(content).digest("hex")}`;
+    // A Message or an Event records the digest of its own body. A Receipt does not: the Message
+    // that points at it recorded it, under that Receipt's id.
+    const expected = typeof fact.data_digest === "string" ? fact.data_digest
+      : (this.db.query("SELECT json_extract(body, '$.data_digest') AS digest FROM facts WHERE kind = 'message' AND key = ? ORDER BY seq DESC LIMIT 1").get(named.id) as { digest: string | null } | null)?.digest ?? null;
+    const verdict = expected === null ? "no digest was recorded for this body"
+      : digest === expected ? "sha256 matches the Message" : `sha256 ${digest} is not the ${expected} the Message says`;
+    return { ref, kind: named.kind, id: named.id, digest, matches: expected === null ? null : digest === expected, content, text: `${content}\n${verdict}` };
+  }
+
   /** `collie service export`: every table, as it is kept. */
   stateDump(): Json {
     return dumpState(this.db);
@@ -1124,7 +1150,7 @@ export class CollieService {
   }
 
   #agentOptions(): HerdrAgentOptions {
-    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner(), brief: (ref: string) => readBrief(this.db, ref) };
+    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
@@ -1187,12 +1213,14 @@ export class CollieService {
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(this.db, dispatch, decision, folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    // The brief is Collie's own words for this dispatch: rendered here, handed to the Task adapter
+    // as the Task's prompt, and kept nowhere — the Task's own row holds it from then on.
+    const brief = briefText(dispatch, decision, folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
       actions: decision.actions.map((action: Json) => action.kind === "spawn_task"
-        ? { ...action, spawn: { ...action.spawn, brief_ref: brief } }
+        ? { ...action, spawn: { ...action.spawn, brief_text: brief } }
         : action),
     };
     const driverProfile = resolveRoleRunner(settings, target, "driver").value;
@@ -1329,13 +1357,10 @@ export class CollieService {
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
-    const directory = join(this.stateDir, "tickets");
-    mkdirSync(directory, { recursive: true });
-    const dataRef = join(directory, `${id}.md`);
-    writeFileSync(dataRef, brief, { mode: 0o600 });
     const message = humanMessage({
       id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, type: "human.ticket_requested", title,
-      dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      content: brief,
       ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("message", message);
@@ -1402,7 +1427,7 @@ export class CollieService {
     let message = previousMessage;
     if (message) {
       if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
-      const stored = JSON.parse(readFileSync(message.data_ref, "utf8"));
+      const stored = JSON.parse(String(message.content ?? "{}"));
       if (!isDeepStrictEqual(stored.result, output) || (message.repodir ?? null) !== (repodir ?? null)) {
         throw new Error("turn_id reused with a different CoordinatorResult");
       }
@@ -1411,17 +1436,14 @@ export class CollieService {
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
-      const directory = join(this.stateDir, "turns");
-      mkdirSync(directory, { recursive: true });
-      const dataRef = join(directory, `${id}.json`);
       const body = JSON.stringify({ origin: "human", result: output });
       message = humanMessage({
         id, space, key: turnKey, type: "human.turn",
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
-        dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        content: body,
         ...(repodir ? { repodir } : {}),
       });
-      writeFileSync(dataRef, body, { mode: 0o600 });
       this.ledger.append("message", message);
     }
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
@@ -1477,13 +1499,10 @@ export class CollieService {
       : task?.prompt ?? `# ${title}\n\nAdopted existing task ${taskRef}.`;
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
-    const directory = join(this.stateDir, "tickets");
-    mkdirSync(directory, { recursive: true });
-    const dataRef = join(directory, `${id}.md`);
-    writeFileSync(dataRef, brief, { mode: 0o600 });
     const message = humanMessage({
       id, space, key: `human:ticket:adopt:${id}`, type: "human.ticket_requested", title,
-      dataRef: dataRef, dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      dataRef: factRef("message", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
+      content: brief,
     });
     this.ledger.append("message", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
@@ -2411,14 +2430,13 @@ export class CollieService {
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
-      const directory = join(this.stateDir, "replies");
-      mkdirSync(directory, { recursive: true });
-      const dataRef = join(directory, `${id}.json`);
+      const dataRef = factRef("message", id);
       const body = JSON.stringify(reply);
       message = humanMessage({
         id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
         title: (words || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
+        content: body,
         ...(linked?.repodir ? { repodir: linked.repodir } : {}),
       });
       message.reply = reply;
@@ -2431,7 +2449,6 @@ export class CollieService {
       const completeMessage = projectMessage(message);
       const validation = protocol.validate(completeMessage, "urn:collie:message:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
-      writeFileSync(dataRef, body, { mode: 0o600 });
       message = this.ledger.append("message", message);
     }
     const saved = message;
@@ -2596,11 +2613,9 @@ export class CollieService {
     }
 
     if (!sameState) {
-      const receiptDir = join(this.stateDir, "receipts");
-      mkdirSync(receiptDir, { recursive: true });
+      // The Receipt is a fact of its own: the Message points at it instead of copying it out.
       const body = JSON.stringify(receipt);
-      const receiptPath = join(receiptDir, `${receipt.id}.json`);
-      writeFileSync(receiptPath, body, { mode: 0o600 });
+      const receiptPath = factRef("receipt", receipt.id);
       message = {
         // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
         id: ledgerId("msg"), source: "collie", key: receipt.id, type: "task.ready",

@@ -80,8 +80,12 @@
     },
     "data_ref": {
       "type": "string",
-      "pattern": "^/[^\\s]+$",
+      "pattern": "^(/[^\\s]+|collie:fact:[a-z]+:[^\\s]+)$",
       "description": "正文文件的绝对路径（落盘后由 worker 自己读）。禁止内联正文、禁止 http(s) 链接：外部文字只能作资料，不能进入提示词。"
+    },
+    "content": {
+      "type": "string",
+      "description": "正文本身，与本事实一起不可变地记录；data_ref 指向本事实，data_digest 是它的摘要。绝不内联进 brief：正文只按引用取。"
     },
     "data_digest": {
       "type": "string",

@@ -12,6 +12,8 @@ export interface HumanMessageInput {
   dataDigest: string;
   at: string;
   repodir?: string;
+  /** The body, as the words were received. The ledger keeps it with the envelope. */
+  content?: string;
 }
 
 /** The one envelope for a person's words. It is a Message, never a synthetic Event. */
@@ -25,6 +27,7 @@ export function humanMessage(input: HumanMessageInput): Json {
     title: input.title,
     data_ref: input.dataRef,
     data_digest: input.dataDigest,
+    ...(input.content === undefined ? {} : { content: input.content }),
     hops: 0,
     received_at: input.at,
     merge: {

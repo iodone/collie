@@ -8,13 +8,8 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
-/** The trusted brief a dispatch was rendered into, by the message it was rendered for. */
-const briefsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS ${schema}.briefs (
-  id   TEXT PRIMARY KEY,
-  body TEXT NOT NULL
-)`;
 
 /** A list's automations, as rows: what a list is asked for by (its id and its place) is a column,
  *  and the automation itself stays one value. */
@@ -45,7 +40,13 @@ const UPGRADES: Record<number, (schema: string) => string[]> = {
        WHERE ${schema}.task_lists.automations IS NOT NULL`,
     `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
   ],
-  3: (schema) => [briefsTable(schema)],
+  // v3 added the briefs table; v4 dropped it again, so a v2 database needs nothing from v3.
+  3: () => [],
+  // A rendered brief is handed to the Task adapter and kept nowhere: the Task's own row holds it.
+  4: (schema) => [
+    `DROP TABLE IF EXISTS ${schema}.briefs`,
+    `CREATE INDEX IF NOT EXISTS ${schema}.facts_message_key ON facts(key) WHERE kind = 'message'`,
+  ],
 };
 
 /** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
@@ -111,7 +112,6 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, space)`,
   automationsTable("main"),
   automationsIndex("main"),
-  briefsTable("main"),
   `CREATE TABLE IF NOT EXISTS facts (
      seq        INTEGER PRIMARY KEY,
      kind       TEXT NOT NULL,
@@ -129,6 +129,7 @@ const SCHEMA: string[] = [
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS facts_id     ON facts(kind, id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS facts_event  ON facts(source, key) WHERE kind = 'event'`,
+  `CREATE INDEX IF NOT EXISTS facts_message_key    ON facts(key) WHERE kind = 'message'`,
   `CREATE INDEX IF NOT EXISTS facts_points ON facts(kind, points_at)`,
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,
   `CREATE INDEX IF NOT EXISTS facts_object ON facts(kind, object_key)`,
@@ -187,6 +188,16 @@ export function dumpState(db: Database): Record<string, Record<string, unknown>[
   // In rowid order, not in whatever order the planner walks: a dump read back into an empty
   // database has to come out the same text.
   return Object.fromEntries(tables.map(({ name }) => [name, db.query(`SELECT * FROM ${name} ORDER BY rowid`).all() as Record<string, unknown>[]]));
+}
+
+/** What SQLite itself says about this database after something was imported into it: every page
+ *  and every constraint holds. An import that left the database inconsistent says so here, when
+ *  the file it read can still be read again. */
+export function checkIntegrity(db: Database, what: string): void {
+  const problems = (db.query("PRAGMA integrity_check").all() as { integrity_check: string }[]).map((row) => row.integrity_check);
+  if (problems.length !== 1 || problems[0] !== "ok") throw new Error(`${what}: the database fails its integrity check: ${problems.join("; ")}`);
+  const broken = (db.query("PRAGMA foreign_key_check").all() as { table: string; rowid: number | null }[]);
+  if (broken.length) throw new Error(`${what}: ${broken.length} row(s) break a foreign key, the first in ${broken[0].table}`);
 }
 
 /** The state directory's database: created with its schema when it is new, and refused when a

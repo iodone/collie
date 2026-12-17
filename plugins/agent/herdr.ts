@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { BRIEF_REF } from "../state/brief.ts";
 import { join } from "node:path";
 
 type Json = Record<string, any>;
@@ -82,9 +81,11 @@ function spawnAction(decision: Json): Json {
   if (typeof spawn.title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(spawn.title)) {
     throw new Error("spawn.title is not a safe task title");
   }
-  // A ref the service rendered names a row; a path is what an older Decision carries.
-  if (typeof spawn.brief_ref !== "string" || !/^(?:\/[^\s]+|collie:brief:[^\s]+)$/.test(spawn.brief_ref)) {
-    throw new Error("spawn.brief_ref must be a brief ref or an absolute path");
+  // The service renders the brief and hands it over as words; a Decision that still carries a path
+  // is read from that path, as it always was.
+  const briefWords = typeof spawn.brief_text === "string" && spawn.brief_text ? spawn.brief_text : null;
+  if (!briefWords && (typeof spawn.brief_ref !== "string" || !/^\/[^\s]+$/.test(spawn.brief_ref))) {
+    throw new Error("spawn needs brief_text, or a brief_ref that is an absolute path");
   }
   return spawn;
 }
@@ -104,11 +105,12 @@ export async function spawnHerdrTask(
   const space = rule.to.space ?? decision.space;
   if (typeof space !== "string" || !space) throw new Error("spawn requires a space");
 
-  // The brief the service rendered is a row: the task layer reads it by its ref. A Decision that
-  // still carries a path is read from that path, as it always was.
+  // The brief the service rendered travels as the Task's prompt; a Decision that still carries a
+  // path is read from that path, as it always was.
+  const briefWords = typeof spawn.brief_text === "string" && spawn.brief_text ? spawn.brief_text : null;
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
-    ...(spawn.brief_ref.startsWith(BRIEF_REF) ? ["--prompt-ref", spawn.brief_ref] : ["--prompt-file", spawn.brief_ref]),
+    ...(briefWords === null ? ["--prompt-file", spawn.brief_ref] : ["--prompt", briefWords]),
     "--worktree",
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);

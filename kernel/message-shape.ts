@@ -95,6 +95,16 @@ export function projectMessage(message: Json): Json {
   };
 }
 
+/** Where a Message's body lives: the fact that carries it. The ledger holds the body, so a
+ *  Message points at the fact and says what the body's digest is. */
+export const factRef = (kind: string, id: string): string => `collie:fact:${kind}:${id}`;
+
+/** The fact a ref names, or null when it names none. */
+export function parseFactRef(ref: string): { kind: string; id: string } | null {
+  const found = /^collie:fact:([a-z]+):(\S+)$/.exec(String(ref ?? ""));
+  return found ? { kind: found[1], id: found[2] } : null;
+}
+
 export function messageId(source: string, key: string): string {
   return `ev_${hash(`${source}:${key}`).slice(0, 16)}`;
 }
@@ -133,6 +143,7 @@ export function buildMessage(input: MessageInput): Json {
     ...(input.change === undefined ? {} : { change: input.change }),
     data_ref: input.data_ref,
     data_digest: input.data_digest,
+    ...(input.content === undefined ? {} : { content: input.content }),
     hops: input.hops ?? 0,
     received_at: input.received_at,
     merge: {

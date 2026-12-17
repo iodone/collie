@@ -25,11 +25,11 @@ describe("generic intake", () => {
       });
       // No project: Collie does not name one, and the shell carries only what the source said.
       expect(event).not.toHaveProperty("project");
-      // Named by its own digest: a redelivery of the same identity cannot overwrite the body the
-      // ledger recorded.
-      expect(event.data_ref).toMatch(/intake\/ev_[0-9a-z]+\.[0-9a-f]{16}\.json$/);
+      // The body is kept with the event: a redelivery of the same identity cannot overwrite what
+      // the ledger recorded.
+      expect(event.data_ref).toBe(`collie:fact:event:${event.id}`);
       // The delivery id is not part of the Message: it identifies a delivery, not an object.
-      expect(JSON.parse(readFileSync(event.data_ref, "utf8"))).not.toHaveProperty("native_id");
+      expect(JSON.parse(event.content)).not.toHaveProperty("native_id");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

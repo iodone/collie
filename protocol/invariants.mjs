@@ -295,7 +295,9 @@ export function judgeProgress(receipt, now, { idle_ok_minutes = 90 } = {}) {
   };
 }
 
-const FORBIDDEN_EVENT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text", "content"];
+// What an event may not carry: execution parameters. Its body is `content`, which is data the
+// brief only ever references.
+const FORBIDDEN_EVENT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text"];
 
 export function checkEventAcceptable(event) {
   const reasons = [];
@@ -303,8 +305,8 @@ export function checkEventAcceptable(event) {
   for (const key of FORBIDDEN_EVENT_KEYS) {
     if (key in event) reasons.push(`事件不得自带执行参数 ${key}`);
   }
-  if (typeof event.data_ref !== "string" || !event.data_ref.startsWith("/")) {
-    reasons.push("data_ref 必须是绝对文件路径：外部正文不内联、不走 http");
+  if (typeof event.data_ref !== "string" || !/^(\/[^\s]+|collie:fact:[a-z]+:[^\s]+)$/.test(event.data_ref)) {
+    reasons.push("data_ref 必须指向本事件（collie:fact:…）或一个绝对文件路径：外部正文不内联、不走 http");
   }
   if (typeof event.title === "string") {
     if (/[{}]/.test(event.title)) reasons.push("title 不得含 {}");

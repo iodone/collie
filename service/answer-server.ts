@@ -56,6 +56,7 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/apps", () => service.appList()],
       ["/ingress", () => service.ingressView()],
       ["/ticket/show", (_input, query) => service.ticketShow({ decision: query.get("decision") ?? undefined, ticket: query.get("ticket") ?? undefined })],
+      ["/message/read", (_input, query) => service.messageRead(query.get("ref") ?? "")],
       ["/inbox", () => service.inboxSnapshot()],
       ["/receipts", (_input, query) => ({ receipts: service.receiptList(query.get("task") ?? undefined) })],
       ["/status", () => service.status()],

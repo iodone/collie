@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -89,9 +89,9 @@ describe("collie ticket create", () => {
       expect(decision).not.toHaveProperty("card");
     }
 
-    const tickets = readdirSync(join(dir, "tickets"));
-    expect(tickets).toHaveLength(1);
-    expect(readFileSync(join(dir, "tickets", tickets[0]), "utf8")).toBe(brief);
+    // The brief is kept in the Message the ticket created, and in no file.
+    expect(existsSync(join(dir, "tickets"))).toBe(false);
+    expect(service.ledger.messages.find((message) => message.type === "human.ticket_requested")).toMatchObject({ content: brief });
     const queue = await service.inboxSnapshot();
     expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "ready" });
     expect(queue.requests).toEqual([]);
