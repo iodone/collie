@@ -887,7 +887,7 @@ export class CollieService {
       receipts: this.receiptList(),
       deliveries: this.ledger.deliveries,
       decision_history: this.ledger.history("decision"),
-      replies: this.ledger.ofType("input", "human.reply"),
+      replies: this.ledger.withReply("input"),
     };
   }
 
@@ -1294,7 +1294,7 @@ export class CollieService {
     if (key) {
       const done = this.#readOutcome("ticket", key);
       if (done) return { ...done, deduped: true };
-      const raised = this.ledger.ofType("input", "human.ticket_requested").find((item) => item.key === `human:ticket:${key}`);
+      const raised = this.ledger.byKey("input", `human:ticket:${key}`)[0] ?? null;
       if (raised) {
         const caseOf = this.ledger.pointingAt("case", raised.id).at(-1) ?? null;
         const decision = caseOf ? this.ledger.pointingAt("decision", caseOf.id).at(-1) ?? null : null;
@@ -1305,7 +1305,7 @@ export class CollieService {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const message = humanMessage({
-      id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, type: "human.ticket_requested", title,
+      id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
       ...(input.repodir ? { repodir: folder } : {}),
@@ -1385,7 +1385,7 @@ export class CollieService {
       const id = ledgerId("msg");
       const body = JSON.stringify({ origin: "human", result: output });
       message = humanMessage({
-        id, space, key: turnKey, type: "human.turn",
+        id, space, key: turnKey,
         title: String(proposal?.why ?? output.request?.prompt ?? output.message ?? "human turn").slice(0, 80),
         dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
         content: body,
@@ -1447,7 +1447,7 @@ export class CollieService {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const message = humanMessage({
-      id, space, key: `human:ticket:adopt:${id}`, type: "human.ticket_requested", title,
+      id, space, key: `human:ticket:adopt:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
     });
@@ -2339,7 +2339,7 @@ export class CollieService {
     // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
-    const previous = this.ledger.ofType("input", "human.reply").find((message) => message.reply?.turn_id === input.turn_id);
+    const previous = this.ledger.withReply("input").find((message) => message.reply?.turn_id === input.turn_id);
     const request = input.request_id ? this.ledger.factOf("request", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
     const receipt = input.receipt_ref ? this.ledger.factOf("receipt", input.receipt_ref) : null;
@@ -2380,7 +2380,7 @@ export class CollieService {
       const dataRef = factRef("input", id);
       const body = JSON.stringify(reply);
       message = humanMessage({
-        id, space, key: `human:reply:${input.turn_id}`, type: "human.reply",
+        id, space, key: `human:reply:${input.turn_id}`,
         title: (words || input.option || "Reply").slice(0, 80),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
         content: body,
@@ -2399,7 +2399,7 @@ export class CollieService {
     }
     const saved = message;
     const savedIdentity = saved.id ?? saved.ref;
-    const priorReplies = this.ledger.ofType("input", "human.reply").filter((item) => (item.id ?? item.ref) !== savedIdentity);
+    const priorReplies = this.ledger.withReply("input").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
       ? pendingRequest(request, this.ledger.requests, priorReplies, this.#at())
       : false;
@@ -2493,7 +2493,7 @@ export class CollieService {
     const recorded = this.ledger.deliveries.find((item) => item.decision_ref === decision.id && item.action_ref === actionRef);
     if (recorded) return recorded;
 
-    const replies = this.ledger.inputs.filter((message) => message.type === "human.reply");
+    const replies = this.ledger.withReply("input");
     const requests = this.ledger.requests.filter((request) => request.kind === "approval" && request.action_ref === actionRef);
     const authorized = requests.some((request) => replies.some((reply) => {
       if (reply.reply?.request_id !== request.request_id || reply.reply?.option !== "accept") return false;
@@ -2541,7 +2541,7 @@ export class CollieService {
       : undefined;
     const existing = this.ledger.factOf("receipt", receipt.id);
     const original = existing ?? sameState;
-    let message = this.ledger.ofType("input", "task.ready").find((item) => item.key === original?.id);
+    let message = original?.id ? this.ledger.byKey("input", original.id)[0] ?? null : null;
     if (sameState && !existing) {
       if (!message) return { decision, request: null, message: null };
       receipt = { ...receipt, id: original!.id };
@@ -2562,7 +2562,7 @@ export class CollieService {
       const receiptPath = factRef("receipt", receipt.id);
       message = {
         // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
-        id: ledgerId("msg"), source: "collie", key: receipt.id, type: "task.ready",
+        id: ledgerId("msg"), source: "collie", key: receipt.id,
         object: { kind: "task", id: receipt.task.id },
         title: receipt.summary, data_ref: receiptPath,
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,

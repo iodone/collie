@@ -126,9 +126,10 @@ test("Reply fixture 合法并强制 human.reply 形状", async () => {
   const reply = await fixture("reply");
   assertValid(reply, ids.input);
 
-  const ordinary = clone(reply);
-  ordinary.type = "human.message";
-  assertInvalid(ordinary, ids.input, "not");
+  // A person's input carries no type of its own: the external event type is the only type there is.
+  const typed = clone(reply);
+  typed.type = "human.reply";
+  assertInvalid(typed, ids.input, "not");
 
   const wrongSource = clone(reply);
   wrongSource.source = "gitlab";

@@ -43,7 +43,7 @@ describe("a Reply that is already with a Coordinator", () => {
       });
 
       // The human Reply is a fact in the ledger…
-      expect(service.ledger.inputs.some((m: Json) => m.type === "human.reply" && m.reply?.turn_id === "turn-record-only")).toBe(true);
+      expect(service.ledger.inputs.some((m: Json) => m.reply?.turn_id === "turn-record-only")).toBe(true);
       // …and nothing else happened: no second Coordinator run, no Case, no Decision.
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);

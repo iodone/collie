@@ -93,7 +93,7 @@ describe("Collie native client e2e", () => {
     const service = new CollieService({
       stateDir: dir, configDir: dir, ruleset, agent: { run },
       workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
-      decide: (job) => job.message.type === "task.ready" ? ({
+      decide: (job) => job.message.source === "collie" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({

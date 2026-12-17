@@ -6,7 +6,6 @@ export interface HumanMessageInput {
   id: string;
   space: string;
   key: string;
-  type: string;
   title: string;
   dataRef: string;
   dataDigest: string;
@@ -22,7 +21,6 @@ export function humanMessage(input: HumanMessageInput): Json {
     id: input.id,
     source: "human",
     key: input.key,
-    type: input.type,
     object: { kind: "none", id: input.id },
     title: input.title,
     data_ref: input.dataRef,

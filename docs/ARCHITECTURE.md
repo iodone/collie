@@ -71,7 +71,7 @@ flowchart TB
 | `origin` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
 | `about` | `claim`（新诉求）/ `receipt`（已有 work 的回执） | **能力**：能不能开 Task |
 
-协议里的 `source` 是**发送者的名字**（`gitlab` / `human` / `collie`）；`origin` 是它的类，由它推导。来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
+协议里的 `source` 是**发送者的名字**（`gitlab` / `human` / `collie`）；`origin` 是它的类，由它推导。`type` 只留给外部系统的事件类型——人和任务层的输入不带 type，它们是什么由 `origin`、`about` 和有没有 `reply` 决定。来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
 
 ### 2.3 判断：一个 Coordinator，四种动作
 
@@ -136,7 +136,6 @@ flowchart TB
 
 | 架构 | 代码现状 |
 |:--|:--|
-| 输入只有 `origin` + `about` | `type` 仍混着两套词汇（外部事件类型与 Collie 自己的四个标签）；能力只有 `acceptReceipt` 里一句 throw，`retryMessage` 漏了 |
 | 回执是一个事实 | receipt 事实 + `task.ready` input，两个事实描述同一件事 |
 | 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
 | 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |

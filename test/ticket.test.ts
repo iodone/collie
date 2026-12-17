@@ -91,7 +91,7 @@ describe("collie ticket create", () => {
 
     // The brief is kept in the Message the ticket created, and in no file.
     expect(existsSync(join(dir, "tickets"))).toBe(false);
-    expect(service.ledger.inputs.find((message) => message.type === "human.ticket_requested")).toMatchObject({ content: brief });
+    expect(service.ledger.inputs.find((message) => message.key.startsWith("human:ticket:"))).toMatchObject({ content: brief });
     const queue = await service.inboxSnapshot();
     expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "ready" });
     expect(queue.requests).toEqual([]);
@@ -287,12 +287,12 @@ describe("a ticket whose Decision names a repository", () => {
     expect(first.deduped).toBeUndefined();
     expect(again.deduped).toBe(true);
     expect(again.decision_id).toBe(first.decision_id);
-    expect(service.ledger.inputs.filter((message) => message.type === "human.ticket_requested")).toHaveLength(1);
+    expect(service.ledger.inputs.filter((message) => message.key.startsWith("human:ticket:"))).toHaveLength(1);
     expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
 
     // A different key is a different ticket.
     await service.createTicket({ space: "collie", title: "Twice", brief: "review it", kind: "review", key: "retry-2" });
-    expect(service.ledger.inputs.filter((message) => message.type === "human.ticket_requested")).toHaveLength(2);
+    expect(service.ledger.inputs.filter((message) => message.key.startsWith("human:ticket:"))).toHaveLength(2);
     expect(() => service.createTicket({ space: "collie", title: "x", brief: "y", key: "bad key" })).toThrow("invalid key");
   });
 

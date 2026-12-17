@@ -26,9 +26,9 @@ export function isAskFirstTag(tag) {
 
 // ── Request / Reply ──────────────────────────────────────────
 
-/** human.reply 是否为最终答复；later 永远不是最终答复。 */
+/** 人的答复是否为最终答复；later 永远不是最终答复。 */
 export function isFinalReply(message) {
-  if (!message || message.type !== "human.reply" || !message.reply) return false;
+  if (!message || message.source !== "human" || !message.reply) return false;
   const { option, message: text } = message.reply;
   if (option === "later") return false;
   return (option !== null && option !== undefined)
@@ -47,7 +47,7 @@ export function pendingRequest(request, requests, replies, now) {
   if (superseded) return false;
 
   const matching = (replies || []).filter((message) => message
-    && message.type === "human.reply"
+    && message.source === "human"
     && message.reply
     && message.reply.request_id === request.request_id);
   if (matching.some(isFinalReply)) return false;
@@ -64,7 +64,7 @@ export function pendingRequest(request, requests, replies, now) {
  */
 export function approvalError(request, reply, decision, requests, priorReplies, now) {
   if (!request || request.kind !== "approval") return "request is not an approval";
-  if (!reply || reply.type !== "human.reply" || !reply.reply) return "reply is not human.reply";
+  if (!reply || reply.source !== "human" || !reply.reply) return "reply is not a person's answer";
   if (reply.reply.request_id !== request.request_id) return "reply request_id does not match";
   if (!pendingRequest(request, requests, priorReplies, now)) return "request is not currently pending";
   if (!isFinalReply(reply) || reply.reply.option !== "accept") return "reply is not a final accept";

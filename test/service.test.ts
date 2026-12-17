@@ -183,7 +183,7 @@ describe("CoordinatorResult service cutover", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run },
       workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
     });
     const [result] = await service.process(event);
     const original = service.ledger.decisions.find((decision) => decision.actions.some((action) => action.kind === "spawn_task"))!;
@@ -252,7 +252,7 @@ describe("CoordinatorResult service cutover", () => {
     };
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : guardedSpawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : guardedSpawn(),
     });
     const [pending] = await service.process(event);
     expect(pending.request?.kind).toBe("approval");
@@ -381,7 +381,7 @@ describe("CoordinatorResult service cutover", () => {
     const accepted = await service.reply({
       task_ref: "ADOPT-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-accept-ready",
     });
-    expect(accepted.reply).toMatchObject({ type: "human.reply", reply: { option: "accept", task_ref: "ADOPT-1", receipt_ref: receipt.id } });
+    expect(accepted.reply).toMatchObject({ source: "human", reply: { option: "accept", task_ref: "ADOPT-1", receipt_ref: receipt.id } });
     expect(calls.at(-1)).toEqual(["accept", "ADOPT-1", "--folder", "/repo/collie", "--json", "--done-by", "human"]);
     expect(service.ledger.history("decision")).toHaveLength(before);
     expect(service.ledger.requests).toEqual([]);
@@ -444,13 +444,13 @@ describe("CoordinatorResult service cutover", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run },
       workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
     });
     await service.process(event);
     const binding = service.ledger.decisions.find((decision) => decision.run?.task_ref === "HAT-42" && decision.supersedes_ref)!;
     const continuationService = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "human.reply" ? {
+      decide: (job) => job.message.reply ? {
         decision: { why: "Continue the same delivery", actions: [],
           run: { kind: "build", task_ref: "HAT-42" }, supersedes_ref: binding.id },
         request: null, message: null,
@@ -474,7 +474,7 @@ describe("CoordinatorResult service cutover", () => {
     const service = new CollieService({
       stateDir: dir, ruleset,
       agent: { run: async (args: string[]) => args[0] === "list" ? [] : { ref: "ADOPT-1", state: "done" } },
-      decide: (job) => job.message.type === "task.ready"
+      decide: (job) => job.message.source === "collie"
         ? question("Should this become the permanent behavior?", { task_ref: "ADOPT-1", receipt_ref: "rc_ready0000001" })
         : noop("ADOPT-1"),
     });
@@ -604,13 +604,13 @@ describe("service review regressions", () => {
     await first.acceptReceipt(decision.id, receipt, "/repo");
     const input = { task_ref: "RETRY-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-retry-accept" };
     await expect(first.reply(input)).rejects.toThrow("accept temporarily failed");
-    expect(first.ledger.inputs.filter((message) => message.type === "human.reply")).toHaveLength(1);
+    expect(first.ledger.inputs.filter((message) => message.reply)).toHaveLength(1);
 
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run } });
     const completed = await restarted.reply(input);
     expect(attempts).toBe(2);
     expect(completed.reply.reply.turn_id).toBe(input.turn_id);
-    expect(restarted.ledger.inputs.filter((message) => message.type === "human.reply")).toHaveLength(1);
+    expect(restarted.ledger.inputs.filter((message) => message.reply)).toHaveLength(1);
     expect(await restarted.reply(input)).toEqual(completed);
     expect(attempts).toBe(2);
     await expect(restarted.reply({ ...input, message: "different" })).rejects.toThrow("different Reply");
@@ -683,7 +683,7 @@ describe("service review regressions", () => {
       { request_id: requestId, message: "x".repeat(20_001), turn_id: "turn-too-long" },
     ];
     for (const input of invalid) await expect(service.reply(input)).rejects.toThrow();
-    expect(service.ledger.inputs.filter((message) => message.type === "human.reply")).toEqual([]);
+    expect(service.ledger.inputs.filter((message) => message.reply)).toEqual([]);
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
     expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z").map((request) => request.request_id)).toEqual([requestId]);
     await restarted.reply({ request_id: requestId, message: "Valid answer", turn_id: "turn-valid-answer" });
@@ -721,7 +721,7 @@ describe("service review regressions", () => {
     const agent = worker();
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
     });
     await service.process(event);
     const receipt = service.ledger.receipts[0];
@@ -816,7 +816,7 @@ describe("service review regressions", () => {
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
       decide: (job: Json) => {
-        if (job.message.type === "task.ready" && failReady) throw new Error("Coordinator failed after Receipt");
+        if (job.message.source === "collie" && failReady) throw new Error("Coordinator failed after Receipt");
         return noop("RECEIPT-RETRY-1");
       },
     };
@@ -871,7 +871,7 @@ describe("service review regressions", () => {
       const service = new CollieService({
         stateDir: dir, ruleset, agent: { run: async () => [] },
         decide: (job) => {
-          if (job.message.type !== "human.reply") return question("Resolve this Event");
+          if (!job.message.reply) return question("Resolve this Event");
           return mode === "message" ? { decision: null, request: null, message: "Resolved in Chat" } : noop();
         },
       });
@@ -901,7 +901,7 @@ describe("service review regressions", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run },
       workspaces: { collie: { folder: dir } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
     });
     await service.commitCoordinatorResult({
       space: "collie", repodir: web, turn_id: "turn-task-store",
@@ -968,7 +968,7 @@ describe("service review regressions", () => {
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run }, settingsPath,
       workspaces: { collie: { folder: "/repo/collie" } },
-      decide: (job) => job.message.type === "task.ready" ? noop("HAT-42") : spawn(),
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
     });
     await service.process(event);
     const add = agent.calls.find((call) => call[0] === "add")!;

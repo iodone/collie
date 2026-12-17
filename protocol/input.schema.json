@@ -9,7 +9,6 @@
     "id",
     "source",
     "key",
-    "type",
     "object",
     "data_ref",
     "data_digest",
@@ -328,19 +327,55 @@
   "allOf": [
     {
       "if": {
-        "required": [
-          "type"
-        ],
         "properties": {
-          "type": {
-            "const": "human.reply"
+          "source": {
+            "enum": [
+              "human",
+              "collie"
+            ]
           }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "type"
+          ]
         }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "not": {
+              "enum": [
+                "human",
+                "collie"
+              ]
+            }
+          }
+        },
+        "required": [
+          "source"
+        ]
       },
       "then": {
         "required": [
+          "type"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
           "reply"
-        ],
+        ]
+      },
+      "then": {
         "properties": {
           "source": {
             "const": "human"
@@ -348,13 +383,6 @@
           "reply": {
             "type": "object"
           }
-        }
-      },
-      "else": {
-        "not": {
-          "required": [
-            "reply"
-          ]
         }
       }
     }

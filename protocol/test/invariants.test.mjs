@@ -57,7 +57,7 @@ test("final Reply 接受非 later option 或实质正文", () => {
   assert.equal(isFinalReply(replyWith("req_scope01", { option: "accept", message: "" })), true);
   assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  保持兼容  " })), true);
   assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  \n" })), false);
-  assert.equal(isFinalReply({ type: "human.message", reply: replyFixture.reply }), false);
+  assert.equal(isFinalReply({ source: "gitlab", reply: replyFixture.reply }), false);
 });
 
 test("later 永远不是 final，即使同时带正文", () => {

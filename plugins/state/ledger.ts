@@ -55,6 +55,11 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
     rows("SELECT body FROM facts WHERE kind = ? AND points_at = ? ORDER BY seq", kind, ref);
   const ofType = (kind: Kind, type: string): Json[] =>
     rows("SELECT body FROM facts WHERE kind = ? AND type = ? ORDER BY seq", kind, type);
+  const byKey = (kind: Kind, key: string): Json[] =>
+    rows("SELECT body FROM facts WHERE kind = ? AND key = ? ORDER BY seq", kind, key);
+  // A person's answer carries the request it answers; that reference is what makes an input a reply.
+  const withReply = (kind: Kind): Json[] =>
+    rows("SELECT body FROM facts WHERE kind = ? AND json_extract(body, '$.reply') IS NOT NULL ORDER BY seq", kind);
   const insert = db.query(INSERT);
   const known = db.query("SELECT 1 FROM facts WHERE kind = ? AND id = ?");
   const append = db.transaction((entries: { kind: Kind; payload: Json }[]): void => {
@@ -64,6 +69,6 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
       insert.run(kind, identity ?? null, ...indexOf(kind, payload), JSON.stringify(payload));
     }
   });
-  const store: LedgerStore = { read, one, eventOf, byTask, pointingAt, ofType, append: (entries) => append(entries) };
+  const store: LedgerStore = { read, one, eventOf, byTask, pointingAt, ofType, byKey, withReply, append: (entries) => append(entries) };
   return new Ledger(store, ref);
 }

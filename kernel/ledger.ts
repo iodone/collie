@@ -49,6 +49,10 @@ export type LedgerStore = {
   pointingAt?(kind: Kind, ref: string): Json[];
   /** The entries of one kind of this type, oldest first. */
   ofType?(kind: Kind, type: string): Json[];
+  /** The entries of one kind with this key, oldest first. */
+  byKey?(kind: Kind, key: string): Json[];
+  /** The entries of one kind that carry a reply, oldest first. */
+  withReply?(kind: Kind): Json[];
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -121,9 +125,19 @@ export class Ledger {
     return this.#store.ofType?.(kind, type) ?? this.read(kind).filter((entry) => entry.type === type);
   }
 
+  /** The entries of one kind with this key, oldest first: what an idempotent entry looks itself up by. */
+  byKey(kind: Kind, key: string): Json[] {
+    return this.#store.byKey?.(kind, key) ?? this.read(kind).filter((entry) => entry.key === key);
+  }
+
+  /** The entries of one kind that carry a reply, oldest first. */
+  withReply(kind: Kind): Json[] {
+    return this.#store.withReply?.(kind) ?? this.read(kind).filter((entry) => entry.reply);
+  }
+
   pendingRequests(now: string = new Date().toISOString()): Json[] {
     const requests = this.requests;
-    const replies = this.ofType("input", "human.reply");
+    const replies = this.withReply("input");
     return requests.filter((request) => pendingRequest(request, requests, replies, now));
   }
 }

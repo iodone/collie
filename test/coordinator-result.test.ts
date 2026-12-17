@@ -124,7 +124,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(ledger.requests).toEqual([result.request]);
     expect(ledger.pendingRequests(at().toISOString())).toEqual([result.request]);
     ledger.append("input", {
-      id: "msg_reply0001", type: "human.reply",
+      id: "msg_reply0001", source: "human",
       reply: {
         request_id: result.request.request_id, task_ref: null, receipt_ref: null,
         option: "accept", snooze_until: null, message: "", turn_id: "turn-1",
