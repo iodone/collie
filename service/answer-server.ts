@@ -29,6 +29,15 @@ function readBody(request: IncomingMessage, max = MAX_BODY): Promise<string> {
   });
 }
 
+/** Where the command was typed, as the CLI sent it: its directory, terminal and Space. */
+function callerOf(input: Json): { cwd?: string; me?: string; space?: string } {
+  return {
+    ...(typeof input.cwd === "string" ? { cwd: input.cwd } : {}),
+    ...(typeof input.me === "string" ? { me: input.me } : {}),
+    ...(typeof input.space === "string" ? { space: input.space } : {}),
+  };
+}
+
 function health(service: CollieService, startedAt: number): Json {
   return {
     ok: true, service: "collie", pid: process.pid,
@@ -63,13 +72,13 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/app/rotate", (input) => service.rotateApp(input.name)],
       ["/app/remove", (input) => service.removeApp(input.name)],
       ["/v1/secret", (input) => service.writeSecret(input)],
-      ["/auto", (input) => service.autoCommand(input.argv)],
+      ["/auto", (input) => service.autoCommand(input.argv, callerOf(input))],
       ["/machines", (input) => service.machinesCommand(input.argv)],
-      ["/autopilot", (input) => service.autopilotCommand(input.argv)],
+      ["/autopilot", (input) => service.autopilotCommand(input.argv, callerOf(input))],
       ["/state/migrate", () => service.stateMigrate()],
       ["/state/import", (input) => service.stateImport(input)],
-      ["/home", (input) => service.homeCommand(input.argv)],
-      ["/feedback", (input) => service.feedbackCommand(input.argv)],
+      ["/home", (input) => service.homeCommand(input.argv, callerOf(input))],
+      ["/feedback", (input) => service.feedbackCommand(input.argv, callerOf(input))],
       ["/restore-spaces", (input) => service.restoreSpaces(input.backup)],
       ["/allow", (input) => service.allow(input)],
       ["/alert", (input) => service.alert(input)],

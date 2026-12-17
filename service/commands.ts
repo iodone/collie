@@ -31,11 +31,15 @@ export type CommandContext = {
 const rootOf = (ctx: CommandContext) => storeRoot(ctx.taskStore?.dir, ctx.db);
 const homeDir = (): string => process.env.HOME ?? "";
 
-export async function auto(ctx: CommandContext, args: string[]): Promise<Json> {
+/** Where a command was typed: its directory, its terminal, its Space. The service is a unit with
+ *  none of them, so a command that means "here" needs the caller to say where here is. */
+export type Caller = { cwd?: string; me?: string; space?: string };
+
+export async function auto(ctx: CommandContext, args: string[], caller: Caller = {}): Promise<Json> {
   const settings = readSettings(settingsPath());
   const where = homeDir();
   const result = await autoCommand({
-    args, root: rootOf(ctx), settings, home: where, now: ctx.now, run: ctx.run,
+    args, ...caller, root: rootOf(ctx), settings, home: where, now: ctx.now, run: ctx.run,
     machine: machineOf(settings, process.env),
     templates: process.env.COLLIE_TASK_TEMPLATES ?? join(where, ".config", "herdr-core", "templates"),
     worktreesRoot: process.env.COLLIE_WORKTREES ?? join(where, ".local", "share", "collie", "worktrees"),
@@ -43,8 +47,8 @@ export async function auto(ctx: CommandContext, args: string[]): Promise<Json> {
   return result.feed ?? result.rows ?? { ...result.view, text: result.text };
 }
 
-export async function autopilot(ctx: CommandContext, args: string[]): Promise<Json> {
-  const options = { root: rootOf(ctx), cfg: readSettings(settingsPath()), home: homeDir(), now: ctx.now, run: ctx.run };
+export async function autopilot(ctx: CommandContext, args: string[], caller: Caller = {}): Promise<Json> {
+  const options = { ...caller, root: rootOf(ctx), cfg: readSettings(settingsPath()), home: homeDir(), now: ctx.now, run: ctx.run };
   const [sub, ...rest] = args;
   const result = sub === "progress" ? await progressCommand({ ...options, args: rest })
     : sub === "complete" ? await completeCommand({ ...options, args: rest })
@@ -57,10 +61,10 @@ export async function autopilot(ctx: CommandContext, args: string[]): Promise<Js
   return { ...result.view, text: result.text };
 }
 
-export async function home(ctx: CommandContext, args: string[]): Promise<Json> {
+export async function home(ctx: CommandContext, args: string[], caller: Caller = {}): Promise<Json> {
   const where = homeDir();
   const result = await homeCommand({
-    args, root: rootOf(ctx), cfg: readSettings(settingsPath()), home: where,
+    args, ...caller, root: rootOf(ctx), cfg: readSettings(settingsPath()), home: where,
     appHome: join(where, ".config", "herdr-app"),
     worktrees: process.env.COLLIE_WORKTREES ?? join(where, ".local", "share", "collie", "worktrees"),
     now: ctx.now, run: ctx.run,
@@ -68,10 +72,10 @@ export async function home(ctx: CommandContext, args: string[]): Promise<Json> {
   return { ...result.view, text: result.text };
 }
 
-export async function feedback(ctx: CommandContext, args: string[]): Promise<Json> {
+export async function feedback(ctx: CommandContext, args: string[], caller: Caller = {}): Promise<Json> {
   const where = homeDir();
   const result = await feedbackCommand({
-    args, root: rootOf(ctx), cfg: readSettings(settingsPath()), home: where,
+    args, ...caller, root: rootOf(ctx), cfg: readSettings(settingsPath()), home: where,
     appHome: join(where, ".config", "herdr-app"),
     now: ctx.now, run: ctx.run,
   });

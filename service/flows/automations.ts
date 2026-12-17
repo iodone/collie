@@ -37,6 +37,8 @@ export function statusOf(task: Json, live: Json[]): string {
 export type AutoOptions = {
   root: StoreRoot; settings: Json; now: number; run: RuntimeRunner; home: string;
   machine: LaunchMachine; templates: string; worktreesRoot: string;
+  /** Where the command was typed: its directory, its terminal, its Space. */
+  cwd?: string; me?: string; space?: string;
 };
 
 /** How a task is now, as events read it. Another machine's come this way too (`auto feed`). */
@@ -294,7 +296,7 @@ const positional = (args: string[], skip: Set<string>): string[] => {
 /** `auto ...` as the CLI takes it; the words it answers are the automations CLI's own. */
 export async function autoCommand(input: AutoOptions & { args: string[] }): Promise<{ view?: Json; rows?: Json[]; feed?: Json; text: string }> {
   const [sub, ...rest] = input.args;
-  const folder = flag(rest, "folder") ?? process.cwd();
+  const folder = flag(rest, "folder") ?? input.cwd ?? process.cwd();
   if (sub === "list") {
     const rows: Json[] = [];
     const folders = rest.includes("--all") ? storeFiles(input.root).filter((d): d is Json => Boolean(d?.automations && d.folder && existsSync(d.folder))) : [locate(input.root, folder)];
@@ -330,8 +332,9 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         mode: store.loc.kind === "repo" ? "worktree" : "here", runs: [],
       };
       await setAutoFields({ ...input, store, automation: a, args: rest, adding: true });
-      if (!a.space) a.space = bare(process.env.HERDR_SPACE ?? "") || null;
-      if (!a.parent && process.env.HC_TERMINAL_ID) a.parent = process.env.HC_TERMINAL_ID;
+      if (!a.space) a.space = bare(input.space ?? process.env.HERDR_SPACE ?? "") || null;
+      const me = input.me ?? process.env.HC_TERMINAL_ID;
+      if (!a.parent && me) a.parent = me;
       store.data.auto_next = a.id + 1;
       autos.push(a);
       text = `${autoRef(store.prefix, a)} added: ${triggerWords(wordsOf(a))}.`;

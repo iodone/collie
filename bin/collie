@@ -473,6 +473,16 @@ async function statusCommand(root: string, args: string[]): Promise<number> {
 }
 
 /** What the service answers for the verbs the task entry carried: the same routes and payloads. */
+/** Where this command was typed. The service is a unit with no terminal, no Space and a directory
+ *  of its own, so a command that means "here" says where here is. */
+function caller(): Record<string, string> {
+  return {
+    cwd: process.cwd(),
+    ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}),
+    ...(process.env.HERDR_SPACE ? { space: process.env.HERDR_SPACE } : {}),
+  };
+}
+
 function serviceVerb(command: string, rest: string[]): { route: string; payload: Record<string, unknown> } | null {
   const flag = (name: string): Record<string, string> => {
     const at = rest.indexOf(`--${name}`);
@@ -482,21 +492,21 @@ function serviceVerb(command: string, rest: string[]): { route: string; payload:
     case "_allow": return { route: "/allow", payload: { raw: "", command: rest[rest.indexOf("--command") + 1] ?? "" } };
     case "_session-note": return { route: "/task", payload: { argv: ["_session-note", rest[0] ?? ""] } };
     case "_probe": return { route: "/reach/probe", payload: JSON.parse(rest[rest.indexOf("--json") + 1] ?? "{}") };
-    case "auto": return { route: "/auto", payload: { argv: rest } };
+    case "auto": return { route: "/auto", payload: { argv: rest, ...caller() } };
     case "machines": return { route: "/machines", payload: { argv: rest } };
     case "alert":
       // The alert goes on the caller's own terminal: the service has no way to know it otherwise.
       return { route: "/alert", payload: { title: rest.find((arg) => !arg.startsWith("--")) ?? "", ...flag("body"), ...flag("task"), ...flag("folder"),
-        ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}) } };
-    case "feedback": return { route: "/feedback", payload: { argv: rest } };
+        ...(process.env.HC_TERMINAL_ID ? { me: process.env.HC_TERMINAL_ID } : {}), cwd: process.cwd() } };
+    case "feedback": return { route: "/feedback", payload: { argv: rest, ...caller() } };
     case "assistants": return { route: "/assistants", payload: rest.includes("--refresh") ? { refresh: true } : {} };
     // What is said is every word that is not a flag: `tell-assistant shop "…" --json` must not send `--json`.
     case "tell-assistant": return { route: "/tell-assistant", payload: { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") } };
     case "reach": return { route: "/reach", payload: { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) } };
-    case "home": return { route: "/home", payload: { argv: rest } };
+    case "home": return { route: "/home", payload: { argv: rest, ...caller() } };
     // `--json` alone asks for the latest backup, not for a backup named `--json`.
     case "restore-spaces": return { route: "/restore-spaces", payload: rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {} };
-    case "autopilot": return { route: "/autopilot", payload: { argv: rest } };
+    case "autopilot": return { route: "/autopilot", payload: { argv: rest, ...caller() } };
     default: return null;
   }
 }
