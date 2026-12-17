@@ -68,7 +68,7 @@ import { newWatchState, watchAgents } from "./flows/task-watch.ts";
 import { tickRunnable } from "./flows/task-tick.ts";
 import { archivePass, endDonePass, lostLogsPass, memoryGuard, stopSchedulerPass } from "./flows/task-passes.ts";
 import { browserPass } from "./flows/browser.ts";
-import { automationsRound } from "./flows/automations.ts";
+import { automationsRound, type FireOutcome, type FireRequest } from "./flows/automations.ts";
 import * as commands from "./commands.ts";
 import { autopilotPass } from "./flows/autopilot.ts";
 import { homePass } from "./flows/home.ts";
@@ -923,8 +923,60 @@ export class CollieService {
       run: this.#run(),
       now: this.#options.now ? this.#options.now().getTime() : Date.now(),
       db: this.db,
+      onFire: (request: FireRequest) => this.#fireAutomation(request),
+      ownsTask: (automation: Json, ref: string) => this.#ownsTask(automation, ref),
       ...(this.#options.taskStore ? { taskStore: this.#options.taskStore } : {}),
     };
+  }
+
+  /** An automation fired: one input, judged like any other. A Task exists only if the judge
+   *  spawned one, and the service's own spawn path creates it. */
+  async #fireAutomation(request: FireRequest): Promise<FireOutcome> {
+    const space = request.space;
+    const at = this.#at();
+    const id = ledgerId("msg");
+    const body = request.prompt;
+    const message = {
+      id, source: "automation", key: `automation:${request.automation.id}:${at}`,
+      object: { kind: "none", id },
+      title: request.title,
+      data_ref: factRef("input", id), data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+      content: body, hops: 0, received_at: at,
+      merge: {
+        lane_key: `automation:${request.automation.id}`, object_key: `automation:${request.automation.id}`,
+        first_seen_at: at, occurrences: 1,
+      },
+      space_candidates: [space],
+      repodir: request.folder,
+      intent: {
+        kind: "build", mode: request.mode,
+        ...(request.agent ? { agent: request.agent } : {}),
+        ...(request.parent ? { parent: request.parent } : {}),
+      },
+    };
+    this.ledger.append("input", message);
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    const judge = this.#judge(space);
+    const result = await this.#coordinate(dispatch, {
+      ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+      origin: "event", decided_by: judge.decided_by, policy: this.#policy(space),
+      spaceNote: `automation：${request.title}（${request.why}）`,
+      decide: judge.decide,
+      ...(this.#options.now ? { now: this.#options.now } : {}),
+      ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+    });
+    const executed = await this.#executeResult(result, dispatch);
+    return { decision: executed.decision?.id ?? null, task: executed.decision?.run?.task_ref ?? null };
+  }
+
+  /** Whether a Task is this automation's own, so it never sets that automation off again: the
+   *  ledger remembers which input a Task came from, and an automation's input says which one. */
+  #ownsTask(automation: Json, ref: string): boolean {
+    return this.ledger.decisions.some((decision: Json) => {
+      if (decision.run?.task_ref !== ref) return false;
+      const input = decision.input_ref ? this.ledger.factOf("input", decision.input_ref) : null;
+      return input?.source === "automation" && input.merge?.object_key === `automation:${automation.id}`;
+    });
   }
 
   async #runtimeJson(file: string, args: string[]): Promise<Json> {
@@ -1174,14 +1226,18 @@ export class CollieService {
         : action),
     };
     const driverProfile = resolveRoleRunner(settings, target, "driver").value;
+    // How the request that led here asked for the Task to be launched, when it did.
+    const intent = (dispatch.message?.intent ?? {}) as { mode?: string; agent?: string; parent?: string };
     const rule = {
       to: {
         kind: "task", space: decision.space,
         ...(playbook ? { playbook: { name: playbook.name, version: playbook.version } } : {}),
         cwd: { path: folder, kind: "git" },
+        ...(intent.mode === "here" ? { worktree: false } : {}),
       },
+      ...(intent.parent ? { launch: { parent: intent.parent } } : {}),
       agent: {
-        ...(driverProfile.agent ? { cli: driverProfile.agent } : {}),
+        ...(intent.agent ?? driverProfile.agent ? { cli: intent.agent ?? driverProfile.agent } : {}),
         ...(driverProfile.model && driverProfile.model !== "default" ? { model: driverProfile.model } : {}),
         ...(driverProfile.effort ? { effort: driverProfile.effort } : {}),
         ...(driverProfile.fast !== undefined ? { fast: Boolean(driverProfile.fast) } : {}),
@@ -2163,6 +2219,8 @@ export class CollieService {
       }).catch((error) => console.error(`collie home failed: ${error instanceof Error ? error.message : error}`));
       await automationsRound({
         root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
+        onFire: (request: FireRequest) => this.#fireAutomation(request),
+        ownsTask: (automation: Json, ref: string) => this.#ownsTask(automation, ref),
         machine: machineOf(pass.settings, process.env),
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),

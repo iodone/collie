@@ -341,6 +341,25 @@
           "minLength": 1,
           "maxLength": 240,
           "description": "要接入的已有 Task；给了它就不再新建。"
+        },
+        "mode": {
+          "enum": [
+            "here",
+            "worktree"
+          ],
+          "description": "Task 在哪跑：当前目录还是 worktree。"
+        },
+        "agent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "启动 Task 的 agent CLI；缺省用 Space 的 driver。"
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Task 的 agent 挂在哪个终端下。"
         }
       }
     }
