@@ -35,21 +35,27 @@ export function isFinalReply(message) {
     || (typeof text === "string" && text.trim().length > 0);
 }
 
+/** 一个 Decision 问人的那个动作；没有问就不是 ask。 */
+export function askOf(decision) {
+  const action = (decision?.actions ?? []).find((item) => item && item.kind === "ask");
+  return action?.ask ?? null;
+}
+
 /**
- * Request 当前是否仍待答复：未被替代、没有匹配的最终 Reply，且最新 snooze 已到期。
+ * 一个 ask 当前是否仍待答复：未被替代、没有匹配的最终 Reply，且最新 snooze 已到期。
  */
-export function pendingRequest(request, requests, replies, now) {
-  if (!request || typeof request.request_id !== "string") return false;
-  const superseded = (requests || []).some((candidate) => candidate
-    && candidate.request_id !== request.request_id
-    && candidate.space === request.space
-    && candidate.supersedes_ref === request.request_id);
+export function pendingAsk(decision, asks, replies, now) {
+  if (!decision || typeof decision.id !== "string" || !askOf(decision)) return false;
+  const superseded = (asks || []).some((candidate) => candidate
+    && candidate.id !== decision.id
+    && candidate.space === decision.space
+    && candidate.supersedes_ref === decision.id);
   if (superseded) return false;
 
   const matching = (replies || []).filter((message) => message
     && message.source === "human"
     && message.reply
-    && message.reply.request_id === request.request_id);
+    && message.reply.request_id === decision.id);
   if (matching.some(isFinalReply)) return false;
 
   const snoozes = matching
@@ -62,25 +68,26 @@ export function pendingRequest(request, requests, replies, now) {
  * 校验 Approval 授权。priorReplies 不包含候选 Reply，因此历史 accept 会拒绝重复执行。
  * 返回 null 表示可执行，否则返回 concise reason。
  */
-export function approvalError(request, reply, decision, requests, priorReplies, now) {
-  if (!request || request.kind !== "approval") return "request is not an approval";
+export function approvalError(askDecision, reply, decision, asks, priorReplies, now) {
+  const ask = askOf(askDecision);
+  if (!ask || ask.kind !== "approval") return "ask is not an approval";
   if (!reply || reply.source !== "human" || !reply.reply) return "reply is not a person's answer";
-  if (reply.reply.request_id !== request.request_id) return "reply request_id does not match";
-  if (!pendingRequest(request, requests, priorReplies, now)) return "request is not currently pending";
+  if (reply.reply.request_id !== askDecision.id) return "reply request_id does not match";
+  if (!pendingAsk(askDecision, asks, priorReplies, now)) return "ask is not currently pending";
   if (!isFinalReply(reply) || reply.reply.option !== "accept") return "reply is not a final accept";
-  if (typeof request.action_ref !== "string") return "approval has no action_ref";
+  if (typeof ask.action_ref !== "string") return "approval has no action_ref";
   if (!decision || typeof decision.id !== "string" || !Array.isArray(decision.actions)) {
     return "decision has no actions";
   }
 
-  const match = /^(dc_[0-9a-z]{8,32}):(0|[1-9][0-9]*)$/.exec(request.action_ref);
+  const match = /^(dc_[0-9a-z]{8,32}):(0|[1-9][0-9]*)$/.exec(ask.action_ref);
   if (!match || match[1] !== decision.id) return "action_ref does not match decision";
   const actionIndex = Number(match[2]);
   if (!Number.isSafeInteger(actionIndex) || actionIndex >= decision.actions.length
     || !decision.actions[actionIndex] || typeof decision.actions[actionIndex] !== "object") {
     return "action_ref does not identify an existing action";
   }
-  if (request.action_ref !== `${decision.id}:${actionIndex}`) return "action_ref is not canonical";
+  if (ask.action_ref !== `${decision.id}:${actionIndex}`) return "action_ref is not canonical";
   return null;
 }
 

@@ -6,6 +6,7 @@ import { coordinate } from "../kernel/coordinator.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { humanMessage } from "../kernel/message.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 const fixture = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -103,7 +104,7 @@ describe("public kernel CoordinatorResult", () => {
       decide: () => ({ decision: null, request: null, message: null }),
     })).rejects.toThrow("at least one");
     expect(ledger.decisions).toHaveLength(0);
-    expect(ledger.requests).toHaveLength(0);
+    expect(ledger.asks).toHaveLength(0);
   });
 
   test("persists an independent Question Request without a Decision", async () => {
@@ -114,23 +115,25 @@ describe("public kernel CoordinatorResult", () => {
     });
     expect(result.decision).toBeNull();
     expect(result.message).toBeNull();
+    expect(askOf(result.request)).toMatchObject({ kind: "question", prompt: "需要选择哪个目标？" });
     expect(result.request).toMatchObject({
-      kind: "question", prompt: "需要选择哪个目标？", space: "alpha",
-      input_ref: dispatchFor(3).message.id, created_by: "coordinator", created_at: at().toISOString(),
+      space: "alpha", input_ref: dispatchFor(3).message.id,
+      decided_by: "coordinator", decided_at: at().toISOString(),
     });
-    expect(result.request.request_id).toStartWith("req_");
-    expect(ledger.decisions).toHaveLength(0);
-    expect(ledger.requests).toEqual([result.request]);
-    expect(ledger.pendingRequests(at().toISOString())).toEqual([result.request]);
+    expect(result.request?.id).toStartWith("dc_");
+    // An ask is a Decision that asks; it acts on nothing.
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
+    expect(ledger.asks).toEqual([result.request]);
+    expect(ledger.pendingAsks(at().toISOString())).toEqual([result.request]);
     ledger.append("input", {
       id: "msg_reply0001", source: "human",
       reply: {
-        request_id: result.request.request_id, task_ref: null, receipt_ref: null,
+        request_id: result.request?.id, task_ref: null, receipt_ref: null,
         option: "accept", snooze_until: null, message: "", turn_id: "turn-1",
       },
     });
-    expect(ledger.inputs[0].reply.request_id).toBe(result.request.request_id);
-    expect(ledger.pendingRequests(at().toISOString())).toEqual([]);
+    expect(ledger.inputs[0].reply.request_id).toBe(result.request?.id);
+    expect(ledger.pendingAsks(at().toISOString())).toEqual([]);
   });
 
   test("allows natural language only for human-origin results", async () => {
@@ -182,7 +185,7 @@ describe("public kernel CoordinatorResult", () => {
       }),
     })).rejects.toThrow("one spawn_task");
     expect(ledger.decisions).toHaveLength(0);
-    expect(ledger.requests).toHaveLength(0);
+    expect(ledger.asks).toHaveLength(0);
   });
 
   test("risk guard appends an Approval Request bound to the exact action", async () => {
@@ -194,11 +197,11 @@ describe("public kernel CoordinatorResult", () => {
       }),
     });
     expect(result.decision.risk).toEqual({ tags: ["change_permission"], requires_approval: true });
+    expect(askOf(result.request)).toMatchObject({ kind: "approval", action_ref: `${result.decision.id}:0` });
     expect(result.request).toMatchObject({
-      kind: "approval", action_ref: `${result.decision.id}:0`, created_by: "system",
-      input_ref: result.decision.input_ref, space: "alpha",
+      decided_by: "system", input_ref: result.decision.input_ref, space: "alpha",
     });
-    expect(ledger.requests).toEqual([result.request]);
+    expect(ledger.asks).toEqual([result.request]);
   });
 
   test("priority guard appends an Approval Request for the priority action", async () => {
@@ -210,8 +213,8 @@ describe("public kernel CoordinatorResult", () => {
     await coordinate(dispatchFor(11), { ledger, ruleset, now: at, decide });
     await coordinate(dispatchFor(12), { ledger, ruleset, now: at, decide });
     const third = await coordinate(dispatchFor(13), { ledger, ruleset, now: at, decide });
-    expect(third.request).toMatchObject({ kind: "approval", action_ref: `${third.decision.id}:0` });
-    expect(third.request.prompt).toContain("priority");
+    expect(askOf(third.request)).toMatchObject({ kind: "approval", action_ref: `${third.decision.id}:0` });
+    expect(askOf(third.request)?.prompt).toContain("priority");
   });
 
   test("hops overflow returns a Question Request and no dispatchable Decision", async () => {
@@ -223,9 +226,10 @@ describe("public kernel CoordinatorResult", () => {
       decide: () => envelope({ why: "尝试继续委派", actions: [spawn()], run: { kind: "build", task_ref: null } }),
     });
     expect(result.decision).toBeNull();
-    expect(result.request).toMatchObject({ kind: "question", created_by: "system" });
-    expect(result.request.prompt).toContain("9");
-    expect(ledger.decisions).toHaveLength(0);
+    expect(askOf(result.request)).toMatchObject({ kind: "question" });
+    expect(result.request?.decided_by).toBe("system");
+    expect(askOf(result.request)?.prompt).toContain("9");
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
   });
 
   test("active snapshot contains active Tasks and pending Requests, not historical Decisions", async () => {
@@ -249,7 +253,7 @@ describe("public kernel CoordinatorResult", () => {
         goal: "Build active work", detail_ref: null, task_state: "running", covered_revision: null,
       },
       {
-        decision_id: null, task_ref: null, request_id: questioned.request.request_id, context_ref: "ca_context01", kind: null,
+        decision_id: null, task_ref: null, request_id: questioned.request?.id, context_ref: "ca_context01", kind: null,
         goal: "需要选择哪个目标？", detail_ref: null, task_state: null, covered_revision: null,
       },
     ]);
@@ -313,10 +317,11 @@ describe("public kernel CoordinatorResult", () => {
     });
 
     expect(asked.decision).toBeNull();
-    expect(asked.request).toMatchObject({ kind: "question", created_by: "system" });
-    expect(asked.request!.prompt).toContain("MATE-1");
-    expect(ledger.requests).toHaveLength(1);
-    expect(ledger.decisions).toHaveLength(0);
+    expect(askOf(asked.request)).toMatchObject({ kind: "question" });
+    expect(asked.request?.decided_by).toBe("system");
+    expect(askOf(asked.request)?.prompt).toContain("MATE-1");
+    expect(ledger.asks).toHaveLength(1);
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
   });
 
   test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
@@ -338,7 +343,7 @@ describe("public kernel CoordinatorResult", () => {
       ledger, ruleset, now: at, activeTasks,
       decide: () => ({ decision: null, request: question(), message: null }),
     });
-    expect(questioned.request?.created_by).toBe("coordinator");
+    expect(questioned.request?.decided_by).toBe("coordinator");
     expect(questioned.decision).toBeNull();
   });
 
@@ -364,34 +369,35 @@ describe("public kernel CoordinatorResult", () => {
     });
     const second = await coordinate(dispatchFor(41), {
       ledger, ruleset, now: at,
-      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request.request_id }, message: null }),
+      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request?.id }, message: null }),
     });
-    expect(ledger.pendingRequests(at().toISOString())).toEqual([second.request]);
+    expect(ledger.pendingAsks(at().toISOString())).toEqual([second.request]);
 
     const other = dispatchFor(42);
     other.space = "beta";
     other.message.space_candidates = ["beta"];
     await expect(coordinate(other, {
       ledger, ruleset, now: at,
-      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request.request_id }, message: null }),
+      decide: () => ({ decision: null, request: { ...question(), supersedes_ref: first.request?.id }, message: null }),
     })).rejects.toThrow("current space");
     await expect(coordinate(dispatchFor(43), {
       ledger, ruleset, now: at,
       decide: () => ({ decision: null, request: { ...question(), supersedes_ref: "req_missing01" }, message: null }),
-    })).rejects.toThrow("unknown request supersedes_ref");
-    expect(ledger.requests).toHaveLength(2);
+    })).rejects.toThrow("unknown supersedes_ref");
+    expect(ledger.asks).toHaveLength(2);
   });
 
   test("Ledger batch append rolls back every fact when one identity duplicates", () => {
     const ledger = scratch();
-    ledger.append("request", { request_id: "req_existing01", space: "alpha" });
+    ledger.append("decision", { id: "dc_existing01", space: "alpha" });
     expect(() => ledger.appendMany([
       { kind: "decision", payload: { id: "dc_batch0001" } },
-      { kind: "request", payload: { request_id: "req_existing01", space: "alpha" } },
-    ])).toThrow("duplicate request id");
-    expect(ledger.decisions).toHaveLength(0);
-    expect(ledger.history("decision")).toHaveLength(0);
-    expect(reopen(ledger).decisions).toHaveLength(0);
+      { kind: "decision", payload: { id: "dc_existing01", space: "alpha" } },
+    ])).toThrow("duplicate decision id");
+    // The batch left nothing behind: only the fact appended before it is in the history.
+    expect(ledger.decisions.map((item) => item.id)).toEqual(["dc_existing01"]);
+    expect(ledger.history("decision").map((item) => item.id)).toEqual(["dc_existing01"]);
+    expect(reopen(ledger).decisions.map((item) => item.id)).toEqual(["dc_existing01"]);
   });
 
   test("budget exhaustion returns a system noop without waking the Coordinator", async () => {
@@ -432,8 +438,8 @@ describe("a spawn about an object an active Task already covers", () => {
       ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
     });
     expect(result.decision).toBeNull();
-    expect(result.request?.prompt).toContain("SD-2");
-    expect(ledger.decisions).toHaveLength(0);
+    expect(askOf(result.request)?.prompt).toContain("SD-2");
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
   });
 
   test("another object, or a Task that is done, still spawns", async () => {
@@ -467,7 +473,7 @@ describe("a spawn about an object an active Task already covers", () => {
       }),
     });
     expect(result.decision).toBeNull();
-    expect(result.request?.prompt).toContain("SD-2");
-    expect(ledger.decisions).toHaveLength(0);
+    expect(askOf(result.request)?.prompt).toContain("SD-2");
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
   });
 });

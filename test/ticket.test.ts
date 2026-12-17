@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
 import { startApiServer } from "../service/answer-server.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
@@ -329,9 +330,10 @@ describe("public command surfaces", () => {
     });
     expect(response.status).toBe(200);
     expect(response.body.decision).toBeNull();
-    expect(response.body.request.kind).toBe("question");
-    expect(service.ledger.decisions).toEqual([]);
-    expect(service.ledger.requests).toHaveLength(1);
+    expect(askOf(response.body.request)?.kind).toBe("question");
+    // An ask is a Decision that asks; it acts on nothing.
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
+    expect(service.ledger.asks).toHaveLength(1);
   });
 
   test("unknown playbooks fail before commit and turn retries stay idempotent", async () => {

@@ -3,11 +3,11 @@
 // questions.
 
 import { randomUUID } from "node:crypto";
-import { pendingRequest } from "../protocol/invariants.mjs";
+import { askOf, pendingAsk } from "../protocol/invariants.mjs";
 import { aboutOf, originOf } from "./message-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "input" | "decision" | "request" | "delivery";
+export type Kind = "input" | "decision" | "delivery";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -23,12 +23,12 @@ const bodyOf = (payload: Json): Json => {
 /** The receipt an input carries, or null when it carries none. */
 export const receiptOf = (payload: Json): Json | null => (aboutOf(payload) === "receipt" ? bodyOf(payload) : null);
 
-/** The identity a payload is known by: a Request's request_id, else its id. */
-export const identityOf = (payload: Json): string | undefined => payload.request_id ?? payload.id;
+/** The identity a payload is known by. */
+export const identityOf = (payload: Json): string | undefined => payload.id;
 
 /** What a fact points at, by kind: the fact it continues or answers. */
 export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
-  kind === "decision" || kind === "request" ? payload.input_ref
+  kind === "decision" ? payload.input_ref
     : kind === "delivery" ? payload.decision_ref
     : receiptOf(payload)?.decision_ref ?? null,
 );
@@ -36,7 +36,6 @@ export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
 /** The Task a fact is about, by kind. */
 export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
   kind === "decision" ? payload.run?.task_ref
-    : kind === "request" ? payload.task_ref
     : receiptOf(payload)?.task?.id ?? null,
 );
 
@@ -120,7 +119,8 @@ export class Ledger {
   }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
-  get requests(): Json[] { return this.latest("request"); }
+  /** The Decisions that ask the person something: a projection over the decisions, not a kind. */
+  get asks(): Json[] { return this.decisions.filter((decision) => askOf(decision) !== null); }
   get deliveries(): Json[] { return this.latest("delivery"); }
 
   /** The entries of one kind about one Task, oldest first: a Task's own history. */
@@ -154,9 +154,10 @@ export class Ledger {
     return this.#store.ofAbout?.(kind, about) ?? this.read(kind).filter((entry) => aboutOf(entry) === about);
   }
 
-  pendingRequests(now: string = new Date().toISOString()): Json[] {
-    const requests = this.requests;
+  /** The asks still waiting for an answer at this moment. */
+  pendingAsks(now: string = new Date().toISOString()): Json[] {
+    const asks = this.asks;
     const replies = this.withReply("input");
-    return requests.filter((request) => pendingRequest(request, requests, replies, now));
+    return asks.filter((ask) => pendingAsk(ask, asks, replies, now));
   }
 }

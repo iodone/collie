@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
 import { aboutOf, occurrenceKey, projectMessage, sameObject } from "./message-shape.ts";
+import { askOf } from "../protocol/invariants.mjs";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
@@ -59,20 +60,23 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
-  const activeRequests = ledger.pendingRequests(at)
-    .filter((request) => request.space === space)
-    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.request_id).localeCompare(String(b.request_id)))
-    .map((request) => ({
-      decision_id: request.action_ref?.split(":")[0] ?? null,
-      task_ref: request.task_ref ?? null,
-      request_id: request.request_id,
-      context_ref: request.context_ref ?? null,
-      kind: null,
-      goal: String(request.prompt).slice(0, 200),
-      detail_ref: null,
-      task_state: tasks.find((task) => task.ref === request.task_ref)?.state ?? null,
-      covered_revision: null,
-    }));
+  const activeRequests = ledger.pendingAsks(at)
+    .filter((ask) => ask.space === space)
+    .sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at)) || String(a.id).localeCompare(String(b.id)))
+    .map((ask) => {
+      const question = askOf(ask)!;
+      return {
+        decision_id: question.action_ref?.split(":")[0] ?? null,
+        task_ref: question.task_ref ?? null,
+        request_id: ask.id,
+        context_ref: question.context_ref ?? null,
+        kind: null,
+        goal: String(question.prompt).slice(0, 200),
+        detail_ref: null,
+        task_state: tasks.find((task) => task.ref === question.task_ref)?.state ?? null,
+        covered_revision: null,
+      };
+    });
   return [...activeTasks, ...activeRequests];
 }
 
@@ -97,29 +101,40 @@ export function assertRepodir(value: unknown): string {
   return value;
 }
 
-function buildRequest(
+/** An ask is a Decision whose action asks the person. The fact is a judgment like any other. */
+function buildAsk(
   dispatch: Dispatch,
   at: string,
   inputRef: string | null,
   createdBy: "coordinator" | "system",
   proposal: Json,
 ): Json {
-  if (!dispatch.space) throw new Error("request requires a resolved space");
+  if (!dispatch.space) throw new Error("an ask requires a resolved space");
   const message = messageOf(dispatch);
+  const prompt = String(proposal.prompt ?? "").slice(0, 200);
   return {
-    kind: proposal.kind,
-    request_id: ledgerId("req"),
+    id: ledgerId("dc"),
+    key: message.source === "human" ? message.key : `${message.source}:${message.key}`,
     space: dispatch.space,
     origin: message.source === "human" ? "human" : "event",
     input_ref: inputRef,
-    prompt: proposal.prompt,
-    context_ref: proposal.context_ref ?? null,
-    task_ref: proposal.task_ref ?? null,
-    receipt_ref: proposal.receipt_ref ?? null,
-    action_ref: proposal.action_ref ?? null,
-    supersedes_ref: proposal.supersedes_ref ?? null,
-    created_at: at,
-    created_by: createdBy,
+    why: (prompt || "需要人回答").slice(0, 140),
+    decided_by: createdBy,
+    decided_at: at,
+    occurrence: {
+      object_key: occurrenceKey(message), kind: message.object?.kind ?? "none", round: 1, hops: message.hops ?? 0,
+    },
+    actions: [{
+      kind: "ask", risk_tags: [],
+      ask: {
+        kind: proposal.kind, prompt,
+        context_ref: proposal.context_ref ?? null, task_ref: proposal.task_ref ?? null,
+        receipt_ref: proposal.receipt_ref ?? null, action_ref: proposal.action_ref ?? null,
+      },
+    }],
+    risk: { tags: [], requires_approval: false },
+    run: { kind: "build", task_ref: null },
+    ...(proposal.supersedes_ref ? { supersedes_ref: proposal.supersedes_ref } : {}),
   };
 }
 
@@ -170,8 +185,9 @@ function buildDecision(
 }
 
 function validateApproval(request: Json | null, decision: Json | null): void {
-  if (request?.kind !== "approval") return;
-  const match = typeof request.action_ref === "string" ? /^(.+):(\d+)$/.exec(request.action_ref) : null;
+  const ask = askOf(request);
+  if (ask?.kind !== "approval") return;
+  const match = typeof ask.action_ref === "string" ? /^(.+):(\d+)$/.exec(ask.action_ref) : null;
   const index = match ? Number(match[2]) : -1;
   if (!decision || match?.[1] !== decision.id || !decision.actions[index]) {
     throw new Error("approval action_ref must identify an action in the returned Decision");
@@ -190,9 +206,9 @@ export function systemQuestion(
   inputRef: string | null = null,
   refs: { task_ref?: string | null; receipt_ref?: string | null } = {},
 ): Json {
-  const request = buildRequest(dispatch, at, inputRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
-  assertValid(request, "urn:collie:request:v1");
-  return request;
+  const ask = buildAsk(dispatch, at, inputRef, "system", { kind: "question", prompt: prompt.slice(0, 200), ...refs });
+  assertValid(ask, "urn:collie:decision:v2");
+  return ask;
 }
 
 export async function coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
@@ -207,7 +223,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
 
   // What the budget counts is wake-ups: every Decision and Request an earlier judgment left, one
   // per input.
-  const budget = checkBudget([...ledger.decisions, ...ledger.requests], at, {
+  const budget = checkBudget(ledger.decisions, at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
@@ -341,14 +357,14 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest) {
-      request = buildRequest(dispatch, at, message.id ?? null, "system", {
+      request = buildAsk(dispatch, at, message.id ?? null, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
       });
       const asked = { decision: null, request, message: naturalMessage };
-      assertValid(asked, "urn:collie:coordinator-result:v1");
-      ledger.append("request", request);
+      assertValid(request, "urn:collie:decision:v2");
+      ledger.append("decision", request);
       return asked;
     }
     // What this spawn is about: its own declaration first, then the Message's object. A human
@@ -365,14 +381,14 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       )
       : [];
     if (bound.length) {
-      request = buildRequest(dispatch, at, message.id ?? null, "system", {
+      request = buildAsk(dispatch, at, message.id ?? null, "system", {
         kind: "question",
         prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
       });
       const asked = { decision: null, request, message: naturalMessage };
-      assertValid(asked, "urn:collie:coordinator-result:v1");
-      ledger.append("request", request);
+      assertValid(request, "urn:collie:decision:v2");
+      ledger.append("decision", request);
       return asked;
     }
     const target = proposal.supersedes_ref
@@ -385,13 +401,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     if (spawns.length) {
       const step = nextHops(candidate, { max_hops: ruleset.max_hops });
       if (!step.dispatch) {
-        if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator Request");
-        request = buildRequest(dispatch, at, message.id ?? null, "system", {
+        if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator ask");
+        request = buildAsk(dispatch, at, message.id ?? null, "system", {
           kind: "question", prompt: step.reason.slice(0, 200), task_ref: null,
         });
         const overflow = { decision: null, request, message: naturalMessage };
-        assertValid(overflow, "urn:collie:coordinator-result:v1");
-        ledger.append("request", request);
+        assertValid(request, "urn:collie:decision:v2");
+        ledger.append("decision", request);
         return overflow;
       }
       candidate.occurrence = step.decision.occurrence;
@@ -410,24 +426,25 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     });
     decision = guarded.decision;
     if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a coordinator Request");
-    if (guarded.approval) request = buildRequest(dispatch, at, message.id ?? null, "system", guarded.approval);
+    if (guarded.approval) request = buildAsk(dispatch, at, message.id ?? null, "system", guarded.approval);
   }
   if (outputRequest) {
     if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("CoordinatorResult.request must be an object or null");
     if (outputRequest.supersedes_ref) {
-      const target = ledger.requests.find((item) => item.request_id === outputRequest.supersedes_ref);
-      if (!target) throw new Error(`unknown request supersedes_ref: ${outputRequest.supersedes_ref}`);
-      if (target.space !== dispatch.space) throw new Error("request supersedes_ref must belong to the current space");
+      const target = ledger.asks.find((item) => item.id === outputRequest.supersedes_ref);
+      if (!target) throw new Error(`unknown supersedes_ref: ${outputRequest.supersedes_ref}`);
+      if (target.space !== dispatch.space) throw new Error("ask supersedes_ref must belong to the current space");
     }
-    request = buildRequest(dispatch, at, message.id ?? null, "coordinator", outputRequest);
+    request = buildAsk(dispatch, at, message.id ?? null, "coordinator", outputRequest);
+    assertValid(request, "urn:collie:decision:v2");
   }
   validateApproval(request, decision);
+  if (decision) assertValid(decision, "urn:collie:decision:v2");
   const result = { decision, request, message: naturalMessage };
-  assertValid(result, "urn:collie:coordinator-result:v1");
-  const facts = [
+  // Both are Decisions: one acts, one asks.
+  ledger.appendMany([
     ...(decision ? [{ kind: "decision" as const, payload: decision }] : []),
-    ...(request ? [{ kind: "request" as const, payload: request }] : []),
-  ];
-  ledger.appendMany(facts);
+    ...(request ? [{ kind: "decision" as const, payload: request }] : []),
+  ]);
   return result;
 }

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
 
@@ -33,12 +34,12 @@ describe("a Reply that is already with a Coordinator", () => {
         decide: (job: Json) => { judged += 1; return question("这条事件需要怎么处理？"); },
       });
       const [asked] = await service.process(event);
-      expect(asked.request?.kind).toBe("question");
-      const factsBefore = service.ledger.decisions.length + service.ledger.requests.length;
+      expect(askOf(asked.request)?.kind).toBe("question");
+      const factsBefore = service.ledger.decisions.length;
       const judgedBefore = judged;
 
       const outcome = await service.reply({
-        request_id: asked.request!.request_id, space: "collie",
+        request_id: asked.request!.id, space: "collie",
         message: "构建 pr，然后 merge 吧", turn_id: "turn-record-only", record_only: true,
       });
 
@@ -47,7 +48,7 @@ describe("a Reply that is already with a Coordinator", () => {
       // …and nothing else happened: no second Coordinator run, no Case, no Decision.
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);
-      expect(service.ledger.decisions.length + service.ledger.requests.length).toBe(factsBefore);
+      expect(service.ledger.decisions.length).toBe(factsBefore);
       // The question is answered, so its lane closes and a later update can be judged.
       const lane = (service.ingress.snapshot().lanes as [string, any][])
         .find(([key]) => key === "coordinator:mr:mr!93")?.[1];
@@ -69,7 +70,7 @@ describe("a Reply that is already with a Coordinator", () => {
       const [asked] = await service.process(event);
       const judgedBefore = judged;
       await service.reply({
-        request_id: asked.request!.request_id, space: "collie",
+        request_id: asked.request!.id, space: "collie",
         message: "继续", turn_id: "turn-judged",
       });
       expect(judged).toBeGreaterThan(judgedBefore);

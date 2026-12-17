@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
 
@@ -61,11 +62,11 @@ describe("repository location", () => {
       const service = serviceFor(dir, root, () => spawnWith(), calls);
       const [result] = await service.process(aboutRepo());
       expect(result.decision).toBeNull();
-      expect(result.request?.kind).toBe("question");
-      expect(result.request?.prompt).toContain("olap/miergo");
+      expect(askOf(result.request)?.kind).toBe("question");
+      expect(askOf(result.request)?.prompt).toContain("olap/miergo");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
-      expect(service.ledger.requests).toHaveLength(1);
-      expect(notifications(dir)).toEqual([result.request!.request_id]);
+      expect(service.ledger.asks).toHaveLength(1);
+      expect(notifications(dir)).toEqual([result.request!.id]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -80,7 +81,7 @@ describe("repository location", () => {
       const service = serviceFor(dir, root, () => spawnWith({ repodir: plain }), calls);
       const [result] = await service.process(aboutRepo());
       expect(result.decision).toBeNull();
-      expect(result.request?.prompt).toContain("不是 git 仓库");
+      expect(askOf(result.request)?.prompt).toContain("不是 git 仓库");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
       expect(notifications(dir)).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -95,7 +96,7 @@ describe("repository location", () => {
       const service = serviceFor(dir, root, () => spawnWith({ repodir: join(dir, "missing") }), calls);
       const [result] = await service.process(aboutRepo());
       expect(result.decision).toBeNull();
-      expect(result.request?.prompt).toContain("没有仓库目录");
+      expect(askOf(result.request)?.prompt).toContain("没有仓库目录");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
       expect(notifications(dir)).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -112,7 +113,7 @@ describe("repository location", () => {
       const service = serviceFor(dir, dir, () => spawnWith({ repodir: repo }), calls);
       const [result] = await service.process(aboutRepo());
       expect(result.decision).toBeNull();
-      expect(result.request?.prompt).toContain("origin");
+      expect(askOf(result.request)?.prompt).toContain("origin");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -126,7 +127,7 @@ describe("repository location", () => {
     try {
       const service = serviceFor(dir, dir, () => spawnWith({ repodir: repo }), calls);
       const [result] = await service.process(aboutRepo());
-      expect(result.request?.prompt).toContain("origin");
+      expect(askOf(result.request)?.prompt).toContain("origin");
       expect(calls.some((call) => call[0] === "add")).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

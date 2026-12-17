@@ -407,8 +407,8 @@
             "string",
             "null"
           ],
-          "pattern": "^req_[0-9a-z][0-9a-z_-]{0,236}$",
-          "description": "被回答的 Request；普通 Task steering 为 null。"
+          "pattern": "^dc_[0-9a-z]{8,32}$",
+          "description": "这条回复回答的 ask Decision 的 id。"
         },
         "task_ref": {
           "type": [
@@ -476,7 +476,8 @@
             ],
             "properties": {
               "request_id": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^dc_[0-9a-z]{8,32}$"
               },
               "snooze_until": {
                 "type": "string"

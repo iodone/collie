@@ -32,8 +32,8 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 |---|---|
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
 | `collie ticket create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
-| `collie decision commit` / `retry` / `deliver` | 校验并提交 CoordinatorResult envelope / 重判一条消息 / 重试仍具 current valid Approval Request 与结构化 final Reply 授权的 `emit_command` |
-| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
+| `collie decision commit` / `retry` / `deliver` | 校验并提交 CoordinatorResult envelope / 重判一条消息 / 重试仍具 current valid Approval ask 与结构化 final Reply 授权的 `emit_command` |
+| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答一条 ask Decision |
 | `collie inbox list` | 现在有什么在等：Task、仍有意义的 Decision、Question、Receipt |
 | `collie receipt list [--task T]` | 交付回执与它带的凭据 |
 | `collie artifact publish` / `list` / `show` / `export` / `remove` | 凭据；`export --out <dir>` 把文件拷出来 |
@@ -156,14 +156,13 @@ collie decision commit \
 }
 ```
 
-独立 Question Request 不需要伪造 Decision：
+独立提问不需要伪造执行 Decision：
 
 ```json
 {
   "decision": null,
   "request": {
     "kind": "question",
-    "request_id": "req_scope01",
     "prompt": "这次修改应保持哪个接口兼容？",
     "context_ref": "ca_scope01"
   },
@@ -174,38 +173,38 @@ collie decision commit \
 service 会：
 
 - 校验 `--space`、完整 CoordinatorResult schema、来源引用和 action guard，确保 `decision`、`request`、`message` 至少一个非空；
-- 直接追加 envelope 中有效的不可变 Decision 和 / 或独立 Request，只 dispatch Decision actions；Request 永不嵌入 Decision；
-- 允许 headless Event 与交互 Chat 都提交 `decision=null` 的 Question Request；自然语言 `message` 只允许 Chat，Event 必须为 null；
-- 为 Decision 中需要高风险授权的精确 action 创建独立 Approval Request；
-- 对 noop 判断不创建 活跃条目，也不发送通知；只有实际新 Task 或可行动 Request 才通知。
+- 追加 envelope 中有效的不可变 Decision；把 `request` 写成一条带 `ask` 动作的 Decision，只 dispatch 执行动作；
+- 允许 headless Event 与交互 Chat 都提交 `decision=null` 的提问；自然语言 `message` 只允许 Chat，Event 必须为 null；
+- 为 Decision 中需要高风险授权的精确 action 创建 Approval ask（同样是一条带 `ask` 动作的 Decision）；
+- 对 noop 判断不创建 活跃条目，也不发送通知；只有实际新 Task 或可行动的 ask 才通知。
 
-Decision 只表示 dispatch / continuation / delivery / noop 判断，不包含 Question、Approval、Request、Card、Accept / Archive / drop / finalization 或其状态。Coordinator 需要业务提问时填写独立 `request`；只需要自然语言回答时仅在 Chat 填写 `message`。
+Decision 的执行动作只有 dispatch / continuation / delivery / noop；问人是它的 `ask` 动作。它不包含 Card、Accept / Archive / drop / finalization 或其状态。Coordinator 需要业务提问时填写 `request`；只需要自然语言回答时仅在 Chat 填写 `message`。
 
-Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
+Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、ask、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
 
 ### 3.4 `collie question answer / collie decision deliver`
 
-回答独立 Question Request、批准 Approval Request，或 snooze 一个 Request：
+回答一个 ask、批准一个 Approval ask，或 snooze 一个 ask：
 
 ```sh
 collie question answer \
-  --request-id req_question_... \
+  --request-id dc_... \
   --message "采用方案 B，并保留现有接口" \
   --turn-id turn-124
 
 collie question answer \
-  --request-id req_approval_... \
+  --request-id dc_... \
   --option accept \
   --turn-id turn-125
 
 collie question answer \
-  --request-id req_snooze_... \
+  --request-id dc_... \
   --option later \
   --snooze 2026-11-18T09:00:00Z \
   --turn-id turn-126
 ```
 
-普通 ready Task 不需要 Request；可直接接受交付、归档 Task，或发送自由文本 steering：
+普通 ready Task 不需要 ask；可直接接受交付、归档 Task，或发送自由文本 steering：
 
 ```sh
 collie question answer \

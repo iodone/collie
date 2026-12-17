@@ -318,7 +318,7 @@ describe("service-owned Task commands", () => {
     const result = await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
     expect(result.decision.actions[0].kind).toBe("noop");
     expect(store.task.state).toBe("ready");
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     await service.reconcileReadyReceipts();
     expect(service.ledger.receipts).toHaveLength(1);
   });

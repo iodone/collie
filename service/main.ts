@@ -26,7 +26,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { approvalError, pendingRequest } from "../protocol/invariants.mjs";
+import { approvalError, askOf, pendingAsk } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import { argValue } from "../kernel/args.ts";
@@ -483,8 +483,8 @@ export class CollieService {
   }
 
   #notifyResult(result: CoordinatorResult): void {
-    if (result.request && this.ledger.pendingRequests(this.#at()).some((request) => request.request_id === result.request?.request_id)) {
-      this.#notify(result.request.request_id, "Needs your reply", result.request.prompt, result.request.space ?? null, "request");
+    if (result.request && this.ledger.pendingAsks(this.#at()).some((ask) => ask.id === result.request?.id)) {
+      this.#notify(result.request.id, "Needs your reply", askOf(result.request)?.prompt ?? "", result.request.space ?? null, "request");
     }
   }
 
@@ -1246,7 +1246,7 @@ export class CollieService {
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
       const located = await this.#locateRepoDir(decision, dispatch);
       if (!located.ok) {
-        const request = this.ledger.append("request", systemQuestion(dispatch, this.#at(), located.prompt, decision.input_ref ?? null));
+        const request = this.ledger.append("decision", systemQuestion(dispatch, this.#at(), located.prompt, decision.input_ref ?? null));
         const asked = { decision: null, request, message: null };
         // The question is pending, not the lane: close it so a later update of this object can be
         // judged instead of merging into a lane nobody is working on.
@@ -1398,7 +1398,7 @@ export class CollieService {
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
     // What a judgment of this input already left: a retried commit gets that back.
     const persistedDecision = this.ledger.pointingAt("decision", message.id)[0] ?? null;
-    const persistedRequest = this.ledger.pointingAt("request", message.id)[0] ?? null;
+    const persistedRequest = this.ledger.pointingAt("decision", message.id).find((item) => askOf(item)) ?? null;
     let result: CoordinatorResult;
     if (persistedDecision || persistedRequest) {
       result = { decision: persistedDecision, request: persistedRequest, message: output.message ?? null };
@@ -1576,7 +1576,7 @@ export class CollieService {
   }
 
   #recordOnly(dispatch: Dispatch): CoordinatorResult {
-    const request = this.ledger.append("request", recordOnlyRequest(dispatch, this.#at()));
+    const request = this.ledger.append("decision", recordOnlyRequest(dispatch, this.#at()));
     const result = { decision: null, request, message: null };
     this.#notifyResult(result);
     return result;
@@ -2342,16 +2342,16 @@ export class CollieService {
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
     const previous = this.ledger.withReply("input").find((message) => message.reply?.turn_id === input.turn_id);
-    const request = input.request_id ? this.ledger.factOf("request", input.request_id) : null;
+    const request = input.request_id ? this.ledger.factOf("decision", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
     const receiptInput = input.receipt_ref ? this.ledger.factOf("input", input.receipt_ref) : null;
     const receipt = receiptInput ? receiptOf(receiptInput) : null;
     if (input.receipt_ref && !receipt) throw new Error(`unknown receipt: ${input.receipt_ref}`);
-    const taskRef = input.task_ref ?? request?.task_ref ?? receipt?.task?.id ?? null;
+    const taskRef = input.task_ref ?? askOf(request)?.task_ref ?? receipt?.task?.id ?? null;
     if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
-    if (request?.task_ref && taskRef !== request.task_ref) throw new Error("reply task_ref does not match Request");
+    if (askOf(request)?.task_ref && taskRef !== askOf(request)!.task_ref) throw new Error("reply task_ref does not match the ask");
     if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
-    if (input.receipt_ref && request?.receipt_ref && input.receipt_ref !== request.receipt_ref) throw new Error("reply receipt_ref does not match Request");
+    if (input.receipt_ref && askOf(request)?.receipt_ref && input.receipt_ref !== askOf(request)!.receipt_ref) throw new Error("reply receipt_ref does not match the ask");
     const linked = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) ?? null : null;
     const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
@@ -2404,7 +2404,7 @@ export class CollieService {
     const savedIdentity = saved.id ?? saved.ref;
     const priorReplies = this.ledger.withReply("input").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
-      ? pendingRequest(request, this.ledger.requests, priorReplies, this.#at())
+      ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at())
       : false;
     let result: CoordinatorResult | null = null;
     let delivery: Json | null = null;
@@ -2415,14 +2415,15 @@ export class CollieService {
       const laneKey = linked ? this.ingress.laneForDecision(linked.id) : null;
       if (laneKey) this.ingress.completeLane(laneKey);
       this.#projectIngress();
-    } else if (request?.kind === "approval" && input.option === "accept" && wasPending) {
-      const decisionId = request.action_ref.split(":")[0];
+    } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending) {
+      const approval = askOf(request)!;
+      const decisionId = approval.action_ref!.split(":")[0];
       const decision = this.ledger.decisions.find((item) => item.id === decisionId);
       if (!decision) throw new Error(`unknown decision: ${decisionId}`);
-      const receivedError = approvalError(request, saved, decision, this.ledger.requests, priorReplies, saved.received_at);
-      const currentError = approvalError(request, saved, decision, this.ledger.requests, priorReplies, this.#at());
+      const receivedError = approvalError(request, saved, decision, this.ledger.asks, priorReplies, saved.received_at);
+      const currentError = approvalError(request, saved, decision, this.ledger.asks, priorReplies, this.#at());
       if (receivedError || currentError) throw new Error(receivedError ?? currentError);
-      const actionIndex = Number(request.action_ref.split(":")[1]);
+      const actionIndex = Number(approval.action_ref!.split(":")[1]);
       if (decision.actions[actionIndex]?.kind === "emit_command") {
         delivery = await this.deliver(decisionId);
       } else {
@@ -2441,7 +2442,7 @@ export class CollieService {
       if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
       const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, message: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
-      const persistedRequest = this.ledger.pointingAt("request", savedIdentity)[0] ?? null;
+      const persistedRequest = this.ledger.pointingAt("decision", savedIdentity).find((item) => askOf(item)) ?? null;
       const coordinated = persistedDecision || persistedRequest
         ? { decision: persistedDecision, request: persistedRequest, message: null }
         : await this.#coordinate(dispatch, {
@@ -2453,7 +2454,7 @@ export class CollieService {
         });
       result = await this.#executeResult(coordinated, dispatch, false, Boolean(previous));
     }
-    if (request?.kind === "question" && wasPending) {
+    if (askOf(request)?.kind === "question" && wasPending) {
       const sourceLane = request.input_ref ? this.ledger.factOf("input", request.input_ref)?.merge?.lane_key : undefined;
       const noActiveWork = !result?.request && (!result?.decision
         || (result.decision.actions.every((action: Json) => action.kind === "noop") && !result.decision.run?.task_ref));
@@ -2493,13 +2494,13 @@ export class CollieService {
     if (recorded) return recorded;
 
     const replies = this.ledger.withReply("input");
-    const requests = this.ledger.requests.filter((request) => request.kind === "approval" && request.action_ref === actionRef);
+    const requests = this.ledger.asks.filter((ask) => askOf(ask)?.kind === "approval" && askOf(ask)?.action_ref === actionRef);
     const authorized = requests.some((request) => replies.some((reply) => {
-      if (reply.reply?.request_id !== request.request_id || reply.reply?.option !== "accept") return false;
+      if (reply.reply?.request_id !== request.id || reply.reply?.option !== "accept") return false;
       const identity = reply.id ?? reply.ref;
       const prior = replies.filter((candidate) => (candidate.id ?? candidate.ref) !== identity);
-      return approvalError(request, reply, decision, this.ledger.requests, prior, reply.received_at) === null
-        && approvalError(request, reply, decision, this.ledger.requests, prior, this.#at()) === null;
+      return approvalError(request, reply, decision, this.ledger.asks, prior, reply.received_at) === null
+        && approvalError(request, reply, decision, this.ledger.asks, prior, this.#at()) === null;
     }));
     if (!authorized) throw new Error("emit requires a current Approval Request and final human accept");
 
@@ -2548,7 +2549,7 @@ export class CollieService {
     }
     if (sameState && message) {
       const completed = this.ledger.pointingAt("decision", message.id).length > 0
-        || this.ledger.pointingAt("request", message.id).length > 0;
+        || this.ledger.pointingAt("decision", message.id).some((item) => askOf(item));
       if (completed) return { decision, request: null, message: null };
     }
 
@@ -2601,7 +2602,7 @@ export class CollieService {
       const reason = missing.length
         ? `交付缺少 Decision 约定的凭据：${missing.join("、")}`
         : "交付里没有可以打开的凭据";
-      const request = this.ledger.append("request", systemQuestion(
+      const request = this.ledger.append("decision", systemQuestion(
         dispatch, this.#at(), `${receipt.task.id} ${reason}`, decision.input_ref ?? null,
         // Named, so the question composes into the Task's own Work item instead of standing
         // beside it as a second thing to answer.
@@ -2612,7 +2613,7 @@ export class CollieService {
       return asked;
     }
     const persistedDecision = this.ledger.pointingAt("decision", message!.id)[0] ?? null;
-    const persistedRequest = this.ledger.pointingAt("request", message!.id)[0] ?? null;
+    const persistedRequest = this.ledger.pointingAt("decision", message!.id).find((item) => askOf(item)) ?? null;
     let result: CoordinatorResult;
     if (persistedDecision || persistedRequest) {
       result = { decision: persistedDecision, request: persistedRequest, message: null };

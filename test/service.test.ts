@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { settingsFor, settingsLayers } from "../kernel/settings.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -107,13 +108,13 @@ describe("CoordinatorResult service cutover", () => {
     });
     const [result] = await service.process(event);
     expect(result.decision).toBeNull();
-    expect(result.request).toMatchObject({ kind: "question", prompt: "Which branch should receive this change?" });
-    expect(service.ledger.decisions).toEqual([]);
-    expect(service.ledger.requests).toHaveLength(1);
+    expect(askOf(result.request)).toMatchObject({ kind: "question", prompt: "Which branch should receive this change?" });
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
+    expect(service.ledger.asks).toHaveLength(1);
     expect(await service.inboxSnapshot()).toMatchObject({
-      tasks: [], decisions: [], requests: [{ request_id: result.request!.request_id }],
+      tasks: [], decisions: [], requests: [{ request_id: result.request!.id }],
     });
-    expect(notifications(dir)).toEqual([result.request!.request_id]);
+    expect(notifications(dir)).toEqual([result.request!.id]);
   });
 
   test("Chat-only CoordinatorResult stays Chat-only and commit is idempotent by turn_id", async () => {
@@ -130,8 +131,8 @@ describe("CoordinatorResult service cutover", () => {
     expect(first).toEqual(input.result);
     expect(second).toEqual(first);
     expect(third).toEqual(first);
-    expect(service.ledger.decisions).toEqual([]);
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     expect(service.ledger.inputs).toHaveLength(1);
     expect(notifications(dir)).toEqual([]);
   });
@@ -151,7 +152,7 @@ describe("CoordinatorResult service cutover", () => {
     gate.resolve(noop());
     const [result] = await processing;
     expect(result.decision?.actions[0].kind).toBe("noop");
-    expect(service.ledger.decisions).toHaveLength(1);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toHaveLength(1);
     expect(await service.inboxSnapshot()).toMatchObject({ tasks: [], decisions: [], requests: [] });
     expect(notifications(dir)).toEqual([]);
     expectImmutableDecisions(service);
@@ -165,13 +166,13 @@ describe("CoordinatorResult service cutover", () => {
       decide: () => { if (fail) throw new Error("coordinator unavailable"); return noop(); },
     });
     await expect(service.process(event)).rejects.toThrow("coordinator unavailable");
-    expect(service.ledger.decisions).toEqual([]);
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     expect(notifications(dir)).toEqual([]);
     fail = false;
     const retried = await service.retryMessage(event.id);
     expect(retried.decision?.actions[0].kind).toBe("noop");
-    expect(service.ledger.decisions).toHaveLength(1);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toHaveLength(1);
     expect(notifications(dir)).toEqual([]);
   });
 
@@ -209,8 +210,8 @@ describe("CoordinatorResult service cutover", () => {
     });
     const [result] = await service.process(event);
     expect(result.decision).toBeNull();
-    expect(result.request?.prompt).toBe("Runner question");
-    expect(service.ledger.requests).toHaveLength(1);
+    expect(askOf(result.request)?.prompt).toBe("Runner question");
+    expect(service.ledger.asks).toHaveLength(1);
   });
 
   test("an event with no Space is refused, and the person is told which event it was", () => {
@@ -253,14 +254,14 @@ describe("CoordinatorResult service cutover", () => {
       decide: (job) => job.message.source === "collie" ? noop("HAT-42") : guardedSpawn(),
     });
     const [pending] = await service.process(event);
-    expect(pending.request?.kind).toBe("approval");
+    expect(askOf(pending.request)?.kind).toBe("approval");
     expect(pending.decision?.risk.requires_approval).toBe(true);
     expect(agent.calls).toEqual([]);
-    expect(service.ledger.decisions).toHaveLength(1);
-    expect(notifications(dir)).toEqual([pending.request!.request_id]);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toHaveLength(1);
+    expect(notifications(dir)).toEqual([pending.request!.id]);
 
     const approved = await service.reply({
-      request_id: pending.request!.request_id, option: "accept", message: "", turn_id: "turn-spawn-approval",
+      request_id: pending.request!.id, option: "accept", message: "", turn_id: "turn-spawn-approval",
     });
     expect(approved.result?.decision?.run.task_ref).toBe("HAT-42");
     expect(briefs).toHaveLength(1);
@@ -350,9 +351,9 @@ describe("CoordinatorResult service cutover", () => {
         priority: { target_task: "TASK-7", value: 1 } }], run: { kind: "build", task_ref: "TASK-7" },
         supersedes_ref: adopted.decision_id }, request: null, message: null },
     });
-    expect(pending.request?.kind).toBe("approval");
+    expect(askOf(pending.request)?.kind).toBe("approval");
     expect(calls).toEqual([]);
-    const approved = await service.reply({ request_id: pending.request!.request_id, option: "accept", message: "", turn_id: "turn-priority-accept" });
+    const approved = await service.reply({ request_id: pending.request!.id, option: "accept", message: "", turn_id: "turn-priority-accept" });
     expect(approved.result?.decision?.id).toBe(pending.decision!.id);
     expect(calls).toEqual([]);
     expect(service.ledger.decisions.filter((decision) => decision.run?.task_ref === "TASK-7" && decision.actions.some((action) => action.kind === "spawn_task"))).toEqual([]);
@@ -374,7 +375,7 @@ describe("CoordinatorResult service cutover", () => {
     const receipt = receiptFor(linked);
     const ready = await service.acceptReceipt(linked.id, receipt, "/repo/collie");
     expect(ready.request).toBeNull();
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     const before = service.ledger.history("decision").length;
     const accepted = await service.reply({
       task_ref: "ADOPT-1", receipt_ref: receipt.id, option: "accept", message: "", turn_id: "turn-accept-ready",
@@ -382,7 +383,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(accepted.reply).toMatchObject({ source: "human", reply: { option: "accept", task_ref: "ADOPT-1", receipt_ref: receipt.id } });
     expect(calls.at(-1)).toEqual(["accept", "ADOPT-1", "--folder", "/repo/collie", "--json", "--done-by", "human"]);
     expect(service.ledger.history("decision")).toHaveLength(before);
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     expect(service.ticketShow({ ticket: "ADOPT-1" })).toMatchObject({ task_ref: "ADOPT-1", task_state: "done" });
     expectImmutableDecisions(service);
   });
@@ -477,12 +478,12 @@ describe("CoordinatorResult service cutover", () => {
     const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     await service.acceptReceipt(linked.id, receiptFor(linked), "/repo/collie");
-    const request = service.ledger.requests[0];
+    const request = service.ledger.asks[0];
     await service.reply({ task_ref: "ADOPT-1", option: "archive", message: "", turn_id: "turn-archive" });
     expect(service.ticketShow({ ticket: "ADOPT-1" }).task_state).toBe("done");
-    expect(service.ledger.pendingRequests("2026-12-03T00:00:00Z").map((item) => item.request_id)).toEqual([request.request_id]);
-    await service.reply({ request_id: request.request_id, message: "Yes", turn_id: "turn-answer" });
-    expect(service.ledger.pendingRequests("2026-12-03T00:00:00Z")).toEqual([]);
+    expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z").map((item) => item.id)).toEqual([request.id]);
+    await service.reply({ request_id: request.id, message: "Yes", turn_id: "turn-answer" });
+    expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
   });
 
   test("current Approval plus exact final accept writes one immutable Delivery and no Decision revision", async () => {
@@ -503,16 +504,16 @@ describe("CoordinatorResult service cutover", () => {
     const [ready] = await service.process(event);
     const decision = ready.decision!;
     const approval = ready.request!;
-    expect(approval).toMatchObject({ kind: "approval", action_ref: `${decision.id}:0` });
+    expect(askOf(approval)).toMatchObject({ kind: "approval", action_ref: `${decision.id}:0` });
     await expect(service.deliver(decision.id)).rejects.toThrow("current Approval");
     expect(external).toEqual([]);
-    const answered = await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
+    const answered = await service.reply({ request_id: approval.id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
     expect(answered.delivery).toMatchObject({ decision_ref: decision.id, action_ref: `${decision.id}:0`, op: "comment", outcome: "commented" });
-    expect(service.ledger.history("decision")).toHaveLength(1);
+    expect(service.ledger.history("decision").filter((item) => !askOf(item))).toHaveLength(1);
     expect(service.ledger.decisions[0]).toEqual(decision);
     expect(await service.deliver(decision.id)).toEqual(answered.delivery);
-    await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-approve" });
+    await service.reply({ request_id: approval.id, option: "accept", message: "", turn_id: "turn-approve" });
     expect(external).toHaveLength(1);
     const next = await service.process({
       ...event, id: "ev_deliverylane1", key: "mr!93@delivery-next",
@@ -520,7 +521,7 @@ describe("CoordinatorResult service cutover", () => {
     });
     expect(next).toHaveLength(1);
     expect(next[0].decision?.input_ref).toBe("ev_deliverylane1");
-    expect(service.ledger.history("decision")).toHaveLength(2);
+    expect(service.ledger.history("decision").filter((item) => !askOf(item))).toHaveLength(2);
     expect(external).toHaveLength(1);
     expectImmutableDecisions(service);
   });
@@ -541,11 +542,11 @@ describe("CoordinatorResult service cutover", () => {
       const [result] = await service.process(event);
       const approval = result.request!;
       if (mode === "snoozed") {
-        await service.reply({ request_id: approval.request_id, option: "later", message: "", turn_id: "turn-later", snooze_until: "2999-01-01T00:00:00Z" });
+        await service.reply({ request_id: approval.id, option: "later", message: "", turn_id: "turn-later", snooze_until: "2999-01-01T00:00:00Z" });
       } else {
-        await service.commitCoordinatorResult({ space: "collie", turn_id: "turn-supersede", result: question("New instruction", { supersedes_ref: approval.request_id }) });
+        await service.commitCoordinatorResult({ space: "collie", turn_id: "turn-supersede", result: question("New instruction", { supersedes_ref: approval.id }) });
       }
-      await service.reply({ request_id: approval.request_id, option: "accept", message: "", turn_id: "turn-late-accept" });
+      await service.reply({ request_id: approval.id, option: "accept", message: "", turn_id: "turn-late-accept" });
       expect(external).toBe(0);
       expect(service.ledger.deliveries).toEqual([]);
       await expect(service.deliver(result.decision!.id)).rejects.toThrow("current Approval");
@@ -672,7 +673,7 @@ describe("service review regressions", () => {
     const dir = scratch();
     const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
     const committed = await service.commitCoordinatorResult({ space: "collie", turn_id: "turn-validation-request", result: question("Choose one") });
-    const requestId = committed.request!.request_id;
+    const requestId = committed.request!.id;
     const invalid = [
       { option: "later", message: "", turn_id: "turn-missing-snooze" },
       { request_id: requestId, option: "later", message: "", turn_id: "turn-invalid-date", snooze_until: "not-a-date" },
@@ -681,9 +682,9 @@ describe("service review regressions", () => {
     for (const input of invalid) await expect(service.reply(input)).rejects.toThrow();
     expect(service.ledger.inputs.filter((message) => message.reply)).toEqual([]);
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
-    expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z").map((request) => request.request_id)).toEqual([requestId]);
+    expect(restarted.ledger.pendingAsks("2026-12-03T00:00:00Z").map((request) => request.id)).toEqual([requestId]);
     await restarted.reply({ request_id: requestId, message: "Valid answer", turn_id: "turn-valid-answer" });
-    expect(restarted.ledger.pendingRequests("2026-12-03T00:00:00Z")).toEqual([]);
+    expect(restarted.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
   });
 
   test("a late accept during snooze remains unauthorized after the snooze expires", async () => {
@@ -700,7 +701,7 @@ describe("service review regressions", () => {
       } }], run: { kind: "review", task_ref: null } }, request: null, message: null }),
     });
     const [pending] = await service.process(event);
-    const requestId = pending.request!.request_id;
+    const requestId = pending.request!.id;
     await service.reply({ request_id: requestId, option: "later", message: "", turn_id: "turn-expiry-later", snooze_until: "2026-12-03T01:00:00Z" });
     now = "2026-12-03T00:30:00Z";
     const late = { request_id: requestId, option: "accept", message: "", turn_id: "turn-expiry-accept" };
@@ -870,7 +871,7 @@ describe("service review regressions", () => {
         },
       });
       const [pending] = await service.process(event);
-      const replied = await service.reply({ request_id: pending.request!.request_id, message: "Done", turn_id: `turn-${mode}-lane` });
+      const replied = await service.reply({ request_id: pending.request!.id, message: "Done", turn_id: `turn-${mode}-lane` });
       expect(replied.result).not.toBeNull();
       const sourceLane = service.ledger.factOf("input", pending.request!.input_ref)?.merge.lane_key;
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
@@ -881,7 +882,7 @@ describe("service review regressions", () => {
         revision: { kind: "git", value: `${mode}-next` },
       });
       expect(next).toHaveLength(1);
-      expect(next[0].request?.prompt).toBe("Resolve this Event");
+      expect(askOf(next[0].request)?.prompt).toBe("Resolve this Event");
     }
   });
 

@@ -177,9 +177,9 @@ test("Decision run.task_ref 必填、可空并支持 continuation", async () => 
   assertValid(continuation, ids.decision);
 });
 
-test("Decision actions 只有执行动作，spawn 不携带旧门禁", async () => {
+test("Decision actions 只有执行动作与 ask，spawn 不携带旧门禁", async () => {
   const decision = await fixture("decision");
-  for (const kind of ["ask", "accept", "archive", "drop"]) {
+  for (const kind of ["accept", "archive", "drop"]) {
     const invalid = clone(decision);
     invalid.actions = [{ kind, risk_tags: [] }];
     assertInvalid(invalid, ids.decision, "enum");

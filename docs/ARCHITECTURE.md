@@ -115,7 +115,7 @@ flowchart TB
 
 | 类 | 判据 | 存法 | 谁 |
 |:--|:--|:--|
-| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`request`、`delivery` |
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`delivery` |
 | **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
 | **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
 
