@@ -383,8 +383,6 @@ collie service update --yes     # 按 manifest 更新；本地修改保留为 .n
 collie service remove --yes     # 卸掉 Collie 的文件
 collie service backup           # 现在存一份快照，不等十分钟的轮次
 collie service export           # 可 grep、可 diff 的文本
-collie service restore <file>   # 收 dump，也收快照
-collie service migrate          # 老版本的文件搬进库，一次性
 collie service rebuild [backup] # 按备份重建空间
 collie machine sync [--check] [--force] [machine…]
 collie machine reach [--refresh] [--map] [--assistants]

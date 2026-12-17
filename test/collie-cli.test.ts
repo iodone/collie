@@ -91,7 +91,7 @@ describe("collie, the command line", () => {
     expect(result.err).toContain("collie task supports only");
   });
 
-  test("a state export is text to grep and diff, and reads back byte for byte", async () => {
+  test("a state export is text to grep and diff", async () => {
     const root = join(base, "root");
     const dump = await cli(["service", "export", "--root", root]);
     expect(dump.err).toBe("");
@@ -102,25 +102,20 @@ describe("collie, the command line", () => {
     expect(Object.keys(tables)).toEqual([...Object.keys(tables)].sort());
     expect(tables.facts.length).toBeGreaterThan(0);
 
-    const file = join(base, "dump.json");
-    writeFileSync(file, dump.out);
-    const restored = await cli(["service", "restore", file, "--root", root]);
-    expect(restored.err).toBe("");
-    expect(restored.code).toBe(0);
+    // Two dumps of one state diff to nothing.
     expect((await cli(["service", "export", "--root", root])).out).toBe(dump.out);
   });
 
-  test("a backup round's snapshot is read back by `collie service restore`", async () => {
-    const root = join(base, "root");
+  test("a backup round's snapshot is the database itself", async () => {
     const snapshot = join(base, "snapshot.db");
     const db = new Database(join(state, "state.db"), { readonly: true });
     db.run("VACUUM INTO ?", snapshot);
     db.close();
 
-    const restored = await cli(["service", "restore", snapshot, "--root", root]);
-    expect(restored.err).toBe("");
-    expect(restored.code).toBe(0);
-    expect(JSON.parse(restored.out).rows).toBeGreaterThan(0);
+    // A restore is stopping the service and copying this file over `state.db`.
+    const copied = new Database(snapshot, { readonly: true });
+    expect(copied.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+    copied.close();
   });
 
   test("status, roles and the service's own health", async () => {

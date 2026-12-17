@@ -5,10 +5,8 @@
 // (`facts.body`, `tasks.agents`, `artifacts.versions`, `lanes.decision_ids`, `pass_state.value`).
 
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-
-export const SCHEMA_VERSION = 5;
 
 
 /** A list's automations, as rows: what a list is asked for by (its id and its place) is a column,
@@ -22,40 +20,6 @@ const automationsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS
 )`;
 const automationsIndex = (schema: string): string =>
   `CREATE INDEX IF NOT EXISTS ${schema}.automations_id ON automations(list_id, id)`;
-
-/** What a database written by an older Collie needs before it is this one, by the version it was
- *  written with: columns added to a table that already exists, and a table that took over what a
- *  column held. A new database has them from its own CREATE TABLE, so these run only for a
- *  database that was already there. Each step names the schema it runs in, so a snapshot attached
- *  for a restore is brought up the same way. */
-const UPGRADES: Record<number, (schema: string) => string[]> = {
-  1: (schema) => [`ALTER TABLE ${schema}.tasks ADD COLUMN object_kind TEXT`, `ALTER TABLE ${schema}.tasks ADD COLUMN object_id TEXT`],
-  2: (schema) => [
-    automationsTable(schema),
-    automationsIndex(schema),
-    // A list that never had automations holds NULL there; one that had an empty list holds `[]`.
-    `INSERT INTO ${schema}.automations (list_id, position, id, body)
-       SELECT list_id, key, COALESCE(json_extract(value, '$.id'), key + 1), value
-       FROM ${schema}.task_lists, json_each(${schema}.task_lists.automations)
-       WHERE ${schema}.task_lists.automations IS NOT NULL`,
-    `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
-  ],
-  // v3 added the briefs table; v4 dropped it again, so a v2 database needs nothing from v3.
-  3: () => [],
-  // A rendered brief is handed to the Task adapter and kept nowhere: the Task's own row holds it.
-  4: (schema) => [
-    `DROP TABLE IF EXISTS ${schema}.briefs`,
-    `CREATE INDEX IF NOT EXISTS ${schema}.facts_message_key ON facts(key) WHERE kind = 'message'`,
-  ],
-};
-
-/** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
- *  attached, so an older backup is read as what this Collie keeps. */
-export function upgradeSchema(db: Database, schema: string, from: number): void {
-  for (let version = from; version < SCHEMA_VERSION; version++) {
-    for (const statement of (UPGRADES[version]?.(schema) ?? [])) db.run(statement);
-  }
-}
 
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS task_lists (
@@ -163,13 +127,6 @@ const SCHEMA: string[] = [
      owed           INTEGER,
      decision_ids   TEXT
    )`,
-  `CREATE TABLE IF NOT EXISTS imported (
-     kind  TEXT NOT NULL,
-     store TEXT NOT NULL,
-     key   TEXT NOT NULL,
-     at    TEXT,
-     PRIMARY KEY (kind, store, key)
-   )`,
   `CREATE TABLE IF NOT EXISTS pass_state (
      pass  TEXT NOT NULL,
      scope TEXT NOT NULL,
@@ -200,8 +157,8 @@ export function checkIntegrity(db: Database, what: string): void {
   if (broken.length) throw new Error(`${what}: ${broken.length} row(s) break a foreign key, the first in ${broken[0].table}`);
 }
 
-/** The state directory's database: created with its schema when it is new, and refused when a
- *  newer Collie wrote it. */
+/** The state directory's database, with its tables. There is no older shape to bring up: a
+ *  database is this one, or it is not read. */
 export function openStateDb(stateDir: string): Database {
   const path = join(stateDir, "state.db");
   mkdirSync(stateDir, { recursive: true });
@@ -209,19 +166,6 @@ export function openStateDb(stateDir: string): Database {
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA foreign_keys = ON");
-  const version = Number((db.query("PRAGMA user_version").get() as { user_version: number }).user_version);
-  if (version > SCHEMA_VERSION) {
-    db.close();
-    throw new Error(`${path} was written by a newer Collie (schema ${version}, this one reads ${SCHEMA_VERSION})`);
-  }
-  if (version < SCHEMA_VERSION) {
-    db.transaction(() => {
-      for (const statement of SCHEMA) db.run(statement);
-      // A database that was already here, written by an older Collie, gets what was added to its
-      // tables since; a new one has those from its own CREATE TABLE.
-      if (version >= 1) upgradeSchema(db, "main", version);
-      db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-    })();
-  }
+  db.transaction(() => { for (const statement of SCHEMA) db.run(statement); })();
   return db;
 }

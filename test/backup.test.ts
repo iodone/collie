@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { importDatabase } from "../plugins/state/migrate.ts";
+import { Database } from "bun:sqlite";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backupNow, backupPass, backups, machineState, SIDEBAR_KEYS, SNAPSHOT, THIS, TERMINAL_KEYS } from "../plugins/backups/state.ts";
@@ -77,17 +77,17 @@ describe("a backup of every machine's spaces", () => {
         sh: async () => ({ code: 0, out: state({ spaces: [] }, []), err: "" }),
       });
 
-      const other = openStateDb(join(dir, "other"));
-      expect(importDatabase(other, join(made!, SNAPSHOT))).toBe(2);
+      // A restore is the file itself: stopped, the snapshot is copied over `state.db`.
+      const restored = join(dir, "restored.db");
+      copyFileSync(join(made!, SNAPSHOT), restored);
+      const other = new Database(restored, { readonly: true });
       // The round's own record is written after its snapshot: the one row the live database has
       // and the snapshot does not.
       const live = dumpState(db);
       live.pass_state = live.pass_state.filter((row) => row.pass !== "backups");
       expect(dumpState(other)).toEqual(live);
       expect(other.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
-      // A file that is not a snapshot, and one that is not there at all, are refused.
-      expect(() => importDatabase(other, join(made!, "sidebar.json"))).toThrow("is not a state snapshot");
-      expect(() => importDatabase(other, join(dir, "nowhere.db"))).toThrow("no state snapshot at");
+      other.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

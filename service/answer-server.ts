@@ -5,7 +5,6 @@ import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
 /** What `collie service restore` may carry: a dump of the whole database. */
-const DUMP_BODY = 512 * 1_048_576;
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
 type Answer = (input: Json, query: URLSearchParams) => unknown;
@@ -77,8 +76,6 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/auto", (input) => service.autoCommand(input.argv, callerOf(input))],
       ["/machines", (input) => service.machinesCommand(input.argv)],
       ["/autopilot", (input) => service.autopilotCommand(input.argv, callerOf(input))],
-      ["/state/migrate", () => service.stateMigrate()],
-      ["/state/import", (input) => service.stateImport(input)],
       ["/home", (input) => service.homeCommand(input.argv, callerOf(input))],
       ["/feedback", (input) => service.feedbackCommand(input.argv, callerOf(input))],
       ["/restore-spaces", (input) => service.restoreSpaces(input.backup)],
@@ -141,7 +138,7 @@ export function apiHandler(service: CollieService) {
       const answer = request.method === "GET" ? routes.get.get(url) ?? byId(service, url) : request.method === "POST" ? routes.post.get(url) : undefined;
       if (!answer) return send(response, 404, { error: "not found" });
       // A state dump is the whole database: it is the one body that is not a command's words.
-      const input = request.method === "POST" ? JSON.parse((await readBody(request, url === "/state/import" ? DUMP_BODY : MAX_BODY)) || "{}") : {};
+      const input = request.method === "POST" ? JSON.parse((await readBody(request, MAX_BODY)) || "{}") : {};
       const result = await answer(input, query);
       // A route that found nothing (an event nobody filed) answers the same way as no route at all.
       if (result === undefined) return send(response, 404, { error: "not found" });

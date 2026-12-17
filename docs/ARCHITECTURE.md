@@ -260,8 +260,8 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 ### 5.3 备份与恢复
 
 - 备份轮次用 `VACUUM INTO` 存一份数据库快照（`collie-state.db`）。
-- `collie state dump` 导出全部表——排序、缩进的文本，可 grep、可 diff；`collie state import` 接受快照或 dump，导入后跑 `PRAGMA integrity_check` 与外键检查。
-- 导入是破坏性的：它替换全部表。
+- `collie service export` 导出全部表——排序、缩进的文本，可 grep、可 diff；两次导出同一状态，diff 为空。
+- 恢复是停服务、把快照文件拷成 `state.db`、再起服务。没有导入路径：一个数据库要么是这个 Collie 的，要么不读。
 
 ### 5.4 清理粒度
 

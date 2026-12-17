@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { slugOf, storeRoot } from "../plugins/task/store.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { storePath, writeArtifacts } from "../plugins/artifacts/store.ts";
+import { seedList } from "./support/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -182,14 +185,16 @@ describe("service-owned Task commands", () => {
     const folder = realpathSync(join(base, "folder"));
     const store = join(base, "tasks");
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, `${slugOf(storeRoot(store), folder)}.json`), JSON.stringify({
+    // A list is a row in the service's own database; a test seeds it the way the service writes it.
+    const stateDir = scratch();
+    seedList(storeRoot(store, openStateDb(stateDir)), folder, {
       version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
       tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
-    }));
+    });
     const calls: string[][] = [];
     const agent = { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } };
 
-    const ported = new CollieService({ stateDir: scratch(), ruleset, agent, taskStore: { dir: store } });
+    const ported = new CollieService({ stateDir, ruleset, agent, taskStore: { dir: store } });
     const listed = await ported.taskCommand(["list", "--folder", folder]);
     expect(calls).toEqual([]);
     expect(listed.tasks[0].ref).toBe("FOLD-1");
@@ -455,12 +460,15 @@ describe("service-owned Task commands", () => {
     const store = join(home, "artifacts");
     mkdirSync(folder, { recursive: true });
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, "project.json"), JSON.stringify({
-      version: 1, folder, kind: "folder", name: "project", slug: "project",
-      artifacts: [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }],
-    }));
+    // Artifacts are rows in the service's own database, under the slug the store resolves.
+    const stateDir = scratch();
+    const seeded = openStateDb(stateDir);
+    writeArtifacts(seeded, store, folder, storePath(seeded, store, folder, home).slug, [
+      { id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] },
+    ]);
+    seeded.close();
     const service = new CollieService({
-      stateDir: scratch(), ruleset,
+      stateDir, ruleset,
       runtime: { run: async (file, args, options) => {
         calls.push({ file, args, cwd: options?.cwd, env: options?.env });
         return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";

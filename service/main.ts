@@ -6,8 +6,6 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { bodiesOnDisk, importBodies } from "../plugins/state/content.ts";
-import { importDatabase, importState, migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { factRef, parseFactRef } from "../kernel/message-shape.ts";
@@ -204,22 +202,7 @@ export class CollieService {
     mkdirSync(this.settingsFilesDir, { recursive: true });
     mkdirSync(this.stateDir, { recursive: true });
     mkdirSync(this.configDir, { recursive: true });
-    // One database holds what the service keeps between runs. What an older Collie kept as files
-    // comes in the first time: its history when this database holds none, and every task list it
-    // does not hold yet.
     this.db = openStateDb(this.stateDir);
-    const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes || imported.notifications || imported.objects) {
-      console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists, ${imported.artifacts} artifact lists, `
-        + `${imported.lanes} lanes, ${imported.passes} passes' state, ${imported.notifications} notifications and ${imported.objects} task objects into ${join(this.stateDir, "state.db")}`);
-    }
-    for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
-    // Bodies an older Collie wrote next to the ledger are moved into the facts that carry them.
-    if (bodiesOnDisk(this.stateDir)) {
-      const bodies = importBodies(this.db, this.stateDir);
-      console.error(`collie: moved ${bodies.moved} message bodies into ${join(this.stateDir, "state.db")}`
-        + (bodies.left.length ? `; ${bodies.left.length} could not be verified and are left on disk` : ""));
-    }
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
     this.ingress = new Ingress();
     // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
@@ -926,48 +909,12 @@ export class CollieService {
     return this.#options.runtime?.run ?? defaultRuntimeRunner;
   }
 
-  /** What the command adapters need from this service. */
-  /** `collie service migrate`: what the files beside the database still hold, imported now. */
-  stateMigrate(): Json {
-    return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-  }
-
-  /** `collie service restore <file>`: the database becomes what a dump holds. */
-  stateImport(dump: Json): Json {
-    // `collie service export` prints the tables themselves; a backup's JSON holds them under
-    // `tables`, and a backup round's snapshot is the database itself, which the CLI hands over by path.
-    const rows = typeof dump?.database === "string"
-      ? importDatabase(this.db, dump.database)
-      : importState(this.db, dump?.tables ?? dump);
-    // What this process holds is what it loaded at boot: the lanes are rows now, and the next
-    // projection would write the old ones back.
-    this.ingress.restore(readIngress(this.db));
-    return { rows };
-  }
-
-  /** The body a Message ref names (`collie message read`): what the fact holds, and whether it is
-   *  still the body the Message's digest says. One fact, by its identity. */
-  messageRead(ref: string): Json {
-    const named = parseFactRef(ref);
-    if (!named) throw new Error(`${ref} is not a message ref; a Message carries one like collie:fact:message:msg_…`);
-    const fact = this.ledger.factOf(named.kind, named.id);
-    if (!fact) throw new Error(`no ${named.kind} ${named.id}`);
-    const content = typeof fact.content === "string" ? fact.content : JSON.stringify(fact);
-    const digest = `sha256:${createHash("sha256").update(content).digest("hex")}`;
-    // A Message or an Event records the digest of its own body. A Receipt does not: the Message
-    // that points at it recorded it, under that Receipt's id.
-    const expected = typeof fact.data_digest === "string" ? fact.data_digest
-      : (this.db.query("SELECT json_extract(body, '$.data_digest') AS digest FROM facts WHERE kind = 'message' AND key = ? ORDER BY seq DESC LIMIT 1").get(named.id) as { digest: string | null } | null)?.digest ?? null;
-    const verdict = expected === null ? "no digest was recorded for this body"
-      : digest === expected ? "sha256 matches the Message" : `sha256 ${digest} is not the ${expected} the Message says`;
-    return { ref, kind: named.kind, id: named.id, digest, matches: expected === null ? null : digest === expected, content, text: `${content}\n${verdict}` };
-  }
-
   /** `collie service export`: every table, as it is kept. */
   stateDump(): Json {
     return dumpState(this.db);
   }
 
+  /** What the command adapters need from this service. */
   #commands(): commands.CommandContext {
     return {
       run: this.#run(),
