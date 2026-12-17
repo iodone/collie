@@ -9,7 +9,7 @@ import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { importDatabase, importState, migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { renderBrief } from "../plugins/state/brief.ts";
+import { readBrief, renderBrief } from "../plugins/state/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
   spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
@@ -1114,7 +1114,7 @@ export class CollieService {
   }
 
   #agentOptions(): HerdrAgentOptions {
-    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
+    return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner(), brief: (ref: string) => readBrief(this.db, ref) };
   }
 
   async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
@@ -1177,7 +1177,7 @@ export class CollieService {
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
     const cliSkill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
-    const brief = renderBrief(dispatch, decision, join(this.stateDir, "briefs"), folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
+    const brief = renderBrief(this.db, dispatch, decision, folder, playbook ?? undefined, driverPrompt, roleCatalog, cliSkill);
     // Rendering changes only the payload sent to the Task adapter; the persisted Decision stays immutable.
     const effective = {
       ...decision,
@@ -1330,6 +1330,8 @@ export class CollieService {
     });
     this.ledger.append("message", message);
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
+    // What the Decision carries is a path the protocol accepts; the brief the service renders
+    // replaces it before the Task is started.
     const briefRef = join(this.stateDir, "briefs", `${message.id}.md`);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),

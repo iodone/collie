@@ -20,9 +20,10 @@ import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { git, setBase, setBranch } from "../../plugins/task/worktree.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { argValue, argValues, hasFlag } from "../../kernel/args.ts";
+import { readBrief } from "../../plugins/state/brief.ts";
 
 export type AddFlags = {
-  prompt?: string; promptFile?: string; space?: string;
+  prompt?: string; promptFile?: string; promptRef?: string; space?: string;
   agent?: string; model?: string; effort?: string; fast?: string; perm?: string; set?: string[];
   startNotes?: string; finishNotes?: string; dependsOn?: string;
   here?: boolean; worktree?: boolean; base?: string; branch?: string; at?: string; in?: string;
@@ -35,7 +36,8 @@ export type AddResult = { ok: true; view: Json } | { ok: false; reason: string }
 /** add's flags, as the command line carries them. */
 export function addFlagsFromArgv(rest: string[]): AddFlags {
   return {
-    prompt: argValue(rest, "--prompt"), promptFile: argValue(rest, "--prompt-file"), space: argValue(rest, "--space"),
+    prompt: argValue(rest, "--prompt"), promptFile: argValue(rest, "--prompt-file"), promptRef: argValue(rest, "--prompt-ref"),
+    space: argValue(rest, "--space"),
     agent: argValue(rest, "--agent"), model: argValue(rest, "--model"), effort: argValue(rest, "--effort"), fast: argValue(rest, "--fast"), perm: argValue(rest, "--perm"),
     set: argValues(rest, "--set"), startNotes: argValue(rest, "--start-notes"), finishNotes: argValue(rest, "--finish-notes"),
     dependsOn: argValue(rest, "--depends-on"), here: hasFlag(rest, "--here"), worktree: hasFlag(rest, "--worktree"),
@@ -70,6 +72,12 @@ export async function addTask(options: AddOptions): Promise<AddResult> {
       agents: [], progress: null, summary: null, details: null, proof: null, depends_on: [],
     };
     if (flags.promptFile) task.prompt = readFileSync(flags.promptFile, "utf8");
+    // The brief the service rendered, by its ref: no file was written for it.
+    if (flags.promptRef) {
+      const brief = readBrief(options.root.db, flags.promptRef);
+      if (brief === null) throw new Error(`no brief ${flags.promptRef}`);
+      task.prompt = brief;
+    }
     store.data.next += 1;
     store.data.tasks.push(task);
     store.dirty = true;

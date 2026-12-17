@@ -8,7 +8,13 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+
+/** The trusted brief a dispatch was rendered into, by the message it was rendered for. */
+const briefsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS ${schema}.briefs (
+  id   TEXT PRIMARY KEY,
+  body TEXT NOT NULL
+)`;
 
 /** A list's automations, as rows: what a list is asked for by (its id and its place) is a column,
  *  and the automation itself stays one value. */
@@ -39,6 +45,7 @@ const UPGRADES: Record<number, (schema: string) => string[]> = {
        WHERE ${schema}.task_lists.automations IS NOT NULL`,
     `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
   ],
+  3: (schema) => [briefsTable(schema)],
 };
 
 /** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
@@ -104,6 +111,7 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, space)`,
   automationsTable("main"),
   automationsIndex("main"),
+  briefsTable("main"),
   `CREATE TABLE IF NOT EXISTS facts (
      seq        INTEGER PRIMARY KEY,
      kind       TEXT NOT NULL,

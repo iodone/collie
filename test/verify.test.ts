@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readBrief } from "../plugins/state/brief.ts";
+import { openStateDb } from "../plugins/state/db.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +78,7 @@ describe("playbook verify", () => {
     expect(agent.calls[0]).not.toContain("--reviewer-model");
     expect(agent.calls[0]).not.toContain("--reviewer-effort");
     expect(agent.calls[0]).not.toContain("claude");
-    const brief = await Bun.file(agent.calls[0][agent.calls[0].indexOf("--prompt-file") + 1]).text();
+    const brief = readBrief(openStateDb(dir), agent.calls[0][agent.calls[0].indexOf("--prompt-ref") + 1]) ?? "";
     expect(brief.includes('; runner: {"agent":"claude","model":"sonnet","effort":"low","fast":false,"perm":"manual"}')).toBe(true);
     expect(brief.includes('; runner: {"agent":"codex","model":"o3","effort":"xhigh","fast":true,"perm":"auto"}')).toBe(true);
   });

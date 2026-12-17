@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { BRIEF_REF } from "../state/brief.ts";
 import { join } from "node:path";
 
 type Json = Record<string, any>;
@@ -81,8 +82,9 @@ function spawnAction(decision: Json): Json {
   if (typeof spawn.title !== "string" || !/^(?![\s-])[^{}\r\n]{1,200}$/.test(spawn.title)) {
     throw new Error("spawn.title is not a safe task title");
   }
-  if (typeof spawn.brief_ref !== "string" || !/^\/[^\s]+$/.test(spawn.brief_ref)) {
-    throw new Error("spawn.brief_ref must be an absolute path");
+  // A ref the service rendered names a row; a path is what an older Decision carries.
+  if (typeof spawn.brief_ref !== "string" || !/^(?:\/[^\s]+|collie:brief:[^\s]+)$/.test(spawn.brief_ref)) {
+    throw new Error("spawn.brief_ref must be a brief ref or an absolute path");
   }
   return spawn;
 }
@@ -102,9 +104,12 @@ export async function spawnHerdrTask(
   const space = rule.to.space ?? decision.space;
   if (typeof space !== "string" || !space) throw new Error("spawn requires a space");
 
+  // The brief the service rendered is a row: the task layer reads it by its ref. A Decision that
+  // still carries a path is read from that path, as it always was.
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
-    "--prompt-file", spawn.brief_ref, "--worktree",
+    ...(spawn.brief_ref.startsWith(BRIEF_REF) ? ["--prompt-ref", spawn.brief_ref] : ["--prompt-file", spawn.brief_ref]),
+    "--worktree",
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
