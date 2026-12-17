@@ -61,7 +61,7 @@ describe("what a Task is about", () => {
       expect(imported.objects).toBe(1);
       expect(loadObjects(db)).toEqual({ "HAT-1": { kind: "mr", id: "olap/x!1" } });
       expect(existsSync(join(stateDir, "task-objects.json"))).toBe(false);
-      expect(existsSync(join(stateDir, "task-objects.json.pre-sqlite"))).toBe(true);
+      expect(existsSync(join(stateDir, "task-objects.json.pre-sqlite"))).toBe(false);
       db.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

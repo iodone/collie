@@ -2,7 +2,7 @@
 // elsewhere.
 
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Entry, Kind } from "../../kernel/ledger.ts";
@@ -35,10 +35,18 @@ function moveNamespace(entries: Entry[]): boolean {
   return moved;
 }
 
-/** The file an import read is kept beside itself as `<name>.pre-sqlite`: nothing reads it again,
- *  and a file that is still there is one this import has not taken in. */
+/** The file an import read is removed: the database holds what it held, and a file that is still
+ *  there is one this import has not taken in. */
 function supersede(path: string): void {
-  try { renameSync(path, `${path}.pre-sqlite`); } catch { /* a read-only directory keeps the file */ }
+  try { rmSync(path, { force: true }); } catch { /* a read-only directory keeps the file */ }
+}
+
+/** What an earlier Collie kept beside itself as `<name>.pre-sqlite`: the database answers for it
+ *  now, so those go too. */
+function removeSuperseded(dir: string): void {
+  try {
+    for (const name of readdirSync(dir)) if (name.endsWith(".pre-sqlite")) rmSync(join(dir, name), { force: true });
+  } catch { /* a directory that is not there holds nothing to remove */ }
 }
 
 /** How many rows a table holds for one key; an import that wrote something else says so and is
@@ -287,6 +295,11 @@ export function migrateState(db: Database, stateDir: string, taskStoreDir?: stri
   const passes = migratePassState(db, storeDir)
     + migratePassState(db, join(storeDir.replace(/\/+$/, ""), ".."), { "cli-check.json": "cli-check" })
     + migratePassState(db, join(home, ".config", "herdr-app", "data", "backups"), { ".last.json": "backups" });
+  // What an earlier Collie kept beside itself as `<name>.pre-sqlite` goes with them: the database
+  // answers for it now.
+  for (const dir of [stateDir, storeDir, join(storeDir.replace(/\/+$/, ""), ".."), join(home, ".config", "herdr-app", "data", "backups"), artifactsStore(process.env, home)]) {
+    removeSuperseded(dir);
+  }
   return { history, lists: lists.moved, artifacts: artifacts.moved, lanes, passes, notifications, objects, skipped: [...lists.skipped, ...artifacts.skipped] };
 }
 

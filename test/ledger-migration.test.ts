@@ -56,7 +56,7 @@ describe("a ledger written under the old namespace", () => {
     const db = openStateDb(dir);
     migrateLedger(db, file);
     expect(existsSync(file)).toBe(false);
-    expect(existsSync(`${file}.pre-sqlite`)).toBe(true);
+    expect(existsSync(`${file}.pre-sqlite`)).toBe(false);
     // Offered again, the same history is refused: this database already holds one.
     writeFileSync(file, JSON.stringify(old()));
     expect(() => migrateLedger(db, file)).toThrow("already holds a history");
