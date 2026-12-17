@@ -1,23 +1,33 @@
 // Writing the brief a dispatch was rendered into. IO only; the words are the kernel's.
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import type { Database } from "bun:sqlite";
 import { briefText, type BriefCatalog, type BriefPlaybook } from "../../kernel/brief.ts";
 import type { Dispatch } from "../../kernel/ingress.ts";
 
-/** Writes `<directory>/<message id>.md` — the trusted brief an agent is handed — and returns its path. */
+/** What a brief's ref starts with: the row it names, not a path on disk. */
+export const BRIEF_REF = "collie:brief:";
+
+/** Renders the trusted brief an agent is handed into the database, and returns the ref that names
+ *  it. The brief is words Collie wrote, so the Task adapter takes them as they are. */
 export function renderBrief(
+  db: Database,
   dispatch: Dispatch,
   decision: Record<string, any>,
-  directory: string,
   folder: string,
   playbook?: BriefPlaybook,
   driverPrompt?: string,
   catalog?: BriefCatalog,
   cliSkill?: string,
 ): string {
-  const path = resolve(directory, `${(dispatch.message ?? (dispatch as Record<string, any>).event).id}.md`);
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(path, briefText(dispatch, decision, folder, playbook, driverPrompt, catalog, cliSkill), { mode: 0o600 });
-  return path;
+  const id = String((dispatch.message ?? (dispatch as Record<string, any>).event).id);
+  db.run("INSERT OR REPLACE INTO briefs (id, body) VALUES (?, ?)",
+    id, briefText(dispatch, decision, folder, playbook, driverPrompt, catalog, cliSkill));
+  return `${BRIEF_REF}${id}`;
+}
+
+/** The brief a ref names, or null when it names none. */
+export function readBrief(db: Database, ref: string): string | null {
+  if (!ref.startsWith(BRIEF_REF)) return null;
+  const found = db.query("SELECT body FROM briefs WHERE id = ?").get(ref.slice(BRIEF_REF.length)) as { body: string } | null;
+  return found?.body ?? null;
 }

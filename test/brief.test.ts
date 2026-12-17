@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderBrief } from "../plugins/state/brief.ts";
+import { readBrief, renderBrief } from "../plugins/state/brief.ts";
+import { openStateDb } from "../plugins/state/db.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
 
@@ -28,17 +29,18 @@ describe("task brief", () => {
       const file = join(dir, "playbooks", "feature.md");
       mkdirSync(join(dir, "playbooks"), { recursive: true });
       writeFileSync(file, "---\nname: feature\ndescription: Feature\nversion: 1\n---\n\n实现、review、verify，最后 ready。\n");
+      const db = openStateDb(dir);
       const path = renderBrief(
+        db,
         { kind: "coordinator", laneKey: "lane", space: "collie", message: event },
         decision,
-        dir,
         "/Users/mi/work/projects/miergo",
         { name: "feature", description: "Feature", version: 1, file },
         "---\nkind: role\n---\n你负责这个 task 的本地编排。",
         { roles: [{ name: "reviewer", description: "Reviewer", file: "/roles/reviewer.md" }] },
         "---\nname: collie-cli\n---\n# Collie CLI\n\ncollie task ready <task>",
       );
-      const text = readFileSync(path, "utf8");
+      const text = readBrief(db, path) ?? "";
       expect(text).toContain("## Playbook: Feature (feature@1)");
       expect(text).toContain(`Playbook 文件：${file}`);
       expect(text).not.toContain("实现、review、verify，最后 ready。");
@@ -58,8 +60,10 @@ describe("task brief", () => {
   test("states the repository, the object, the acceptance and the proof the Decision named", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-brief-sections-"));
     try {
-      const path = renderBrief({ kind: "coordinator", laneKey: "lane", space: "collie", message: event }, decision, dir, "/Users/mi/work/projects/miergo");
-      const text = readFileSync(path, "utf8");
+      const db = openStateDb(dir);
+      const path = renderBrief(db, { kind: "coordinator", laneKey: "lane", space: "collie", message: event }, decision, "/Users/mi/work/projects/miergo");
+      expect(path).toBe(`collie:brief:${event.id}`);
+      const text = readBrief(db, path) ?? "";
       expect(text).toContain("## Repository");
       expect(text).toContain('repo: "olap/miergo"');
       expect(text).toContain('clone: "https://git.example/olap/miergo.git"');
@@ -85,14 +89,15 @@ describe("task brief", () => {
   test("says the Space folder is the repository when the Decision says so", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-brief-spacefolder-"));
     try {
+      const db = openStateDb(dir);
       const path = renderBrief(
+        db,
         { kind: "coordinator", laneKey: "lane", space: "collie", message: event },
         { ...decision, actions: [{ ...decision.actions[0], spawn: { ...decision.actions[0].spawn, repodir: null } }] },
-        dir,
         "/Users/mi/work/space",
       );
       // The brief prints the directory the service started the Task in, never a field of its own.
-      expect(readFileSync(path, "utf8")).toContain('repodir: "/Users/mi/work/space"');
+      expect(readBrief(db, path) ?? "").toContain('repodir: "/Users/mi/work/space"');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

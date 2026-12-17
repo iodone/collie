@@ -12,8 +12,27 @@ export type Entry = { seq: number; kind: Kind; payload: Json };
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 export const ledgerId = id;
 
+const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+
 /** The identity a payload is known by: a Request's request_id, else its id. */
 export const identityOf = (payload: Json): string | undefined => payload.request_id ?? payload.id;
+
+/** What a fact points at, by kind: the fact it continues or answers. */
+export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
+  kind === "decision" || kind === "request" ? payload.case_ref
+    : kind === "receipt" || kind === "delivery" ? payload.decision_ref
+    : kind === "case" ? payload.message?.ref
+    : kind === "message" ? payload.ref
+    : null,
+);
+
+/** The Task a fact is about, by kind. */
+export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
+  kind === "decision" ? payload.run?.task_ref
+    : kind === "receipt" ? payload.task?.id
+    : kind === "request" ? payload.task_ref
+    : null,
+);
 
 /** What a history is kept in. An append is all of a batch or none of it. */
 export type LedgerStore = {
@@ -23,6 +42,13 @@ export type LedgerStore = {
   one(kind: Kind, id: string): Json | null;
   /** The event with this source and key, or null: an event's identity is what it is about. */
   eventOf(source: string, key: string): Json | null;
+  /** The entries of one kind about one Task, oldest first. A store that cannot answer this says so
+   *  by not having the method, and the history is filtered instead. */
+  byTask?(kind: Kind, taskRef: string): Json[];
+  /** The entries of one kind that point at this fact, oldest first. */
+  pointingAt?(kind: Kind, ref: string): Json[];
+  /** The entries of one kind of this type, oldest first. */
+  ofType?(kind: Kind, type: string): Json[];
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -79,9 +105,24 @@ export class Ledger {
   get receipts(): Json[] { return this.latest("receipt"); }
   get deliveries(): Json[] { return this.latest("delivery"); }
 
+  /** The entries of one kind about one Task, oldest first: a Task's own history. */
+  ofTask(kind: Kind, taskRef: string): Json[] {
+    return this.#store.byTask?.(kind, taskRef) ?? this.read(kind).filter((entry) => taskRefOf(kind, entry) === taskRef);
+  }
+
+  /** The entries of one kind that point at this fact, oldest first: what answers it. */
+  pointingAt(kind: Kind, ref: string): Json[] {
+    return this.#store.pointingAt?.(kind, ref) ?? this.read(kind).filter((entry) => pointsAtOf(kind, entry) === ref);
+  }
+
+  /** The entries of one kind of this type, oldest first. */
+  ofType(kind: Kind, type: string): Json[] {
+    return this.#store.ofType?.(kind, type) ?? this.read(kind).filter((entry) => entry.type === type);
+  }
+
   pendingRequests(now: string = new Date().toISOString()): Json[] {
     const requests = this.requests;
-    const replies = this.messages.filter((message) => message.type === "human.reply");
+    const replies = this.ofType("message", "human.reply");
     return requests.filter((request) => pendingRequest(request, requests, replies, now));
   }
 }

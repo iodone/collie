@@ -8,7 +8,7 @@ type Json = Record<string, any>;
 
 /** Where a fact came from: its first Case's message, never rewritten by later facts. */
 export function originInfo(ledger: Ledger, fact: Json): Json | null {
-  const sourceCase = ledger.cases.find((item) => item.id === fact.case_ref);
+  const sourceCase = fact.case_ref ? ledger.factOf("case", fact.case_ref) : null;
   const message = sourceCase?.message;
   if (!message) return null;
   return {
@@ -24,9 +24,10 @@ export function originInfo(ledger: Ledger, fact: Json): Json | null {
 export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: string }): Json {
   const { ledger, at } = input;
   const requests = ledger.pendingRequests(at);
-  const superseded = new Set(ledger.decisions.map((decision) => decision.supersedes_ref).filter(Boolean));
+  const every = ledger.decisions;
+  const superseded = new Set(every.map((decision) => decision.supersedes_ref).filter(Boolean));
   const approvalDecisions = new Set(requests.map((request) => request.action_ref?.split(":")[0]).filter(Boolean));
-  const decisions = ledger.decisions
+  const decisions = every
     .filter((decision) => !superseded.has(decision.id) && (decision.run?.task_ref || approvalDecisions.has(decision.id))
       && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")))
     .map((decision) => ({ ...decision, origin_info: originInfo(ledger, decision) }));
@@ -42,7 +43,7 @@ export function bindLane(input: { ingress: Ingress; ledger: Ledger; decision: Js
   const { ingress, ledger, decision, fallback } = input;
   let laneKey = decision.supersedes_ref ? ingress.laneForDecision(decision.supersedes_ref) : null;
   if (!laneKey && decision.run?.task_ref) {
-    for (const candidate of [...ledger.decisions].reverse()) {
+    for (const candidate of [...ledger.ofTask("decision", decision.run.task_ref)].reverse()) {
       if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
         laneKey = ingress.laneForDecision(candidate.id);
         if (laneKey) break;
