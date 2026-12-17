@@ -374,7 +374,7 @@ export class CollieService {
   #bindLane(decision: Json, fallback?: string): void {
     let laneKey = decision.supersedes_ref ? this.ingress.laneForDecision(decision.supersedes_ref) : null;
     if (!laneKey && decision.run?.task_ref) {
-      for (const candidate of [...this.ledger.decisions].reverse()) {
+      for (const candidate of [...this.ledger.ofTask("decision", decision.run.task_ref)].reverse()) {
         if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
           laneKey = this.ingress.laneForDecision(candidate.id);
           if (laneKey) break;
@@ -548,7 +548,7 @@ export class CollieService {
       || (input.ticket && item.run?.task_ref === input.ticket));
     if (!decision) throw new Error(`no decision for ${input.decision ?? input.ticket}`);
     const taskRef = decision.run?.task_ref ?? null;
-    const receipt = taskRef ? this.ledger.receipts.findLast((item) => item.task?.id === taskRef) : null;
+    const receipt = taskRef ? this.ledger.ofTask("receipt", taskRef).at(-1) ?? null : null;
     return {
       decision_id: decision.id, space: decision.space,
       ticket_ref: taskRef, task_ref: taskRef,
@@ -896,7 +896,7 @@ export class CollieService {
       receipts: this.receiptList(),
       deliveries: this.ledger.deliveries,
       decision_history: this.ledger.history("decision"),
-      replies: this.ledger.messages.filter((message) => message.type === "human.reply"),
+      replies: this.ledger.ofType("message", "human.reply"),
     };
   }
 
@@ -1007,7 +1007,7 @@ export class CollieService {
 
   /** Event status for ingress clients: the durable Event and every Decision it produced. */
   eventStatus(eventId: string): Json | null {
-    const event = this.ledger.events.find((item) => item.id === eventId);
+    const event = this.ledger.factOf("event", eventId);
     if (!event) return null;
     const key = `${event.source}:${event.key}`;
     const decisions = this.ledger.decisions.filter((item) => item.event_ref === event.id || item.key === key);
@@ -1135,7 +1135,7 @@ export class CollieService {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("recovery requires Decision.run.task_ref");
     const folder = await this.#taskFolder(decision);
-    const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
+    const persistedReceipt = this.ledger.pointingAt("receipt", decision.id).at(-1) ?? null;
     if (persistedReceipt) {
       const completed = await this.acceptReceipt(decision.id, persistedReceipt, folder);
       return completed.decision ?? decision;
@@ -1269,7 +1269,7 @@ export class CollieService {
       }
       decision = await this.#executeSpawn(decision, dispatch, located.folder);
     } else if (decision.run?.task_ref && decision.actions.length === 0) {
-      const persistedReceipt = this.ledger.receipts.findLast((item) => item.decision_ref === decision.id);
+      const persistedReceipt = this.ledger.pointingAt("receipt", decision.id).at(-1) ?? null;
       if (persistedReceipt || recovery) {
         decision = await this.#recoverTaskDecision(decision);
         return { ...result, decision };
@@ -1309,10 +1309,10 @@ export class CollieService {
     if (key) {
       const done = this.#readOutcome("ticket", key);
       if (done) return { ...done, deduped: true };
-      const raised = this.ledger.messages.find((item) => item.type === "human.ticket_requested" && item.key === `human:ticket:${key}`);
+      const raised = this.ledger.ofType("message", "human.ticket_requested").find((item) => item.key === `human:ticket:${key}`);
       if (raised) {
-        const caseOf = this.ledger.cases.findLast((item) => item.message?.ref === raised.id);
-        const decision = caseOf ? this.ledger.decisions.findLast((item) => item.case_ref === caseOf.id) : null;
+        const caseOf = this.ledger.pointingAt("case", raised.id).at(-1) ?? null;
+        const decision = caseOf ? this.ledger.pointingAt("decision", caseOf.id).at(-1) ?? null : null;
         return { decision_id: decision?.id ?? null, ticket_ref: decision?.run?.task_ref ?? null, deduped: true };
       }
     }
@@ -1378,7 +1378,7 @@ export class CollieService {
     const previousMessage = this.ledger.messages.find((message) => message.key === turnKey);
     const proposal = output.decision;
     const continued = typeof proposal?.supersedes_ref === "string"
-      ? this.ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
+      ? this.ledger.factOf("decision", proposal.supersedes_ref)
       : null;
     const repodir = input.repodir ?? proposal?.repodir ?? continued?.repodir;
     if (repodir !== undefined) assertRepodir(repodir);
@@ -1413,9 +1413,9 @@ export class CollieService {
       this.ledger.append("message", message);
     }
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, message };
-    const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message.id);
-    const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
-    const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
+    const previousCase = this.ledger.pointingAt("case", message.id).at(-1) ?? null;
+    const persistedDecision = previousCase ? this.ledger.pointingAt("decision", previousCase.id)[0] ?? null : null;
+    const persistedRequest = previousCase ? this.ledger.pointingAt("request", previousCase.id)[0] ?? null : null;
     let result: CoordinatorResult;
     if (previousCase && (persistedDecision || persistedRequest || (!proposal && !output.request && output.message !== null))) {
       result = { decision: persistedDecision, request: persistedRequest, message: output.message ?? null };
@@ -1457,7 +1457,7 @@ export class CollieService {
     // What the adopted Task is about, when the caller knows it: the same anchor a spawn writes,
     // so the "one active Task per object" gate sees this Task from now on.
     if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.db, taskRef, input.object);
-    const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
+    const existing = this.ledger.ofTask("decision", taskRef).at(-1);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 
     const brief = typeof input.brief === "string" && input.brief.trim()
@@ -1605,13 +1605,13 @@ export class CollieService {
   async #taskDecision(task: Json): Promise<Json> {
     const ref = String(task.ref);
     this.#tasks.set(ref, structuredClone(task));
-    const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === ref);
+    const existing = this.ledger.ofTask("decision", ref).at(-1);
     if (existing) return existing;
     const adopted = await this.adoptTicket({
       space: task.space, task_ref: ref, title: task.title ?? ref,
       brief: task.prompt ?? `Continue ${ref}`, kind: "build",
     });
-    return this.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
+    return this.ledger.factOf("decision", adopted.decision_id)!;
   }
 
   async #showTask(ref: string, folder?: string): Promise<Json> {
@@ -1954,7 +1954,7 @@ export class CollieService {
     if (command === "ready") {
       if (task.state === "ready") {
         const changedAt = isoMs(task.ready_at);
-        const existing = this.ledger.receipts.find((receipt) => receipt.task.id === ref && receipt.task.state_changed_at === changedAt);
+        const existing = this.ledger.ofTask("receipt", ref).find((receipt) => receipt.task.state_changed_at === changedAt);
         if (existing) return { receipt: existing, decision };
       } else if (task.state !== "running") {
         throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
@@ -1992,7 +1992,7 @@ export class CollieService {
       return other ? await other(forwarded) : { error: `collie task ${command} is not a command this service answers` };
     }
 
-    const receipt = this.ledger.receipts.findLast((item) => item.task?.id === ref);
+    const receipt = this.ledger.ofTask("receipt", ref).at(-1) ?? null;
     const outcome = await this.reply({
       space: decision.space, task_ref: ref,
       ...(command === "accept" ? { receipt_ref: receipt?.id } : {}),
@@ -2202,7 +2202,7 @@ export class CollieService {
       });
       for (const task of active.filter((item) => item.state === "ready")) {
         const changedAt = isoMs(task.ready_at);
-        const existing = this.ledger.receipts.find((receipt) => receipt.task.id === task.ref && receipt.task.state_changed_at === changedAt);
+        const existing = this.ledger.ofTask("receipt", task.ref).find((receipt) => receipt.task.state_changed_at === changedAt);
         if (existing) continue;
         const decision = await this.#taskDecision(task);
         const receipt = await waitForHerdrReceipt({
@@ -2361,21 +2361,17 @@ export class CollieService {
     // message is "", as `collie reply` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
-    const previous = this.ledger.messages.find((message) => message.type === "human.reply" && message.reply?.turn_id === input.turn_id);
-    const request = input.request_id
-      ? this.ledger.requests.find((item) => item.request_id === input.request_id)
-      : null;
+    const previous = this.ledger.ofType("message", "human.reply").find((message) => message.reply?.turn_id === input.turn_id);
+    const request = input.request_id ? this.ledger.factOf("request", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
-    const receipt = input.receipt_ref
-      ? this.ledger.receipts.find((item) => item.id === input.receipt_ref)
-      : null;
+    const receipt = input.receipt_ref ? this.ledger.factOf("receipt", input.receipt_ref) : null;
     if (input.receipt_ref && !receipt) throw new Error(`unknown receipt: ${input.receipt_ref}`);
     const taskRef = input.task_ref ?? request?.task_ref ?? receipt?.task?.id ?? null;
     if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
     if (request?.task_ref && taskRef !== request.task_ref) throw new Error("reply task_ref does not match Request");
     if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
     if (input.receipt_ref && request?.receipt_ref && input.receipt_ref !== request.receipt_ref) throw new Error("reply receipt_ref does not match Request");
-    const linked = taskRef ? this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef) : null;
+    const linked = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) ?? null : null;
     const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
     if (request && request.space !== space) throw new Error("reply space does not match Request");
@@ -2428,7 +2424,7 @@ export class CollieService {
     }
     const saved = message;
     const savedIdentity = saved.id ?? saved.ref;
-    const priorReplies = this.ledger.messages.filter((item) => item.type === "human.reply" && (item.id ?? item.ref) !== savedIdentity);
+    const priorReplies = this.ledger.ofType("message", "human.reply").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
       ? pendingRequest(request, this.ledger.requests, priorReplies, this.#at())
       : false;
@@ -2452,7 +2448,7 @@ export class CollieService {
       if (decision.actions[actionIndex]?.kind === "emit_command") {
         delivery = await this.deliver(decisionId);
       } else {
-        const sourceCase = this.ledger.cases.find((item) => item.id === request.case_ref);
+        const sourceCase = this.ledger.factOf("case", request.case_ref);
         const sourceRef = sourceCase?.message?.ref;
         const source = this.ledger.messages.find((item) => (item.id ?? item.ref) === sourceRef)
           ?? this.ledger.events.find((item) => item.id === sourceRef);
@@ -2465,7 +2461,7 @@ export class CollieService {
       }
     } else if (!input.record_only && input.option !== "later" && (!request || wasPending)
       && (this.#options.decide || this.#options.coordinator)) {
-      const requestCase = request ? this.ledger.cases.find((item) => item.id === request.case_ref) : null;
+      const requestCase = request ? this.ledger.factOf("case", request.case_ref) : null;
       const sourceLane = request ? requestCase?.message?.lane_key : saved.merge.lane_key;
       if (request && (!requestCase || typeof sourceLane !== "string")) throw new Error("request source Case is unavailable");
       const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, message: saved };
@@ -2514,7 +2510,7 @@ export class CollieService {
   }
 
   async deliver(decisionId: string): Promise<Json> {
-    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+    const decision = this.ledger.factOf("decision", decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     const indexes = decision.actions.flatMap((action: Json, index: number) => action.kind === "emit_command" ? [index] : []);
     if (indexes.length !== 1) throw new Error(`expected one emit_command, got ${indexes.length}`);
@@ -2555,32 +2551,32 @@ export class CollieService {
 
   /** The anchors the Decision that spawned a Task asked its delivery to carry. */
   #proofRequiredFor(taskRef: string): string[] {
-    const spawn = this.ledger.decisions
-      .filter((decision) => decision.run?.task_ref === taskRef)
-      .map((decision) => this.ledger.decisions.find((item) => item.id === decision.supersedes_ref))
+    const spawn = this.ledger.ofTask("decision", taskRef)
+      .map((decision) => (decision.supersedes_ref ? this.ledger.factOf("decision", decision.supersedes_ref) : null))
       .flatMap((decision) => decision?.actions ?? [])
       .find((action: Json) => action.kind === "spawn_task")?.spawn;
     return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
   }
 
   async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
-    const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+    const decision = this.ledger.factOf("decision", decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
     if (receipt.task?.id !== decision.run?.task_ref) throw new Error(`receipt ${receipt.id} belongs to another Task`);
-    const sameState = this.ledger.receipts.find((item) => item.task?.id === receipt.task.id
-      && item.task?.state_changed_at === receipt.task.state_changed_at);
-    const existing = this.ledger.receipts.find((item) => item.id === receipt.id);
+    const sameState = receipt.task?.id
+      ? this.ledger.ofTask("receipt", receipt.task.id).find((item) => item.task?.state_changed_at === receipt.task.state_changed_at)
+      : undefined;
+    const existing = this.ledger.factOf("receipt", receipt.id);
     const original = existing ?? sameState;
-    let message = this.ledger.messages.find((item) => item.type === "task.ready" && item.key === original?.id);
+    let message = this.ledger.ofType("message", "task.ready").find((item) => item.key === original?.id);
     if (sameState && !existing) {
       if (!message) return { decision, request: null, message: null };
       receipt = { ...receipt, id: original!.id };
     }
     if (sameState && message) {
-      const previousCase = this.ledger.cases.find((item) => item.message?.ref === message.id);
-      const completed = previousCase && (this.ledger.decisions.some((item) => item.case_ref === previousCase.id)
-        || this.ledger.requests.some((item) => item.case_ref === previousCase.id));
+      const previousCase = this.ledger.pointingAt("case", message.id)[0] ?? null;
+      const completed = previousCase && (this.ledger.pointingAt("decision", previousCase.id).length > 0
+        || this.ledger.pointingAt("request", previousCase.id).length > 0);
       if (completed) return { decision, request: null, message: null };
     }
     if (existing && !message) {
@@ -2617,7 +2613,7 @@ export class CollieService {
       }
     }
     this.#tasks.set(receipt.task.id, { ...this.#tasks.get(receipt.task.id), ...receipt.task, ref: receipt.task.id, folder: folder ?? this.#tasks.get(receipt.task.id)?.folder });
-    const priorReceipts = this.ledger.receipts.filter((item) => item.id !== receipt.id && item.task?.id === receipt.task.id);
+    const priorReceipts = receipt.task?.id ? this.ledger.ofTask("receipt", receipt.task.id).filter((item) => item.id !== receipt.id) : [];
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
     const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, message: message! };
@@ -2647,9 +2643,9 @@ export class CollieService {
       this.#notifyResult(asked);
       return asked;
     }
-    const previousCase = this.ledger.cases.findLast((item) => item.message?.ref === message!.id);
-    const persistedDecision = this.ledger.decisions.find((item) => item.case_ref === previousCase?.id) ?? null;
-    const persistedRequest = this.ledger.requests.find((item) => item.case_ref === previousCase?.id) ?? null;
+    const previousCase = this.ledger.pointingAt("case", message!.id).at(-1) ?? null;
+    const persistedDecision = previousCase ? this.ledger.pointingAt("decision", previousCase.id)[0] ?? null : null;
+    const persistedRequest = previousCase ? this.ledger.pointingAt("request", previousCase.id)[0] ?? null : null;
     let result: CoordinatorResult;
     if (previousCase && (persistedDecision || persistedRequest)) {
       result = { decision: persistedDecision, request: persistedRequest, message: null };
