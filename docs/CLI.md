@@ -1,6 +1,7 @@
 # Collie CLI
 
-> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
+> 概念以 [`ARCHITECTURE.md`](ARCHITECTURE.md) §2 为准。
+
 
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
@@ -30,7 +31,7 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 | 命令 | 用途 |
 |---|---|
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
-| `collie ticket create` / `adopt` / `show` | 从 title + brief 建 Ticket 与不可变 spawn Decision / 给已有 Task 补同一种锚点 / 一致投影 |
+| `collie ticket create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
 | `collie decision commit` / `retry` / `deliver` | 校验并提交 CoordinatorResult envelope / 重判一条消息 / 重试仍具 current valid Approval Request 与结构化 final Reply 授权的 `emit_command` |
 | `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
 | `collie inbox list` | 现在有什么在等：Task、仍有意义的 Decision、Question、Receipt |
@@ -174,11 +175,11 @@ service 会：
 - 直接追加 envelope 中有效的不可变 Decision 和 / 或独立 Request，只 dispatch Decision actions；Request 永不嵌入 Decision；
 - 允许 headless Event 与交互 Chat 都提交 `decision=null` 的 Question Request；自然语言 `message` 只允许 Chat，Event 必须为 null；
 - 为 Decision 中需要高风险授权的精确 action 创建独立 Approval Request；
-- 对 noop 判断不创建 active Work，也不发送通知；只有实际新 Task 或可行动 Request 才通知。
+- 对 noop 判断不创建 活跃条目，也不发送通知；只有实际新 Task 或可行动 Request 才通知。
 
 Decision 只表示 dispatch / continuation / delivery / noop 判断，不包含 Question、Approval、Request、Card、Accept / Archive / drop / finalization 或其状态。Coordinator 需要业务提问时填写独立 `request`；只需要自然语言回答时仅在 Chat 填写 `message`。
 
-Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox Work，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
+Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
 
 ### 3.4 `collie question answer / collie decision deliver`
 
@@ -229,13 +230,13 @@ Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task
 
 Inbox active items 来自 Task 和 pending Requests。匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze，不是 final。Pending Request 是没有 final Reply、未被后续 Request 的 `supersedes_ref` 取代，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）的 Request。snooze 到期后同一 Request 重新 pending，即使 later Reply 仍存在。
 
-orphan Task 和没有 Task 或 Decision 的有效 Question Request 都保持可见；Coordinator 调用等待、noop、内部失败和已取代历史不创建 active Work。Settled 必须同时满足 Task `done` 和没有 current pending Request；仅 Task done 但仍有 pending Request 时不是 Settled。
+orphan Task 和没有 Task 或 Decision 的有效 Question Request 都保持可见；Coordinator 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending Request；仅 Task done 但仍有 pending Request 时不是 Settled。
 
 所有 Suggestions（包括 Accept / Reply / Archive 和 Request custom choices）都只在 render-time 根据当前 Task / Request context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Coordinator 判断需要 dispatch、continue 或 deliver 时才追加 Decision。
 
 Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，无需先创建 Request。Accept / Archive 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代。未如此处理的 linked Request 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Coordinator 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
 
-Card 只是 Task、Request、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Work。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不执行 guarded action。
+Card 只是 Task、Request、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Inbox 条目。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不执行 guarded action。
 
 #### Retry delivery
 
@@ -303,7 +304,7 @@ collie ticket adopt \
 
 `<task>` 可以是 canonical ref（`COLL-42`），也接受 `4`、`#4`、`hat-4` 与 `<slug>#4`（`kernel/task-ref.ts`）；Receipt / Artifact / Reply 里记录的是 canonical ref。`collie task` 将十二个子命令统一交给 service，由 service 的 flow 执行（`service/flows/task-*`）。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
 
-`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，ready 已写入但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收 Work、接受 Task 或清除 active Work。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
+`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，ready 已写入但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收条目、接受 Task 或清除 活跃条目。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
@@ -344,18 +345,14 @@ collie intake event --file - --space <space> < payload.json
 ```
 
 CLI 会把 payload POST 到 service 的 `/v1/ingress`。
-如果 payload 已经是完整 Collie Message，原样使用；否则由 `intakeEvent` 生成 Message 外壳，正文写入：
-
-```text
-~/.local/state/collie/intake/ev_*.json
-```
+如果 payload 已经是完整 Collie Message，原样使用；否则由 `intakeEvent` 生成 Message 外壳，正文进这条 Message 事实的 `content`（不落盘）。
 
 **身份是对象加版本，不是投递。** `key` 恒等于 `object.id @ revision.value`，`id` 由 `source + key` 推导，所以：
 
 - payload 必须带 `revision: {kind, value}`；不带就拒收——没有版本，Collie 分不清重投和更新。
 - payload 可以用 `object: {kind, id, url}` 直接指名对象；不指就退回 `subject`（`kind: "none"`）。
 - `native_id` / `key` 不是身份，也**不进正文**：同一对象同一版本换一个投递 id 重投，是 `duplicate`，不是新 Case。
-- 同一身份带不同正文也是 `duplicate`：正文按自己的 digest 落盘，第一次的正文不会被覆盖，drift 记成一条 fyi 通知。
+- 同一身份带不同正文也是 `duplicate`：第一次的正文不会被覆盖，drift 记成一条通知。
 - `change` 说明这一次变了什么：声明 `change: {action, fields}`，或给 webhook 的 `action` / `changes`；都没有就写 `unknown`（来源知道但没说）。
 - 对象事实 `state` / `author` / `draft` / `milestone` / `merge_status` 声明了就带，没声明就是 `null`（这个来源不知道）；`labels` 没声明就是空数组；`assignees` / `reviewers` 没声明是 `null`（来源不知道），确认为空时才是 `[]`。
 - envelope **不能**指定 Task 运行的目录：`repodir` 来自 source 的 `repo_dirs` 或 Coordinator，sender 写的会被忽略。

@@ -1,6 +1,5 @@
 # Collie · Product Requirements Document
 
-> 概念以 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §2 为准（输入只有 `source` 与 `about`；ticket 是入口不是输入；Inbox = Task 的状态 + 待确认的 Decision）。
 
 > 状态：已确认。视觉方向与运行时参数见 `DESIGN.md`、`design/direction.md` 和 `design/tokens.js`。  
 > 本文从当前代码、`docs/ARCHITECTURE.md` 与测试逆向整理。
@@ -128,7 +127,7 @@ Collie Workbench
 
 - Decision：`open / waiting / settled`。
 - Task：`todo / running / ready / done`。
-- Work / Ticket：只读投影 `Todo / Running / Ready / Done`；waiting Card 是 Decision 状态，不新增第五种 Task 状态。
+- Inbox 条目：只读投影 `Todo / Running / Ready / Done`；waiting Card 是 Decision 状态，不新增第五种 Task 状态。
 - Agent：Herdr 原生 working / idle / done 等状态。
 - Worktree：main checkout 与 linked worktree；selectedWorktree 只属于当前 Space 的视图上下文。
 - Receipt：每次 Task ready 的 summary、details、proof refs；按 Task ref 关联。
@@ -283,7 +282,7 @@ Task todo → running → ready
 | Coordinator | 外循环唯一判断者，不执行 Task 内部工作 |
 | Decision | Coordinator 的持久业务判断，可处于 open / waiting / settled |
 | Task | 内循环执行事实，只有一个 driver |
-| Work / Ticket | Decision + Task + live agent 的只读投影 |
+| Inbox 条目 | Decision + Task + live agent 的只读投影 |
 | Driver | Task 执行所有者，可读 playbook 并启动 role agents |
 | Role | 职责与输入输出约束，不等于某个具体 agent 名称 |
 | Playbook | 交给 driver 的工作编排说明 |
