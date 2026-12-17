@@ -38,13 +38,13 @@ async function collie(...args: string[]): Promise<{ code: number; out: string; e
 
 describe("the mod client's door", () => {
   test("inbox and receipts answer with one line of JSON", async () => {
-    const inbox = await collie("inbox");
+    const inbox = await collie("inbox", "list");
     expect(inbox.code).toBe(0);
     expect(inbox.err).toBe("");
     expect(() => JSON.parse(inbox.out)).not.toThrow();
     expect(inbox.out.endsWith("\n")).toBe(true);
 
-    const receipts = await collie("receipts", "--task", "FOLD-1");
+    const receipts = await collie("receipt", "list", "--task", "FOLD-1");
     expect(receipts.code).toBe(0);
     expect(JSON.parse(receipts.out).receipts).toEqual([]);
   });

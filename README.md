@@ -7,7 +7,7 @@
 人的对话 ─────────────→ CoordinatorResult（Decision / Request / message）
 ```
 
-装法、升级、自检与 [shepherdr](https://github.com/eliasstravik/shepherdr) 一致：`./install.sh` → `bin/collie doctor`。
+装法、升级、自检与 [shepherdr](https://github.com/eliasstravik/shepherdr) 一致：`./install.sh` → `bin/collie service check`。
 
 ## 状态
 

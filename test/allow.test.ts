@@ -70,11 +70,11 @@ describe("the collie entry", () => {
         await child.exited;
         return { out: out.trim(), err, code: child.exitCode ?? -1 };
       };
-      expect((await run(["alert", "Deploy is down", "--body", "why"])).out).toBe("the service's words");
+      expect((await run(["alert", "send", "Deploy is down", "--body", "why"])).out).toBe("the service's words");
       // The caller says where it is: the service is a unit with a directory of its own.
       expect(seen.at(-1)).toEqual({ url: "/alert", body: { title: "Deploy is down", body: "why", me: "t1", cwd: process.cwd() } });
-      expect((await run(["alert", "Deploy is down", "--json"])).out).toBe(JSON.stringify({ text: "the service's words", ref: "FOLD-1" }));
-      expect((await run(["tell-assistant", "vm-demo/t3", "hello there"])).out).toBe("the service's words");
+      expect((await run(["alert", "send", "Deploy is down", "--json"])).out).toBe(JSON.stringify({ text: "the service's words", ref: "FOLD-1" }));
+      expect((await run(["machine", "tell", "vm-demo/t3", "hello there"])).out).toBe("the service's words");
       expect(seen.at(-1)).toEqual({ url: "/tell-assistant", body: { target: "vm-demo/t3", text: "hello there" } });
       // The hooks: their own words, not JSON.
       expect((await run(["_allow", "--command", "collie-task"], JSON.stringify({ tool_input: { command: "collie task status" } }))).out).toBe("ALLOWED");

@@ -181,7 +181,7 @@ const SCHEMA: string[] = [
 
 /** The files this database replaced, under one state directory and one task store. A machine that
  *  still has them has not been migrated, and saying so beats starting empty beside them. */
-/** Every table, as it is kept: what `collie state dump` prints and what a backup holds. */
+/** Every table, as it is kept: what `collie service export` prints and what a backup holds. */
 export function dumpState(db: Database): Record<string, Record<string, unknown>[]> {
   const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
   // In rowid order, not in whatever order the planner walks: a dump read back into an empty

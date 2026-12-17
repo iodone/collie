@@ -66,10 +66,10 @@ export function closingLine(input: {
   text += ` At the start and at each natural step, say how it's going: \`collie task status ${ref} --json --folder ${quoted} `
     + `"<what you're doing now, at most ${LINE_MAX} characters>" --done <% of the whole task> --left <your best guess of how long is left, like 20m>\`: `
     + `always give \`--left\`, from your very first status on, and update it at every step; a rough guess beats none.`;
-  text += ` Only for what truly can't wait, \`collie alert "<what, a few words>" --body "<why>"\` reaches the person at once `
+  text += ` Only for what truly can't wait, \`collie alert send "<what, a few words>" --body "<why>"\` reaches the person at once `
     + `(a toast and a sound); a question waits in your chat instead.`;
   if (input.feedback) {
-    text += ` A problem in Shepherdr itself, not this task's code: \`collie feedback "<one line>" --details "<goal, what was `
+    text += ` A problem in Shepherdr itself, not this task's code: \`collie feedback send "<one line>" --details "<goal, what was `
       + `tried, what went wrong, expected, suggested fix>"\` returns at once and your Coordinator offers the person to file `
       + `it; carry on.`;
   }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# collie-artifact CLI: publish/list/show/export/rm, explicit task binding, and the single collie store.
+# collie-artifact CLI: publish/list/show/remove, explicit task binding, and the single collie store.
 # Runs entirely under a temporary HOME; no Shepherdr artifacts mod and no herdr-app state needed.
 set -eu
 
@@ -61,25 +61,17 @@ SHOW=$($CLI show "$ID" --json)
 test "$(printf '%s' "$SHOW" | json 'd["version"]')" = "1" || fail "show: $SHOW"
 test "$(printf '%s' "$SHOW" | json 'd["title"]')" = "Coverage by package" || fail "show title"
 
-# ---- export: copies the version's files, changes nothing ------------------------------------
-OUT=$($CLI export "$ID" --out "$TMP/out" --json | json 'd["path"]')
-test "$OUT" = "$TMP/out/$ID-v1" || fail "export path: $OUT"
-test -f "$OUT/recipe.json" || fail "export recipe.json"
-test -f "$OUT/pic.svg" || fail "export pic.svg"
-test -f "$HOME/.local/share/collie/artifacts/files/$ID/v1/recipe.json" || fail "export moved the store"
-
-# ---- a second version, and an older one exported --------------------------------------------
+# ---- a second version ----------------------------------------------------------------------
 cat > report/recipe.json <<'JSON'
 {"recipe": 1, "blocks": [{"type": "text", "md": "Now **95%**."}]}
 JSON
 $CLI update "$ID" ./report --note "adds a line" --json >/dev/null
-$CLI export "$ID" --version 1 --out "$TMP/out-old" >/dev/null
-test -f "$TMP/out-old/$ID-v1/recipe.json" || fail "older export"
+test "$(printf '%s' "$($CLI show "$ID" --json)" | json 'd["version"]')" = "2" || fail "second version"
 
-# ---- rm ------------------------------------------------------------------------------------
-$CLI rm "$ID" --json >/dev/null
-test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "rm left it listed"
-test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "rm left files"
+# ---- remove --------------------------------------------------------------------------------
+$CLI remove "$ID" --json >/dev/null
+test "$($CLI list --json | json 'd["artifacts"].length')" = "0" || fail "remove left it listed"
+test ! -d "$HOME/.local/share/collie/artifacts/files/$ID" || fail "remove left files"
 
 # ---- explicit task binding, proof ordering, and live-driver Mark up routing -------------------
 # The list this machine's service reads: its task store is the state database, so the list goes in
@@ -158,4 +150,4 @@ test "$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI list --json | json 'd["ar
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
 
-echo "ok: collie artifact publish/list/show/export/rm, collie store"
+echo "ok: collie artifact publish/list/show/remove, collie store"

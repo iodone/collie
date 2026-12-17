@@ -160,23 +160,6 @@ export function versionDir(files: string, id: string, version: number): string |
 
 export const versionKept = (files: string) => (id: string, version: number): boolean => versionDir(files, id, version) !== null;
 
-/** Copies a version's files out to <out>/<id>-v<n>. The store is not changed. */
-export function exportVersion(input: { files: string; art: Json; out?: string | null; cwd: string; home: string }): string {
-  const src = versionDir(input.files, input.art.id, input.art.version);
-  if (!src) throw new ArtifactError(`The files of ${input.art.id} v${input.art.version} are gone.`);
-  const out = resolve(expandUser(input.out || input.cwd, input.home));
-  const dst = join(out, `${input.art.id}-v${input.art.version}`);
-  if (existsSync(dst)) throw new ArtifactError(`${dst} already exists; move it aside or pick another --out.`);
-  mkdirSync(out, { recursive: true });
-  cpSync(src, dst, {
-    recursive: true,
-    filter: (from) => {
-      const name = basename(from);
-      return name !== ".record.json" && name !== ".version";
-    },
-  });
-  return dst;
-}
 
 /** The mod's own guide, as `collie artifact guide` prints it. */
 export function guide(modDir: string): string {

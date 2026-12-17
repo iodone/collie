@@ -11,10 +11,9 @@ collie artifact publish ./my-report --title "Coverage by package"     # prints i
 collie artifact update <id> ./my-report --note "adds the API package" # a new version, same artifact
 collie artifact list                     # this project's artifacts (--all: every project's)
 collie artifact show <id>                # one artifact and its versions
-collie artifact rm <id>
+collie artifact remove <id>
 collie artifact open <id>                # show it to the person where they are
 collie artifact note <id> --text "…"     # tell the agent that made it something
-collie artifact export <id> --out ./dir  # copy its files out as ./dir/<id>-v<n>
 ```
 
 - **Where they live**: an artifact belongs to the project it was published from, and Collie keeps

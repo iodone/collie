@@ -31,7 +31,7 @@ export function version(files: { path: string; sha: string; mode: number }[], li
   return hash.digest("hex").slice(0, 12);
 }
 
-/** What `collie machines sync` prints: a line per machine, its details under it. */
+/** What `collie machine sync` prints: a line per machine, its details under it. */
 export function syncText(rows: Json[], version: string): string {
   if (!rows.length) return "No other machines connected here.";
   const lines = [`Tools here: version ${version}.`];

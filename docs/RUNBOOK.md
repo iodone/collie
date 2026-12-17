@@ -34,7 +34,7 @@
 
 ```sh
 ./install.sh --yes
-bin/collie doctor
+bin/collie service check
 ```
 
 隔离安装适合验收，不会读取或写入真实 HOME：
@@ -43,7 +43,7 @@ bin/collie doctor
 ROOT=$(mktemp -d)
 # 在 $ROOT 内准备 herdr-app / herdr-core 依赖，并将依赖命令放入 PATH。
 ./install.sh --root "$ROOT" --yes
-bin/collie doctor --root "$ROOT"
+bin/collie service check --root "$ROOT"
 ```
 
 先看计划而不写文件：
@@ -65,13 +65,13 @@ bun "$HOME/.local/share/collie/service/main.ts"
 正式安装由 systemd user unit / launchd agent 管理：`RunAtLoad` + `KeepAlive`，开机自动拉起。**每台机器只有一个 collie service**，不是每个 space 一个。
 
 ```sh
-collie service install      # 写 unit 并启动（真实 HOME）
-collie service status       # GET /health: pid/uptime/state
+collie service enable      # 写 unit 并启动（真实 HOME）
+collie service health       # GET /health: pid/uptime/state
 collie service stop
-collie service uninstall
+collie service disable
 ```
 
-隔离 root 的 `service install` 只写 unit，不调用 launchctl/systemctl。
+隔离 root 的 `service enable` 只写 unit，不调用 launchctl/systemctl。
 
 隔离 root 必须同时隔离进程的 HOME，否则服务会回到真实 HOME 找状态：
 
@@ -117,11 +117,11 @@ Coordinator chat 的 picker 记住的选择不写在 `coordinator.json`，而在
 
 space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另一款 agent。Coordinator 输出 `CoordinatorResult { decision: Decision | null, request: Request | null, message: string | null }`，至少一个字段非空。service 直接追加有效的 Decision 和 / 或 Request，只 dispatch Decision actions；guard 可为精确 Decision action 产生独立 Approval Request。自然语言 `message` 只允许交互 Chat，Event 必须为 null。
 
-人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie coordinator commit`，并先通过 `collie roles list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie reply`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
+人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie decision commit`，并先通过 `collie role list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie question answer`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
 
 app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次明文 key（配置里只留哈希与前缀）；`collie api GET /apps` 看前缀与活动；`collie api POST /app/rotate '{"name":"<name>"}'` 换 key（被替代的 key 立刻失效）；`collie api POST /app/remove '{"name":"<name>"}'` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错。
 
-事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie coordinator commit` 提交 envelope。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision 和 / 或 Request；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox Work，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
+事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie decision commit` 提交 envelope。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision 和 / 或 Request；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox Work，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
 
 ## 状态与队列
 
@@ -149,21 +149,21 @@ Request 回复、普通验收与选择通过不可变 Reply 和 Task facts 完�
 
 ```bash
 # 自由文本回答 Question Request。
-collie reply --request-id req_question_xxx \
+collie question answer --request-id req_question_xxx \
   --message "采用方案 B，并保留现有接口" --turn-id turn-201
 
 # 高风险授权必须精确匹配 Approval Request。
-collie reply --request-id req_approval_xxx --option accept --turn-id turn-202
-collie reply --request-id req_snooze_xxx --option later \
+collie question answer --request-id req_approval_xxx --option accept --turn-id turn-202
+collie question answer --request-id req_snooze_xxx --option later \
   --snooze 2026-11-18T09:00:00Z --turn-id turn-203
 
 # 普通 ready Task 无需 Request，可直接接受或归档。
-collie reply --task COLL-42 --receipt rc_xxx \
+collie question answer --task COLL-42 --receipt rc_xxx \
   --option accept --turn-id turn-204
-collie reply --task COLL-42 --option archive --turn-id turn-205
+collie question answer --task COLL-42 --option archive --turn-id turn-205
 
 # 普通 Task steering 不需要 request_id。
-collie reply --task COLL-42 --receipt rc_xxx \
+collie question answer --task COLL-42 --receipt rc_xxx \
   --message "继续修改：补充边界条件检查" --turn-id turn-206
 ```
 
@@ -217,21 +217,21 @@ Coordinator 参考 shepherdr 的 Assistant，但尽量只依赖 herdr-core：
 - session log 不存在时新建 session，并带 handover，不伪造恢复成功。
 - 调度与恢复由 service 每 15 秒执行 `tickTasks()`，包括 `.remote` 与 Coordinator 所在机器的远端 tick；窗口只通过 `collie service tick` 触发同一路径，没有旁路的 tick 命令，service 不可用时不提供旁路调度。
 - 普通关闭 Coordinator Tab 不能直接 `tab.settle`；有 driver 时问 stop/keep，无 driver 也只会关 tab。
-- 停止就是显式关闭 tab，或 `hc rm` 掉终端；没有 `collie coordinator stop`，因为 service 不做 auto-ensure。
-- 没有 `collie coordinator ensure`；终端被删后不自动重建，人重新打开 coordinator tab。
+- 停止就是显式关闭 tab，或 `hc rm` 掉终端；没有停协调者的命令，因为 service 不做 auto-ensure。
+- 也没有确保协调者在的命令；终端被删后不自动重建，人重新打开 coordinator tab。
 
 Coordinator 的 CLI 用法见 [`CLI.md`](CLI.md)。安装器把 agent 版契约写到 `~/.config/collie/skills/cli/SKILL.md`；Coordinator 启动和 Driver brief 渲染时自动注入，不依赖 prompt 自行读取。
 
 运行时观察：
 
 ```sh
-collie status
+collie service status
 collie service status
 herdr-app ls
 hc get <coordinator>
 ```
 
-`collie doctor` 只检查安装完整性；`collie status` 才看运行状态。
+`collie service check` 只检查安装完整性；`collie service status` 才看运行状态。
 
 ## 键位合并
 
@@ -247,11 +247,11 @@ hc get <coordinator>
 ## 更新与本地修改
 
 ```sh
-bin/collie update --yes
-bin/collie doctor
+bin/collie service update --yes
+bin/collie service check
 ```
 
-更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie doctor` 之后仍然报
+更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie service check` 之后仍然报
 `running service predates the installed code: restart it`，说明重启没有成功。
 
 更新始终读取安装来源的 checkout，不跟随远端分支，也不从当前命令位置偷换来源。更新行为如下：
@@ -271,8 +271,8 @@ bin/collie doctor
 ## 卸载
 
 ```sh
-bin/collie uninstall --dry-run
-bin/collie uninstall --yes
+bin/collie service remove --dry-run
+bin/collie service remove --yes
 ```
 
 卸载删除 hash 仍匹配 manifest 的文件，保留本地修改过的文件。备份与 `.local/state/collie` 始终保留；卸载不会自动恢复旧备份，也不会删除事件或决定台账。

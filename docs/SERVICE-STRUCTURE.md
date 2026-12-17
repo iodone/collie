@@ -75,4 +75,4 @@ service/
 
 - task 与 artifact 命令由 `service/flows/*` 自己回答，运行期不 spawn 解释器。
 - `--on <machine>` 在对端执行 `collie <verb>`（`hc exec --on <machine> -- collie task|artifact|auto|home|…`，远端 tick 是 `collie service tick`），所以对端装的必须是当前版本的 Collie。
-- 把连着的机器升到当前版本是 `collie machines sync` 的事：工具在本机稳定 30 秒后、或对端刚连上时同步一次，`--check` 只报告，`--force` 覆盖对端改过的模板。
+- 把连着的机器升到当前版本是 `collie machine sync` 的事：工具在本机稳定 30 秒后、或对端刚连上时同步一次，`--check` 只报告，`--force` 覆盖对端改过的模板。

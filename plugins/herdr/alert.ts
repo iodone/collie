@@ -18,7 +18,7 @@ export async function sendAlert(input: {
 }): Promise<Json> {
   const title = words(input.title);
   const body = words(input.body);
-  if (!title) throw new Error('Say what can\'t wait: collie alert "Deploy is down" --body "Checks fail on main since 12:40"');
+  if (!title) throw new Error('Say what can\'t wait: collie alert send "Deploy is down" --body "Checks fail on main since 12:40"');
   if (title.length > 240 || body.length > 4000) throw new Error("Keep an alert short: a title and a line or two of why.");
   if (!input.me) throw new Error("Run it from an agent's own terminal (there's no HC_TERMINAL_ID here).");
   const terminal = JSON.parse(await input.run("hc", ["get", input.me, "--json"]).catch(() => "null") || "null");

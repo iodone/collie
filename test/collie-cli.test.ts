@@ -91,9 +91,9 @@ describe("collie, the command line", () => {
     expect(result.err).toContain("collie task supports only");
   });
 
-  test("a state dump is text to grep and diff, and reads back byte for byte", async () => {
+  test("a state export is text to grep and diff, and reads back byte for byte", async () => {
     const root = join(base, "root");
-    const dump = await cli(["state", "dump", "--root", root]);
+    const dump = await cli(["service", "export", "--root", root]);
     expect(dump.err).toBe("");
     expect(dump.code).toBe(0);
     // One field a line, every object's keys in order: two dumps of one state diff to nothing.
@@ -104,35 +104,35 @@ describe("collie, the command line", () => {
 
     const file = join(base, "dump.json");
     writeFileSync(file, dump.out);
-    const restored = await cli(["state", "import", file, "--root", root]);
+    const restored = await cli(["service", "restore", file, "--root", root]);
     expect(restored.err).toBe("");
     expect(restored.code).toBe(0);
-    expect((await cli(["state", "dump", "--root", root])).out).toBe(dump.out);
+    expect((await cli(["service", "export", "--root", root])).out).toBe(dump.out);
   });
 
-  test("a backup round's snapshot is read back by `collie state import`", async () => {
+  test("a backup round's snapshot is read back by `collie service restore`", async () => {
     const root = join(base, "root");
     const snapshot = join(base, "snapshot.db");
     const db = new Database(join(state, "state.db"), { readonly: true });
     db.run("VACUUM INTO ?", snapshot);
     db.close();
 
-    const restored = await cli(["state", "import", snapshot, "--root", root]);
+    const restored = await cli(["service", "restore", snapshot, "--root", root]);
     expect(restored.err).toBe("");
     expect(restored.code).toBe(0);
     expect(JSON.parse(restored.out).rows).toBeGreaterThan(0);
   });
 
   test("status, roles and the service's own health", async () => {
-    const status = await cli(["status", "--root", join(base, "root")]);
+    const status = await cli(["service", "status", "--root", join(base, "root")]);
     expect(status.code).toBe(0);
     expect(JSON.parse(status.out)).toMatchObject({ service: { running: true } });
 
-    const roles = await cli(["roles", "list", "--root", join(base, "root")]);
+    const roles = await cli(["role", "list", "--root", join(base, "root")]);
     expect(roles.code).toBe(0);
     expect(JSON.parse(roles.out)).toBeTypeOf("object");
 
-    const health = await cli(["service", "status", "--root", join(base, "root")]);
+    const health = await cli(["service", "health", "--root", join(base, "root")]);
     expect(health.code).toBe(0);
     expect(JSON.parse(health.out)).toMatchObject({ ok: true });
   });
@@ -148,7 +148,7 @@ describe("collie, the command line", () => {
   });
 
   test("a reply without a turn is refused before the service is asked", async () => {
-    const result = await cli(["reply", "--root", join(base, "root"), "--message", "hello"]);
+    const result = await cli(["question", "answer", "--root", join(base, "root"), "--message", "hello"]);
     expect(result.code).toBe(2);
     expect(result.err).toContain("--turn-id");
   });
@@ -161,7 +161,7 @@ describe("collie, the command line", () => {
 
   test("alert is the service's; secret is still its own entry", async () => {
     // The alert goes on the caller's own terminal, as `collie alert` always did.
-    const alert = await cli(["alert", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
+    const alert = await cli(["alert", "send", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
     expect(alert.err).toBe("");
     expect(alert.code).toBe(0);
     expect(JSON.parse(alert.out)).toMatchObject({ title: "Deploy is down", body: "checks fail on main" });

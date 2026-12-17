@@ -54,7 +54,7 @@ describe("CoordinatorResult and Reply command transport", () => {
     const resultPath = join(dir, "coordinator-result.json");
     writeFileSync(resultPath, JSON.stringify(coordinatorResult));
     const committed = await run([
-      "coordinator", "commit", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
+      "decision", "commit", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
       "--file", resultPath, "--turn-id", "turn-commit",
     ]);
     expect(committed).toEqual({ committed: {
@@ -62,7 +62,7 @@ describe("CoordinatorResult and Reply command transport", () => {
     } });
 
     const replied = await run([
-      "reply", "--state-dir", dir, "--space", "collie", "--task", "COLL-42", "--receipt", "rc_1",
+      "question", "answer", "--state-dir", dir, "--space", "collie", "--task", "COLL-42", "--receipt", "rc_1",
       "--message", "continue", "--turn-id", "turn-reply",
     ]);
     expect(replied).toEqual({ replied: {
@@ -70,7 +70,7 @@ describe("CoordinatorResult and Reply command transport", () => {
     } });
 
     const approved = await run([
-      "reply", "--state-dir", dir, "--request-id", "req_approval", "--option", "accept", "--turn-id", "turn-approve",
+      "question", "answer", "--state-dir", dir, "--request-id", "req_approval", "--option", "accept", "--turn-id", "turn-approve",
     ]);
     expect(approved).toEqual({ replied: {
       request_id: "req_approval", option: "accept", message: "", turn_id: "turn-approve",

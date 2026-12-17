@@ -94,7 +94,7 @@ describe("the reach map", () => {
         if (expected.error) {
           // The ported layer names its own entry in the message; the vendored one still says
           // collie-task. Everything else about the refusal is the recorded answer.
-          const wanted = expected.error.replace("collie-task assistants", "collie assistants");
+          const wanted = expected.error.replace("collie-task assistants", "collie machine reach --assistants");
           expect({ [target]: got }).toEqual({ [target]: { error: wanted } });
           continue;
         }

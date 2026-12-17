@@ -238,7 +238,7 @@ export function migratePassState(db: Database, dir: string, files: Record<string
 
 /** Imports what an older Collie kept as files: its history when the database holds none, and every
  *  task list and artifact list it does not hold yet. Safe to run again — a file the database already
- *  answers for is left alone — so a start and `collie state migrate` do the same thing. */
+ *  answers for is left alone — so a start and `collie service migrate` do the same thing. */
 /** The notifications an older Collie left in `<state>/notifications`: one row each, still waiting
  *  to be told. */
 export function migrateNotifications(db: Database, stateDir: string): number {
@@ -303,7 +303,7 @@ export function migrateState(db: Database, stateDir: string, taskStoreDir?: stri
   return { history, lists: lists.moved, artifacts: artifacts.moved, lanes, passes, notifications, objects, skipped: [...lists.skipped, ...artifacts.skipped] };
 }
 
-/** Replaces what the database holds with a dump: `collie state dump`, or the `collie-state.json` a
+/** Replaces what the database holds with a dump: `collie service export`, or the `collie-state.json` a
  *  backup holds. Every table in one transaction, so a restore is whole or not at all. */
 /** Replaces what the database holds with a snapshot's tables: the file a backup round wrote with
  *  `VACUUM INTO`. One transaction, so a snapshot this Collie cannot take changes nothing. */

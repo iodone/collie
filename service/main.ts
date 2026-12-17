@@ -449,7 +449,7 @@ export class CollieService {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
-  /** What is waiting to be told, taken (`collie notifications`): the Inbox shows each once. */
+  /** What is waiting to be told, taken: the Inbox shows each once. */
   takeNotifications(): Json {
     return { notifications: takeNotifications(this.db) };
   }
@@ -919,15 +919,15 @@ export class CollieService {
   }
 
   /** What the command adapters need from this service. */
-  /** `collie state migrate`: what the files beside the database still hold, imported now. */
+  /** `collie service migrate`: what the files beside the database still hold, imported now. */
   stateMigrate(): Json {
     return migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
   }
 
-  /** `collie state import <file>`: the database becomes what a dump holds. */
+  /** `collie service restore <file>`: the database becomes what a dump holds. */
   stateImport(dump: Json): Json {
-    // `collie state dump` prints the tables themselves; a backup's JSON holds them under `tables`,
-    // and a backup round's snapshot is the database itself, which the CLI hands over by path.
+    // `collie service export` prints the tables themselves; a backup's JSON holds them under
+    // `tables`, and a backup round's snapshot is the database itself, which the CLI hands over by path.
     const rows = typeof dump?.database === "string"
       ? importDatabase(this.db, dump.database)
       : importState(this.db, dump?.tables ?? dump);
@@ -937,7 +937,7 @@ export class CollieService {
     return { rows };
   }
 
-  /** `collie state dump`: every table, as it is kept. */
+  /** `collie service export`: every table, as it is kept. */
   stateDump(): Json {
     return dumpState(this.db);
   }
@@ -973,6 +973,16 @@ export class CollieService {
       service: { running: true, pid: process.pid, state_dir: this.stateDir },
       core, app, coordinators,
     };
+  }
+
+  /** A backup round, now (`collie service backup`): the folder it saved, or null when nothing changed. */
+  async backupNow(): Promise<Json> {
+    const made = await backupPass({
+      appHome: join(process.env.HOME ?? "", ".config", "herdr-app"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      run: this.#run(), sh: defaultSh, notReal: notReal(), db: this.db, force: true,
+    });
+    return { backup: made };
   }
 
   async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
@@ -1698,7 +1708,7 @@ export class CollieService {
     return { ...plan, text };
   }
 
-  /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
+  /** `collie feedback send "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
    *  its Coordinator offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
@@ -1716,7 +1726,7 @@ export class CollieService {
    *  links to. */
   async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
 
-  /** Every live Assistant on every machine reachable from here (`collie assistants`). */
+  /** Every live Assistant on every machine reachable from here (`collie machine reach --assistants`). */
   async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
@@ -1726,7 +1736,7 @@ export class CollieService {
   }
 
   /** A message to another Assistant, here or on a machine reachable from here
-   *  (`collie tell-assistant <target> <text>`). */
+   *  (`collie machine tell <target> <text>`). */
   async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
       target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(),
@@ -1747,7 +1757,7 @@ export class CollieService {
     return input.map ? map : reachView(map);
   }
 
-  /** What the retry pass remembers of each terminal it is carrying (`collie retries`). */
+  /** What the retry pass remembers of each terminal it is carrying: the pass's own rows. */
   retryRows(): Json {
     return readPassState(this.db, "retries");
   }
@@ -2360,7 +2370,7 @@ export class CollieService {
     record_only?: boolean;
   }): Promise<Json> {
     // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
-    // message is "", as `collie reply` fills an absent --message. `message` below is the human
+    // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
     const { message: words } = replyInput(input);
     const previous = this.ledger.ofType("message", "human.reply").find((message) => message.reply?.turn_id === input.turn_id);

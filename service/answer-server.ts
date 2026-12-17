@@ -4,7 +4,7 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
-/** What `collie state import` may carry: a dump of the whole database. */
+/** What `collie service restore` may carry: a dump of the whole database. */
 const DUMP_BODY = 512 * 1_048_576;
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
@@ -60,6 +60,7 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/receipts", (_input, query) => ({ receipts: service.receiptList(query.get("task") ?? undefined) })],
       ["/status", () => service.status()],
       ["/state/dump", () => service.stateDump()],
+      ["/backup", () => service.backupNow()],
       ["/retries", () => service.retryRows()],
       ["/notifications", () => service.takeNotifications()],
       ["/settings/snapshot", () => service.settingsSnapshot()],

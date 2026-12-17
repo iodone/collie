@@ -115,6 +115,6 @@ export function newsLine(input: { ref: string; title: string | null; line: strin
 export const offerWords = (line: string, key: string): string =>
   `Offer it once, when you're between things (never mid-work, never while the person is in the middle of `
   + `something urgent): ask with your question tool "Leave feedback for Shepherdr about ${line}?" with Yes, No and `
-  + `Edit first. Yes: collie feedback --key ${key} "${line}" --file --goal … --happened … --tried … `
+  + `Edit first. Yes: collie feedback send --key ${key} "${line}" --file --goal … --happened … --tried … `
   + `--expected … --fix … --repro … --surface web|window. Edit first: show the draft (add --dry-run), take their `
-  + `changes, then file. No: collie feedback --key ${key} "${line}" --no.`;
+  + `changes, then file. No: collie feedback send --key ${key} "${line}" --no.`;

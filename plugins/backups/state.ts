@@ -152,7 +152,7 @@ export function restorePlan(folder: string): Json {
   let names: string[] = [];
   try { names = readdirSync(folder).sort((a, b) => (a === `${THIS}.json` ? -1 : b === `${THIS}.json` ? 1 : a < b ? -1 : 1)); } catch { names = []; }
   for (const name of names) {
-    // Collie's own state is not a machine's document: it is restored with `collie state import`.
+    // Collie's own state is not a machine's document: it is restored with `collie service restore`.
     if (!name.endsWith(".json") || name === "sidebar.json" || name === "collie-state.json") continue;
     const data = readJson(join(folder, name)) ?? {};
     const machine = data.machine ?? null;
@@ -196,7 +196,7 @@ export function restoreSpaces(input: { appHome: string; backup?: string | null }
   }
   const pick = input.backup === "latest" && names.length > 0 ? names[names.length - 1] : input.backup;
   const folder = existsSync(pick) ? pick : join(input.appHome, "data", "backups", pick);
-  if (!existsSync(folder)) throw new Error(`No backup ${input.backup}: see collie restore-spaces`);
+  if (!existsSync(folder)) throw new Error(`No backup ${input.backup}: see collie service rebuild`);
   const plan = restorePlan(folder);
   const rows: string[] = [`Backup ${plan.backup}. Dry run: nothing is changed.`, ""];
   for (const m of plan.machines) {

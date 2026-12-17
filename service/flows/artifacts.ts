@@ -15,7 +15,7 @@ import {
 } from "../../kernel/artifacts.ts";
 import { liveParts, NARROW, NOT_RECIPE, PROOF, recipeFromSpec } from "../../kernel/artifact-spec.ts";
 import {
-  artifactsHome, checkArtifact, copyFiles, cropShot, drawSpec, expandUser, exportVersion, findAnywhere, findArtifact, gather,
+  artifactsHome, checkArtifact, copyFiles, cropShot, drawSpec, expandUser, findAnywhere, findArtifact, gather,
   guide, keeper,
   everyArtifact, localMod, locate, me, newArtifact, notesRel, packVersion, pruneNotes, pruneVersions, pullFrom, readStore,
   removeArtifact, spawn, storePath, versionDir, versionKept, versionKind, writeMod, writeStore,
@@ -31,7 +31,7 @@ import { migrateArtifacts } from "../../plugins/state/migrate.ts";
  *  plumbing — installing another machine's artifact, capturing a panel, the tar that carries one —
  *  and the underscore says no person types them. */
 const COMMANDS = new Set([
-  "list", "show", "export", "guide", "rm", "new", "open", "publish", "update", "note", "convert",
+  "list", "show", "guide", "remove", "new", "open", "publish", "update", "note", "convert",
   "_pull", "_picture", "_pack",
 ]);
 
@@ -124,22 +124,7 @@ async function answer(
     return `${lines.join("\n")}\n`;
   }
 
-  if (command === "export") {
-    const ref = words[0];
-    if (!ref) throw new ArtifactError("an artifact's id is needed");
-    const loc = findAnywhere(input.db, root.store, ref);
-    const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
-    const asked = typeof flags.version === "string" && flags.version !== "" ? Number(flags.version) : null;
-    const art = asVersion(findArtifact(store, ref), Number.isFinite(asked as number) ? asked : null, versionKept(root.files));
-    const path = exportVersion({
-      files: root.files, art, cwd: input.cwd, home: input.home,
-      out: typeof flags.out === "string" ? flags.out : null,
-    });
-    if (json) return out(jsonText({ id: art.id, version: art.version, path }));
-    return out(path);
-  }
-
-  if (command === "rm") {
+  if (command === "remove") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const loc = findAnywhere(input.db, root.store, ref);
@@ -441,8 +426,7 @@ async function publish(
   if (json) {
     return `${jsonText({ ...publicOf(art), installed: Boolean(installed), warnings })}\n`;
   }
-  const lines = [`Published ${art.id} v${version}: ${title}`,
-    `Its files stay with Collie; \`collie artifact export ${art.id} --out DIR\` copies them out.`];
+  const lines = [`Published ${art.id} v${version}: ${title}`, "Its files stay with Collie."];
   if (isCustom) {
     lines.push("A custom panel: the web app on the person's phone shows only a picture of it, taken when the window "
       + "shows this version. A recipe opens everywhere: make it one when you can.");

@@ -83,7 +83,7 @@ python3 tmp/shepherdr-src/bin/shepherdr update --source "$PWD/tmp/shepherdr-src"
 
 `~/.config/herdr-app` 里的 `art-*` mods 是 **collie 的 artifacts**：collie 按 `art-<id>` 把每个 artifact 发布成一个 mod（`service/flows/artifacts.ts` 的 publish 调 `writeMod`，`mod: art-<id>`；`mods/collie-artifacts/lib/artview.js` 只按这个名字找 mod），其中就包括 COLL2-1 proof（`art-coll2-1-settings-by-spac-bbee`）。她还会：
 
-- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`——`coordinator.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie doctor 会报 modified；
+- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`——`coordinator.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie service check 会报 modified；
 - 往 `~/.config/herdr-app/keys.json` 加 `ctrl-shift-o`，删 `~/.local/bin/herdr-browser`；
 - 把 analytics、session 里的 documents 和 machines 带过来。
 
@@ -94,7 +94,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 1. 备份：`~/.config/herdr-app`、`~/.config/herdr-core/templates`、`~/.claude/settings.json`、`~/.codex/hooks.json`、`~/.local/share/shepherdr`、`~/.local/bin`。
 2. `python3 tmp/shepherdr-src/bin/shepherdr update --source "$PWD/tmp/shepherdr-src" --web --yes`。
 3. 重启 service：`launchctl kickstart -k gui/$(id -u)/dev.shepherdr.service`。
-4. 验证：`curl -s -H "Authorization: Bearer $(cat ~/.local/state/shepherdr/service/token)" http://127.0.0.1:7788/api/health` 看 version；`bin/collie doctor` 看 collie 是否被改动。
+4. 验证：`curl -s -H "Authorization: Bearer $(cat ~/.local/state/shepherdr/service/token)" http://127.0.0.1:7788/api/health` 看 version；`bin/collie service check` 看 collie 是否被改动。
 5. 修回被改写的部分：collie 的 `coordinator.md` / `driver.md` 用 collie 自己的源重装（`./install.sh --adopt --yes`），artifacts 重新发布。
 6. 回滚：把备份原样放回去，再重启 service。
 
