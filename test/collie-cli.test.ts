@@ -2,6 +2,7 @@
 // the service on its socket and print what it answers.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -88,6 +89,38 @@ describe("collie, the command line", () => {
     const result = await cli(["task", "--root", join(base, "root"), "nonsense"]);
     expect(result.code).toBe(2);
     expect(result.err).toContain("collie task supports only");
+  });
+
+  test("a state export is text to grep and diff, and reads back byte for byte", async () => {
+    const root = join(base, "root");
+    const dump = await cli(["service", "export", "--root", root]);
+    expect(dump.err).toBe("");
+    expect(dump.code).toBe(0);
+    // One field a line, every object's keys in order: two dumps of one state diff to nothing.
+    expect(dump.out).toContain('\n  "facts": [');
+    const tables = JSON.parse(dump.out) as Record<string, unknown[]>;
+    expect(Object.keys(tables)).toEqual([...Object.keys(tables)].sort());
+    expect(tables.facts.length).toBeGreaterThan(0);
+
+    const file = join(base, "dump.json");
+    writeFileSync(file, dump.out);
+    const restored = await cli(["service", "restore", file, "--root", root]);
+    expect(restored.err).toBe("");
+    expect(restored.code).toBe(0);
+    expect((await cli(["service", "export", "--root", root])).out).toBe(dump.out);
+  });
+
+  test("a backup round's snapshot is read back by `collie service restore`", async () => {
+    const root = join(base, "root");
+    const snapshot = join(base, "snapshot.db");
+    const db = new Database(join(state, "state.db"), { readonly: true });
+    db.run("VACUUM INTO ?", snapshot);
+    db.close();
+
+    const restored = await cli(["service", "restore", snapshot, "--root", root]);
+    expect(restored.err).toBe("");
+    expect(restored.code).toBe(0);
+    expect(JSON.parse(restored.out).rows).toBeGreaterThan(0);
   });
 
   test("status, roles and the service's own health", async () => {

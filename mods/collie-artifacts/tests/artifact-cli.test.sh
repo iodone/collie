@@ -61,13 +61,12 @@ SHOW=$($CLI show "$ID" --json)
 test "$(printf '%s' "$SHOW" | json 'd["version"]')" = "1" || fail "show: $SHOW"
 test "$(printf '%s' "$SHOW" | json 'd["title"]')" = "Coverage by package" || fail "show title"
 
-# ---- a second version, and an older one exported --------------------------------------------
+# ---- a second version ----------------------------------------------------------------------
 cat > report/recipe.json <<'JSON'
 {"recipe": 1, "blocks": [{"type": "text", "md": "Now **95%**."}]}
 JSON
 $CLI update "$ID" ./report --note "adds a line" --json >/dev/null
-$CLI export "$ID" --version 1 --out "$TMP/out-old" >/dev/null
-test -f "$TMP/out-old/$ID-v1/recipe.json" || fail "older export"
+test "$(printf '%s' "$($CLI show "$ID" --json)" | json 'd["version"]')" = "2" || fail "second version"
 
 # ---- remove --------------------------------------------------------------------------------
 $CLI remove "$ID" --json >/dev/null

@@ -6,7 +6,6 @@
 
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { dumpState } from "../state/db.ts";
 import { readPassState, writePassState } from "../state/pass-state.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,8 +51,12 @@ export async function machineState(machine: string | null, sh: Sh): Promise<Json
   };
 }
 
-/** Everything one backup holds: {file name: content}. */
-export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: string; db: Database }): Promise<Record<string, Json>> {
+/** The file a round saves Collie's own state in: the database itself, as `VACUUM INTO` writes it. */
+export const SNAPSHOT = "collie-state.db";
+
+/** Everything one backup holds: the JSON files by name, and the rows a round compares — the tables
+ *  a lost disk would take. The database itself is saved by `backupPass`, as a snapshot file. */
+export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: string; db: Database }): Promise<{ files: Record<string, Json>; durable: Json }> {
   const machines = JSON.parse(await input.run("hc", ["machine", "ls", "--json"]).catch(() => "{}") || "{}").machines ?? [];
   const names: (string | null)[] = [null, ...machines.filter((machine: Json) => machine.state === "connected" && !machine.temporary).map((machine: Json) => machine.name)];
   // All at once: a slow machine holds up the round by its own timeout only.
@@ -63,27 +66,16 @@ export async function backupNow(input: { run: RuntimeRunner; sh: Sh; appHome: st
   let shared: Json = {};
   try { shared = JSON.parse(readFileSync(join(input.appHome, "shared.json"), "utf8")); } catch { shared = {}; }
   out["sidebar.json"] = Object.fromEntries(SIDEBAR_KEYS.map((key) => [key, shared[key] ?? null]));
-  // What Collie itself keeps: the ledger, the task lists, the artifacts, the lanes and every
-  // pass's state. Herdr's own documents are above; this is the half a lost disk would take. The
-  // round's own record of when it last saved is not content: with it, every round would find a
-  // change and save again.
-  const tables = dumpState(input.db);
-  tables.pass_state = (tables.pass_state ?? []).filter((row) => row.pass !== "backups");
-  out["collie-state.json"] = { machine: null, tables };
-  return out;
+  return { files: out, durable: durableTables(input.db) };
 }
 
-/** What a round compares: the tables a lost disk would take. A pass rewrites its own state on every
+/** The tables a lost disk would take, as they are kept. A pass rewrites its own state on every
  *  tick and a row's `at` says when, not what — those are saved, but a round that only they changed
  *  saves nothing. */
 const DURABLE = ["artifacts", "facts", "task_lists", "tasks"];
-const comparable = (files: Record<string, Json>): Record<string, Json> =>
-  Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, content]) => [
-    name,
-    name === "collie-state.json"
-      ? { ...content, tables: Object.fromEntries(DURABLE.map((table) => [table, content.tables?.[table] ?? []])) }
-      : content,
-  ]));
+function durableTables(db: Database): Json {
+  return Object.fromEntries(DURABLE.map((table) => [table, db.query(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
+}
 
 /** The backups saved so far, oldest first. */
 export function backups(appHome: string): string[] {
@@ -106,8 +98,10 @@ export async function backupPass(input: {
   if (!existsSync(join(input.appHome, "mods")) || input.notReal) return null;
   const last = readPassState(input.db, "backups");
   if (!input.force && input.now - (last.at || 0) < BACKUP_EVERY_MS) return null;
-  const files = await backupNow(input);
-  const digest = createHash("sha1").update(JSON.stringify(comparable(files))).digest("hex");
+  const { files, durable } = await backupNow(input);
+  const digest = createHash("sha1").update(JSON.stringify({
+    files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))), durable,
+  })).digest("hex");
   let names = backups(input.appHome);
   let made: string | null = null;
   if (digest !== last.hash || names.length === 0) {
@@ -116,6 +110,9 @@ export async function backupPass(input: {
     rmSync(tmp, { recursive: true, force: true });
     mkdirSync(tmp, { recursive: true });
     for (const [name, content] of Object.entries(files)) writeFileSync(join(tmp, name), JSON.stringify(content, null, 1));
+    // Collie's own state, as the database itself: one consistent snapshot of every table, not a
+    // JSON copy of it. `collie state import` reads either back.
+    input.db.run("VACUUM INTO ?", join(tmp, SNAPSHOT));
     renameSync(tmp, made);
     names = backups(input.appHome);
     for (const old of names.slice(0, -BACKUP_KEEP)) rmSync(join(dir, old), { recursive: true, force: true });
