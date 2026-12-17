@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import type { Entry, Kind } from "../../kernel/ledger.ts";
 import { openStore, readList, storePath, storeRoot } from "../task/store.ts";
 import { artifactsStore, folderArtifacts, storePath as artifactSlug, writeArtifacts } from "../artifacts/store.ts";
+import { SCHEMA_VERSION, upgradeSchema } from "./db.ts";
 import { saveLanes } from "./ingress.ts";
 import { recordObject } from "../task/objects.ts";
 import { readPassState, writePassState } from "./pass-state.ts";
@@ -302,8 +303,16 @@ export function importDatabase(db: Database, file: string): number {
     (db.query(`SELECT name FROM ${schema}.pragma_table_info(?)`).all(table) as { name: string }[]).map((row) => row.name);
   db.run("ATTACH DATABASE ? AS snapshot", file);
   try {
+    // A snapshot an older Collie wrote is brought up to this one before its tables are read, so
+    // what it kept in a column this Collie no longer has is where this Collie keeps it.
+    const version = Number((db.query("PRAGMA snapshot.user_version").get() as { user_version: number }).user_version);
+    if (version > SCHEMA_VERSION) throw new Error(`this snapshot was written by a newer Collie (schema ${version}, this one reads ${SCHEMA_VERSION})`);
+    if (version >= 1) upgradeSchema(db, "snapshot", version);
     let rows = 0;
     db.transaction(() => {
+      // Tables are read in name order, which is not parent before child: the checks wait for the
+      // commit, when every table is in.
+      db.run("PRAGMA defer_foreign_keys = ON");
       const mine = tables("main");
       const theirs = tables("snapshot");
       for (const name of mine) {
@@ -332,17 +341,33 @@ export function importState(db: Database, tables: Json): number {
   for (const name of Object.keys(tables)) {
     if (!known.includes(name)) throw new Error(`this dump holds a table this Collie does not have: ${name}`);
   }
-  let rows = 0;
+  // An older dump kept a list's automations in a column of the list; they are rows of their own
+  // now, and the list it read no longer has the column.
+  const moved: Json[] = [];
+  const lists = ((tables.task_lists ?? []) as Json[]).map((row) => {
+    const { automations, ...rest } = row;
+    (Array.isArray(automations) ? automations : []).forEach((automation, position) => moved.push({
+      list_id: row.list_id, position, id: automation?.id ?? null, body: JSON.stringify(automation),
+    }));
+    return rest;
+  });
+  const rows = { ...tables, task_lists: lists };
+  let count = 0;
   db.transaction(() => {
+    db.run("PRAGMA defer_foreign_keys = ON");
     for (const name of known) db.run(`DELETE FROM ${name}`);
     for (const name of known) {
-      for (const row of (tables[name] ?? []) as Json[]) {
+      for (const row of (rows[name] ?? []) as Json[]) {
         const columns = Object.keys(row);
         db.run(`INSERT INTO ${name} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
           ...columns.map((column) => row[column] as string | number | null));
-        rows++;
+        count++;
       }
     }
+    for (const row of moved) {
+      db.run("INSERT INTO automations (list_id, position, id, body) VALUES (?, ?, ?, ?)", row.list_id, row.position, row.id, row.body);
+      count++;
+    }
   })();
-  return rows;
+  return count;
 }

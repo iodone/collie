@@ -8,14 +8,46 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+/** A list's automations, as rows: what a list is asked for by (its id and its place) is a column,
+ *  and the automation itself stays one value. */
+const automationsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS ${schema}.automations (
+  list_id  INTEGER NOT NULL REFERENCES task_lists(list_id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  id       INTEGER,
+  body     TEXT NOT NULL,
+  PRIMARY KEY (list_id, position)
+)`;
+const automationsIndex = (schema: string): string =>
+  `CREATE INDEX IF NOT EXISTS ${schema}.automations_id ON automations(list_id, id)`;
 
 /** What a database written by an older Collie needs before it is this one, by the version it was
- *  written with: columns added to a table that already exists. A new database has them from its
- *  own CREATE TABLE, so these run only for a database that was already there. */
-const UPGRADES: Record<number, string[]> = {
-  1: ["ALTER TABLE tasks ADD COLUMN object_kind TEXT", "ALTER TABLE tasks ADD COLUMN object_id TEXT"],
+ *  written with: columns added to a table that already exists, and a table that took over what a
+ *  column held. A new database has them from its own CREATE TABLE, so these run only for a
+ *  database that was already there. Each step names the schema it runs in, so a snapshot attached
+ *  for a restore is brought up the same way. */
+const UPGRADES: Record<number, (schema: string) => string[]> = {
+  1: (schema) => [`ALTER TABLE ${schema}.tasks ADD COLUMN object_kind TEXT`, `ALTER TABLE ${schema}.tasks ADD COLUMN object_id TEXT`],
+  2: (schema) => [
+    automationsTable(schema),
+    automationsIndex(schema),
+    // A list that never had automations holds NULL there; one that had an empty list holds `[]`.
+    `INSERT INTO ${schema}.automations (list_id, position, id, body)
+       SELECT list_id, key, COALESCE(json_extract(value, '$.id'), key + 1), value
+       FROM ${schema}.task_lists, json_each(${schema}.task_lists.automations)
+       WHERE ${schema}.task_lists.automations IS NOT NULL`,
+    `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
+  ],
 };
+
+/** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
+ *  attached, so an older backup is read as what this Collie keeps. */
+export function upgradeSchema(db: Database, schema: string, from: number): void {
+  for (let version = from; version < SCHEMA_VERSION; version++) {
+    for (const statement of (UPGRADES[version]?.(schema) ?? [])) db.run(statement);
+  }
+}
 
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS task_lists (
@@ -26,7 +58,6 @@ const SCHEMA: string[] = [
      slug    TEXT NOT NULL,
      prefix  TEXT NOT NULL,
      next    INTEGER NOT NULL,
-     automations TEXT,
      rest    TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS tasks (
@@ -71,6 +102,8 @@ const SCHEMA: string[] = [
      PRIMARY KEY (list_id, id)
    )`,
   `CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, space)`,
+  automationsTable("main"),
+  automationsIndex("main"),
   `CREATE TABLE IF NOT EXISTS facts (
      seq        INTEGER PRIMARY KEY,
      kind       TEXT NOT NULL,
@@ -166,12 +199,8 @@ export function openStateDb(stateDir: string): Database {
     db.transaction(() => {
       for (const statement of SCHEMA) db.run(statement);
       // A database that was already here, written by an older Collie, gets what was added to its
-      // tables since; a new one has those columns from its own CREATE TABLE.
-      if (version >= 1) {
-        for (let from = version; from < SCHEMA_VERSION; from++) {
-          for (const statement of UPGRADES[from] ?? []) db.run(statement);
-        }
-      }
+      // tables since; a new one has those from its own CREATE TABLE.
+      if (version >= 1) upgradeSchema(db, "main", version);
       db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     })();
   }

@@ -73,7 +73,12 @@ export function autoPrefix(name: string): string {
 export const isTaskList = (data: unknown): boolean =>
   Boolean(data) && typeof (data as Json).folder === "string" && Array.isArray((data as Json).tasks);
 
-const LIST_COLUMNS = "list_id, folder, kind, name, slug, prefix, next, automations, rest";
+const LIST_COLUMNS = "list_id, folder, kind, name, slug, prefix, next, rest";
+
+/** A list's automations, in the order the list has them. */
+function automationsOf(db: Database, listId: number): Json[] {
+  return (db.query("SELECT body FROM automations WHERE list_id = ? ORDER BY position").all(listId) as { body: string }[]).map((row) => JSON.parse(row.body));
+}
 const TASK_COLUMNS = ["title", "prompt", "mode", "state", "created_at", "started_at", "ready_at", "done_at", "done_by",
   "space", "project", "worktree", "branch", "base", "head", "ended_at", "summary", "details", "archived", "playbook",
   "agents_md", "base_set", "agent", "model", "queued_at", "scheduled_for", "attention", "object_kind", "object_id"] as const;
@@ -121,10 +126,11 @@ export function readList(root: StoreRoot, slug: string): Json | null {
   const list = root.db.query(`SELECT ${LIST_COLUMNS} FROM task_lists WHERE slug = ?`).get(slug) as Record<string, any> | null;
   if (!list) return null;
   const tasks = (root.db.query("SELECT * FROM tasks WHERE list_id = ? ORDER BY id").all(list.list_id) as Record<string, any>[]).map(taskOf);
+  const automations = automationsOf(root.db, list.list_id);
   return {
     version: 1, folder: list.folder, kind: list.kind, name: list.name, slug: list.slug,
     ...(list.prefix ? { prefix: list.prefix } : {}), next: list.next, tasks,
-    ...(list.automations === null ? {} : { automations: parse(list.automations) }),
+    ...(automations.length ? { automations } : {}),
     ...(parse(list.rest) ?? {}),
   };
 }
@@ -222,12 +228,15 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
         root.db.transaction(() => {
           const { automations, tasks, version: _version, folder: _folder, kind: _kind, name: _name, slug: _slug, prefix, next, ...rest } = data as Json;
           const listId = (existing?.list_id
-            ?? Number(root.db.query("INSERT INTO task_lists (folder, kind, name, slug, prefix, next, automations, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING list_id")
-              .get(loc.folder, loc.kind, loc.name, slug, prefix ?? "", next ?? 1,
-                automations === undefined ? null : JSON.stringify(automations), JSON.stringify(rest)).list_id));
-          root.db.run("UPDATE task_lists SET folder = ?, kind = ?, name = ?, prefix = ?, next = ?, automations = ?, rest = ? WHERE list_id = ?",
-            loc.folder, loc.kind, loc.name, prefix ?? "", next ?? 1,
-            automations === undefined ? null : JSON.stringify(automations), JSON.stringify(rest), listId);
+            ?? Number(root.db.query("INSERT INTO task_lists (folder, kind, name, slug, prefix, next, rest) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING list_id")
+              .get(loc.folder, loc.kind, loc.name, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
+          root.db.run("UPDATE task_lists SET folder = ?, kind = ?, name = ?, prefix = ?, next = ?, rest = ? WHERE list_id = ?",
+            loc.folder, loc.kind, loc.name, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
+          // The list's automations are rows of their own, replaced whole with the list.
+          root.db.run("DELETE FROM automations WHERE list_id = ?", listId);
+          const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, body) VALUES (?, ?, ?, ?)");
+          (automations ?? []).forEach((automation: Json, position: number) =>
+            insertAutomation.run(listId, position, automation?.id ?? null, JSON.stringify(automation)));
           root.db.run("DELETE FROM tasks WHERE list_id = ?", listId);
           const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_COLUMNS.join(", ")}, ${TASK_VALUES.join(", ")}, rest, absent)
             VALUES (?, ?, ${TASK_COLUMNS.map(() => "?").join(", ")}, ${TASK_VALUES.map(() => "?").join(", ")}, ?, ?)`);
