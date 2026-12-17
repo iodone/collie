@@ -10,7 +10,7 @@
       ],
       "exit": 0,
       "json": {
-        "id": 1,
+        "ref": "FOLD-1",
         "removed": true
       }
     },

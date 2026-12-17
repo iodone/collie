@@ -14,14 +14,8 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 ~/.config/herdr-app/bin/collie
 ```
 
-`--root` 是通用参数；`--state-dir` 只被直接问 service 的子命令接受（`status` / `service status` 只认 `--root`）：
-
-```text
---root <dir>       隔离的 HOME，用于测试安装
---state-dir <dir>  Ledger / queue / api.json 所在目录
-```
-
-默认 `--root` 是当前 HOME，默认 state 是 `~/.local/state/collie`。
+安装与测试另有两个参数，它们不属于命令面，调用方不需要知道：`--root <dir>`（隔离的 HOME）与
+`--state-dir <dir>`（service 的状态目录）。默认是当前 HOME 与 `~/.local/state/collie`。
 
 ## 2. 命令总览
 
@@ -372,7 +366,11 @@ collie coordinator restart <terminal>
 
 ## 8. 输出与错误约定
 
-- 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。
+- 命令默认回答人话：`collie task` / `inbox` / `receipts` / `retries` / `status` / `ticket show`
+  打印给人读的词句，`collie reach --map` 仍是原始 JSON。要读答案本身就加 `--json`，形状不变
+  （mod 与脚本都走这条路）。`collie api`、`collie state`、`collie intake event` 等始终是 JSON。
+- `collie task ready / accept / done` 回答的是 Task 本身（`collie task show` 的那个视图），
+  `collie task rm` 回答被删掉的 ref；收据与 Decision 的行在 ledger 里，不再从命令的答案里读。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Coordinator 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。

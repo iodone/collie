@@ -56,14 +56,16 @@ export function closingLine(input: {
   ref: string; folder: string; task: Json; argv?: string[]; feedback: boolean; browserLine: string;
 }): string {
   const { ref, folder, argv } = input;
-  const quoted = shellQuote(folder);
+  // The command names the Task. The folder is named only when the agent is not standing in it: a
+  // worktree task works beside its list, and every other one is already in the folder it means.
+  const where = input.task.mode === "worktree" ? ` --folder ${shellQuote(folder)}` : "";
   const done = input.task.mode === "worktree" ? "finished and committed" : "finished";
-  let text = `When the work is ${done}, run \`collie task ready ${ref} --json --folder ${quoted} `
+  let text = `When the work is ${done}, run \`collie task ready ${ref} --json${where} `
     + `--summary "<what the person now sees or can do, plain words, at most ${SUMMARY_MAX} characters>" `
     + `--details "<a few short bullets: what changed and how it was checked>" --proof <proof artifact id>; `
     + `all three are required. Optionally add \`--agents-md "<one line>"\` when you learned something `
     + `about setting up or testing this repo that its AGENTS.md lacks. The person accepts it from there; never mark it done yourself.`;
-  text += ` At the start and at each natural step, say how it's going: \`collie task status ${ref} --json --folder ${quoted} `
+  text += ` At the start and at each natural step, say how it's going: \`collie task status ${ref} --json${where} `
     + `"<what you're doing now, at most ${LINE_MAX} characters>" --done <% of the whole task> --left <your best guess of how long is left, like 20m>\`: `
     + `always give \`--left\`, from your very first status on, and update it at every step; a rough guess beats none.`;
   text += ` Only for what truly can't wait, \`collie alert "<what, a few words>" --body "<why>"\` reaches the person at once `

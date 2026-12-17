@@ -7,6 +7,11 @@ description: Operate Collie through its CLI. Use when creating, continuing, revi
 
 Use `collie` to judge, create, continue, and deliver Tasks. Read current facts from the command output.
 
+Every command answers in words for a person; add `--json` whenever you read the answer itself — the
+shape under `--json` is the stable one. Name things by ref and id (Task ref, Space name, artifact
+id) and pass a folder only when the command cannot infer it: you are already standing in the Task's
+folder, and `collie task ready <ref>` resolves the list from the ref.
+
 ## CoordinatorResult, Decision, and Request
 
 All Coordinator output uses one envelope with at least one non-null output:

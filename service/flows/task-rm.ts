@@ -27,7 +27,7 @@ export async function rmTask(options: RmOptions): Promise<RmResult> {
     store.dirty = true;
     committed = true;
     const note = task.worktree && existsSync(String(task.worktree)) ? ` Its worktree ${task.worktree} is still there.` : "";
-    return { ok: true, view: { id: task.id, removed: true }, note };
+    return { ok: true, view: { ref, removed: true }, note };
   } finally {
     store.close(committed);
   }

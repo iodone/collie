@@ -171,7 +171,7 @@ describe("collie ticket create", () => {
       const result = JSON.parse(stdout);
       expect(result).toEqual({ decision_id: expect.stringMatching(/^dc_/), ticket_ref: "HAT-42" });
 
-      const shown = Bun.spawn([bun, join(root, "bin", "collie"), "ticket", "show", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
+      const shown = Bun.spawn([bun, join(root, "bin", "collie"), "ticket", "show", "--json", "--state-dir", dir, "--decision", result.decision_id], { stdout: "pipe", stderr: "pipe" });
       const [shownOut, shownCode] = await Promise.all([new Response(shown.stdout).text(), shown.exited]);
       expect(shownCode).toBe(0);
       expect(JSON.parse(shownOut)).toMatchObject({

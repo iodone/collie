@@ -1855,7 +1855,7 @@ export class CollieService {
         ref: rest[0],
         run: this.#run(),
       });
-      if (ported.ok) return ported.view as Json;
+      if (ported.ok) return { ...(ported.view as Json), ...(ported.note ? { note: ported.note } : {}) };
     }
     if (command === "config" && this.#options.taskStore) {
       const prefix = argValue(rest, "--prefix");
@@ -1952,7 +1952,9 @@ export class CollieService {
       if (task.state === "ready") {
         const changedAt = isoMs(task.ready_at);
         const existing = this.ledger.receipts.find((receipt) => receipt.task.id === ref && receipt.task.state_changed_at === changedAt);
-        if (existing) return { receipt: existing, decision };
+        // The answer is the Task as it now is; the rows the Receipt and the Decision are kept in
+        // are how it got there, and a caller that wants them asks for the receipt.
+        if (existing) return { ...(await this.#showTask(ref, folder)), receipt_id: existing.id, decision_id: decision.id };
       } else if (task.state !== "running") {
         throw new Error(`${ref} is ${task.state}; only a running task can become ready`);
       } else {
@@ -1980,7 +1982,11 @@ export class CollieService {
         ref, folder: folder ?? task.folder, space: decision.space, previousState: task.state,
       }, decision, this.#agentOptions());
       const completed = await this.acceptReceipt(decision.id, receipt, folder);
-      return { receipt, decision: completed.decision ?? decision, result: completed };
+      return {
+        ...(await this.#showTask(ref, folder)),
+        receipt_id: receipt.id, decision_id: completed.decision?.id ?? decision.id,
+        ...(completed.request ? { question: completed.request.prompt } : {}),
+      };
     }
 
     // Only accepting and dropping are Decisions; any other command is answered above, or refused,
@@ -1996,7 +2002,12 @@ export class CollieService {
       option: command === "accept" ? "accept" : "archive", message: "",
       turn_id: `task:${command}:${ref}:${receipt?.id ?? task.state}`,
     });
-    return { ...outcome, decision_id: decision.id };
+    // The answer is the Task as it now is; a question the Coordinator raised on the way rides along.
+    return {
+      ...(await this.#showTask(ref, folder)), decision_id: decision.id,
+      ...(outcome.result?.request ? { question: outcome.result.request.prompt } : {}),
+      ...(outcome.delivery?.id ? { delivery_id: outcome.delivery.id } : {}),
+    };
   }
 
   async artifactCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.artifact(this.#commands(), args, ...rest); }

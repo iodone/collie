@@ -93,7 +93,8 @@ describe("collie, the command line", () => {
   test("status, roles and the service's own health", async () => {
     const status = await cli(["status", "--root", join(base, "root")]);
     expect(status.code).toBe(0);
-    expect(JSON.parse(status.out)).toMatchObject({ service: { running: true } });
+    expect(status.out).toContain("service  running");
+    expect(JSON.parse((await cli(["status", "--json", "--root", join(base, "root")])).out)).toMatchObject({ service: { running: true } });
 
     const roles = await cli(["roles", "list", "--root", join(base, "root")]);
     expect(roles.code).toBe(0);
@@ -131,7 +132,9 @@ describe("collie, the command line", () => {
     const alert = await cli(["alert", "Deploy is down", "--body", "checks fail on main"], folder, { HC_TERMINAL_ID: "t1" });
     expect(alert.err).toBe("");
     expect(alert.code).toBe(0);
-    expect(JSON.parse(alert.out)).toMatchObject({ title: "Deploy is down", body: "checks fail on main" });
+    expect(alert.out).toBe("Alerted t1: Deploy is down\n");
+    expect(JSON.parse((await cli(["alert", "Deploy is down", "--body", "checks fail on main", "--json"], folder, { HC_TERMINAL_ID: "t1" })).out))
+      .toMatchObject({ title: "Deploy is down", body: "checks fail on main" });
     // The caller's own terminal, not whichever one the service happens to run in.
     const labelled = hcCalls.filter((call) => call[0] === "label");
     expect(labelled.at(-1)?.[1]).toBe("t1");

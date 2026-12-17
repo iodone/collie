@@ -241,20 +241,22 @@ describe("service-owned Task commands", () => {
     const second = await service.taskCommand(args);
 
     expect(store.calls.find((call) => call[0] === "ready")!.filter((arg) => arg === "--json")).toHaveLength(1);
-    expect(first.receipt.id).toBe(second.receipt.id);
+    // The answer is the Task as it now is; the same Receipt is named by both rounds.
+    expect(first.receipt_id).toBe(second.receipt_id);
     expect(service.ledger.receipts).toHaveLength(1);
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
     expect(service.ledger.decisions[0].run.task_ref).toBe("MIER-14");
     expect(service.ledger.receipts[0].task.state_changed_at).toBe(new Date(store.nextReadyAt).toISOString());
-    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(first.decision.id);
+    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(first.decision_id);
     expect(service.receiptList("MIER-14")).toHaveLength(1);
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
-    expect(service.receiptShow(first.receipt.id).number).toBe(1);
+    expect(service.receiptShow(first.receipt_id).number).toBe(1);
+    const receipt = service.ledger.receipts[0];
     service.ledger.append("receipt", {
-      ...first.receipt,
+      ...receipt,
       id: "rc_1234567890abcdef",
-      received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
-      task: { ...first.receipt.task, id: "OTHER-1" },
+      received_at: new Date(Date.parse(receipt.received_at) + 1000).toISOString(),
+      task: { ...receipt.task, id: "OTHER-1" },
     });
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptList("OTHER-1")[0].number).toBe(2);
@@ -307,7 +309,7 @@ describe("service-owned Task commands", () => {
         run: { kind: "build", task_ref: "MIER-14" } }, request: null, message: null }),
     });
     const result = await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
-    expect(result.decision.actions[0].kind).toBe("noop");
+    expect(service.ledger.decisions.find((decision) => decision.id === result.decision_id)!.actions[0].kind).toBe("noop");
     expect(store.task.state).toBe("ready");
     expect(service.ledger.requests).toEqual([]);
     await service.reconcileReadyReceipts();
@@ -344,7 +346,7 @@ describe("service-owned Task commands", () => {
     await service.taskCommand(["ready", "TASK-1", "--folder", "/repo/project", "--json"]);
     const before = service.ledger.history("decision").length;
     const accepted = await service.taskCommand(["accept", "TASK-1", "--folder", "/repo/project", "--json"]);
-    expect(accepted.reply.reply.option).toBe("accept");
+    expect(service.ledger.messages.some((message) => message.type === "human.reply" && message.reply?.option === "accept")).toBe(true);
     expect(store.task.state).toBe("done");
     expect(service.ledger.history("decision")).toHaveLength(before);
     expect(accepted.decision_id).toMatch(/^dc_/);

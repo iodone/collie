@@ -53,9 +53,13 @@ describe("task brief", () => {
     expect(whereLine(TASK)).toBe("");
   });
 
-  test("the closing line names the folder the way a shell needs it", () => {
+  test("the closing line names the folder only when the agent is not standing in it", () => {
     const line = closingLine({ ref: "FOLD-1", folder: "/repo/my folder", task: TASK, argv: ["claude"], feedback: false, browserLine: "" });
-    expect(line).toContain("collie task ready FOLD-1 --json --folder '/repo/my folder'");
+    expect(line).toContain("collie task ready FOLD-1 --json --summary");
+    expect(line).not.toContain("--folder");
+    // A worktree task works beside its list, so its command names the folder, quoted for a shell.
+    const worktree = closingLine({ ref: "FOLD-1", folder: "/repo/my folder", task: WORKTREE, argv: ["claude"], feedback: false, browserLine: "" });
+    expect(worktree).toContain("collie task ready FOLD-1 --json --folder '/repo/my folder'");
     expect(line).not.toContain("Shepherdr itself misbehaving");
     expect(line).not.toContain("sandbox_permissions");
   });

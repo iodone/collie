@@ -50,5 +50,6 @@ export async function sendAlert(input: {
   } catch (error) {
     throw new Error(String(error instanceof Error ? error.message : error).trim() || "hc label failed");
   }
-  return alert;
+  // The words a person reads: who was alerted, about what, and which Task it is about.
+  return { ...alert, text: `Alerted ${input.me}: ${alert.title}${ref ? ` (${ref})` : ""}` };
 }

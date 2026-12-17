@@ -37,16 +37,25 @@ async function collie(...args: string[]): Promise<{ code: number; out: string; e
 }
 
 describe("the mod client's door", () => {
-  test("inbox and receipts answer with one line of JSON", async () => {
-    const inbox = await collie("inbox");
+  test("inbox and receipts answer with one line of JSON when asked for it", async () => {
+    const inbox = await collie("inbox", "--json");
     expect(inbox.code).toBe(0);
     expect(inbox.err).toBe("");
     expect(() => JSON.parse(inbox.out)).not.toThrow();
     expect(inbox.out.endsWith("\n")).toBe(true);
 
-    const receipts = await collie("receipts", "--task", "FOLD-1");
+    const receipts = await collie("receipts", "--task", "FOLD-1", "--json");
     expect(receipts.code).toBe(0);
     expect(JSON.parse(receipts.out).receipts).toEqual([]);
+  });
+
+  test("without --json the same answers are words", async () => {
+    const inbox = await collie("inbox");
+    expect(inbox.code).toBe(0);
+    expect(inbox.out).toBe("Nothing is waiting.\n");
+    const receipts = await collie("receipts", "--task", "FOLD-1");
+    expect(receipts.code).toBe(0);
+    expect(receipts.out).toBe("No receipts.\n");
   });
 
   test("api GET reaches a route, and the query goes with it", async () => {
