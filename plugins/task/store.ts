@@ -76,7 +76,7 @@ export const isTaskList = (data: unknown): boolean =>
 const LIST_COLUMNS = "list_id, folder, kind, name, slug, prefix, next, automations, rest";
 const TASK_COLUMNS = ["title", "prompt", "mode", "state", "created_at", "started_at", "ready_at", "done_at", "done_by",
   "space", "project", "worktree", "branch", "base", "head", "ended_at", "summary", "details", "archived", "playbook",
-  "agents_md", "base_set", "agent", "model", "queued_at", "scheduled_for", "attention"] as const;
+  "agents_md", "base_set", "agent", "model", "queued_at", "scheduled_for", "attention", "object_kind", "object_id"] as const;
 /** Columns that hold a value, not a scalar: {address: turns} is the shape ready_turns has. */
 const TASK_VALUES = ["agents", "backup", "ready_turns"] as const;
 /** Columns that hold a flag: `true`/`false` in a task, 1/0 in a row. */

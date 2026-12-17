@@ -5,7 +5,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
-import { existsSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -436,6 +436,16 @@ async function serviceCommand(root: string, state: string | undefined, args: str
   throw new UsageError("collie service takes install, uninstall, start, stop, tick, switch or status");
 }
 
+/** Whether a file is a SQLite database: what a backup round saves Collie's own state as. */
+function isSnapshot(path: string): boolean {
+  let fd: number;
+  try { fd = openSync(path, "r"); } catch { return false; }
+  try {
+    const head = Buffer.alloc(15);
+    return readSync(fd, head, 0, 15, 0) === 15 && head.toString("latin1") === "SQLite format 3";
+  } finally { closeSync(fd); }
+}
+
 async function stateCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
   if (sub !== "migrate" && sub !== "dump" && sub !== "import") throw new UsageError("collie state takes migrate, dump or import");
@@ -445,10 +455,19 @@ async function stateCommand(root: string, state: string | undefined, args: strin
   if (sub === "import") {
     const file = rest[0];
     if (!file) throw new UsageError("collie state import needs the dump to read");
-    printJson(await post(base, "/state/import", JSON.parse(readFileSync(resolve(expandUser(file)), "utf8")), dir));
+    const path = resolve(expandUser(file));
+    // A dump is the tables as JSON; a backup round's snapshot is the database itself, which the
+    // service reads where it lies.
+    const body = isSnapshot(path) ? { database: path } : JSON.parse(readFileSync(path, "utf8"));
+    printJson(await post(base, "/state/import", body, dir));
     return 0;
   }
-  printJson(sub === "migrate" ? await post(base, "/state/migrate", {}, dir) : await get(base, "/state/dump", dir));
+  if (sub === "migrate") {
+    printJson(await post(base, "/state/migrate", {}, dir));
+    return 0;
+  }
+  // A dump is text a person greps and diffs: one field a line, every object's keys in order.
+  say(`${sortedJson(await get(base, "/state/dump", dir), 2)}\n`);
   return 0;
 }
 

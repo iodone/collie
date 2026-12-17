@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { openStateDb } from "../plugins/state/db.ts";
+import { dumpState, openStateDb } from "../plugins/state/db.ts";
+import { openLedger } from "../plugins/state/ledger.ts";
+import { importDatabase } from "../plugins/state/migrate.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { backupNow, backupPass, backups, machineState, SIDEBAR_KEYS, THIS, TERMINAL_KEYS } from "../plugins/backups/state.ts";
+import { backupNow, backupPass, backups, machineState, SIDEBAR_KEYS, SNAPSHOT, THIS, TERMINAL_KEYS } from "../plugins/backups/state.ts";
 import type { Sh } from "../plugins/machines/reach.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
@@ -54,11 +56,38 @@ describe("a backup of every machine's spaces", () => {
         : "{}");
       const sh: Sh = async (argv) => ({ code: 0, out: state({ spaces: [] }, [{ address: "t1", state: "live" }]), err: "" });
       const db = openStateDb(join(dir, "state"));
-      const files = await backupNow({ run, sh, appHome, db });
-      expect(Object.keys(files).sort()).toEqual(["collie-state.json", "sidebar.json", `${THIS}.json`, "vm-demo.json"]);
+      const { files, durable } = await backupNow({ run, sh, appHome, db });
+      expect(Object.keys(files).sort()).toEqual(["sidebar.json", `${THIS}.json`, "vm-demo.json"]);
+      expect(Object.keys(durable)).toEqual(["artifacts", "facts", "task_lists", "tasks"]);
       expect(files["vm-demo.json"]).toMatchObject({ machine: "vm-demo", version: 3 });
       expect(files[`${THIS}.json`]).toMatchObject({ machine: null });
       expect(files["sidebar.json"]).toEqual(Object.fromEntries(SIDEBAR_KEYS.map((key) => [key, JSON.parse(readFileSync(join(appHome, "shared.json"), "utf8"))[key]])));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("the state a round saves is the database itself, and reads back into an empty one", async () => {
+    const { appHome, dir } = sandbox();
+    try {
+      const db = openStateDb(join(dir, "state"));
+      openLedger(db, join(dir, "ledger.json")).append("message", { id: "msg_1", source: "collie", key: "rc_1" });
+      writePassState(db, "news", { outbox: [] });
+      const made = await backupPass({
+        appHome, now: NOW, notReal: null, db,
+        run: async () => JSON.stringify({ machines: [] }),
+        sh: async () => ({ code: 0, out: state({ spaces: [] }, []), err: "" }),
+      });
+
+      const other = openStateDb(join(dir, "other"));
+      expect(importDatabase(other, join(made!, SNAPSHOT))).toBe(2);
+      // The round's own record is written after its snapshot: the one row the live database has
+      // and the snapshot does not.
+      const live = dumpState(db);
+      live.pass_state = live.pass_state.filter((row) => row.pass !== "backups");
+      expect(dumpState(other)).toEqual(live);
+      expect(other.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+      // A file that is not a snapshot, and one that is not there at all, are refused.
+      expect(() => importDatabase(other, join(made!, "sidebar.json"))).toThrow("is not a state snapshot");
+      expect(() => importDatabase(other, join(dir, "nowhere.db"))).toThrow("no state snapshot at");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -75,7 +104,7 @@ describe("a backup of every machine's spaces", () => {
       const first = await backupPass({ ...options, report });
       expect(first).toBe(join(appHome, "data", "backups", "2023-11-14T22-13-20Z"));
       expect(report.backups).toEqual([first]);
-      expect(readdirSync(first).sort()).toEqual(["collie-state.json", "sidebar.json", `${THIS}.json`]);
+      expect(readdirSync(first).sort()).toEqual([SNAPSHOT, "sidebar.json", `${THIS}.json`]);
       // Ten minutes later nothing changed: nothing is saved. A pass rewriting its own state in
       // between is not a change a backup is for either.
       writePassState(db, "news", { seen: { folder: { _init: true } }, outbox: [] });

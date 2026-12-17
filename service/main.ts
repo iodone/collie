@@ -6,7 +6,7 @@ import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { importState, migrateState } from "../plugins/state/migrate.ts";
+import { importDatabase, importState, migrateState } from "../plugins/state/migrate.ts";
 import { humanMessage } from "../kernel/message.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
 import { renderBrief } from "../plugins/state/brief.ts";
@@ -35,7 +35,7 @@ import { roleProfile } from "../kernel/settings.ts";
 import { notify, readOutcome, readSettings, settingsPath, takeNotifications, writeOutcome } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
-import { loadObjects, recordObject } from "./objects.ts";
+import { loadObjects, recordObject } from "../plugins/task/objects.ts";
 import { replyInput } from "./reply-input.ts";
 import { projectMessage } from "../kernel/message-shape.ts";
 import { intakeEvent } from "./intake.ts";
@@ -207,9 +207,9 @@ export class CollieService {
     // does not hold yet.
     this.db = openStateDb(this.stateDir);
     const imported = migrateState(this.db, this.stateDir, this.#options.taskStore?.dir);
-    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes || imported.notifications) {
+    if (imported.history || imported.lists || imported.artifacts || imported.lanes || imported.passes || imported.notifications || imported.objects) {
       console.error(`collie: imported ${imported.history} history entries, ${imported.lists} task lists, ${imported.artifacts} artifact lists, `
-        + `${imported.lanes} lanes, ${imported.passes} passes' state and ${imported.notifications} notifications into ${join(this.stateDir, "state.db")}`);
+        + `${imported.lanes} lanes, ${imported.passes} passes' state, ${imported.notifications} notifications and ${imported.objects} task objects into ${join(this.stateDir, "state.db")}`);
     }
     for (const name of imported.skipped) console.error(`collie: ${name} could not be read as a task list; it is left as a file`);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
@@ -926,8 +926,11 @@ export class CollieService {
 
   /** `collie state import <file>`: the database becomes what a dump holds. */
   stateImport(dump: Json): Json {
-    // `collie state dump` prints the tables themselves; a backup holds them under `tables`.
-    const rows = importState(this.db, dump?.tables ?? dump);
+    // `collie state dump` prints the tables themselves; a backup's JSON holds them under `tables`,
+    // and a backup round's snapshot is the database itself, which the CLI hands over by path.
+    const rows = typeof dump?.database === "string"
+      ? importDatabase(this.db, dump.database)
+      : importState(this.db, dump?.tables ?? dump);
     // What this process holds is what it loaded at boot: the lanes are rows now, and the next
     // projection would write the old ones back.
     this.ingress.restore(readIngress(this.db));
@@ -1123,7 +1126,7 @@ export class CollieService {
     return coordinate(dispatch, {
       rolePromptRef: this.#coordinatorPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
-      taskObjects: loadObjects(this.stateDir),
+      taskObjects: loadObjects(this.db),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
@@ -1207,7 +1210,7 @@ export class CollieService {
         const declared = decision.actions.find((action: Json) => action.kind === "spawn_task")?.spawn?.object;
         const object = declared ?? dispatch.message?.object;
         if (object && typeof object.kind === "string" && object.kind !== "none" && typeof object.id === "string") {
-          recordObject(this.stateDir, task.ref, { kind: object.kind, id: object.id });
+          recordObject(this.db, task.ref, { kind: object.kind, id: object.id });
         }
         bound = this.ledger.append("decision", {
           ...decision,
@@ -1453,7 +1456,7 @@ export class CollieService {
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     // What the adopted Task is about, when the caller knows it: the same anchor a spawn writes,
     // so the "one active Task per object" gate sees this Task from now on.
-    if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.stateDir, taskRef, input.object);
+    if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.db, taskRef, input.object);
     const existing = this.ledger.decisions.findLast((decision) => decision.run?.task_ref === taskRef);
     if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
 

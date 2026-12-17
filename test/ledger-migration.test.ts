@@ -5,9 +5,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dumpState, openStateDb } from "../plugins/state/db.ts";
+import { dumpState, openStateDb, SCHEMA_VERSION } from "../plugins/state/db.ts";
+import { loadObjects } from "../plugins/task/objects.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { importState, migrateLedger } from "../plugins/state/migrate.ts";
+import { importState, migrateLedger, migrateTaskLists } from "../plugins/state/migrate.ts";
 import { writeArtifacts } from "../plugins/artifacts/store.ts";
 import { writePassState } from "../plugins/state/pass-state.ts";
 import { storeRoot } from "../plugins/task/store.ts";
@@ -70,6 +71,29 @@ describe("a ledger written under the old namespace", () => {
     expect(openLedger(db, file).messages).toEqual([{ id: "msg_1", source: "collie", key: "rc_1" }]);
   });
 
+  test("a list the database would keep differently is left as a file and named", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-list-digest-"));
+    const store = join(dir, "tasks");
+    const good = join(dir, "good");
+    const odd = join(dir, "odd");
+    for (const path of [store, good, odd]) mkdirSync(path, { recursive: true });
+    const list = (folder: string, id: unknown) => ({
+      folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+      tasks: [{ id, title: "First", state: "todo", created_at: 1, depends_on: [] }],
+    });
+    // Two lists: one id is a number, as Collie writes it; the other is the word of one, which the
+    // database would keep as a number. Counts alone would not notice.
+    writeFileSync(join(store, "a-good.json"), JSON.stringify(list(good, 1)));
+    writeFileSync(join(store, "b-odd.json"), JSON.stringify(list(odd, "1")));
+    const db = openStateDb(join(dir, "state"));
+
+    expect(migrateTaskLists(db, store)).toEqual({ moved: 1, skipped: ["b-odd.json"] });
+    expect(existsSync(join(store, "b-odd.json"))).toBe(true);
+    expect(existsSync(join(store, "b-odd.json.pre-sqlite"))).toBe(false);
+    expect(db.query("SELECT task_lists.folder AS folder, tasks.id AS id FROM tasks JOIN task_lists USING (list_id)").all())
+      .toEqual([{ folder: good, id: 1 }]);
+  });
+
   test("a file that is not a version 1 ledger is refused", () => {
     const { dir, file } = scratch();
     writeFileSync(file, JSON.stringify({ version: 2, entries: [] }));
@@ -99,7 +123,30 @@ describe("a service started beside the files an older Collie kept", () => {
     expect(dump.pass_state.map((row) => `${row.pass}/${row.key}`).sort()).toEqual(["news/outbox", "news/seen"]);
     expect(service.db.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     // A second import has nothing to do: the database answers for both files now.
-    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, notifications: 0, skipped: [] });
+    expect(service.stateMigrate()).toEqual({ history: 0, lists: 0, artifacts: 0, lanes: 0, passes: 0, notifications: 0, objects: 0, skipped: [] });
+  });
+});
+
+describe("a database an older Collie wrote", () => {
+  test("is brought up to this one when it is opened, and still answers what it answered", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-schema-upgrade-"));
+    try {
+      const db = openStateDb(dir);
+      // What an older Collie left behind: the tasks table without the columns added since, at the
+      // version that did not have them.
+      db.run("ALTER TABLE tasks DROP COLUMN object_kind");
+      db.run("ALTER TABLE tasks DROP COLUMN object_id");
+      db.run("PRAGMA user_version = 1");
+      db.close();
+
+      const opened = openStateDb(dir);
+      expect(Number((opened.query("PRAGMA user_version").get() as { user_version: number }).user_version)).toBe(SCHEMA_VERSION);
+      const columns = (opened.query("SELECT name FROM pragma_table_info('tasks')").all() as { name: string }[]).map((row) => row.name);
+      expect(columns).toContain("object_kind");
+      expect(columns).toContain("object_id");
+      expect(loadObjects(opened)).toEqual({});
+      opened.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 
