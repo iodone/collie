@@ -1,5 +1,5 @@
 #!/bin/sh
-# collie-artifact CLI: publish/list/show/export/rm, explicit task binding, and the single collie store.
+# collie-artifact CLI: publish/list/show/remove, explicit task binding, and the single collie store.
 # Runs entirely under a temporary HOME; no Shepherdr artifacts mod and no herdr-app state needed.
 set -eu
 
@@ -60,13 +60,6 @@ case "$LIST" in *'"store"'*|*'"slug"'*|*'"files"'*) fail "list names its storage
 SHOW=$($CLI show "$ID" --json)
 test "$(printf '%s' "$SHOW" | json 'd["version"]')" = "1" || fail "show: $SHOW"
 test "$(printf '%s' "$SHOW" | json 'd["title"]')" = "Coverage by package" || fail "show title"
-
-# ---- export: copies the version's files, changes nothing ------------------------------------
-OUT=$($CLI export "$ID" --out "$TMP/out" --json | json 'd["path"]')
-test "$OUT" = "$TMP/out/$ID-v1" || fail "export path: $OUT"
-test -f "$OUT/recipe.json" || fail "export recipe.json"
-test -f "$OUT/pic.svg" || fail "export pic.svg"
-test -f "$HOME/.local/share/collie/artifacts/files/$ID/v1/recipe.json" || fail "export moved the store"
 
 # ---- a second version, and an older one exported --------------------------------------------
 cat > report/recipe.json <<'JSON'
@@ -158,4 +151,4 @@ test "$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI list --json | json 'd["ar
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
 
-echo "ok: collie artifact publish/list/show/export/remove, collie store"
+echo "ok: collie artifact publish/list/show/remove, collie store"

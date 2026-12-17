@@ -199,7 +199,6 @@ not a delivery retry.
 collie artifact publish <folder> --title "<title>" --task <task_ref> --json
 collie artifact list --json
 collie artifact show <artifact_id> --json
-collie artifact export <artifact_id> --out <directory> --json
 collie artifact remove <artifact_id>
 ```
 

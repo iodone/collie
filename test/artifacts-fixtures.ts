@@ -87,9 +87,6 @@ export const CASES: Case[] = [
     { name: "note-json", args: ["note", "{id}", "--text", "Look at this", "--json"] },
     { name: "update-json", args: ["update", "{id}", "./report", "--title", "Coverage by package", "--note", "second", "--json"] },
     { name: "show-after-update", args: ["show", "{id}"] },
-    { name: "export", args: ["export", "{id}", "--out", "{base}/out", "--json"] },
-    { name: "export-v1", args: ["export", "{id}", "--version", "1", "--out", "{base}/out2", "--json"] },
-    { name: "export-v9", args: ["export", "{id}", "--version", "9", "--out", "{base}/out3", "--json"] },
     { name: "rm-json", args: ["remove", "{id}", "--json"] },
     { name: "rm", args: ["remove", "{id}"] },
     { name: "list-after-rm", args: ["list", "--json"] },
@@ -106,7 +103,6 @@ export const CASES: Case[] = [
     { name: "wrong-recipe-text", args: ["publish", "./wrong", "--title", "Wrong"] },
     { name: "custom-without-flag", args: ["publish", "./panel", "--title", "Panel"] },
     { name: "no-such-folder", args: ["publish", "./missing", "--title", "Gone"] },
-    { name: "export-missing", args: ["export", "nope", "--out", "{base}/out", "--json"] },
   ] },
   { name: "pack", steps: [
     { name: "publish", args: ["publish", "./report", "--title", "Coverage by package", "--json"] },
