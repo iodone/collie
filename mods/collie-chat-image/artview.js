@@ -74,7 +74,7 @@ export function showViewer(artifact) {
 export function openViewer(a, area = null, show = showViewer) {
   const machine = a.machine ?? null;
   const older = a.latest && a.version && a.version < a.latest;
-  return artifactCli(null, ["pull", a.id, ...(machine ? ["--from", machine] : []), ...(older ? ["--version", String(a.version)] : [])])
+  return artifactCli(null, ["_pull", a.id, ...(machine ? ["--from", machine] : []), ...(older ? ["--version", String(a.version)] : [])])
     .then((out) => show({ mod: out.mod, base: baseMod(out.mod), id: a.id, title: a.title, version: a.version, latest: a.latest ?? a.version, machine, ...(area ? { area } : {}), ...(a.modal ? { modal: true } : {}) }))
     .catch((e) => { toast({ title: "Artifact didn't open", body: plainError(e), level: "error" }); });
 }

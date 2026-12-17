@@ -27,9 +27,12 @@ import { migrateArtifacts } from "../../plugins/state/migrate.ts";
 
 /** The commands the service answers itself: what only reads the store, and the writes that need no
  *  check by the Herdr app and no picture. */
+/** What a person asks of their artifacts. `_pull`, `_picture` and `_pack` are the window's own
+ *  plumbing — installing another machine's artifact, capturing a panel, the tar that carries one —
+ *  and the underscore says no person types them. */
 const COMMANDS = new Set([
-  "list", "where", "show", "export", "guide", "--version", "rm", "new", "link", "open", "publish", "update", "pack", "pull", "note",
-  "picture", "convert",
+  "list", "show", "export", "guide", "rm", "new", "open", "publish", "update", "note", "convert",
+  "_pull", "_picture", "_pack",
 ]);
 
 /** Whether the service answers this command line. */
@@ -86,7 +89,6 @@ async function answer(
   // A store this machine has not read before may still hold an older Collie's lists.
   migrateArtifacts(input.db, root.store);
 
-  if (command === "--version") return out("1");
   if (command === "guide") return guide(root.modDir);
 
   if (command === "list") {
@@ -98,19 +100,14 @@ async function answer(
     }
     const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
     const store = readStore({ db: input.db, store: root.store, loc, home: input.home });
+    // Which project's artifacts these are, and the artifacts: where the list is kept is not theirs
+    // to know.
     const payload = {
-      folder: loc.folder, name: loc.name, store: input.db.filename, slug: store.slug,
+      folder: loc.folder, name: loc.name,
       artifacts: (store.data.artifacts ?? []).map(publicOf),
     };
     if (json) return out(jsonText(payload));
     return listText(payload.artifacts);
-  }
-
-  if (command === "where") {
-    const loc = await locate({ path: typeof flags.folder === "string" ? flags.folder : null, cwd: input.cwd, home: input.home, run: input.run });
-    const { slug } = storePath(input.db, root.store, loc.folder, input.home);
-    // The list is in the database now: that file is what `store` and `read` name.
-    return out(jsonText({ folder: loc.folder, kind: loc.kind, name: loc.name, store: input.db.filename, slug, files: root.files, read: input.db.filename }));
   }
 
   if (command === "show") {
@@ -161,17 +158,7 @@ async function answer(
     return out(newArtifact({ dir, home: input.home, app: root.app, custom: flags.custom === true, cwd: input.cwd }));
   }
 
-  if (command === "link") {
-    const ref = words[0];
-    if (!ref) throw new ArtifactError("an artifact's id is needed");
-    // Known here, unless --from says the artifact is on another machine (that machine decides).
-    if (typeof flags.from !== "string") findAnywhere(input.db, root.store, ref);
-    // Collie has no web app of its own: there is never a link to give, and that is not a failure.
-    if (json) return out(jsonText({ id: ref, link: null, note: NO_LINK }));
-    return out(NO_LINK);
-  }
-
-  if (command === "pack") {
+  if (command === "_pack") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const loc = findAnywhere(input.db, root.store, ref);
@@ -180,7 +167,7 @@ async function answer(
     return { tar: await packVersion({ root, art }) };
   }
 
-  if (command === "pull") {
+  if (command === "_pull") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const machine = typeof flags.from === "string" ? flags.from : null;
@@ -255,7 +242,7 @@ async function answer(
     return json ? out(jsonText(answer)) : out(`Sent to ${to} (${why}).`);
   }
 
-  if (command === "picture") {
+  if (command === "_picture") {
     const ref = words[0];
     if (!ref) throw new ArtifactError("an artifact's id is needed");
     const version = versionFlag(flags);
@@ -346,7 +333,7 @@ async function answer(
       why = error instanceof Error ? error.message : String(error);
     }
     if (json) {
-      return out(jsonText({ id: ref, link: null, screen, window, ...(why ? { error: why } : {}) }));
+      return out(jsonText({ id: ref, screen, window, ...(why ? { error: why } : {}) }));
     }
     const lines: string[] = [];
     if (screen) lines.push("Asked the person's screen to show it: the web app opens it on the page they use, if one is open.");
@@ -452,10 +439,10 @@ async function publish(
 
   const { art, version, title, isCustom, installed, warnings } = outcome;
   if (json) {
-    return `${jsonText({ ...publicOf(art), mod: `art-${art.id}`, installed: Boolean(installed), warnings })}\n`;
+    return `${jsonText({ ...publicOf(art), installed: Boolean(installed), warnings })}\n`;
   }
   const lines = [`Published ${art.id} v${version}: ${title}`,
-    `Kept in ${root.files}; \`collie artifact export ${art.id} --out DIR\` copies its files out.`];
+    `Its files stay with Collie; \`collie artifact export ${art.id} --out DIR\` copies them out.`];
   if (isCustom) {
     lines.push("A custom panel: the web app on the person's phone shows only a picture of it, taken when the window "
       + "shows this version. A recipe opens everywhere: make it one when you can.");

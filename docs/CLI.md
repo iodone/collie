@@ -308,7 +308,7 @@ Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof
 
 ## 5. Artifact 与 Secret 边界
 
-`collie artifact` 的每个命令（publish / update / list / where / show / export / guide / new / link / open / rm / pack / pull / note / picture / convert / --version）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
+`collie artifact` 的每个命令（publish / update / list / show / export / guide / new / open / note / rm / convert）都由 service 的 `/artifact` 接口自己回答，运行期不 spawn 解释器；窗口自己的管道是 `_pull` / `_picture` / `_pack`，没有人会敲。`--on <machine>` 在对端执行 `collie artifact …`，所以**对端装的必须是当前版本的 Collie**（见 SERVICE-STRUCTURE §4「跨机器」）。Artifact 与 Receipt / Proof 的关联由 service 维护。
 
 Secret vault 保持独立安全边界：`collie secret set / rm / run` 在本地保护秘密值，不把秘密值纳入普通业务状态流。紧急通知使用 `collie alert`，产品问题反馈使用 `collie feedback`。
 

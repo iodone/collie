@@ -2,7 +2,7 @@
 // title and which version; the version stepper (‹ v3 of 5 ›, as collie steps back through
 // versions; "· Latest ›" when an older one shows); Mark up (markup.js draws the
 // layer over the artifact while shared "artifacts.markup" names it); close.
-// An older version is its own mod (art-<id>--v<n>, collie-artifact pull --version): stepping
+// An older version is its own mod (art-<id>--v<n>, collie artifact _pull --version): stepping
 // reopens the viewer on that mod. main.js draws the ticket's list; this file draws the viewer's
 // bar. Colors are the theme's.
 
