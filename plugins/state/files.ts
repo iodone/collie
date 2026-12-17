@@ -17,12 +17,12 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 /** What a turn's outcome was, per kind and turn: the CoordinatorResult a reply or commit left, so
  *  a turn that is retried does not run twice. */
 export function readOutcome(db: Database, kind: string, turnId: string): Json | null {
-  const row = db.query("SELECT value FROM pass_state WHERE pass = 'outcome' AND scope = ? AND key = ?").get(kind, turnId) as { value: string } | null;
-  return row ? JSON.parse(row.value) : null;
+  const row = db.query("SELECT data FROM outcomes WHERE kind = ? AND key = ?").get(kind, turnId) as { data: string } | null;
+  return row ? JSON.parse(row.data) : null;
 }
 
 export function writeOutcome(db: Database, kind: string, turnId: string, outcome: Json): void {
-  db.run("INSERT OR REPLACE INTO pass_state (pass, scope, key, value, at) VALUES ('outcome', ?, ?, ?, ?)",
+  db.run("INSERT OR REPLACE INTO outcomes (kind, key, data, at) VALUES (?, ?, ?, ?)",
     kind, turnId, JSON.stringify(outcome), new Date().toISOString());
 }
 

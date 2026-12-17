@@ -1,8 +1,8 @@
 // Collie's one database: what the service keeps between runs. IO only — the shapes are the
 // kernel's and the protocol's, and a table's columns are the keys the service filters on.
 //
-// What the system asks for is a column; what it only carries is a value on the row that owns it
-// (`facts.body`, `tasks.agents`, `artifacts.versions`, `lanes.decision_ids`, `pass_state.value`).
+// What the system asks for is a column; what it only carries is the row's own value
+// (`facts.body`, an entity's `data`, a memo's `value`).
 
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
@@ -102,14 +102,22 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,
   `CREATE INDEX IF NOT EXISTS facts_object ON facts(kind, object_key)`,
   `CREATE INDEX IF NOT EXISTS facts_space  ON facts(kind, space, at)`,
-  // Memos: what a pass keeps between its rounds, one row per owner.
-  `CREATE TABLE IF NOT EXISTS pass_state (
-     pass  TEXT NOT NULL,
-     scope TEXT NOT NULL,
-     key   TEXT NOT NULL,
+  // Memos: what a pass keeps between its rounds. One row per owner and scope; the pass's whole
+  // state is that row's value.
+  `CREATE TABLE IF NOT EXISTS memos (
+     owner TEXT NOT NULL,
+     scope TEXT NOT NULL DEFAULT '',
      value TEXT NOT NULL,
      at    TEXT,
-     PRIMARY KEY (pass, scope, key)
+     PRIMARY KEY (owner, scope)
+   )`,
+  // What a turn already did, by kind and turn: a retried turn does not run twice.
+  `CREATE TABLE IF NOT EXISTS outcomes (
+     kind TEXT NOT NULL,
+     key  TEXT NOT NULL,
+     data TEXT NOT NULL,
+     at   TEXT,
+     PRIMARY KEY (kind, key)
    )`,
 ];
 

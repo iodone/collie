@@ -53,7 +53,7 @@ describe("collie state dump", () => {
       // The text a person greps: one table per key, one row per line, nothing that depends on when
       // it was printed.
       expect(dump.startsWith('{\n  "')).toBe(true);
-      for (const table of ["artifacts", "facts", "lanes", "pass_state", "task_lists", "tasks"]) expect(dump).toContain(`"${table}": [`);
+      for (const table of ["artifacts", "facts", "lanes", "memos", "task_lists", "tasks"]) expect(dump).toContain(`"${table}": [`);
       expect(dump).toContain('"kind": "decision"');
 
     } finally {

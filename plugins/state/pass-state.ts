@@ -6,19 +6,15 @@ import { acquireSpan } from "./span.ts";
 
 type Json = Record<string, any>;
 
-/** One pass's state as the database holds it: every key it has written, as one object. */
+/** One pass's state as the database holds it: one row, its value. A pass that kept nothing is `{}`. */
 export function readPassState(db: Database, pass: string, scope = ""): Json {
-  const rows = db.query("SELECT key, value FROM pass_state WHERE pass = ? AND scope = ?").all(pass, scope) as { key: string; value: string }[];
-  return Object.fromEntries(rows.map((row) => [row.key, JSON.parse(row.value)]));
+  const row = db.query("SELECT value FROM memos WHERE owner = ? AND scope = ?").get(pass, scope) as { value: string } | null;
+  return row ? JSON.parse(row.value) : {};
 }
 
-/** A pass's state, replaced whole: a key it no longer has is gone. */
+/** A pass's state, replaced whole: what it no longer has is gone. */
 export function writePassState(db: Database, pass: string, state: Json, scope = "", at = new Date().toISOString()): void {
-  db.transaction(() => {
-    db.run("DELETE FROM pass_state WHERE pass = ? AND scope = ?", pass, scope);
-    const insert = db.query("INSERT INTO pass_state (pass, scope, key, value, at) VALUES (?, ?, ?, ?, ?)");
-    for (const [key, value] of Object.entries(state)) insert.run(pass, scope, key, JSON.stringify(value ?? null), at);
-  })();
+  db.run("INSERT OR REPLACE INTO memos (owner, scope, value, at) VALUES (?, ?, ?, ?)", pass, scope, JSON.stringify(state), at);
 }
 
 /** A read-modify-write of one pass's state under its own span: a second writer is refused while one

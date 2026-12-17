@@ -84,7 +84,7 @@ describe("a backup of every machine's spaces", () => {
       // The round's own record is written after its snapshot: the one row the live database has
       // and the snapshot does not.
       const live = dumpState(db);
-      live.pass_state = live.pass_state.filter((row) => row.pass !== "backups");
+      live.memos = live.memos.filter((row) => row.owner !== "backups");
       expect(dumpState(other)).toEqual(live);
       expect(other.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
       other.close();
