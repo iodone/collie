@@ -848,7 +848,7 @@ skill 只描述 `collie` 命令面，不描述 service 的内部路由或传输�
 | 执行 Artifact 命令 | `collie artifact ...` | `POST /artifact` | service 自己执行（`service/flows/artifacts.ts`）；远端走远端 service |
 | 切换 Task agent | `collie service switch` | `POST /task/switch` | service 内部 restart / handoff 边界，不增加公开 Task 子命令 |
 | 触发调度 | `collie service tick` | `POST /task/tick` | service 统一调度本地与远端 Task |
-| 重启 Coordinator | `collie coordinator restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
+| 重启 Coordinator | `collie api POST /coordinator/restart` | `POST /coordinator/restart` | service 接管 handoff 与旧终端清理 |
 
 `collie ticket create` / `collie decision commit` 不是 ingress；它们调用同一个 HTTP API 的命令路由，不需要 app key。API 常开（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），命令路由与 `POST /v1/ingress`、`GET /v1/events/:id`、`GET /health` 都在上面；service 把端点写进 `api.json`，CLI 与设置页都从那里读。
 

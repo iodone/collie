@@ -60,6 +60,7 @@ function commandRoutes(service: CollieService, startedAt: number): { get: Map<st
       ["/receipts", (_input, query) => ({ receipts: service.receiptList(query.get("task") ?? undefined) })],
       ["/status", () => service.status()],
       ["/state/dump", () => service.stateDump()],
+      ["/backup", () => service.backupNow()],
       ["/retries", () => service.retryRows()],
       ["/notifications", () => service.takeNotifications()],
       ["/settings/snapshot", () => service.settingsSnapshot()],

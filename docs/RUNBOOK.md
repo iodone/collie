@@ -34,7 +34,7 @@
 
 ```sh
 ./install.sh --yes
-bin/collie setup check
+bin/collie service check
 ```
 
 隔离安装适合验收，不会读取或写入真实 HOME：
@@ -43,7 +43,7 @@ bin/collie setup check
 ROOT=$(mktemp -d)
 # 在 $ROOT 内准备 herdr-app / herdr-core 依赖，并将依赖命令放入 PATH。
 ./install.sh --root "$ROOT" --yes
-bin/collie setup check --root "$ROOT"
+bin/collie service check --root "$ROOT"
 ```
 
 先看计划而不写文件：
@@ -65,13 +65,13 @@ bun "$HOME/.local/share/collie/service/main.ts"
 正式安装由 systemd user unit / launchd agent 管理：`RunAtLoad` + `KeepAlive`，开机自动拉起。**每台机器只有一个 collie service**，不是每个 space 一个。
 
 ```sh
-collie service install      # 写 unit 并启动（真实 HOME）
-collie service status       # GET /health: pid/uptime/state
+collie service enable      # 写 unit 并启动（真实 HOME）
+collie service health       # GET /health: pid/uptime/state
 collie service stop
-collie service uninstall
+collie service disable
 ```
 
-隔离 root 的 `service install` 只写 unit，不调用 launchctl/systemctl。
+隔离 root 的 `service enable` 只写 unit，不调用 launchctl/systemctl。
 
 隔离 root 必须同时隔离进程的 HOME，否则服务会回到真实 HOME 找状态：
 
@@ -231,7 +231,7 @@ herdr-app ls
 hc get <coordinator>
 ```
 
-`collie setup check` 只检查安装完整性；`collie service status` 才看运行状态。
+`collie service check` 只检查安装完整性；`collie service status` 才看运行状态。
 
 ## 键位合并
 
@@ -247,11 +247,11 @@ hc get <coordinator>
 ## 更新与本地修改
 
 ```sh
-bin/collie setup update --yes
-bin/collie setup check
+bin/collie service update --yes
+bin/collie service check
 ```
 
-更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie setup check` 之后仍然报
+更新会重启这台机器上已安装的 service，让它跑刚装上的代码。`collie service check` 之后仍然报
 `running service predates the installed code: restart it`，说明重启没有成功。
 
 更新始终读取安装来源的 checkout，不跟随远端分支，也不从当前命令位置偷换来源。更新行为如下：
@@ -271,8 +271,8 @@ bin/collie setup check
 ## 卸载
 
 ```sh
-bin/collie setup remove --dry-run
-bin/collie setup remove --yes
+bin/collie service remove --dry-run
+bin/collie service remove --yes
 ```
 
 卸载删除 hash 仍匹配 manifest 的文件，保留本地修改过的文件。备份与 `.local/state/collie` 始终保留；卸载不会自动恢复旧备份，也不会删除事件或决定台账。

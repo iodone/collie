@@ -257,7 +257,7 @@ Runner 配置（CLI、model、effort）在 Coordinator / Driver 和每个 User R
 
 运行时消费：service 用 `kernel/settings-model.ts` 按 Space 解析一次（运行时 passes 用 `kernel/settings.ts`，按 folder 里那个 Space），把 Driver 的 `agent/model/effort` 作为 `collie task add --agent/--model/--effort` 传入，task-store 键由 task 层自己按 folder 与 Space 解析；所有局部 role（包括 Reviewer / Verifier）的 runner 都写进 task brief 的 Role catalog，由 driver 按 playbook 启动 role agent 时使用，不进入 Task 命令或 Task 字段；driver 读 catalog 里 `file` 的正文，把正文（不是路径）作为 role agent 的 prompt。配置按 spawn 读取，不需要重启 service。
 
-已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省，不覆盖已配置 runner；`collie coordinator restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
+已配置的 Runner 或显式 restart `--argv` 优先。系统模板中的 `command: claude` 只是缺省，不覆盖已配置 runner；`collie api POST /coordinator/restart` 会读取 Coordinator 模板的 `command` 来重建命令，因此该字段是运行时契约，不能当作无用 frontmatter 删除。
 
 ---
 

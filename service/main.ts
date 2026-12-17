@@ -972,6 +972,16 @@ export class CollieService {
     };
   }
 
+  /** A backup round, now (`collie service backup`): the folder it saved, or null when nothing changed. */
+  async backupNow(): Promise<Json> {
+    const made = await backupPass({
+      appHome: join(process.env.HOME ?? "", ".config", "herdr-app"),
+      now: this.#options.now ? this.#options.now().getTime() : Date.now(),
+      run: this.#run(), sh: defaultSh, notReal: notReal(), db: this.db, force: true,
+    });
+    return { backup: made };
+  }
+
   async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
     if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
       throw new Error("local coordinator restart requires a local terminal address");

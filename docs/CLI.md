@@ -44,10 +44,10 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 | `collie api GET /ingress` | 连接、source 与轮询计数 / 最近错误 |
 | `collie service status` | 查看 service / Herdr / Coordinator 概览 |
 | `collie service health` | 只查 service 健康 |
-| `collie service install/start/stop/remove` | 管理 service 生命周期 |
-| `collie setup check` | 校验安装完整性 |
-| `collie setup update` | 按 manifest 更新已安装文件 |
-| `collie coordinator restart` | 由 service 接管 handoff 并原地重启 Coordinator agent |
+| `collie service enable/disable/start/stop` | 管理 service 生命周期 |
+| `collie service check` | 校验安装完整性 |
+| `collie service update` | 按 manifest 更新已安装文件 |
+| `collie api POST /coordinator/restart` | 由 service 接管 handoff 并原地重启 Coordinator agent |
 
 ## 3. Coordinator 命令
 
@@ -360,9 +360,9 @@ collie service status
 collie service install
 collie service stop
 collie service start
-collie setup check
-collie setup update --yes
-collie coordinator restart <terminal>
+collie service check
+collie service update --yes
+collie api POST /coordinator/restart <terminal>
 ```
 
 - `status`：service、Herdr core、app、Coordinator 概览。

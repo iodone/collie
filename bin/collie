@@ -352,52 +352,13 @@ async function decisionCommand(root: string, state: string | undefined, args: st
   throw new UsageError("collie decision takes commit, retry or deliver");
 }
 
-async function coordinatorCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
-  if (args[0] !== "restart") throw new UsageError("collie coordinator takes restart");
-  {
-    const { flags, words } = parseArgs(args.slice(1), {
-      value: ["--root", "--state-dir", "--argv", "--chat"], boolean: ["--resume"],
-    });
-    const base = rootOf(flags);
-    const old = words[0];
-    if (!old) throw new UsageError("the following arguments are required: terminal");
-    if (old.includes("/")) {
-      // A remote terminal: that machine's own collie restarts it.
-      const [on, here] = old.split("/", 2);
-      const remote = ["exec", "--on", on, "--timeout", "300", "--", "collie", "coordinator", "restart", here];
-      if (text(flags, "argv")) remote.push("--argv", text(flags, "argv") as string);
-      if (text(flags, "chat")) remote.push("--chat", text(flags, "chat") as string);
-      if (flags.resume === true) remote.push("--resume");
-      const result = Bun.spawnSync(["hc", ...remote], { stdout: "pipe", stderr: "pipe" });
-      if (result.exitCode !== 0) {
-        throw new InstallError((result.stderr.toString() || result.stdout.toString() || `${on} restart failed`).trim());
-      }
-      const lines = result.stdout.toString().trim().split("\n");
-      const terminal = lines.length ? lines[lines.length - 1].trim() : "";
-      if (!terminal) throw new InstallError(`${on} returned no new terminal`);
-      say(`${on}/${terminal}\n`);
-      return 0;
-    }
-    const payload: Record<string, unknown> = { terminal: old };
-    if (text(flags, "argv")) payload.argv = JSON.parse(text(flags, "argv") as string);
-    if (text(flags, "chat")) payload.chat = text(flags, "chat");
-    if (flags.resume === true) payload.resume = true;
-    const result = await post(base, "/coordinator/restart", payload, text(flags, "state-dir") ?? state);
-    say(`${result.terminal}\n`);
-    return 0;
-  }
-}
-
-/** What the installer beside this entry answers, by the verb a person types. Installing Collie on
- *  the machine and registering its background service are two things, and two groups. */
-const SETUP_VERBS: Record<string, string> = { install: "install", update: "update", check: "doctor", remove: "uninstall" };
-const SERVICE_VERBS: Record<string, string[]> = { install: ["service", "install"], remove: ["service", "uninstall"], start: ["service", "start"], stop: ["service", "stop"] };
-
-async function setupCommand(root: string, args: string[]): Promise<number> {
-  const installer = SETUP_VERBS[args[0] ?? ""];
-  if (!installer) throw new UsageError("collie setup takes install, update, check or remove");
-  return spawn(process.execPath, [installerPath(root), installer, ...args.slice(1)]);
-}
+/** What the installer beside this entry answers, by the verb a person types. Installing Collie's
+ *  files and registering its background unit are two things, so they are two verbs. */
+const SERVICE_VERBS: Record<string, string[]> = {
+  install: ["install"], update: ["update"], check: ["doctor"], remove: ["uninstall"],
+  enable: ["service", "install"], disable: ["service", "uninstall"],
+  start: ["service", "start"], stop: ["service", "stop"],
+};
 
 async function serviceCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0] ?? "";
@@ -450,40 +411,40 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(health)}\n`);
     return 0;
   }
-  throw new UsageError("collie service takes install, remove, start, stop, status, health, switch or tick");
-}
-
-async function backupCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
-  const sub = args[0];
-  if (sub !== "export" && sub !== "restore" && sub !== "migrate") throw new UsageError("collie backup takes export, restore or migrate");
-  const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
-  const base = rootOf(flags);
-  const dir = text(flags, "state-dir") ?? state;
-  if (sub === "restore") {
-    const file = rest[0];
-    if (!file) throw new UsageError("collie backup restore needs the dump to read");
-    printJson(await post(base, "/state/import", JSON.parse(readFileSync(resolve(expandUser(file)), "utf8")), dir));
+  // This machine's own data: a snapshot now, a restore, the text a person diffs, the one-shot
+  // import of an older Collie's files, and the spaces a backup would recreate.
+  if (sub === "backup") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
+    printJson(await post(rootOf(flags), "/backup", {}, text(flags, "state-dir") ?? state));
     return 0;
   }
-  printJson(sub === "migrate" ? await post(base, "/state/migrate", {}, dir) : await get(base, "/state/dump", dir));
-  return 0;
-}
-
-async function retryCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "list") throw new UsageError("collie retry takes list");
-  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
-  printJson(await get(rootOf(flags), "/retries", text(flags, "state-dir")));
-  return 0;
+  if (sub === "restore") {
+    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+    const file = rest[0];
+    if (!file) throw new UsageError("collie service restore needs the dump to read");
+    printJson(await post(rootOf(flags), "/state/import", JSON.parse(readFileSync(resolve(expandUser(file)), "utf8")), text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "export") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
+    printJson(await get(rootOf(flags), "/state/dump", text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "migrate") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
+    printJson(await post(rootOf(flags), "/state/migrate", {}, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "rebuild") {
+    // No backup named: the latest one.
+    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+    printJson(await post(rootOf(flags), "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export, migrate or rebuild");
 }
 
 /** What happened while the window was closed, taken: each is shown once. */
-async function notificationCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "list") throw new UsageError("collie notification takes list");
-  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
-  printJson(await get(rootOf(flags), "/notifications", text(flags, "state-dir")));
-  return 0;
-}
-
 async function inboxCommand(root: string, args: string[]): Promise<number> {
   if (args[0] !== "list") throw new UsageError("collie inbox takes list");
   const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
@@ -537,46 +498,21 @@ async function feedbackCommand(root: string, args: string[]): Promise<number> {
   return sayText(args, await post(root, "/feedback", { argv: args.slice(1), ...caller() }));
 }
 
-async function assistantCommand(root: string, args: string[]): Promise<number> {
-  const sub = args[0];
-  if (sub === "list") return sayText(args, await post(root, "/assistants", args.includes("--refresh") ? { refresh: true } : {}));
-  if (sub === "tell") {
-    // What is said is every word that is not a flag: `collie assistant tell shop "…" --json` must not send `--json`.
-    const rest = args.slice(1);
-    return sayText(args, await post(root, "/tell-assistant", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
-  }
-  throw new UsageError("collie assistant takes list or tell");
-}
-
 async function machineCommand(root: string, args: string[]): Promise<number> {
   const sub = args[0];
   if (sub === "sync") return sayText(args, await post(root, "/machines", { argv: ["sync", ...args.slice(1)] }));
   if (sub === "reach") {
     const rest = args.slice(1);
-    // `--map` answers the map itself, which no words describe: it stays JSON.
+    // `--assistants` is the map's assistants as rows; `--map` is the map itself, which no words describe.
+    if (rest.includes("--assistants")) return sayText(args, await post(root, "/assistants", rest.includes("--refresh") ? { refresh: true } : {}));
     return sayText(args, await post(root, "/reach", { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) }));
   }
-  throw new UsageError("collie machine takes sync or reach");
-}
-
-async function homeCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "show") throw new UsageError("collie home takes show");
-  return sayText(args, await post(root, "/home", { argv: args.slice(1), ...caller() }));
-}
-
-async function spaceCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "restore") throw new UsageError("collie space takes restore");
-  // `--json` alone asks for the latest backup, not for a backup named `--json`.
-  const rest = args.slice(1);
-  return sayText(args, await post(root, "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}));
-}
-
-async function autopilotCommand(root: string, args: string[]): Promise<number> {
-  return sayText(args, await post(root, "/autopilot", { argv: args, ...caller() }));
-}
-
-async function automationCommand(root: string, args: string[]): Promise<number> {
-  return sayText(args, await post(root, "/auto", { argv: args, ...caller() }));
+  if (sub === "tell") {
+    // What is said is every word that is not a flag: `collie machine tell shop "…" --json` must not send `--json`.
+    const rest = args.slice(1);
+    return sayText(args, await post(root, "/tell-assistant", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
+  }
+  throw new UsageError("collie machine takes sync, reach or tell");
 }
 
 /** The hooks' own commands: no person types them, and they are not part of the command surface. */
@@ -592,50 +528,60 @@ function hookVerb(command: string, rest: string[]): { route: string; payload: Re
 /** What a command was called before this surface, and what it is called now: a name that moved is
  *  refused with the one that replaced it, never answered twice. */
 const MOVED: Record<string, string> = {
-  install: "setup install", update: "setup update", doctor: "setup check", uninstall: "setup remove",
-  status: "service status", state: "backup", retries: "retry list", notifications: "notification list",
-  roles: "role", reply: "question answer", restoreSpaces: "space restore", "restore-spaces": "space restore",
-  machines: "machine sync", reach: "machine reach", assistants: "assistant list",
-  "tell-assistant": "assistant tell", auto: "automation", receipts: "receipt list",
+  install: "service install", update: "service update", doctor: "service check", uninstall: "service remove",
+  status: "service status", state: "service export, service restore or service migrate",
+  backup: "service backup, service restore, service export, service migrate or service rebuild",
+  space: "service rebuild", "restore-spaces": "service rebuild",
+  machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
+  "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
 };
 
 /** A group that kept its name and gained an operation: the bare name is refused, the group is not. */
-const BARE_MOVED: Record<string, string> = { inbox: "inbox list", home: "home show", alert: "alert send", feedback: "feedback send" };
+const BARE_MOVED: Record<string, string> = { inbox: "inbox list", alert: "alert send", feedback: "feedback send" };
+
+/** What left the command surface, and where it lives now. */
+const GONE: Record<string, string> = {
+  retry: "the retry pass runs on its own; its rows are not a command",
+  retries: "the retry pass runs on its own; its rows are not a command",
+  notification: "the window takes them; `collie api GET /notifications` reads them",
+  notifications: "the window takes them; `collie api GET /notifications` reads them",
+  home: "this machine's overview is `collie service status`",
+  auto: "automations are configured in Settings",
+  automation: "automations are configured in Settings",
+  autopilot: "the autopilot is configured in Settings",
+  coordinator: "a mod restarts one with `collie api POST /coordinator/restart`",
+};
 
 const USAGE = `usage: collie [-h] <group> <operation> [--args…]
 
 Every command is two words: a group is the thing a person deals with, an operation is what to do
 with it. Nothing follows the operation but its flags, and the one object the operation names.
 
-  setup        install update check remove
-  service      install remove start stop status health switch
+Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
   ticket       create adopt show
   question     answer
   decision     commit retry deliver
-  coordinator  restart
   inbox        list
   receipt      list
-  retry        list
-  notification list
   artifact     publish list show export remove
-  secret       ask run list set rm
-  role         list reload
-  backup       export restore migrate
-  space        restore
-  machine      sync reach
-  home         show
-  assistant    list tell
-  autopilot    (its own operations)
-  automation   (its own operations)
   alert        send
   feedback     send
+  secret       ask run list set rm
+  role         list reload
+
+This machine — operations
+  service      install update check remove enable disable start stop status health switch
+               backup restore export migrate rebuild
+  machine      sync reach tell
+
+External systems
   intake       event
 
 Collie's command line: every command but the vault asks this machine's service, whose address it
-reads from api.json (or COLLIE_API_URL). The setup group, and the service group's install, remove,
-start and stop, are answered by the installer beside it; collie secret is the vault, which answers
-on its own. collie --on <machine> <command…> runs that machine's own collie.`;
+reads from api.json (or COLLIE_API_URL). The service group's install, update, check, remove, enable,
+disable, start and stop are answered by the installer beside it; collie secret is the vault, which
+answers on its own. collie --on <machine> <command…> runs that machine's own collie.`;
 
 async function main(argv: string[]): Promise<number> {
   // --on <machine>: that machine's own collie answers, as the task entry forwarded it.
@@ -654,6 +600,8 @@ async function main(argv: string[]): Promise<number> {
   // A name that moved is refused with the one that replaced it: no command answers under two names.
   const moved = MOVED[command];
   if (moved) throw new UsageError(`collie ${command} is now collie ${moved}`);
+  const gone = GONE[command];
+  if (gone) throw new UsageError(`collie ${command} is not a command: ${gone}`);
   const bare = BARE_MOVED[command];
   if (bare && !rest.length) throw new UsageError(`collie ${command} is now collie ${bare}`);
 
@@ -685,20 +633,10 @@ async function main(argv: string[]): Promise<number> {
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
-    case "coordinator": return coordinatorCommand(homedir(), undefined, rest);
-    case "setup": return setupCommand(homedir(), rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
-    case "backup": return backupCommand(homedir(), undefined, rest);
     case "inbox": return inboxCommand(homedir(), rest);
     case "receipt": return receiptCommand(homedir(), rest);
-    case "retry": return retryCommand(homedir(), rest);
-    case "notification": return notificationCommand(homedir(), rest);
-    case "space": return spaceCommand(homedir(), rest);
     case "machine": return machineCommand(homedir(), rest);
-    case "home": return homeCommand(homedir(), rest);
-    case "assistant": return assistantCommand(homedir(), rest);
-    case "autopilot": return autopilotCommand(homedir(), rest);
-    case "automation": return automationCommand(homedir(), rest);
     case "alert": return alertCommand(homedir(), rest);
     case "feedback": return feedbackCommand(homedir(), rest);
     case "api": {
