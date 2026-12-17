@@ -13,6 +13,8 @@ const words = (value: unknown): string => String(value ?? "").split(/\s+/).filte
 /** The alert as it goes on the terminal's label; the caller's own task's ref when it has one. */
 export async function sendAlert(input: {
   run: RuntimeRunner; root: StoreRoot; me: string; title: string; body?: string; task?: string; folder?: string; now: number;
+  /** Where the command was typed, when it named no folder. */
+  cwd?: string;
 }): Promise<Json> {
   const title = words(input.title);
   const body = words(input.body);
@@ -23,7 +25,7 @@ export async function sendAlert(input: {
   const labels = terminal?.labels ?? {};
   let ref: string | null = null;
   if (input.task) {
-    const store = openStore(input.root, locate(input.root, input.folder ?? process.cwd()), false);
+    const store = openStore(input.root, locate(input.root, input.folder ?? input.cwd ?? process.cwd()), false);
     try {
       ref = store.ref(store.find(input.task));
     } finally {

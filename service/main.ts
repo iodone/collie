@@ -1658,7 +1658,7 @@ export class CollieService {
 
   /** An agent tells the person something that can't wait (`collie alert`): a toast and a sound in
    *  every Herdr window, as the herdr.alert label on its own terminal. */
-  async alert(input: { title: string; body?: string; task?: string; folder?: string; me?: string }): Promise<Json> {
+  async alert(input: { title: string; body?: string; task?: string; folder?: string; me?: string; cwd?: string }): Promise<Json> {
     return sendAlert({
       run: this.#run(), root: storeRoot(this.#options.taskStore?.dir, this.db),
       me: input.me ?? process.env.HC_TERMINAL_ID ?? "", title: input.title,
@@ -1695,17 +1695,17 @@ export class CollieService {
 
   /** `collie feedback "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
    *  its Coordinator offers it to the person and files it only on yes. */
-  async feedbackCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.feedback(this.#commands(), args, ...rest); }
+  async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
   /** `home show|report|pass`: what the home Assistant asks, and one round now. */
-  async homeCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.home(this.#commands(), args, ...rest); }
+  async homeCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.home(this.#commands(), args, caller); }
 
   /** `autopilot`: what an Assistant on Autopilot saves, a schedule checked without saving, and
    *  switching a Space's Autopilot on or off.
-  async autopilotCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.autopilot(this.#commands(), args, ...rest); }
+  async autopilotCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.autopilot(this.#commands(), args, caller); }
 
   /** `auto ...`: a folder's saved task that a time or an event adds again. */
-  async autoCommand(args: string[], ...rest: never[]): Promise<Json> { return commands.auto(this.#commands(), args, ...rest); }
+  async autoCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.auto(this.#commands(), args, caller); }
 
   /** `machines sync [machine…] [--check] [--force]`: the same Collie on every machine herdr-core
    *  links to. */

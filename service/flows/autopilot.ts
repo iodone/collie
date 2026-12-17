@@ -23,6 +23,8 @@ import { eventsIn } from "./automations.ts";
 
 export type AutopilotOptions = {
   root: StoreRoot; cfg: Json; now: number; run: RuntimeRunner; home: string; report?: Json; screen?: ScreenReader;
+  /** The terminal the command was typed in, when it was typed in one. */
+  me?: string;
 };
 
 /** Ready tasks with todo dependency chains behind them, for the wake's context. */
@@ -239,14 +241,14 @@ const positional = (args: string[]): string[] => {
 
 /** The space a command is about: --everywhere (null), --space, else the caller's (an Assistant's
  *  own: its pane's, or its chat's). */
-async function mySpace(input: { args: string[]; run: RuntimeRunner }): Promise<string | null> {
+async function mySpace(input: { args: string[]; run: RuntimeRunner; me?: string }): Promise<string | null> {
   const at = input.args.indexOf("--space");
   if (input.args.includes("--everywhere")) {
     if (at >= 0 && input.args[at + 1]) throw new Error("Pass --space or --everywhere, not both.");
     return null;
   }
   if (at >= 0 && input.args[at + 1]) return bare(input.args[at + 1]);
-  const me = process.env.HC_TERMINAL_ID;
+  const me = input.me ?? process.env.HC_TERMINAL_ID;
   const terminal = me ? JSON.parse(await input.run("hc", ["get", me, "--json"]).catch(() => "null") || "null") : null;
   const space = terminal?.labels?.["herdr.space"] ?? terminal?.labels?.["herdr.coordinator.space"];
   if (!space) throw new Error("Which space? Run this as the space's Assistant, or pass --space <space id> (or --everywhere).");

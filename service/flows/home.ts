@@ -19,6 +19,8 @@ import type {StoreRoot} from "../../plugins/task/store.ts";
 export type HomeOptions = {
   root: StoreRoot; cfg: Json; now: number; run: RuntimeRunner; home: string; appHome: string; worktrees: string;
   report?: Json; screen?: ScreenReader;
+  /** Where the command was typed: its terminal, and the directory it was typed in. */
+  me?: string; cwd?: string;
 };
 
 /** Sends one message of lines to an Assistant; false when it can't take it now. idleOnly: not
@@ -188,10 +190,11 @@ export async function homeCommand(input: HomeOptions & { args: string[] }): Prom
     };
   }
   const here = input.cfg.here || "local";
-  const me = process.env.HC_TERMINAL_ID
-    ? JSON.parse(await input.run("hc", ["get", process.env.HC_TERMINAL_ID, "--json"]).catch(() => "null") || "null")
+  const address = input.me ?? process.env.HC_TERMINAL_ID;
+  const me = address
+    ? JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null")
     : null;
-  const cwd = me?.cwd ?? process.cwd();
+  const cwd = me?.cwd ?? input.cwd ?? process.cwd();
   const home = homeOn(input.cfg, here) && cwd === input.home;
   const rep = await localReport({ root: input.root, home: input.home, worktrees: input.worktrees, now: input.now, run: input.run });
   const view: Json = {
