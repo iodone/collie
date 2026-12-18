@@ -45,7 +45,7 @@ const makeRequest = (id: string, extra: Record<string, any> = {}) => ({
   task_ref: null, receipt_ref: null, action_ref: null, created_at: "2026-11-13T10:01:00Z", ...extra,
 });
 
-describe("mods/collie-inbox pure Work projection", () => {
+describe("the chat mod's Inbox shell: pure Work projection", () => {
   test("Active Work comes only from Tasks and pending Requests, including orphans and standalone Questions", () => {
     const works = projectWork({
       tasks: [makeTask("COLL-1", "todo"), makeTask("COLL-2", "running")],
@@ -289,7 +289,7 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
   };
   visit(layout);
   expect(panel?.children?.map((child) => child.id)).toEqual(["files", "changes", "collie", "receipts"]);
-  expect(panel?.children?.[3].content).toEqual({ mod: "collie-inbox", props: { view: "receipts-panel" } });
+  expect(panel?.children?.[3].content).toEqual({ mod: "collie-chat", props: { view: "receipts-panel" } });
   expect(ticketBody?.children?.map((child) => child.id)).toEqual([
     "collie-ticket-term",
     "collie-ticket-detail",
@@ -310,13 +310,13 @@ test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
   expect(ticket.type).toEqual("column");
   expect(ticket.children.map((child: any) => child.id)).toEqual(["collie-ticket-head", "collie-ticket-body"]);
   expect(ticket.children[0]).toMatchObject({
-    type: "block", size: { px: 127 }, content: { mod: "collie-inbox", props: { view: "head" } },
+    type: "block", size: { px: 127 }, content: { mod: "collie-chat", props: { view: "head" } },
   });
   expect(body.type).toEqual("stack");
   expect(body.children.map((child: any) => child.id)).toEqual(["collie-ticket-term", "collie-ticket-detail", "collie-ticket-receipts"]);
   expect(body.children[0].content).toEqual({ agent: "focused" });
-  expect(body.children[1].content).toEqual({ mod: "collie-inbox", props: { view: "detail" } });
-  expect(body.children[2].content).toEqual({ mod: "collie-inbox", props: { view: "receipts" } });
+  expect(body.children[1].content).toEqual({ mod: "collie-chat", props: { view: "detail" } });
+  expect(body.children[2].content).toEqual({ mod: "collie-chat", props: { view: "receipts" } });
   expect(body.active).toEqual("collie-ticket-detail");
   const stack = node(layout, "collie");
   expect(stack.type).toEqual("stack");
@@ -325,7 +325,7 @@ test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
 
 });
 
-describe("mods/collie-inbox navigation targets", () => {
+describe("the chat mod's Inbox shell: navigation targets", () => {
   const receipt = { id: "rc_hat42", task: { id: "HAT-42", space: "collie" } };
   const work = projectWork({
     tasks: [{ ...makeTask("HAT-42", "running"), title: "Implement inbox" }], receipts: [receipt],
@@ -479,11 +479,11 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     "mods/collie-artifacts/main.js",
     "mods/collie-artifacts/bar.js",
     "lib/artview.js",
-    "mods/collie-inbox/lib/artview.js",
+    "mods/collie-chat/lib/artview.js",
     "mods/collie-artifacts/lib/artview.js",
     "mods/collie-artifacts/lib/ui.js",
     "lib/ui.js",
-    "mods/collie-inbox/lib/ui.js",
+    "mods/collie-chat/lib/ui.js",
     "mods/collie-tabs/lib/ui.js",
     "mods/collie-chrome/lib/ui.js",
     "mods/collie-settings/lib/ui.js",

@@ -619,7 +619,7 @@ export default class Inbox extends View {
   openActionMenu(work, target, receipt) {
     setShared("collie.action", { work, target, receipt });
     const count = workSuggestions(work, liveRoles(target, terminals())).length;
-    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", workId: work.id } });
+    const id = openOverlay({ mod: "collie-chat", kind: "popup", frame: "none", width: 150, height: count * 32 + 8, at: "pointer", props: { view: "action-menu", workId: work.id } });
     setShared("collie.actionOverlay", id);
   }
 
@@ -735,7 +735,7 @@ export default class Inbox extends View {
 
   openSpaceFilter() {
     const options = this.spaceOptions();
-    const id = openOverlay({ mod: "collie-inbox", kind: "popup", frame: "none", width: 240,
+    const id = openOverlay({ mod: "collie-chat", kind: "popup", frame: "none", width: 240,
       height: Math.min(320, options.length * 32 + 8), at: "pointer", props: { view: "space-filter" } });
     setShared("collie.spaceFilterOverlay", id);
   }
@@ -956,7 +956,7 @@ export default class Inbox extends View {
   openAccept(work, target, receipt) {
     setShared("collie.action", { work, target, receipt });
     closeActionOverlay();
-    const id = openOverlay({ mod: "collie-inbox", kind: "dialog", frame: "none", width: 680, height: 520, props: { view: "accept-confirm", workId: work.id } });
+    const id = openOverlay({ mod: "collie-chat", kind: "dialog", frame: "none", width: 680, height: 520, props: { view: "accept-confirm", workId: work.id } });
     setShared("collie.acceptOverlay", id);
   }
 

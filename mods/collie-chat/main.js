@@ -61,6 +61,7 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 import { LABELS } from "./core/labels.js";
+import Inbox from "./inbox.js";
 
 // One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
@@ -212,7 +213,7 @@ function parts(text) {
 
 let bound = false;
 
-export default class Chat extends View {
+class Chat extends View {
   init(_props, cx) {
     const P = props();
     this.origin = P?.terminal ?? null;
@@ -3969,5 +3970,19 @@ export default class Chat extends View {
           this.frameNotify.schedule(cx, this);
         })
         .child(this.row(rows[i], t, "m-")))));
+  }
+}
+
+/** One mod, two shells: the Inbox workbench (a layout block with props.view) and the chat itself.
+ *  The chat is this class; an Inbox block is answered by the Inbox view it holds. */
+export default class Collie extends Chat {
+  init(_props, cx) {
+    if (!(_props?.view ?? props()?.view)) return super.init(_props, cx);
+    this.inbox = new Inbox();
+    return this.inbox.init(_props, cx);
+  }
+
+  render(cx) {
+    return this.inbox ? this.inbox.render(cx) : super.render(cx);
   }
 }

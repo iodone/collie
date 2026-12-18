@@ -12,8 +12,8 @@ if (!process.versions.bun) {
 
 const { CollieService } = await import("../service/main.ts");
 const { serveApi } = await import("./support/api.ts");
-const { projectWork } = await import("../mods/collie-inbox/core/inbox-projection.js");
-const { ticketStage, workLabel, workSuggestions } = await import("../mods/collie-inbox/lib/inbox-queue.js");
+const { projectWork } = await import("../mods/collie-chat/core/inbox-projection.js");
+const { ticketStage, workLabel, workSuggestions } = await import("../mods/collie-chat/lib/inbox-queue.js");
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const scratch = mkdtempSync(join(tmpdir(), "collie-e2e-inbox-"));

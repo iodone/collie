@@ -114,7 +114,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 **shepherdr 已经是了。** 它的界面是一个独立的 React 应用，状态走 WebSocket，执行走 herdr-core，窗口里只留一个跳转提示——这就是「web 化完成」的样子。多端打开靠 tailscale serve：tailnet 里的手机、平板、别的电脑都能开；`service/local-pages.ts` 甚至能把 agent 机器上的 `127.0.0.1:<port>` 页面也搬到 tailnet 上。这台机器没装 tailscale，所以这条路现在是断的。
 
-**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-inbox/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
+**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-chat/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
 
 要 web 化，需要的是 shepherdr 那套结构，而不是把 mod 搬过去：
 
