@@ -145,7 +145,7 @@
                           "id": "collie-list",
                           "type": "block",
                           "content": {
-                            "mod": "collie-inbox",
+                            "mod": "collie-chat",
                             "props": {
                               "view": "queue"
                             }
@@ -159,7 +159,7 @@
                               "id": "collie-ticket-head",
                               "type": "block",
                               "content": {
-                                "mod": "collie-inbox",
+                                "mod": "collie-chat",
                                 "props": {
                                   "view": "head"
                                 }
@@ -183,7 +183,7 @@
                                   "id": "collie-ticket-detail",
                                   "type": "block",
                                   "content": {
-                                    "mod": "collie-inbox",
+                                    "mod": "collie-chat",
                                     "props": {
                                       "view": "detail"
                                     }
@@ -193,7 +193,7 @@
                                   "id": "collie-ticket-receipts",
                                   "type": "block",
                                   "content": {
-                                    "mod": "collie-inbox",
+                                    "mod": "collie-chat",
                                     "props": {
                                       "view": "receipts"
                                     }
@@ -211,7 +211,7 @@
                       "id": "receipts",
                       "type": "block",
                       "content": {
-                        "mod": "collie-inbox",
+                        "mod": "collie-chat",
                         "props": {
                           "view": "receipts-panel"
                         }

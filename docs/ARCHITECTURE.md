@@ -64,14 +64,14 @@ flowchart TB
 | **回执（Receipt）** | 内循环交回的结果 | 只能续接同一个 Task，不能开新 Task |
 | **人** | 裁决者 | 只有需要决定、授权、验收时才被问 |
 
-### 2.2 输入：一个 Message，两个属性
+### 2.2 输入：一个 input，两个属性
 
 | 属性 | 取值 | 决定什么 |
 |:--|:--|:--|
-| `source` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
-| `about` | 新诉求 / 已有 work 的回执 | **能力**：能不能开 Task |
+| `origin` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
+| `about` | `claim`（新诉求）/ `receipt`（已有 work 的回执） | **能力**：能不能开 Task |
 
-来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
+协议里的 `source` 是**发送者的名字**（`gitlab` / `human` / `collie`）；`origin` 是它的类，由它推导。`type` 只留给外部系统的事件类型——人和任务层的输入不带 type，它们是什么由 `origin`、`about` 和有没有 `reply` 决定。来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
 
 ### 2.3 判断：一个 Coordinator，四种动作
 
@@ -115,7 +115,7 @@ flowchart TB
 
 | 类 | 判据 | 存法 | 谁 |
 |:--|:--|:--|
-| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | 输入、判断、待确认的判断、回执、投递 |
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`delivery` |
 | **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
 | **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
 
@@ -123,7 +123,7 @@ flowchart TB
 
 | 词 | 只指 |
 |:--|:--|
-| Message | 任何进入判断面的记录（**含** event） |
+| input | 任何进入判断面的记录。账本里只有这一种输入，不再分 event / message |
 | Task | 执行单元。不再用 Work 指代任何东西 |
 | Inbox 条目 | Task 的状态，或待确认的 Decision |
 | 任务层 | 指 herdr；文档里不再用 herdr 指代它 |
@@ -136,14 +136,10 @@ flowchart TB
 
 | 架构 | 代码现状 |
 |:--|:--|
-| 输入只有 `source` + `about` | 还有 `kind`（event / message，与 `source` 冗余）、`type`（外部事件类型与 Collie 自己的四个标签混在一个字段）；能力只有 `acceptReceipt` 里一句 throw，`retryMessage` 漏了 |
-| 回执是一个事实 | receipt 事实 + `task.ready` message，两个事实描述同一件事 |
 | 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
 | 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
-| 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcome` 是事实的缓存；`lanes.decision_ids` 可由事实推导 |
-| 实体只存当前状态 | task 35 列里只有 4 列被查；`rest` / `absent` / 三个值列并存 |
-| 备忘一个 owner 一行 | `pass_state` 是键级行，一张表混了三种用法 |
-| 没有 `case` | case 仍是事实的一种，13 处读 |
+| 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcomes` 是幂等记录；`lanes.decision_ids` 可由事实推导 |
+| 备忘一个 owner 一行 | 已落地：17 个 pass 走 `memos`；`notifications` 有自己的表；`outcomes` 是幂等记录，等判断面能说出「已执行过」之后删 |
 | 界面标签跟词汇 | 界面仍把条目标成 "Ticket" / "Work" |
 
 ---
@@ -208,6 +204,8 @@ role agent 的 findings / verdict 是局部输出，不回写 Task 状态。
 
 Task 结束时 driver 只交 task-level receipt，三个字段：`summary`、`details`、`proof`。`proof` 是可核验引用；review / verify 的过程证据只能通过 proof 引用。
 
+回执是一个事实：它是任务层说的那条输入（`origin = collie`、`about = receipt`），正文就是回执本身。账本里没有单独的 receipt kind。
+
 回执回到 service，作为一条新输入再走一遍判断面：续接、返工、投递或不动。**回执不能开新 Task。**
 
 ### 4.3 四态与 Inbox
@@ -235,9 +233,9 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 
 | 类 | 表 | 存法 |
 |:--|:--|:--|
-| 事实 | `facts` | 12 个索引列 + `body`；形状归 `protocol/*.schema.json` |
-| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes` | 身份列 + 被查的列 + 一个 JSON 值 |
-| 备忘 | `pass_state` | `(pass, scope, key, value, at)` |
+| 事实 | `facts` | 索引列（`kind` / `id` / `source` / `origin` / `about` / `points_at` / `task_ref` / `object_key` / `at` …）+ `body`；形状归 `protocol/*.schema.json` |
+| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes`、`notifications` | 身份列 + 被查的列 + 一个 `data`——行本身就是那个实体 |
+| 备忘 | `memos` | `(owner, scope, value, at)`——一个 owner 一行 |
 
 写：事实是一次 `INSERT`；实体是行级 upsert；备忘是整体替换。
 
@@ -260,8 +258,8 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 ### 5.3 备份与恢复
 
 - 备份轮次用 `VACUUM INTO` 存一份数据库快照（`collie-state.db`）。
-- `collie state dump` 导出全部表——排序、缩进的文本，可 grep、可 diff；`collie state import` 接受快照或 dump，导入后跑 `PRAGMA integrity_check` 与外键检查。
-- 导入是破坏性的：它替换全部表。
+- `collie service export` 导出全部表——排序、缩进的文本，可 grep、可 diff；两次导出同一状态，diff 为空。
+- 恢复是停服务、把快照文件拷成 `state.db`、再起服务。没有导入路径：一个数据库要么是这个 Collie 的，要么不读。
 
 ### 5.4 清理粒度
 

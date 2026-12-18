@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Ingress } from "../kernel/ingress.ts";
-import { buildMessage, type MessageInput } from "../kernel/message-shape.ts";
+import { buildInput, type Input } from "../kernel/input-shape.ts";
 import { judge, type Verdict } from "../kernel/pipeline.ts";
 
 type Json = Record<string, any>;
@@ -8,7 +8,7 @@ type Json = Record<string, any>;
 const at = "2026-12-07T12:00:00.000Z";
 const digest = (seed: string): string => `sha256:${seed.repeat(64)}`;
 
-const defaults: MessageInput = {
+const defaults: Input = {
   source: "gitlab",
   type: "merge_request.updated",
   object: { kind: "mr", id: "olap/miergo!187", url: "https://git.example/olap/miergo/-/merge_requests/187" },
@@ -20,7 +20,7 @@ const defaults: MessageInput = {
 };
 
 /** A conforming internal Message; the pipeline never learns which adapter produced it. */
-const message = (input: Partial<MessageInput> = {}): Json => buildMessage({ ...defaults, ...input });
+const message = (input: Partial<Input> = {}): Json => buildInput({ ...defaults, ...input });
 /** A Message whose shape has been broken after it was built. */
 const broken = (overrides: Json): Json => ({ ...message(), ...overrides });
 

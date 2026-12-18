@@ -9,7 +9,7 @@ import { CollieService } from "../service/main.ts";
 import { DEFAULT_POLICY } from "../service/settings.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const paths: string[] = [];
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 

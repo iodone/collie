@@ -1,5 +1,5 @@
 #!/bin/sh
-# collie-artifact CLI: publish/list/show/remove, explicit task binding, and the single collie store.
+# collie-artifact CLI: publish/list/show/remove, explicit task binding, and the single artifact library.
 # Runs entirely under a temporary HOME; no Shepherdr artifacts mod and no herdr-app state needed.
 set -eu
 
@@ -85,7 +85,7 @@ const db = openStateDb('$COLLIE_STATE_DIR');
 const root = storeRoot(undefined, db);
 const folder = '$(cd "$WORK" && pwd -P)';
 seedList(root, folder, {
-  prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', agents: [
+  prefix: 'COLL', tasks: [{ id: 42, title: 'Bind artifacts', state: 'todo', agents: [
     { address: 't88', role: 'worker' },
     { address: 't90', role: 'reviewer' },
     { address: 't91', role: 'verifier' },
@@ -139,15 +139,15 @@ if (JSON.stringify(ids) !== JSON.stringify([process.env.PROOF_ID, process.env.TA
 }
 JS
 
-# ---- $COLLIE_ARTIFACTS_HOME picks the store --------------------------------------------------
+# ---- $COLLIE_ARTIFACTS_HOME picks the library -----------------------------------------------
 cd "$WORK"
 ELSEWHERE=$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI publish ./report --title "Elsewhere" --json | json 'd["id"]')
 test -d "$TMP/custom-store/files" || fail "COLLIE_ARTIFACTS_HOME store missing"
-# Its files are in that store; its list is in the state database, and the store picks it up again.
+# Its files are in that library; its list is in the state database, and the library picks it up again.
 test -n "$(ls "$TMP/custom-store/files/$ELSEWHERE" 2>/dev/null)" || fail "COLLIE_ARTIFACTS_HOME files missing"
 test "$(COLLIE_ARTIFACTS_HOME="$TMP/custom-store" $CLI list --json | json 'd["artifacts"].length')" = "1" || fail "COLLIE_ARTIFACTS_HOME list missing"
 
 # ---- no writes under ~/.herdr ---------------------------------------------------------------
 test ! -e "$HOME/.herdr" || fail "wrote ~/.herdr without a legacy store"
 
-echo "ok: collie artifact publish/list/show/remove, collie store"
+echo "ok: collie artifact publish/list/show/remove, artifact library"

@@ -32,8 +32,9 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 |---|---|
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
 | `collie ticket create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
-| `collie decision commit` / `retry` / `deliver` | 校验并提交 CoordinatorResult envelope / 重判一条消息 / 重试仍具 current valid Approval Request 与结构化 final Reply 授权的 `emit_command` |
-| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答独立 Request |
+| `collie decision retry` / `deliver` | 重判一条消息 / 重试仍具 current valid Approval ask 与结构化 final Reply 授权的 `emit_command` |
+| `collie chat turn` | 把人说的话交给 service 判断；不提交判断 |
+| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答一条 ask Decision |
 | `collie inbox list` | 现在有什么在等：Task、仍有意义的 Decision、Question、Receipt |
 | `collie receipt list [--task T]` | 交付回执与它带的凭据 |
 | `collie artifact publish` / `list` / `show` / `export` / `remove` | 凭据；`export --out <dir>` 把文件拷出来 |
@@ -126,86 +127,52 @@ stdout 是 JSON：
 
 一个命令只创建一个 Decision 和 task。标题或 brief 不合法时返回非零退出码，stderr 是错误原因。
 
-### 3.3 `collie decision commit`
+### 3.3 `collie chat turn`
 
 ```sh
-collie decision commit \
+collie chat turn \
   --space <space> \
-  --file /tmp/coordinator-result.json \
+  --message "这次修改应保持哪个接口兼容？" \
   --turn-id turn-123
 ```
 
-`--file -` 从 stdin 读。文件是 `CoordinatorResult` envelope，至少包含一个非空输出：
-
-```json
-{
-  "decision": {
-    "id": "dc_noop2026",
-    "key": "human:turn-123",
-    "space": "collie",
-    "origin": "human",
-    "event_ref": null,
-    "case_ref": "ca_noop2026",
-    "why": "该输入不需要 dispatch、continuation 或 delivery",
-    "decided_by": "coordinator",
-    "decided_at": "2026-11-24T00:00:00Z",
-    "actions": [{ "kind": "noop", "risk_tags": [] }]
-  },
-  "request": null,
-  "message": null
-}
-```
-
-独立 Question Request 不需要伪造 Decision：
-
-```json
-{
-  "decision": null,
-  "request": {
-    "kind": "question",
-    "request_id": "req_scope01",
-    "prompt": "这次修改应保持哪个接口兼容？",
-    "context_ref": "ca_scope01"
-  },
-  "message": null
-}
-```
+`--file <path|->` 从文件或 stdin 读人的话。这个命令只带话，不做判断：service 把这条输入交给判断面，由判断面给出 Decision（执行动作或 `ask`）。Coordinator 输出的 `CoordinatorResult` envelope 由 service 自己跑、自己落库，没有对外的提交命令。
 
 service 会：
 
-- 校验 `--space`、完整 CoordinatorResult schema、来源引用和 action guard，确保 `decision`、`request`、`message` 至少一个非空；
-- 直接追加 envelope 中有效的不可变 Decision 和 / 或独立 Request，只 dispatch Decision actions；Request 永不嵌入 Decision；
-- 允许 headless Event 与交互 Chat 都提交 `decision=null` 的 Question Request；自然语言 `message` 只允许 Chat，Event 必须为 null；
-- 为 Decision 中需要高风险授权的精确 action 创建独立 Approval Request；
-- 对 noop 判断不创建 活跃条目，也不发送通知；只有实际新 Task 或可行动 Request 才通知。
+- 写一条人的输入（`human:turn:<turn-id>`），同一个 turn id 重试拿到的是同一个判断；
+- 把这条输入交给判断者：配置了 Coordinator 就跑它，没有就按确定性兜底规则；
+- 追加判断面给出的不可变 Decision（执行动作或 `ask`），只 dispatch 执行动作；
+- 为 Decision 中需要高风险授权的精确 action 创建 Approval ask（同样是一条带 `ask` 动作的 Decision）；
+- 对 noop 判断不创建活跃条目，也不发送通知；只有实际新 Task 或可行动的 ask 才通知。
 
-Decision 只表示 dispatch / continuation / delivery / noop 判断，不包含 Question、Approval、Request、Card、Accept / Archive / drop / finalization 或其状态。Coordinator 需要业务提问时填写独立 `request`；只需要自然语言回答时仅在 Chat 填写 `message`。
+Decision 的执行动作只有 dispatch / continuation / delivery / noop；问人是它的 `ask` 动作。它不包含 Card、Accept / Archive / drop / finalization 或其状态。
 
-Coordinator invocation 是 CollieService 内部实现。只有完整 envelope 校验通过后才追加输出；调用等待、失败和重试都不创建 Decision、Request、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影，重试引用来源 Message / Case。`--turn-id` 用于整个 envelope 的幂等重试，同一个 turn id 只落一次。
+Coordinator invocation 是 CollieService 内部实现。调用等待、失败和重试都不创建 Decision、ask、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影。`--turn-id` 用于这一轮的幂等重试，同一个 turn id 只落一次。
 
 ### 3.4 `collie question answer / collie decision deliver`
 
-回答独立 Question Request、批准 Approval Request，或 snooze 一个 Request：
+回答一个 ask、批准一个 Approval ask，或 snooze 一个 ask：
 
 ```sh
 collie question answer \
-  --request-id req_question_... \
+  --request-id dc_... \
   --message "采用方案 B，并保留现有接口" \
   --turn-id turn-124
 
 collie question answer \
-  --request-id req_approval_... \
+  --request-id dc_... \
   --option accept \
   --turn-id turn-125
 
 collie question answer \
-  --request-id req_snooze_... \
+  --request-id dc_... \
   --option later \
   --snooze 2026-11-18T09:00:00Z \
   --turn-id turn-126
 ```
 
-普通 ready Task 不需要 Request；可直接接受交付、归档 Task，或发送自由文本 steering：
+普通 ready Task 不需要 ask；可直接接受交付、归档 Task，或发送自由文本 steering：
 
 ```sh
 collie question answer \
@@ -383,8 +350,6 @@ collie service update --yes     # 按 manifest 更新；本地修改保留为 .n
 collie service remove --yes     # 卸掉 Collie 的文件
 collie service backup           # 现在存一份快照，不等十分钟的轮次
 collie service export           # 可 grep、可 diff 的文本
-collie service restore <file>   # 收 dump，也收快照
-collie service migrate          # 老版本的文件搬进库，一次性
 collie service rebuild [backup] # 按备份重建空间
 collie machine sync [--check] [--force] [machine…]
 collie machine reach [--refresh] [--map] [--assistants]

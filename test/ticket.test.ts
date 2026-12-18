@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { CollieService } from "../service/main.ts";
 import { startApiServer } from "../service/answer-server.ts";
+import { askOf } from "../protocol/invariants.mjs";
+import { judge } from "./support/judge.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
@@ -91,7 +93,7 @@ describe("collie ticket create", () => {
 
     // The brief is kept in the Message the ticket created, and in no file.
     expect(existsSync(join(dir, "tickets"))).toBe(false);
-    expect(service.ledger.messages.find((message) => message.type === "human.ticket_requested")).toMatchObject({ content: brief });
+    expect(service.ledger.inputs.find((message) => message.key.startsWith("human:ticket:"))).toMatchObject({ content: brief });
     const queue = await service.inboxSnapshot();
     expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "ready" });
     expect(queue.requests).toEqual([]);
@@ -122,32 +124,28 @@ describe("collie ticket create", () => {
   test("CoordinatorResult continuation reuses the Task and turn_id retry adds no facts", async () => {
     const dir = scratch();
     const agent = fakeAgent();
+    let created: Json = {};
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: judge((job: Json) => job.message.key === "human:turn:turn-duplicate-spawn"
+        ? { decision: { supersedes_ref: created.decision_id, why: "重复派工", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+          title: "重复任务", brief_ref: "/tmp/duplicate.md", base: "current", access: "edit",
+        } }], run: { kind: "build", task_ref: "HAT-42" } }, request: null, message: null }
+        : { decision: { supersedes_ref: created.decision_id, why: "核验同一交付", actions: [], run: { kind: "verify", task_ref: "HAT-42" } }, request: null, message: null }),
     });
-    const created = await service.createTicket({ space: "collie", title: "交付发布方案", brief: "完成发布方案" });
-    const input = {
-      space: "collie", turn_id: "turn-verify-1",
-      result: {
-        decision: { supersedes_ref: created.decision_id, why: "核验同一交付", actions: [], run: { kind: "verify", task_ref: "HAT-42" } },
-        request: null, message: null,
-      },
-    };
-    const continued = await service.commitCoordinatorResult(input);
+    created = await service.createTicket({ space: "collie", title: "交付发布方案", brief: "完成发布方案" });
+    const input = { space: "collie", turn_id: "turn-verify-1", message: "核验同一交付" };
+    const continued = await service.chatTurn(input);
     expect(continued.decision?.id).not.toBe(created.decision_id);
     expect(continued.decision?.run).toMatchObject({ task_ref: "HAT-42" });
     const facts = service.ledger.history("decision").length;
-    const retried = await service.commitCoordinatorResult(input);
+    const retried = await service.chatTurn(input);
     expect(retried).toEqual(continued);
     expect(service.ledger.history("decision")).toHaveLength(facts);
     expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
 
-    await expect(service.commitCoordinatorResult({
-      space: "collie", turn_id: "turn-duplicate-spawn",
-      result: { decision: { supersedes_ref: created.decision_id, why: "重复派工", actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
-        title: "重复任务", brief_ref: "/tmp/duplicate.md", base: "current", access: "edit",
-      } }], run: { kind: "build", task_ref: "HAT-42" } }, request: null, message: null },
-    })).rejects.toThrow("continuation cannot spawn_task");
+    await expect(service.chatTurn({ space: "collie", turn_id: "turn-duplicate-spawn", message: "重复派工" }))
+      .rejects.toThrow("continuation cannot spawn_task");
   });
 
   test("ticket CLI accepts inline and file briefs and shows the v2 projection", async () => {
@@ -176,7 +174,7 @@ describe("collie ticket create", () => {
       expect(shownCode).toBe(0);
       expect(JSON.parse(shownOut)).toMatchObject({
         decision_id: result.decision_id, ticket_ref: "HAT-42", task_ref: "HAT-42", task_state: "ready",
-        kind: "build", decided_by: "coordinator",
+        kind: "build", decided_by: "system",
       });
       expect(JSON.parse(shownOut)).not.toHaveProperty("state");
     }
@@ -287,12 +285,12 @@ describe("a ticket whose Decision names a repository", () => {
     expect(first.deduped).toBeUndefined();
     expect(again.deduped).toBe(true);
     expect(again.decision_id).toBe(first.decision_id);
-    expect(service.ledger.messages.filter((message) => message.type === "human.ticket_requested")).toHaveLength(1);
+    expect(service.ledger.inputs.filter((message) => message.key.startsWith("human:ticket:"))).toHaveLength(1);
     expect(agent.calls.filter((call) => call[0] === "add")).toHaveLength(1);
 
     // A different key is a different ticket.
     await service.createTicket({ space: "collie", title: "Twice", brief: "review it", kind: "review", key: "retry-2" });
-    expect(service.ledger.messages.filter((message) => message.type === "human.ticket_requested")).toHaveLength(2);
+    expect(service.ledger.inputs.filter((message) => message.key.startsWith("human:ticket:"))).toHaveLength(2);
     expect(() => service.createTicket({ space: "collie", title: "x", brief: "y", key: "bad key" })).toThrow("invalid key");
   });
 
@@ -320,34 +318,35 @@ describe("public command surfaces", () => {
 
   test("CoordinatorResult transport persists independent Questions without legacy Decision fields", async () => {
     const dir = scratch();
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
+    const asked = { decision: null, request: { kind: "question", prompt: "Which scope?", context_ref: null,
+      task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null }, message: null };
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, decide: () => asked });
     const base = await serve(service);
-    const response = await post(base, "/coordinator/result", {
-      space: "collie", turn_id: "turn-question",
-      result: { decision: null, request: { kind: "question", prompt: "Which scope?", context_ref: null,
-        task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null }, message: null },
-    });
+    const response = await post(base, "/chat/turn", { space: "collie", turn_id: "turn-question", message: "Which scope?" });
     expect(response.status).toBe(200);
     expect(response.body.decision).toBeNull();
-    expect(response.body.request.kind).toBe("question");
-    expect(service.ledger.decisions).toEqual([]);
-    expect(service.ledger.requests).toHaveLength(1);
+    expect(askOf(response.body.request)?.kind).toBe("question");
+    // An ask is a Decision that asks; it acts on nothing.
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
+    expect(service.ledger.asks).toHaveLength(1);
   });
 
   test("unknown playbooks fail before commit and turn retries stay idempotent", async () => {
     const dir = scratch();
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, workspaces: { collie: { folder: "/repo/collie" } } });
-    const base = await serve(service);
     const envelope = { decision: { why: "noop", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null };
-    const bad = await post(base, "/coordinator/result", {
-      space: "collie", turn_id: "turn-retry-1",
-      result: { ...envelope, decision: { ...envelope.decision, playbook: { name: "missing", version: 1 } } },
+    let turn: Json = { ...envelope, decision: { ...envelope.decision, playbook: { name: "missing", version: 1 } } };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: () => turn,
     });
+    const base = await serve(service);
+    const bad = await post(base, "/chat/turn", { space: "collie", turn_id: "turn-bad-playbook", message: "noop" });
     expect(bad.status).toBe(400);
     expect(service.ledger.decisions).toEqual([]);
-    const payload = { space: "collie", turn_id: "turn-retry-1", result: envelope };
-    const first = await post(base, "/coordinator/result", payload);
-    const second = await post(base, "/coordinator/result", payload);
+    turn = envelope;
+    const payload = { space: "collie", turn_id: "turn-retry-1", message: "noop" };
+    const first = await post(base, "/chat/turn", payload);
+    const second = await post(base, "/chat/turn", payload);
     expect(first.status).toBe(200);
     expect(second.body).toEqual(first.body);
     expect(service.ledger.decisions).toHaveLength(1);

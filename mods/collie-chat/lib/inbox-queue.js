@@ -1,5 +1,5 @@
 import { LABELS } from "../core/labels.js";
-// Pure, read-only Work projections for mods/collie-inbox. No service imports or persisted view state.
+// Pure, read-only Work projections for the chat mod's Inbox shell. No service imports or persisted view state.
 export { projectWork } from "../core/inbox-projection.js";
 const time = (value) => Date.parse(value ?? "") || 0;
 const numericTime = (value) => typeof value === "number" ? value : time(value);

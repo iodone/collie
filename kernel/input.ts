@@ -1,12 +1,11 @@
-import { laneKeyFor, objectKey } from "./message-shape.ts";
+import { laneKeyFor, objectKey } from "./input-shape.ts";
 
 type Json = Record<string, any>;
 
-export interface HumanMessageInput {
+export interface HumanInput {
   id: string;
   space: string;
   key: string;
-  type: string;
   title: string;
   dataRef: string;
   dataDigest: string;
@@ -14,20 +13,22 @@ export interface HumanMessageInput {
   repodir?: string;
   /** The body, as the words were received. The ledger keeps it with the envelope. */
   content?: string;
+  /** The Task action the person asks for. The entry records it; the judge decides. */
+  intent?: { kind?: string; task_ref?: string };
 }
 
-/** The one envelope for a person's words. It is a Message, never a synthetic Event. */
-export function humanMessage(input: HumanMessageInput): Json {
+/** The one envelope for a person's words: an input like any other. */
+export function humanInput(input: HumanInput): Json {
   return {
     id: input.id,
     source: "human",
     key: input.key,
-    type: input.type,
     object: { kind: "none", id: input.id },
     title: input.title,
     data_ref: input.dataRef,
     data_digest: input.dataDigest,
     ...(input.content === undefined ? {} : { content: input.content }),
+    ...(input.intent ? { intent: input.intent } : {}),
     hops: 0,
     received_at: input.at,
     merge: {

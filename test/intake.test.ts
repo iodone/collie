@@ -27,7 +27,7 @@ describe("generic intake", () => {
       expect(event).not.toHaveProperty("project");
       // The body is kept with the event: a redelivery of the same identity cannot overwrite what
       // the ledger recorded.
-      expect(event.data_ref).toBe(`collie:fact:event:${event.id}`);
+      expect(event.data_ref).toBe(`collie:fact:input:${event.id}`);
       // The delivery id is not part of the Message: it identifies a delivery, not an object.
       expect(JSON.parse(event.content)).not.toHaveProperty("native_id");
     } finally { rmSync(dir, { recursive: true, force: true }); }

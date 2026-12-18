@@ -1,14 +1,12 @@
 // Collie's one database: what the service keeps between runs. IO only — the shapes are the
 // kernel's and the protocol's, and a table's columns are the keys the service filters on.
 //
-// What the system asks for is a column; what it only carries is a value on the row that owns it
-// (`facts.body`, `tasks.agents`, `artifacts.versions`, `lanes.decision_ids`, `pass_state.value`).
+// What the system asks for is a column; what it only carries is the row's own value
+// (`facts.body`, an entity's `data`, a memo's `value`).
 
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-
-export const SCHEMA_VERSION = 5;
 
 
 /** A list's automations, as rows: what a list is asked for by (its id and its place) is a column,
@@ -23,95 +21,65 @@ const automationsTable = (schema: string): string => `CREATE TABLE IF NOT EXISTS
 const automationsIndex = (schema: string): string =>
   `CREATE INDEX IF NOT EXISTS ${schema}.automations_id ON automations(list_id, id)`;
 
-/** What a database written by an older Collie needs before it is this one, by the version it was
- *  written with: columns added to a table that already exists, and a table that took over what a
- *  column held. A new database has them from its own CREATE TABLE, so these run only for a
- *  database that was already there. Each step names the schema it runs in, so a snapshot attached
- *  for a restore is brought up the same way. */
-const UPGRADES: Record<number, (schema: string) => string[]> = {
-  1: (schema) => [`ALTER TABLE ${schema}.tasks ADD COLUMN object_kind TEXT`, `ALTER TABLE ${schema}.tasks ADD COLUMN object_id TEXT`],
-  2: (schema) => [
-    automationsTable(schema),
-    automationsIndex(schema),
-    // A list that never had automations holds NULL there; one that had an empty list holds `[]`.
-    `INSERT INTO ${schema}.automations (list_id, position, id, body)
-       SELECT list_id, key, COALESCE(json_extract(value, '$.id'), key + 1), value
-       FROM ${schema}.task_lists, json_each(${schema}.task_lists.automations)
-       WHERE ${schema}.task_lists.automations IS NOT NULL`,
-    `ALTER TABLE ${schema}.task_lists DROP COLUMN automations`,
-  ],
-  // v3 added the briefs table; v4 dropped it again, so a v2 database needs nothing from v3.
-  3: () => [],
-  // A rendered brief is handed to the Task adapter and kept nowhere: the Task's own row holds it.
-  4: (schema) => [
-    `DROP TABLE IF EXISTS ${schema}.briefs`,
-    `CREATE INDEX IF NOT EXISTS ${schema}.facts_message_key ON facts(key) WHERE kind = 'message'`,
-  ],
-};
-
-/** Brings a schema written by an older Collie up to this one. A restore runs it on the snapshot it
- *  attached, so an older backup is read as what this Collie keeps. */
-export function upgradeSchema(db: Database, schema: string, from: number): void {
-  for (let version = from; version < SCHEMA_VERSION; version++) {
-    for (const statement of (UPGRADES[version]?.(schema) ?? [])) db.run(statement);
-  }
-}
-
 const SCHEMA: string[] = [
+  // Entities: what identifies a row and what it is filtered by are columns; the row itself is
+  // `data`, so a key it has is there and a key it never had is not.
   `CREATE TABLE IF NOT EXISTS task_lists (
      list_id INTEGER PRIMARY KEY,
      folder  TEXT NOT NULL UNIQUE,
-     kind    TEXT NOT NULL,
-     name    TEXT NOT NULL,
      slug    TEXT NOT NULL,
      prefix  TEXT NOT NULL,
      next    INTEGER NOT NULL,
-     rest    TEXT
+     data    TEXT NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS tasks (
      list_id     INTEGER NOT NULL REFERENCES task_lists(list_id) ON DELETE CASCADE,
      id          INTEGER NOT NULL,
-     title       TEXT,
-     prompt      TEXT,
-     mode        TEXT,
-     state       TEXT CONSTRAINT task_state CHECK (state IN ('todo','running','ready','done')),
-     created_at  INTEGER,
-     started_at  INTEGER,
-     ready_at    INTEGER,
-     done_at     INTEGER,
-     done_by     TEXT,
+     state       TEXT NOT NULL CONSTRAINT task_state CHECK (state IN ('todo','running','ready','done')),
      space       TEXT,
-     project     TEXT,
-     worktree    TEXT,
-     branch      TEXT,
-     base        TEXT,
-     head        TEXT,
-     ended_at    INTEGER,
-     summary     TEXT,
-     details     TEXT,
-     proof_id    TEXT,
-     proof_title TEXT,
-     archived    INTEGER,
-     playbook    TEXT,
-     agents_md   TEXT,
-     base_set    INTEGER,
-     agent       TEXT,
-     model       TEXT,
-     ready_turns TEXT,
-     queued_at   INTEGER,
-     scheduled_for INTEGER,
-     attention   TEXT,
      object_kind TEXT,
      object_id   TEXT,
-     agents      TEXT,
-     backup      TEXT,
-     rest        TEXT,
-     absent      TEXT,
+     created_at  INTEGER,
+     data        TEXT NOT NULL,
      PRIMARY KEY (list_id, id)
    )`,
-  `CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, space)`,
-  automationsTable("main"),
-  automationsIndex("main"),
+  `CREATE INDEX IF NOT EXISTS tasks_state  ON tasks(state, space)`,
+  `CREATE INDEX IF NOT EXISTS tasks_object ON tasks(object_kind, object_id)`,
+  `CREATE TABLE IF NOT EXISTS automations (
+     list_id  INTEGER NOT NULL REFERENCES task_lists(list_id) ON DELETE CASCADE,
+     position INTEGER NOT NULL,
+     id       INTEGER,
+     data     TEXT NOT NULL,
+     PRIMARY KEY (list_id, position)
+   )`,
+  `CREATE INDEX IF NOT EXISTS automations_id ON automations(list_id, id)`,
+  `CREATE TABLE IF NOT EXISTS artifacts (
+     library  TEXT NOT NULL,
+     folder   TEXT NOT NULL,
+     id       TEXT NOT NULL,
+     slug     TEXT,
+     position INTEGER NOT NULL,
+     task     TEXT,
+     data     TEXT NOT NULL,
+     PRIMARY KEY (library, folder, id)
+   )`,
+  `CREATE INDEX IF NOT EXISTS artifacts_id   ON artifacts(library, id)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_slug ON artifacts(library, slug)`,
+  `CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts(library, task)`,
+  `CREATE TABLE IF NOT EXISTS lanes (
+     lane_key       TEXT PRIMARY KEY,
+     input_id       TEXT NOT NULL,
+     open           INTEGER NOT NULL,
+     cooldown_until TEXT,
+     owed           INTEGER,
+     data           TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS notifications (
+     id   TEXT PRIMARY KEY,
+     at   TEXT NOT NULL,
+     data TEXT NOT NULL
+   )`,
+  // Facts: the append-only history. What a fact is about is a column; the fact itself is `body`.
   `CREATE TABLE IF NOT EXISTS facts (
      seq        INTEGER PRIMARY KEY,
      kind       TEXT NOT NULL,
@@ -125,58 +93,34 @@ const SCHEMA: string[] = [
      object_key TEXT,
      at         TEXT,
      changed_at TEXT,
+     origin     TEXT,            -- event | human | collie（只对 kind = 'input' 有意义）
+     about      TEXT,            -- claim | receipt（只对 kind = 'input' 有意义）
      body       TEXT NOT NULL
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS facts_id     ON facts(kind, id)`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS facts_event  ON facts(source, key) WHERE kind = 'event'`,
-  `CREATE INDEX IF NOT EXISTS facts_message_key    ON facts(key) WHERE kind = 'message'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS facts_event  ON facts(source, key) WHERE kind = 'input' AND origin = 'event'`,
+  `CREATE INDEX IF NOT EXISTS facts_key    ON facts(kind, key)`,
+  `CREATE INDEX IF NOT EXISTS facts_reply  ON facts(json_extract(body, '$.reply')) WHERE kind = 'input'`,
   `CREATE INDEX IF NOT EXISTS facts_points ON facts(kind, points_at)`,
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,
   `CREATE INDEX IF NOT EXISTS facts_object ON facts(kind, object_key)`,
   `CREATE INDEX IF NOT EXISTS facts_space  ON facts(kind, space, at)`,
-  `CREATE TABLE IF NOT EXISTS artifacts (
-     store     TEXT NOT NULL,
-     folder    TEXT NOT NULL,
-     id        TEXT NOT NULL,
-     slug      TEXT NOT NULL,
-     position  INTEGER NOT NULL,
-     title     TEXT,
-     task      TEXT,
-     created   INTEGER,
-     version   INTEGER,
-     at        INTEGER,
-     publisher TEXT,
-     versions  TEXT,
-     files     TEXT,
-     rest      TEXT,
-     PRIMARY KEY (store, folder, id)
-   )`,
-  `CREATE INDEX IF NOT EXISTS artifacts_id     ON artifacts(store, id)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_slug   ON artifacts(store, slug)`,
-  `CREATE INDEX IF NOT EXISTS artifacts_task   ON artifacts(store, task)`,
-  `CREATE TABLE IF NOT EXISTS lanes (
-     lane_key       TEXT PRIMARY KEY,
-     event_id       TEXT,
-     open           INTEGER,
-     dispatch       TEXT,
-     cooldown_until INTEGER,
-     owed           INTEGER,
-     decision_ids   TEXT
-   )`,
-  `CREATE TABLE IF NOT EXISTS imported (
-     kind  TEXT NOT NULL,
-     store TEXT NOT NULL,
-     key   TEXT NOT NULL,
-     at    TEXT,
-     PRIMARY KEY (kind, store, key)
-   )`,
-  `CREATE TABLE IF NOT EXISTS pass_state (
-     pass  TEXT NOT NULL,
-     scope TEXT NOT NULL,
-     key   TEXT NOT NULL,
+  // Memos: what a pass keeps between its rounds. One row per owner and scope; the pass's whole
+  // state is that row's value.
+  `CREATE TABLE IF NOT EXISTS memos (
+     owner TEXT NOT NULL,
+     scope TEXT NOT NULL DEFAULT '',
      value TEXT NOT NULL,
      at    TEXT,
-     PRIMARY KEY (pass, scope, key)
+     PRIMARY KEY (owner, scope)
+   )`,
+  // What a turn already did, by kind and turn: a retried turn does not run twice.
+  `CREATE TABLE IF NOT EXISTS outcomes (
+     kind TEXT NOT NULL,
+     key  TEXT NOT NULL,
+     data TEXT NOT NULL,
+     at   TEXT,
+     PRIMARY KEY (kind, key)
    )`,
 ];
 
@@ -200,8 +144,8 @@ export function checkIntegrity(db: Database, what: string): void {
   if (broken.length) throw new Error(`${what}: ${broken.length} row(s) break a foreign key, the first in ${broken[0].table}`);
 }
 
-/** The state directory's database: created with its schema when it is new, and refused when a
- *  newer Collie wrote it. */
+/** The state directory's database, with its tables. There is no older shape to bring up: a
+ *  database is this one, or it is not read. */
 export function openStateDb(stateDir: string): Database {
   const path = join(stateDir, "state.db");
   mkdirSync(stateDir, { recursive: true });
@@ -209,19 +153,6 @@ export function openStateDb(stateDir: string): Database {
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA foreign_keys = ON");
-  const version = Number((db.query("PRAGMA user_version").get() as { user_version: number }).user_version);
-  if (version > SCHEMA_VERSION) {
-    db.close();
-    throw new Error(`${path} was written by a newer Collie (schema ${version}, this one reads ${SCHEMA_VERSION})`);
-  }
-  if (version < SCHEMA_VERSION) {
-    db.transaction(() => {
-      for (const statement of SCHEMA) db.run(statement);
-      // A database that was already here, written by an older Collie, gets what was added to its
-      // tables since; a new one has those from its own CREATE TABLE.
-      if (version >= 1) upgradeSchema(db, "main", version);
-      db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-    })();
-  }
+  db.transaction(() => { for (const statement of SCHEMA) db.run(statement); })();
   return db;
 }

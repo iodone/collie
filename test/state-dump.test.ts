@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { importState } from "../plugins/state/migrate.ts";
 import { CollieService } from "../service/main.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -40,9 +39,8 @@ function fakeAgent() {
 }
 
 describe("collie state dump", () => {
-  test("a dump of a database reimported from that dump is the same text", async () => {
+  test("the dump is sorted, indented text a person can grep and diff", async () => {
     const dir = scratch();
-    const target = scratch();
     try {
       const service = new CollieService({
         stateDir: dir, ruleset, workspaces: { collie: { folder: "/repo/collie" } }, agent: fakeAgent(),
@@ -55,14 +53,9 @@ describe("collie state dump", () => {
       // The text a person greps: one table per key, one row per line, nothing that depends on when
       // it was printed.
       expect(dump.startsWith('{\n  "')).toBe(true);
-      for (const table of ["artifacts", "facts", "lanes", "pass_state", "task_lists", "tasks"]) expect(dump).toContain(`"${table}": [`);
+      for (const table of ["artifacts", "facts", "lanes", "memos", "task_lists", "tasks"]) expect(dump).toContain(`"${table}": [`);
       expect(dump).toContain('"kind": "decision"');
 
-      const restored = openStateDb(target);
-      importState(restored, JSON.parse(dump));
-      expect(dumpText(restored)).toBe(dump);
-      expect((restored.query("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check).toBe("ok");
-      restored.close();
     } finally {
       while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true });
     }

@@ -1,4 +1,4 @@
-// Active Work comes only from Tasks and already-pending Requests. Decision facts are metadata.
+// Active Inbox items come only from Tasks and pending asks. Decision facts are metadata.
 const canonical = (value) => (typeof value === "string" || typeof value === "number") && String(value)
   ? String(value)
   : null;

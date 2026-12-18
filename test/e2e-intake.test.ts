@@ -69,7 +69,7 @@ describe("Collie native client e2e", () => {
     expect(response.results).toHaveLength(1);
     expect(response.results[0].decision).toMatchObject({ why: "e2e intake needs no execution" });
     expect(response.results[0].decision).not.toHaveProperty("state");
-    expect(service.ledger.events).toHaveLength(1);
+    expect(service.ledger.inputs).toHaveLength(1);
     expect(service.ledger.decisions).toHaveLength(1);
   });
 
@@ -93,7 +93,7 @@ describe("Collie native client e2e", () => {
     const service = new CollieService({
       stateDir: dir, configDir: dir, ruleset, agent: { run },
       workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
-      decide: (job) => job.message.type === "task.ready" ? ({
+      decide: (job) => job.message.source === "collie" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({

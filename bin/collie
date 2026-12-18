@@ -321,22 +321,6 @@ async function questionCommand(root: string, state: string | undefined, args: st
 
 async function decisionCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
-  if (sub === "commit") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--file", "--turn-id"] });
-    const base = rootOf(flags);
-    const file = text(flags, "file") ?? "-";
-    const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
-    let result: any;
-    try {
-      result = JSON.parse(raw);
-    } catch (error) {
-      throw new InstallError(`invalid CoordinatorResult JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    printJson(await post(base, "/coordinator/result", {
-      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
-    }, text(flags, "state-dir") ?? state));
-    return 0;
-  }
   if (sub === "retry") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--message"] });
     const base = rootOf(flags);
@@ -349,7 +333,24 @@ async function decisionCommand(root: string, state: string | undefined, args: st
     printJson(await post(base, "/deliver", { decisionId: required(flags, "decision") }, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie decision takes commit, retry or deliver");
+  throw new UsageError("collie decision takes retry or deliver");
+}
+
+/** A person's turn in Chat. The service judges it; this command only carries the words. */
+async function chatCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "turn") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--message", "--file", "--title", "--turn-id"] });
+    const base = rootOf(flags);
+    const file = text(flags, "file");
+    const message = file ? (file === "-" ? await stdinText() : readFileSync(file, "utf8")) : required(flags, "message");
+    printJson(await post(base, "/chat/turn", {
+      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null,
+      message, title: text(flags, "title") ?? null, turn_id: text(flags, "turn-id") ?? null,
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie chat takes turn");
 }
 
 /** What the installer beside this entry answers, by the verb a person types. Installing Collie's
@@ -411,22 +412,12 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(health)}\n`);
     return 0;
   }
-  // This machine's own data: a snapshot now, a restore, the text a person diffs, the one-shot
-  // import of an older Collie's files, and the spaces a backup would recreate.
+  // This machine's own data: a snapshot now, the text a person diffs, and the spaces a backup
+  // would recreate. Restoring a snapshot is stopping the service and copying the file over
+  // `state.db`: a database is this Collie's, or it is not read.
   if (sub === "backup") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
     printJson(await post(rootOf(flags), "/backup", {}, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "restore") {
-    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
-    const file = rest[0];
-    if (!file) throw new UsageError("collie service restore needs the dump to read");
-    const path = resolve(expandUser(file));
-    // A dump is the tables as JSON; a backup round's snapshot is the database itself, which the
-    // service reads where it lies.
-    const body = isSnapshot(path) ? { database: path } : JSON.parse(readFileSync(path, "utf8"));
-    printJson(await post(rootOf(flags), "/state/import", body, text(flags, "state-dir") ?? state));
     return 0;
   }
   if (sub === "export") {
@@ -435,28 +426,13 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(await get(rootOf(flags), "/state/dump", text(flags, "state-dir") ?? state), 2)}\n`);
     return 0;
   }
-  if (sub === "migrate") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
-    printJson(await post(rootOf(flags), "/state/migrate", {}, text(flags, "state-dir") ?? state));
-    return 0;
-  }
   if (sub === "rebuild") {
     // No backup named: the latest one.
     const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
     printJson(await post(rootOf(flags), "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export, migrate or rebuild");
-}
-
-/** Whether a file is a SQLite database: what a backup round saves Collie's own state as. */
-function isSnapshot(path: string): boolean {
-  let fd: number;
-  try { fd = openSync(path, "r"); } catch { return false; }
-  try {
-    const head = Buffer.alloc(15);
-    return readSync(fd, head, 0, 15, 0) === 15 && head.toString("latin1") === "SQLite format 3";
-  } finally { closeSync(fd); }
+  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, export or rebuild");
 }
 
 /** What happened while the window was closed, taken: each is shown once. */
@@ -585,11 +561,12 @@ const USAGE = `usage: collie [-h] <group> <operation> [--args…]
 Every command is two words: a group is the thing a person deals with, an operation is what to do
 with it. Nothing follows the operation but its flags, and the one object the operation names.
 
-Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches all of it
+Collie's surface — the coordinator's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
   ticket       create adopt show
   question     answer
-  decision     commit retry deliver
+  decision     retry deliver
+  chat         turn
   message      read
   inbox        list
   receipt      list
@@ -663,6 +640,7 @@ async function main(argv: string[]): Promise<number> {
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
+    case "chat": return chatCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "message": return messageCommand(homedir(), undefined, rest);
     case "inbox": return inboxCommand(homedir(), rest);

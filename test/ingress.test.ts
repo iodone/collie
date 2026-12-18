@@ -149,8 +149,8 @@ describe("pull sources", () => {
 
       const first = await service.pollSources();
       expect(first.polled["miergo-mrs"]).toMatchObject({ events: 1, refused: 0, errors: [] });
-      expect(service.ledger.events).toHaveLength(1);
-      expect(service.ledger.events[0].key).toBe("olap/miergo!187@2026-12-07T11:38:58.555+08:00");
+      expect(service.ledger.inputs).toHaveLength(1);
+      expect(service.ledger.inputs[0].key).toBe("olap/miergo!187@2026-12-07T11:38:58.555+08:00");
 
       // Not due yet: nothing is read.
       expect(await service.pollSources()).toEqual({ polled: {} });
@@ -159,7 +159,7 @@ describe("pull sources", () => {
       // Forced: the same revision is read again and is a duplicate, so no second Event.
       const again = await service.pollSources("miergo-mrs");
       expect(again.polled["miergo-mrs"]).toMatchObject({ events: 1 });
-      expect(service.ledger.events).toHaveLength(1);
+      expect(service.ledger.inputs).toHaveLength(1);
       const state = service.ingressView().activity;
       expect(state.sources["miergo-mrs"].counts).toMatchObject({ accepted: 1, duplicate: 1, refused: 0 });
       expect(state.sources["miergo-mrs"].last_error).toBeNull();
@@ -189,7 +189,7 @@ describe("pull sources", () => {
       const result = await service.pollSources("miergo-mrs");
       expect(reads).toBe(0);
       expect(result.polled["miergo-mrs"].error).toContain("no token in the vault");
-      expect(service.ledger.events).toHaveLength(0);
+      expect(service.ledger.inputs).toHaveLength(0);
     } finally {
       if (previous === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previous;
       rmSync(dir, { recursive: true, force: true });

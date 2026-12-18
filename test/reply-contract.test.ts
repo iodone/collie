@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { replyInput } from "../service/reply-input.ts";
-import { replyPayload } from "../mods/collie-inbox/core/reply-payload.js";
+import { replyPayload } from "../mods/collie-chat/core/reply-payload.js";
 
 // The Inbox's payload and the service's Reply contract, checked against each other. Each side
 // used to be tested only with a payload the other side never sends, which is how the Inbox's

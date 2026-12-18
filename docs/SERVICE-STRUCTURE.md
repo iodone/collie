@@ -27,7 +27,7 @@ plugins/                 # 只做 IO，不做判断
   runtime/runner.ts      # hc / herdr-app / git / magick / tar 的运行与 JSON 读取
   herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
   herdr/launch.ts  herdr/restart.ts  herdr/sessions.ts
-  task/worktree.ts  task/store.ts  machines/remote-install.ts  artifacts/store.ts
+  task/worktree.ts  task/store.ts  machines/remote-install.ts  artifacts/library.ts
 service/
   main.ts                # 装配 + 生命周期
   answer-server.ts       # HTTP 面：一个 API，CLI 的命令路由与 ingress 契约都在上面

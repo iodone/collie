@@ -41,7 +41,7 @@ type CoordinatorResult = {
 }
 ```
 
-Use `collie decision commit` for this envelope. The service appends a valid Decision and / or Request directly and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent Question Request; neither may fabricate a Decision just to ask. Natural-language `message` is Chat-only and must be null for Event.
+The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
 
 A Decision is an immutable judgment only about dispatching or continuing work, delivery, or noop. It has no lifecycle state and never contains a Question, Approval Request, Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
 
@@ -107,10 +107,11 @@ Read `snapshot.active` in the current Case. When the input belongs to an existin
 ```
 
 ```sh
-collie decision commit --space <space> --file <path|-> [--repodir <dir>] [--turn-id <id>]
+collie chat turn --space <space> (--message <words> | --file <path|->) [--repodir <dir>] [--turn-id <id>]
 ```
 
-- `--file -` reads the CoordinatorResult envelope from stdin.
+- This carries what the person said. The service judges it; you do not.
+- `--file -` reads the words from stdin.
 - `--repodir` is the repository directory the Task runs in; it defaults to the Space's folder.
 - Reuse the same `--turn-id` when retrying.
 - Continuing an existing Task always appends a new Decision and reuses its current Task ref; never revise the old Decision or create a same-ID revision.

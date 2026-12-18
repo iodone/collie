@@ -1,5 +1,5 @@
-import { checkEventAcceptable } from "../protocol/invariants.mjs";
-import { laneKeyFor, objectKey } from "./message-shape.ts";
+import { checkInputAcceptable } from "../protocol/invariants.mjs";
+import { laneKeyFor, objectKey } from "./input-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -7,8 +7,8 @@ export interface Dispatch {
   kind: "coordinator" | "record_only";
   laneKey: string;
   space: string | null;
-  /** The Message being judged. External Event is one source; human input is another. */
-  message: Json;
+  /** The input being judged, whatever its source. */
+  input: Json;
 }
 
 interface Lane {
@@ -49,7 +49,7 @@ export class Ingress {
     // judge() owns the verdict on what a Message may say and refuses before it calls here; what
     // Ingress needs from the same check is which kind of lane this Message gets, so it reads that
     // answer and never throws a verdict of its own.
-    const { record_only: recordOnly } = checkEventAcceptable(input);
+    const { record_only: recordOnly } = checkInputAcceptable(input);
     const dedupeKey = `${input.source}:${input.key}`;
     const previous = this.#events.get(dedupeKey);
     if (previous) {
@@ -78,7 +78,7 @@ export class Ingress {
 
     if (recordOnly) {
       const dispatch: Dispatch = {
-        kind: "record_only", laneKey, space: spaceFor(input), message: event,
+        kind: "record_only", laneKey, space: spaceFor(input), input: event,
       };
       this.#lanes.set(laneKey, { event, open: old?.open ?? false, dispatch });
       return { status: "recorded", event, dispatches: [dispatch] };
@@ -98,7 +98,7 @@ export class Ingress {
       return { status: "merged", event, dispatches: [] };
     }
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), message: event };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), input: event };
     this.#lanes.set(laneKey, { event, open: true, dispatch, cooldown_until: undefined, owed: false });
     return { status: "accepted", event, dispatches: [dispatch] };
   }

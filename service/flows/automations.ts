@@ -39,7 +39,21 @@ export type AutoOptions = {
   machine: LaunchMachine; templates: string; worktreesRoot: string;
   /** Where the command was typed: its directory, its terminal, its Space. */
   cwd?: string; me?: string; space?: string;
+  /** What an automation asks for when it fires. The entry records it; the judge decides whether a
+   *  Task is created at all, and the service's own spawn path creates it. */
+  onFire: (request: FireRequest) => Promise<FireOutcome>;
+  /** Whether a Task is this automation's own, so it never sets itself off again. The service
+   *  remembers what each Task it spawned was for; a Task row that still says so counts too. */
+  ownsTask?: (automation: Json, ref: string) => boolean;
 };
+
+/** What fired, in the words the Task would start from and the launch it asked for. */
+export type FireRequest = {
+  folder: string; automation: Json; why: string; title: string; prompt: string;
+  space: string; mode: "here" | "worktree"; agent: string | null; parent: string | null;
+};
+/** What the judge left: the Decision, the Task it spawned if any, and why nothing started. */
+export type FireOutcome = { decision: string | null; task: string | null; error?: string };
 
 /** How a task is now, as events read it. Another machine's come this way too (`auto feed`). */
 export async function taskFacts(input: { store: Store; task: Json; run: RuntimeRunner; now: number; home: string }): Promise<Json> {
@@ -161,90 +175,99 @@ export function fromEvents(input: { store: Store; automation: Json; feeds: Recor
 
 /** Adds the automation's task again and starts it (or queues it, as start would). Returns the
  *  task. A start that fails is the automation's last error, and the task needs the person. */
-export async function fire(input: AutoOptions & { store: Store; automation: Json; why: string; brief?: string | null }): Promise<Json> {
-  const { store, automation: a, now } = input;
+export async function fireAsk(input: AutoOptions & { automation: Json; folder: string; why: string; brief?: string | null }): Promise<FireOutcome> {
+  const a = input.automation;
   let prompt = a.prompt || "";
   if (input.brief) prompt = prompt.trim() ? `${prompt.replace(/\s+$/, "")}\n\n${input.brief}` : input.brief;
-  const mode = a.mode ?? (worktreesOn({ settings: input.settings, folder: store.loc.folder, kind: store.loc.kind }) ? "worktree" : "here");
-  const task: Json = {
-    id: store.data.next, title: a.title, prompt, mode, state: "todo",
-    created_at: now, started_at: null, ready_at: null, done_at: null, done_by: null,
-    space: a.space ?? null, project: null, worktree: null, branch: null, base: null, start: null,
-    agents: [], progress: null, summary: null, details: null, proof: null, depends_on: [],
-    automation: a.id, ...(a.agent ? { agent: a.agent } : {}),
-  };
-  store.data.next += 1;
-  store.data.tasks.push(task);
-  const record: Json = { at: now, why: input.why, task: store.ref(task) };
-  if (a.from && EVENTS.includes(input.why.split(":")[0])) record.from = fromText(a.from);
+  const kind = locate(input.root, input.folder).kind;
+  const mode = a.mode ?? (worktreesOn({ settings: input.settings, folder: input.folder, kind }) ? "worktree" : "here");
   try {
     if (!a.space) throw new Error("It has no space to start in.");
-    const argv = workerArgv({ settings: input.settings, folder: store.loc.folder, space: a.space, task });
-    const parent = a.parent ?? null;
-    const reason = await waitReason({ root: input.root, settings: input.settings, store, task, now, run: input.run });
-    if (reason) {
-      task.queued_at = now;
-      task.queue = { argv, space: a.space, parent };
-      record.queued = reason;
-    } else {
-      await beginTask({
-        store, task, space: a.space, argv, now, run: input.run, settings: input.settings, machine: input.machine,
-        templates: input.templates, worktreesRoot: input.worktreesRoot, main: store.loc.folder, kind: store.loc.kind, parent,
-      });
-    }
-    delete a.last_error;
+    return await input.onFire({
+      folder: input.folder, automation: a, why: input.why, title: a.title, prompt,
+      space: a.space, mode, agent: a.agent ?? null, parent: a.parent ?? null,
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    record.error = message;
-    a.last_error = { at: now, message, kind: "start" };
-    task.attention = `Couldn't start: ${message}`;
+    return { decision: null, task: null, error: error instanceof Error ? error.message : String(error) };
   }
-  a.last_run = now;
-  a.last_task = store.ref(task);
-  a.runs = [...(a.runs ?? []).slice(-9), record];
-  store.dirty = true;
-  return task;
 }
 
-/** Fires this folder's automations that are due: their time came (once), or an event they hear
- *  (once per event). */
-export async function automationsPass(input: AutoOptions & { store: Store; seen: Json; report: Json; feeds?: Record<string, Json | Error> }): Promise<void> {
-  const { store, seen, report, now } = input;
+/** What the judge left, written to the automation's own record. */
+export function fireRecord(input: { store: Store; automation: Json; why: string; outcome: FireOutcome; now: number }): void {
+  const { store, automation: a, now } = input;
+  const outcome = input.outcome;
+  const record: Json = { at: now, why: input.why };
+  if (a.from && EVENTS.includes(input.why.split(":")[0])) record.from = fromText(a.from);
+  record.decision = outcome.decision;
+  record.task = outcome.task;
+  if (outcome.error) {
+    record.error = outcome.error;
+    a.last_error = { at: now, message: outcome.error, kind: "start" };
+  } else {
+    delete a.last_error;
+  }
+  a.last_run = now;
+  a.last_task = outcome.task;
+  a.runs = [...(a.runs ?? []).slice(-9), record];
+  store.dirty = true;
+}
+
+export async function automationsPass(input: AutoOptions & { folder: string; seen: Json; report: Json; feeds?: Record<string, Json | Error> }): Promise<void> {
+  const { seen, report, now } = input;
+  const store = openStore(input.root, locate(input.root, input.folder));
   const autos = (store.data.automations ?? []).filter((a: Json) => !a.paused);
-  if (autos.length === 0) return;
-  const layers = (space?: string | null) => settingsLayers({ settings: input.settings, folder: store.loc.folder, ...(space ? { space } : {}) });
-  const enabled = settingsFor(layers()).automations?.enabled !== false;
-  const happened = autos.some((a: Json) => a.on && !a.from)
-    ? await eventsIn({ store, seen, run: input.run, now, home: input.home }) : [];
-  for (const a of autos) {
-    const on = a.space ? settingsFor(layers(a.space)).automations?.enabled !== false : enabled;
-    const whys: [string, string | null][] = [];
-    if (a.every && a.next_run && now >= a.next_run) {
-      a.next_run = nextRun(a.every, now);
-      store.dirty = true;
-      whys.push(["time", null]);
-    }
-    if (a.from) {
-      // Another folder's: its record moves on also while it's off (Settings), as its own folder's does.
-      for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now }) : []) {
-        if (a.on.includes(event) && matches(a, facts)) {
-          const where = a.from.machine ? `${a.from.machine}:` : "";
-          whys.push([`${event}: ${where}${facts.ref}`, eventBrief(event, facts, a.from)]);
+  const due: { a: Json; why: string; brief: string | null }[] = [];
+  if (autos.length) {
+    const layers = (space?: string | null) => settingsLayers({ settings: input.settings, folder: input.folder, ...(space ? { space } : {}) });
+    const enabled = settingsFor(layers()).automations?.enabled !== false;
+    const happened = autos.some((a: Json) => a.on && !a.from)
+      ? await eventsIn({ store, seen, run: input.run, now, home: input.home }) : [];
+    for (const a of autos) {
+      const on = a.space ? settingsFor(layers(a.space)).automations?.enabled !== false : enabled;
+      const whys: [string, string | null][] = [];
+      if (a.every && a.next_run && now >= a.next_run) {
+        a.next_run = nextRun(a.every, now);
+        store.dirty = true;
+        whys.push(["time", null]);
+      }
+      if (a.from) {
+        // Another folder's: its record moves on also while it's off (Settings), as its own folder's does.
+        for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now }) : []) {
+          if (a.on.includes(event) && matches(a, facts)) {
+            const where = a.from.machine ? `${a.from.machine}:` : "";
+            whys.push([`${event}: ${where}${facts.ref}`, eventBrief(event, facts, a.from)]);
+          }
+        }
+      } else {
+        for (const [event, task] of happened) {
+          // Its own tasks never set it off again (no endless chains).
+          const own = task.automation === a.id || (input.ownsTask?.(a, store.ref(task)) ?? false);
+          if ((a.on ?? []).includes(event) && !own && matches(a, task)) {
+            whys.push([`${event}: ${store.ref(task)}`, eventBrief(event, { ref: store.ref(task), title: task.title })]);
+          }
         }
       }
-    } else {
-      for (const [event, task] of happened) {
-        // Its own tasks never set it off again (no endless chains).
-        if ((a.on ?? []).includes(event) && task.automation !== a.id && matches(a, task)) {
-          whys.push([`${event}: ${store.ref(task)}`, eventBrief(event, { ref: store.ref(task), title: task.title })]);
-        }
-      }
+      if (!on) continue;
+      for (const [why, brief] of whys) due.push({ a, why, brief });
     }
-    if (!on) continue;
-    for (const [why, brief] of whys) {
-      const task = await fire({ ...input, store, automation: a, why, brief });
-      (report.fired ??= []).push({ folder: store.loc.folder, automation: autoRef(store.prefix, a), task: store.ref(task), why });
+  }
+  // The judge and the spawn take the task list themselves: this pass holds it while it asks.
+  store.close(store.dirty);
+  if (!due.length) return;
+  const asked = [];
+  for (const item of due) {
+    asked.push({ ...item, outcome: await fireAsk({ ...input, automation: item.a, why: item.why, brief: item.brief }) });
+  }
+  const reopened = openStore(input.root, locate(input.root, input.folder));
+  try {
+    for (const { a, why, outcome } of asked) {
+      const automation = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === a.id);
+      if (!automation) continue;
+      fireRecord({ store: reopened, automation, why, outcome, now });
+      (report.fired ??= []).push({ folder: input.folder, automation: autoRef(reopened.prefix, automation), task: outcome.task, why });
     }
+  } finally {
+    reopened.close(reopened.dirty);
   }
 }
 
@@ -259,12 +282,8 @@ export async function automationsRound(input: AutoOptions & { report: Json }): P
     const busy = tasks.some((task: Json) => task.state === "running" || task.state === "ready"
       || (task.state === "todo" && (task.scheduled_for || task.queued_at)));
     if (!busy && !data.automations) continue;
-    const store = openStore(input.root, locate(input.root, data.folder));
-    try {
-      await automationsPass({ ...input, store, seen: (seenAll[store.slug] ??= {}), feeds });
-    } finally {
-      store.close(store.dirty);
-    }
+    const slug = storePath(input.root, data.folder).slug;
+    await automationsPass({ ...input, folder: data.folder, seen: (seenAll[slug] ??= {}), feeds });
   }
   writePassState(input.root.db, "seen", seenAll);
 }
@@ -357,8 +376,22 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         autos.splice(autos.indexOf(a), 1);
         text = `${autoRef(store.prefix, a)} removed.`;
       } else if (sub === "run-now") {
-        const task = await fire({ ...input, store, automation: a, why: "run now" });
-        text = `${autoRef(store.prefix, a)} added ${store.ref(task)}` + (a.last_error ? `, but: ${a.last_error.message}` : ".");
+        // The judge and the spawn take the task list themselves: this command lets it go first.
+        const folder = store.loc.folder;
+        const id = a.id;
+        const prefix = store.prefix;
+        store.close(false);
+        const outcome = await fireAsk({ ...input, folder, automation: a, why: "run now" });
+        const reopened = openStore(input.root, locate(input.root, folder));
+        try {
+          const target = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === id);
+          if (target) fireRecord({ store: reopened, automation: target, why: "run now", outcome, now: input.now });
+        } finally {
+          reopened.close(reopened.dirty);
+        }
+        text = outcome.task
+          ? `${autoRef(prefix, a)} added ${outcome.task}` + (outcome.error ? `, but: ${outcome.error}` : ".")
+          : `${autoRef(prefix, a)} asked the judge and no Task was created` + (outcome.error ? `: ${outcome.error}` : ".");
       } else if (sub === "show") {
         text = autoLine(autoView({ prefix: store.prefix, folder: store.loc.folder, automation: a, enabled: settingsFor(settingsLayers({ settings: input.settings, folder: store.loc.folder, ...(a.space ? { space: a.space } : {}) })).automations?.enabled !== false }));
       } else {

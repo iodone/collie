@@ -17,12 +17,12 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 /** What a turn's outcome was, per kind and turn: the CoordinatorResult a reply or commit left, so
  *  a turn that is retried does not run twice. */
 export function readOutcome(db: Database, kind: string, turnId: string): Json | null {
-  const row = db.query("SELECT value FROM pass_state WHERE pass = 'outcome' AND scope = ? AND key = ?").get(kind, turnId) as { value: string } | null;
-  return row ? JSON.parse(row.value) : null;
+  const row = db.query("SELECT data FROM outcomes WHERE kind = ? AND key = ?").get(kind, turnId) as { data: string } | null;
+  return row ? JSON.parse(row.data) : null;
 }
 
 export function writeOutcome(db: Database, kind: string, turnId: string, outcome: Json): void {
-  db.run("INSERT OR REPLACE INTO pass_state (pass, scope, key, value, at) VALUES ('outcome', ?, ?, ?, ?)",
+  db.run("INSERT OR REPLACE INTO outcomes (kind, key, data, at) VALUES (?, ?, ?, ?)",
     kind, turnId, JSON.stringify(outcome), new Date().toISOString());
 }
 
@@ -30,14 +30,14 @@ export function writeOutcome(db: Database, kind: string, turnId: string, outcome
 export function notify(db: Database, id: string, title: string, body: string, options: { replace?: boolean; extra?: Json } = {}): void {
   // One row per id, written on its own: two notifications never overwrite each other. `replace`
   // is the latest words for an id already waiting (an FYI whose count grew).
-  db.run(`INSERT OR ${options.replace ? "REPLACE" : "IGNORE"} INTO pass_state (pass, scope, key, value, at) VALUES ('notifications', '', ?, ?, ?)`,
-    id, JSON.stringify({ id, title, body, ...(options.extra ?? {}) }), new Date().toISOString());
+  db.run(`INSERT OR ${options.replace ? "REPLACE" : "IGNORE"} INTO notifications (id, at, data) VALUES (?, ?, ?)`,
+    id, new Date().toISOString(), JSON.stringify({ id, title, body, ...(options.extra ?? {}) }));
 }
 
 /** What is waiting to be told, taken: a notification is shown once, whoever asks first. */
 export function takeNotifications(db: Database): Json[] {
-  const rows = db.query("DELETE FROM pass_state WHERE pass = 'notifications' AND scope = '' RETURNING value").all() as { value: string }[];
-  return rows.map((row) => JSON.parse(row.value));
+  const rows = db.query("DELETE FROM notifications RETURNING data").all() as { data: string }[];
+  return rows.map((row) => JSON.parse(row.data));
 }
 
 /** Where the person's settings live: `COLLIE_TASK_SETTINGS`, else Collie's own file. */
