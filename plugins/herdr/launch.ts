@@ -43,14 +43,14 @@ export async function coordinators(run: RuntimeRunner): Promise<string[]> {
 /** A coordinator to report to, if it's still there (one that restarted has a new address). */
 export async function liveParent(run: RuntimeRunner, address?: string | null): Promise<string | null> {
   if (!address) return null;
-  const terminal = parse(await run("hc", ["get", address, "--json"]));
+  const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
   return terminal && terminal.state === "live" ? address : null;
 }
 
 /** The tab a coordinator lives in, or null when the address isn't a coordinator. */
 export async function coordinatorTab(run: RuntimeRunner, address?: string | null): Promise<string | null> {
   if (!address) return null;
-  const terminal = parse(await run("hc", ["get", address, "--json"]));
+  const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
   if (!terminal || !isCoordinator(terminal)) return null;
   return terminal.labels?.[LABELS.tab] ?? terminal.labels?.[LABELS.coordinatorTab] ?? null;
 }
@@ -64,7 +64,7 @@ export async function coordinatorIn(run: RuntimeRunner, space?: string | null): 
     .filter((terminal: Json) => terminal.state === "live" && !String(terminal.address).includes("/"))
     .map((terminal: Json) => String(terminal.address)))];
   for (const address of addresses) {
-    const terminal = parse(await run("hc", ["get", address, "--json"]));
+    const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
     if (!terminal || terminal.state !== "live") continue;
     const spaces = [terminal.labels?.[LABELS.space], terminal.labels?.[LABELS.coordinatorSpace]];
     if (spaces.includes(bare(space))) return address;
@@ -84,7 +84,7 @@ export async function agentName(run: RuntimeRunner, ref: string, suffix?: string
   base = base.slice(0, 32).replace(/-+$/, "");
   for (let n = 1; n < 20; n++) {
     const name = n === 1 ? base : `${base.slice(0, 32 - String(n).length - 1).replace(/-+$/, "")}-${n}`;
-    const terminal = parse(await run("hc", ["get", name, "--json"]));
+    const terminal = parse(await run("hc", ["get", name, "--json"]).catch(() => "null"));
     if (!terminal || terminal.state !== "live") return name;
   }
   return `${base.slice(0, 24).replace(/-+$/, "")}-${Math.random().toString(16).slice(2, 8)}`;

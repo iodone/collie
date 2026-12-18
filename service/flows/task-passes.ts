@@ -162,7 +162,7 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
       const listed = JSON.parse(await options.run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
       for (const terminal of listed) {
         if (terminal.state !== "live" || !["working", "blocked"].includes(String(statusWord(terminal)))) continue;
-        const key = JSON.parse(await options.run("hc", ["get", String(terminal.address), "--json"]) || "{}").labels?.[LABELS.task];
+        const key = JSON.parse(await options.run("hc", ["get", String(terminal.address), "--json"]).catch(() => "{}") || "{}").labels?.[LABELS.task];
         if (key) busy.add(String(key));
       }
     }
@@ -196,7 +196,7 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
 export async function stopSchedulerPass(options: { run: RuntimeRunner; report?: PassReport }): Promise<boolean> {
   let scheduler: Json = {};
   try {
-    scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]) || "{}");
+    scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]).catch(() => "{}") || "{}");
   } catch {
     return false;
   }
@@ -224,7 +224,7 @@ async function alertCarriers(run: RuntimeRunner): Promise<string[]> {
     const address = String(terminal.address ?? "");
     if (!address || address.includes("/") || terminal.state !== "live") continue;
     try {
-      const labels = JSON.parse(await run("hc", ["get", address, "--json"]) || "{}").labels ?? {};
+      const labels = JSON.parse(await run("hc", ["get", address, "--json"]).catch(() => "{}") || "{}").labels ?? {};
       if (labels[LABELS.role] === "coordinator") out.push(address);
     } catch { /* it ended meanwhile */ }
   }

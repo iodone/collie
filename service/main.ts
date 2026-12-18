@@ -557,6 +557,21 @@ export class CollieService {
     return (await this.handleEvent(event)).results;
   }
 
+  /** `collie message read <ref>`: the body of the input a data_ref names, checked against the
+   *  digest the input carries. A body that does not match its digest is not handed on: the caller
+   *  is told to stop, which is what a brief asks for. */
+  messageRead(ref: string): Json {
+    const named = parseFactRef(ref);
+    const fact = named?.kind === "input" ? this.ledger.factOf("input", named.id) : null;
+    if (!fact) throw new Error(`no message at ${ref}`);
+    const text = typeof fact.content === "string" ? fact.content : JSON.stringify(fact.content ?? null);
+    const digest = `sha256:${createHash("sha256").update(text).digest("hex")}`;
+    if (typeof fact.data_digest === "string" && fact.data_digest !== digest) {
+      return { text: `${ref} 的正文与它登记的摘要不一致（读到 ${digest}，登记的是 ${fact.data_digest}）：停止。`, code: 1 };
+    }
+    return { text, code: 0 };
+  }
+
   inboxShow(input: { decision?: string; item?: string }): Json {
     const decision = this.ledger.decisions.findLast((item) =>
       (input.decision && item.id === input.decision)
