@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, readTextFile, writeTextFile } from "herdr";
-import { taskAgentName } from "./core/role-names.js";
+import { publicRole, taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
 import { LABELS } from "./core/labels.js";
@@ -243,7 +243,9 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.[LABELS.task] ? taskAgentName(k) : k.name || k.template || k.program?.name || k.address))
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.[LABELS.task] ? taskAgentName(k)
+        : k.labels?.[LABELS.role] === "assistant" ? publicRole("assistant")
+        : k.name || k.template || k.program?.name || k.address))
       .child(this.status(t, { status: st }, compact));
   }
 
