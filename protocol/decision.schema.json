@@ -401,9 +401,12 @@
               "description": "Task 运行的仓库目录（绝对路径）。null 表示『Space folder 就是仓库』——不许缺省，缺省就是猜。消息自己指名了仓库时 null 不成立，service 会问。"
             },
             "repo": {
-              "type": "object",
+              "type": [
+                "object",
+                "null"
+              ],
               "additionalProperties": false,
-              "description": "来源侧仓库事实，原样带进 brief 的 Repository 段。",
+              "description": "来源侧仓库事实，原样带进 brief 的 Repository 段；没有来源侧仓库时为 null。",
               "properties": {
                 "path": {
                   "type": "string",

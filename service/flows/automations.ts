@@ -12,6 +12,7 @@ import { workerArgv } from "../../kernel/task-options.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { machineOf, type LaunchMachine } from "../../plugins/herdr/launch.ts";
+import { readPassState, writePassState } from "../../plugins/state/pass-state.ts";
 import { locate, openStore, readList, storeFiles, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { beginTask, worktreesOn } from "./task-again.ts";
