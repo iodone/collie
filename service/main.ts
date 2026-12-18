@@ -2803,6 +2803,18 @@ if (import.meta.main) {
   await drain();
   await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
+  // External events are read, never pushed: a source that is due is polled on the service's own
+  // clock, in the background — a provider that answers slowly must not hold anything else. It is
+  // not part of the tick: a tick is what a test drives, and a poll reaches a provider.
+  let polling = false;
+  const poll = () => {
+    if (polling) return;
+    polling = true;
+    void service.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`))
+      .finally(() => { polling = false; });
+  };
+  poll();
+  setInterval(poll, 15_000);
   setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);

@@ -154,22 +154,30 @@ export function validateCoordinatorResult(
   const decision = result.decision ?? null;
   const request = result.request ?? null;
   const message = result.message ?? null;
-  if (decision && typeof decision.why === "string" && decision.why.length > 140) {
-    decision.why = decision.why.slice(0, 140);
+  // Two spellings a coordinator reaches for that the envelope does not have: a dismissal written
+  // inside the Decision is the envelope's own field, and `created_at` belongs to a Request. Both
+  // are moved or dropped here, so the shape the schema refuses is not a shape that fails a judgment.
+  const envelope: Json = { ...result };
+  delete envelope.created_at;
+  const decisionBody: Json | null = decision !== null && typeof decision === "object" && !Array.isArray(decision) ? { ...decision } : null;
+  if (decisionBody) {
+    if (envelope.dismissed === undefined && decisionBody.dismissed !== undefined) envelope.dismissed = decisionBody.dismissed;
+    delete decisionBody.dismissed;
+    if (typeof decisionBody.why === "string" && decisionBody.why.length > 140) decisionBody.why = decisionBody.why.slice(0, 140);
   }
   if (decision === null && request === null && message === null && !result.dismissed) {
     throw new Error("CoordinatorResult requires at least one non-null output");
   }
   const candidate = {
-    ...result,
-    decision: decision === null ? null : {
+    ...envelope,
+    decision: decisionBody === null ? null : {
       id: "dc_00000000", key: "coordinator:validate", space: options.space,
       origin: "event", input_ref: null,
       decided_by: "coordinator", decided_at: options.at,
       occurrence: { object_key: "none:coordinator", kind: "none", round: 1, hops: 0 },
       risk: { tags: [], requires_approval: false },
       run: { kind: "build", task_ref: null },
-      ...decision,
+      ...decisionBody,
     },
     request: request === null ? null : {
       request_id: "req_validation", space: options.space, origin: "event", input_ref: null,
@@ -184,10 +192,10 @@ export function validateCoordinatorResult(
     throw new Error(`CoordinatorResult is invalid: ${validation.errors.map((error: Json) => `${error.path || "/"} ${error.message}`).join("; ")}`);
   }
   return {
-    decision,
+    decision: decisionBody,
     request,
     message,
-    ...(result.dismissed === undefined ? {} : { dismissed: result.dismissed ?? null }),
+    ...(envelope.dismissed === undefined ? {} : { dismissed: envelope.dismissed ?? null }),
   };
 }
 

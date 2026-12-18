@@ -14,8 +14,11 @@ type CoordinatorResult = {
   decision: Decision | null
   request: Request | null
   message: string | null
+  dismissed?: { reason: string } | null
 }
 ```
+
+信封只有这四个字段。`dismissed` 在**信封顶层**（不要写进 `decision`）：这条消息不属于工作面——关闭泳道、不派 Task、只通知；与 noop 不同，noop 是判断过、无需行动。`created_at` 是 `request` 的字段，不写在顶层。
 
 `decision`、`request`、`message` 至少一个非空：
 
