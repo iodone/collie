@@ -100,14 +100,23 @@ function script(name, args) {
   return exec("bash", ["-c", DETACH, `${appHome()}/mods/collie-tabs/bin/${name}.sh`, ...args]);
 }
 
-// Where a space's assistant works: its focused (else first) terminal's folder.
+/** Is `path` the folder `root`, or inside it? */
+const within = (path, root) => typeof path === "string" && typeof root === "string" && root !== "" && (path === root || path.startsWith(`${root}/`));
+
+// Where a space's assistant works: the space's own folder. A pane's folder stands in for it only
+// when that folder is inside this space's folder and in no other space's: a space's folder can hold
+// another space's, a pane can sit in that one, and an Assistant must never start in another space's
+// repository.
 function folderOf(space) {
   const mine = new Set(space.tabs.map((t) => t.id));
   const p = panes().find((p) => mine.has(p.tab) && p.focused && p.cwd) ?? panes().find((p) => mine.has(p.tab) && p.cwd);
   // A pane in Chat mode isn't a terminal pane: its agent's folder stands in for it.
   const chat = !p && panes().find((q) => mine.has(q.tab) && q.mod === "collie-chat");
   const agent = chat && terminals().find((k) => chatPane(k) === chat.pane);
-  return p?.cwd || agent?.cwd || space.folder || home();
+  const seen = p?.cwd ?? agent?.cwd ?? null;
+  const own = space.folder || home();
+  if (!seen || !within(seen, own)) return own;
+  return allSpaces().some((s) => s.id !== space.id && within(seen, s.folder)) ? own : seen;
 }
 
 export const LOCAL_MACHINE = "local";
