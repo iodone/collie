@@ -141,7 +141,7 @@ function sourceFiles(source: string): Map<string, string> {
   if (isFile(skill)) files.set(`${CONFIG}/skills/cli/SKILL.md`, skill);
   const ruleset = join(source, "protocol/fixtures/ruleset.json");
   if (isFile(ruleset)) files.set(`${STATE}/ruleset.json`, ruleset);
-  for (const name of ["collie", "collie-install", "collie-sync", "collie-receipts", "collie-inbox", "collie-secret"]) {
+  for (const name of ["collie", "collie-install", "collie-sync", "collie-receipts", "collie-secret"]) {
     const path = join(source, "bin", name);
     if (isFile(path)) files.set(`${APP}/bin/${name}`, path);
   }
@@ -437,7 +437,7 @@ function sameLayout(a: string, b: string): boolean {
   }
 }
 
-/** A layout's runtime terminal blocks (ticket/helper) are added by mods, not source. */
+/** A layout's runtime terminal blocks (item/helper) are added by mods, not source. */
 function withoutDynamicTerminals(value: any): any {
   if (Array.isArray(value)) return value.map(withoutDynamicTerminals);
   // The app rewrites a layout's weights as float32 when it saves: 0.8 comes back as 0.800000011920929.

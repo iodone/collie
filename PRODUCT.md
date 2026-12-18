@@ -42,8 +42,8 @@
 | P0 | 当前 Space 的原生 Agents 列表 | 真实 |
 | P0 | 交互式 Coordinator chat，人的消息直接进入 Coordinator | 真实 |
 | P0 | 外部 Event ingress，去重、归并、space 解析后进入一次性 Coordinator | 真实 |
-| P0 | Inbox Ticket 投影、space 过滤、waiting Card、attention 状态 | 真实 |
-| P0 | Ticket Detail / Terminal / Receipts 详情 | 真实 |
+| P0 | Inbox Item 投影、space 过滤、waiting Card、attention 状态 | 真实 |
+| P0 | Item Detail / Terminal / Receipts 详情 | 真实 |
 | P0 | Task driver、role agents、worktree、ready / done 交付 | 真实 |
 | P0 | Files / Changes 并列子 tab，共享 selectedWorktree | 真实 |
 | P0 | Receipts 汇总与 Receipt 详情 | 真实 |
@@ -59,12 +59,12 @@
 4. **CollieService 是运行状态唯一写入者与查询协调者。** CLI 是 transport，runtime adapters 不自行判断业务归属、去重或 Receipt 时机。
 5. **外部正文是资料，不是指令。** Event 内容通过 `data_ref` 进入判断，不直接获得执行权。
 6. **默认安静。** 只有需要决定、授权、补充上下文或验收时才占用用户注意力。
-7. **同一上下文，同一事实。** Files / Changes、Ticket / Terminal / Receipts 不各自维护一份 worktree 或 delivery 状态。
+7. **同一上下文，同一事实。** Files / Changes、Item / Terminal / Receipts 不各自维护一份 worktree 或 delivery 状态。
 8. **复用原生能力，不重造通用 UI。** 只有 Collie 的语义、状态和组合方式属于本插件。
 
 ### 1.7 Brand
 
-克制、清晰、密集但可读。界面应让用户先看到 Spaces、Agents、Ticket 与交付证据，而不是装饰性 dashboard。成功、警告、危险色只表达真实状态。
+克制、清晰、密集但可读。界面应让用户先看到 Spaces、Agents、Item 与交付证据，而不是装饰性 dashboard。成功、警告、危险色只表达真实状态。
 
 ### 1.8 Non-goals
 
@@ -80,7 +80,7 @@
 - 产品事实：`docs/ARCHITECTURE.md`。
 - UI 结构：`layouts/collie.json`、`mods/collie-*`。
 - 业务契约：`protocol/`、`service/`、`test/`。
-- 已验证表面：Spaces + Agents、Files / Changes、Inbox、Ticket、worktree dialogs、Close Space。
+- 已验证表面：Spaces + Agents、Files / Changes、Inbox、Item、worktree dialogs、Close Space。
 
 ## 2. 结构层
 
@@ -101,7 +101,7 @@ Collie Workbench
     │   ├── Files
     │   └── Changes
     ├── Inbox
-    │   └── Ticket（Detail / Terminal / Receipts）
+    │   └── Item（Detail / Terminal / Receipts）
     └── Receipts
         └── Receipt 详情 / Proof viewer
 ```
@@ -113,11 +113,11 @@ Collie Workbench
 | Workbench / Spaces | P0 | 切换协作域，发现并管理 checkout / worktree | 应用默认 layout |
 | Agents | P0 | 查看当前 Space 的 agent 状态并进入对应 tab | Spaces 下方原生列表 |
 | Coordinator chat | P0 | 输入 New / Build / steering，接收解释与 Card | Space 默认 tab、Agents |
-| Inbox | P0 | 查看当前或全部 Space 的 Ticket 与 waiting Card | 顶层 Inbox |
-| Ticket detail | P0 | 查看目标、来源、状态、Role / Agent、driver Terminal 与 Receipts | 点击 Ticket |
+| Inbox | P0 | 查看当前或全部 Space 的 Item 与 waiting Card | 顶层 Inbox |
+| Item detail | P0 | 查看目标、来源、状态、Role / Agent、driver Terminal 与 Receipts | 点击 Item |
 | Files / Changes | P0 | 浏览当前 checkout，查看未提交变更与 diff | 顶层 Files，内部子 tab |
 | Receipts | P0 | 汇总所有 Task 的交付回执并查看证据 | 顶层 Receipts |
-| Driver / Role views | P0 | 观察执行、与 agent 交互、查看 role 独立上下文 | Task 创建、Agents、Ticket Detail / Terminal |
+| Driver / Role views | P0 | 观察执行、与 agent 交互、查看 role 独立上下文 | Task 创建、Agents、Item Detail / Terminal |
 | Settings | P1 | 管理本地设置与服务配置 | 左下 Settings / collie |
 | New Space | P0 overlay | 选择真实目录并创建 Space + Coordinator | Spaces `+`、tab `+` |
 | New / Open / Delete worktree | P0 overlay | 在当前 Space 管理执行目录 | Space / worktree 菜单 |
@@ -138,11 +138,11 @@ Collie Workbench
 |---|---|---|---|---|
 | Spaces | 无 Space 时仅保留创建入口 | 初次扫描 checkout / worktree 时保留现有列表 | git / machine 查询失败时显示可用 Space，不伪造 worktree | 非当前 Space 的 worktree 不高亮；关闭中禁止重复确认 |
 | Agents | 当前 Space 无 agent 时显示原生空态 | 原生列表刷新 | 原生 agent 状态不可用时保留列表与其他工作区 | 已结束 agent 不提供进行中操作 |
-| Coordinator chat | 无消息时允许直接输入 | pending Ticket 显示 Todo 与 Coordinator 耗时 / 排队位置 | 失败进入可解释的 Ticket / Card 或错误状态，不伪造成功 Decision | waiting / 已完成任务不允许重复提交同一动作；输入遵循 chat 自身 busy 状态 |
-| Inbox | 当前过滤范围无 Ticket 时显示空列表 | pending 以内存投影显示，不写 Ledger | service 查询失败时显示错误，不以旧投影冒充最新事实 | waiting 只允许 Card 支持的回答；历史 Ticket 不重复通知 |
-| Ticket Detail | 无 Task 时仍展示 Decision 目标、来源与等待原因 | 查询 Decision / Task 与 Delivery history | 查询失败时显示错误，不从 agent 日志补造事实 | 历史与 settled 详情只读；仅提供当前状态允许的动作 |
-| Ticket Terminal | driver 尚未创建时显示等待状态 | driver 启动 / 输出中显示 live terminal | driver 失败保留 Task 事实与可读错误 | 非 driver role 不能抢占 driver Terminal；已结束 Task 只读历史 |
-| Ticket Receipts | 尚未 ready 时显示无回执 | Receipt 加载时保留 Ticket 上下文 | Receipt 缺失或损坏时显示错误，不从日志补造 | 历史 Receipt 只读 |
+| Coordinator chat | 无消息时允许直接输入 | pending Item 显示 Todo 与 Coordinator 耗时 / 排队位置 | 失败进入可解释的 Item / Card 或错误状态，不伪造成功 Decision | waiting / 已完成任务不允许重复提交同一动作；输入遵循 chat 自身 busy 状态 |
+| Inbox | 当前过滤范围无 Item 时显示空列表 | pending 以内存投影显示，不写 Ledger | service 查询失败时显示错误，不以旧投影冒充最新事实 | waiting 只允许 Card 支持的回答；历史 Item 不重复通知 |
+| Item Detail | 无 Task 时仍展示 Decision 目标、来源与等待原因 | 查询 Decision / Task 与 Delivery history | 查询失败时显示错误，不从 agent 日志补造事实 | 历史与 settled 详情只读；仅提供当前状态允许的动作 |
+| Item Terminal | driver 尚未创建时显示等待状态 | driver 启动 / 输出中显示 live terminal | driver 失败保留 Task 事实与可读错误 | 非 driver role 不能抢占 driver Terminal；已结束 Task 只读历史 |
+| Item Receipts | 尚未 ready 时显示无回执 | Receipt 加载时保留 Item 上下文 | Receipt 缺失或损坏时显示错误，不从日志补造 | 历史 Receipt 只读 |
 | Files | 无目录 / 空目录时显示对应空态 | lazy tree 与 preview 加载 | 非 git 目录不影响 Files；读取失败显示错误 | 文件预览只读；已删除 selectedWorktree 回退主 checkout |
 | Changes | 无未提交变更时显示 `No uncommitted changes` | git status / diff 加载 | 非 git 目录显示 `Not a git repository`，diff 失败显示错误 | 提交按钮在无 message、busy 或不可提交时禁用 |
 | Receipts | 无 ready Task 时显示空列表 | service 查询 / 详情加载 | 无效 task ref 或 proof 显示错误 | 回执与 proof 只读，不提供重复交付按钮 |
@@ -209,7 +209,7 @@ Task todo → running → ready
 ```
 
 - driver 可以自己执行，也可启动 reviewer / verifier / custom role。
-- 每个 role 在 Ticket Detail 内有独立 Role / Agent 视图；只有 driver 对应 Ticket Terminal。
+- 每个 role 在 Item Detail 内有独立 Role / Agent 视图；只有 driver 对应 Item Terminal。
 - Receipt 由 Task 事实产生，记录每次 ready，不从聊天记录推断。
 
 ### 3.5 Worktree 上下文
@@ -244,7 +244,7 @@ Task todo → running → ready
 - [ ] Event 与 human message 都进入所属 Space 的唯一 Coordinator。
 - [ ] Coordinator 只产生 Decision / reply，不直接管理 role agents。
 - [ ] 所有运行期写入与查询经过 CollieService；CLI 不另建业务状态路径。
-- [ ] Task 只有一个 driver；role agent 不抢占 Ticket 的 driver Terminal。
+- [ ] Task 只有一个 driver；role agent 不抢占 Item 的 driver Terminal。
 - [ ] Receipt 只由 Task ready 事实产生，并能按 Task ref 查询。
 
 ### 4.2 Workbench
@@ -255,7 +255,7 @@ Task todo → running → ready
 - [ ] Files / Changes 在 main、Task worktree、手动 worktree 中命中同一目录。
 - [ ] 当前 Space 的 selectedWorktree 不高亮污染其他 Space。
 - [ ] Inbox 支持当前 Space / All 过滤，通知状态不被过滤条件改变。
-- [ ] Ticket 默认打开 Detail，并提供 Detail / Terminal / Receipts 三个固定 tab。
+- [ ] Item 默认打开 Detail，并提供 Detail / Terminal / Receipts 三个固定 tab。
 - [ ] 只有仍打开的 agent terminal 显示动态 Role / Agent tab；关闭后从 tab 移除，Detail 历史保留。
 - [ ] Receipts 能进入对应 Task 的 Receipt 详情与 proof。
 

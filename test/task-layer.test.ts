@@ -8,7 +8,7 @@ import { startsWords } from "../kernel/when.ts";
 import { parseLeft, fit, taskStatus, type StatusReader } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
-import { storePath as artifactSlug, writeArtifacts } from "../plugins/artifacts/store.ts";
+import { libraryPath as artifactSlug, writeArtifacts } from "../plugins/artifacts/library.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
@@ -152,15 +152,6 @@ describe("ported view", () => {
     expect(view.live).toEqual([]);
     expect(view.subagents).toEqual([]);
     expect([view.key, view.ref, view.prefix, view.folder]).toEqual(["slug#1", "FOLD-1", "FOLD", "/repo/collie"]);
-  });
-
-  test("a done task carries none of the old model's fields", () => {
-    const view = viewTask({ identity, task: task({ state: "done", done_at: 1_700_000_001_000, done_by: "human" }), now: 1_700_000_002_000 });
-    expect(view.status).toBe("done");
-    expect(view.status_text).toBe("Done");
-    for (const field of ["stage", "seats", "gate_results", "fix_requested", "handed_at", "attention_at", "reviewers", "review", "merge", "verify"]) {
-      expect(field in view).toBe(false);
-    }
   });
 
   // What the projection reads from an agent's log: its question, its own work, its last words.

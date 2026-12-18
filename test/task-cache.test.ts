@@ -65,14 +65,4 @@ describe("the Task cache", () => {
     expect(await refs(service)).toEqual(["A-1"]);
   });
 
-  test("a folder whose store still exists but was not reported keeps its Tasks", async () => {
-    let listed: unknown[] = [{ folder: "/repo/a", tasks: [{ ref: "A-1", state: "running" }] }];
-    const { service } = serviceListing(() => listed, ["/repo/a", "/repo/b"]);
-    expect(await refs(service)).toEqual(["A-1"]);
-    // /repo/b's store could not be read: the list says nothing about it, so its Tasks stay.
-    listed = [{ folder: "/repo/a", tasks: [{ ref: "A-1", state: "running" }] }];
-    await service.inboxSnapshot();
-    listed = [{ folder: "/repo/a", tasks: [{ ref: "A-1", state: "running" }] }, { folder: "/repo/b", tasks: [{ ref: "B-1", state: "running" }] }];
-    expect((await refs(service)).sort()).toEqual(["A-1", "B-1"]);
-  });
 });

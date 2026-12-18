@@ -59,7 +59,7 @@
         },
         "previous_state": {
           "enum": ["todo", "running", "ready"],
-          "description": "上一个持久 Task 状态；working 等仅是 Work/live 投影，不进入 Task 事实。"
+          "description": "上一个持久 Task 状态；working 等仅是 live 投影，不进入 Task 事实。"
         },
         "state_changed_at": {
           "type": "string",

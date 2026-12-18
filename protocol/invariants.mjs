@@ -26,30 +26,36 @@ export function isAskFirstTag(tag) {
 
 // ── Request / Reply ──────────────────────────────────────────
 
-/** human.reply 是否为最终答复；later 永远不是最终答复。 */
+/** 人的答复是否为最终答复；later 永远不是最终答复。 */
 export function isFinalReply(message) {
-  if (!message || message.type !== "human.reply" || !message.reply) return false;
+  if (!message || message.source !== "human" || !message.reply) return false;
   const { option, message: text } = message.reply;
   if (option === "later") return false;
   return (option !== null && option !== undefined)
     || (typeof text === "string" && text.trim().length > 0);
 }
 
+/** 一个 Decision 问人的那个动作；没有问就不是 ask。 */
+export function askOf(decision) {
+  const action = (decision?.actions ?? []).find((item) => item && item.kind === "ask");
+  return action?.ask ?? null;
+}
+
 /**
- * Request 当前是否仍待答复：未被替代、没有匹配的最终 Reply，且最新 snooze 已到期。
+ * 一个 ask 当前是否仍待答复：未被替代、没有匹配的最终 Reply，且最新 snooze 已到期。
  */
-export function pendingRequest(request, requests, replies, now) {
-  if (!request || typeof request.request_id !== "string") return false;
-  const superseded = (requests || []).some((candidate) => candidate
-    && candidate.request_id !== request.request_id
-    && candidate.space === request.space
-    && candidate.supersedes_ref === request.request_id);
+export function pendingAsk(decision, asks, replies, now) {
+  if (!decision || typeof decision.id !== "string" || !askOf(decision)) return false;
+  const superseded = (asks || []).some((candidate) => candidate
+    && candidate.id !== decision.id
+    && candidate.space === decision.space
+    && candidate.supersedes_ref === decision.id);
   if (superseded) return false;
 
   const matching = (replies || []).filter((message) => message
-    && message.type === "human.reply"
+    && message.source === "human"
     && message.reply
-    && message.reply.request_id === request.request_id);
+    && message.reply.request_id === decision.id);
   if (matching.some(isFinalReply)) return false;
 
   const snoozes = matching
@@ -62,25 +68,26 @@ export function pendingRequest(request, requests, replies, now) {
  * 校验 Approval 授权。priorReplies 不包含候选 Reply，因此历史 accept 会拒绝重复执行。
  * 返回 null 表示可执行，否则返回 concise reason。
  */
-export function approvalError(request, reply, decision, requests, priorReplies, now) {
-  if (!request || request.kind !== "approval") return "request is not an approval";
-  if (!reply || reply.type !== "human.reply" || !reply.reply) return "reply is not human.reply";
-  if (reply.reply.request_id !== request.request_id) return "reply request_id does not match";
-  if (!pendingRequest(request, requests, priorReplies, now)) return "request is not currently pending";
+export function approvalError(askDecision, reply, decision, asks, priorReplies, now) {
+  const ask = askOf(askDecision);
+  if (!ask || ask.kind !== "approval") return "ask is not an approval";
+  if (!reply || reply.source !== "human" || !reply.reply) return "reply is not a person's answer";
+  if (reply.reply.request_id !== askDecision.id) return "reply request_id does not match";
+  if (!pendingAsk(askDecision, asks, priorReplies, now)) return "ask is not currently pending";
   if (!isFinalReply(reply) || reply.reply.option !== "accept") return "reply is not a final accept";
-  if (typeof request.action_ref !== "string") return "approval has no action_ref";
+  if (typeof ask.action_ref !== "string") return "approval has no action_ref";
   if (!decision || typeof decision.id !== "string" || !Array.isArray(decision.actions)) {
     return "decision has no actions";
   }
 
-  const match = /^(dc_[0-9a-z]{8,32}):(0|[1-9][0-9]*)$/.exec(request.action_ref);
+  const match = /^(dc_[0-9a-z]{8,32}):(0|[1-9][0-9]*)$/.exec(ask.action_ref);
   if (!match || match[1] !== decision.id) return "action_ref does not match decision";
   const actionIndex = Number(match[2]);
   if (!Number.isSafeInteger(actionIndex) || actionIndex >= decision.actions.length
     || !decision.actions[actionIndex] || typeof decision.actions[actionIndex] !== "object") {
     return "action_ref does not identify an existing action";
   }
-  if (request.action_ref !== `${decision.id}:${actionIndex}`) return "action_ref is not canonical";
+  if (ask.action_ref !== `${decision.id}:${actionIndex}`) return "action_ref is not canonical";
   return null;
 }
 
@@ -116,23 +123,29 @@ export function nextHops(decision, { max_hops = MAX_HOPS } = {}) {
   };
 }
 
-export function usedBudget(cases, now, { window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
+export function usedBudget(judgments, now, { window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
   const end = ms(now);
   const start = end - window_minutes * 60 * 1000;
-  return (cases || []).filter((item) => {
+  const seen = new Set();
+  return (judgments || []).filter((item) => {
     if (!item || item.origin !== "event") return false;
-    const time = ms(item.created_at);
-    return time > start && time <= end;
+    const time = ms(item.decided_at ?? item.created_at);
+    if (!(time > start && time <= end)) return false;
+    // One wake-up per input: a Decision and the Request it raised are one judgment.
+    const key = item.input_ref ?? item.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 
-export function checkBudget(cases, now, { limit = BUDGET_PER_HOUR, window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
+export function checkBudget(judgments, now, { limit = BUDGET_PER_HOUR, window_minutes = BUDGET_WINDOW_MINUTES } = {}) {
   const end = ms(now);
-  const inWindow = usedBudget(cases, now, { window_minutes });
+  const inWindow = usedBudget(judgments, now, { window_minutes });
   const used = inWindow.length;
   const remaining = Math.max(0, limit - used);
   const allowed = used < limit;
-  const oldest = inWindow.length ? Math.min(...inWindow.map((item) => ms(item.created_at))) : end;
+  const oldest = inWindow.length ? Math.min(...inWindow.map((item) => ms(item.decided_at ?? item.created_at))) : end;
   return {
     scope: "global",
     limit,
@@ -295,26 +308,26 @@ export function judgeProgress(receipt, now, { idle_ok_minutes = 90 } = {}) {
   };
 }
 
-// What an event may not carry: execution parameters. Its body is `content`, which is data the
+// What an input may not carry: execution parameters. Its body is `content`, which is data the
 // brief only ever references.
-const FORBIDDEN_EVENT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text"];
+const FORBIDDEN_INPUT_KEYS = ["cwd", "agent", "access", "tells", "prompt", "body", "text"];
 
-export function checkEventAcceptable(event) {
+export function checkInputAcceptable(input) {
   const reasons = [];
-  if (!event || typeof event !== "object") return { ok: false, reasons: ["事件不是对象"] };
-  for (const key of FORBIDDEN_EVENT_KEYS) {
-    if (key in event) reasons.push(`事件不得自带执行参数 ${key}`);
+  if (!input || typeof input !== "object") return { ok: false, reasons: ["输入不是对象"] };
+  for (const key of FORBIDDEN_INPUT_KEYS) {
+    if (key in input) reasons.push(`输入不得自带执行参数 ${key}`);
   }
-  if (typeof event.data_ref !== "string" || !/^(\/[^\s]+|collie:fact:[a-z]+:[^\s]+)$/.test(event.data_ref)) {
-    reasons.push("data_ref 必须指向本事件（collie:fact:…）或一个绝对文件路径：外部正文不内联、不走 http");
+  if (typeof input.data_ref !== "string" || !/^(\/[^\s]+|collie:fact:[a-z]+:[^\s]+)$/.test(input.data_ref)) {
+    reasons.push("data_ref 必须指向本输入（collie:fact:…）或一个绝对文件路径：外部正文不内联、不走 http");
   }
-  if (typeof event.title === "string") {
-    if (/[{}]/.test(event.title)) reasons.push("title 不得含 {}");
-    if (/^[\s-]/.test(event.title)) reasons.push("title 不得以空白或 - 开头");
+  if (typeof input.title === "string") {
+    if (/[{}]/.test(input.title)) reasons.push("title 不得含 {}");
+    if (/^[\s-]/.test(input.title)) reasons.push("title 不得以空白或 - 开头");
   }
   let hopsVerdict = null;
   try {
-    hopsVerdict = checkHops(event);
+    hopsVerdict = checkHops(input);
   } catch (error) {
     reasons.push(error.message);
   }

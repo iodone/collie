@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
-import { slugOf, storeRoot } from "../plugins/task/store.ts";
+import { openStateDb } from "../plugins/state/db.ts";
+import { storeRoot } from "../plugins/task/store.ts";
+import { libraryPath, writeArtifacts } from "../plugins/artifacts/library.ts";
+import { seedList } from "./support/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
@@ -182,14 +185,16 @@ describe("service-owned Task commands", () => {
     const folder = realpathSync(join(base, "folder"));
     const store = join(base, "tasks");
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, `${slugOf(storeRoot(store), folder)}.json`), JSON.stringify({
+    // A list is a row in the service's own database; a test seeds it the way the service writes it.
+    const stateDir = scratch();
+    seedList(storeRoot(store, openStateDb(stateDir)), folder, {
       version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
       tasks: [{ id: 1, title: "First", prompt: "", mode: "here", state: "todo", depends_on: [] }],
-    }));
+    });
     const calls: string[][] = [];
     const agent = { run: async (args: string[]) => { calls.push(args); return { tasks: [] }; } };
 
-    const ported = new CollieService({ stateDir: scratch(), ruleset, agent, taskStore: { dir: store } });
+    const ported = new CollieService({ stateDir, ruleset, agent, taskStore: { dir: store } });
     const listed = await ported.taskCommand(["list", "--folder", folder]);
     expect(calls).toEqual([]);
     expect(listed.tasks[0].ref).toBe("FOLD-1");
@@ -246,15 +251,19 @@ describe("service-owned Task commands", () => {
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
     expect(service.ledger.decisions[0].run.task_ref).toBe("MIER-14");
     expect(service.ledger.receipts[0].task.state_changed_at).toBe(new Date(store.nextReadyAt).toISOString());
-    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(first.decision.id);
+    expect(service.inboxShow({ item: "MIER-14" }).decision_id).toBe(first.decision.id);
     expect(service.receiptList("MIER-14")).toHaveLength(1);
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptShow(first.receipt.id).number).toBe(1);
-    service.ledger.append("receipt", {
-      ...first.receipt,
-      id: "rc_1234567890abcdef",
-      received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
-      task: { ...first.receipt.task, id: "OTHER-1" },
+    // A second report from the task layer: an input whose body is the receipt.
+    service.ledger.append("input", {
+      id: "rc_1234567890abcdef", source: "collie", key: "rc_1234567890abcdef",
+      content: JSON.stringify({
+        ...first.receipt,
+        id: "rc_1234567890abcdef",
+        received_at: new Date(Date.parse(first.receipt.received_at) + 1000).toISOString(),
+        task: { ...first.receipt.task, id: "OTHER-1" },
+      }),
     });
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptList("OTHER-1")[0].number).toBe(2);
@@ -309,7 +318,7 @@ describe("service-owned Task commands", () => {
     const result = await service.taskCommand(["ready", "MIER-14", "--folder", "/repo/miergo", "--json"]);
     expect(result.decision.actions[0].kind).toBe("noop");
     expect(store.task.state).toBe("ready");
-    expect(service.ledger.requests).toEqual([]);
+    expect(service.ledger.asks).toEqual([]);
     await service.reconcileReadyReceipts();
     expect(service.ledger.receipts).toHaveLength(1);
   });
@@ -439,8 +448,8 @@ describe("service-owned Task commands", () => {
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-1", folder: "/repo/project", kind: "verify" });
-    expect(adopted.ticket_ref).toBe("TASK-1");
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "TASK-1", folder: "/repo/project", kind: "verify" });
+    expect(adopted.item_ref).toBe("TASK-1");
     expect(store.calls[0]).toEqual(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
 
     const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });
@@ -455,12 +464,15 @@ describe("service-owned Task commands", () => {
     const store = join(home, "artifacts");
     mkdirSync(folder, { recursive: true });
     mkdirSync(store, { recursive: true });
-    writeFileSync(join(store, "project.json"), JSON.stringify({
-      version: 1, folder, kind: "folder", name: "project", slug: "project",
-      artifacts: [{ id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] }],
-    }));
+    // Artifacts are rows in the service's own database, under the slug the store resolves.
+    const stateDir = scratch();
+    const seeded = openStateDb(stateDir);
+    writeArtifacts(seeded, store, folder, libraryPath(seeded, store, folder, home).slug, [
+      { id: "art-1", title: "Costs", version: 2, at: 1_763_664_030_000, versions: [{ v: 2, at: 1_763_664_030_000 }] },
+    ]);
+    seeded.close();
     const service = new CollieService({
-      stateDir: scratch(), ruleset,
+      stateDir, ruleset,
       runtime: { run: async (file, args, options) => {
         calls.push({ file, args, cwd: options?.cwd, env: options?.env });
         return file === "hc" ? "{\"artifacts\":[]}" : "{\"id\":\"art-1\"}";

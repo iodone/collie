@@ -114,12 +114,12 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 **shepherdr 已经是了。** 它的界面是一个独立的 React 应用，状态走 WebSocket，执行走 herdr-core，窗口里只留一个跳转提示——这就是「web 化完成」的样子。多端打开靠 tailscale serve：tailnet 里的手机、平板、别的电脑都能开；`service/local-pages.ts` 甚至能把 agent 机器上的 `127.0.0.1:<port>` 页面也搬到 tailnet 上。这台机器没装 tailscale，所以这条路现在是断的。
 
-**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-inbox/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
+**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-chat/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
 
 要 web 化，需要的是 shepherdr 那套结构，而不是把 mod 搬过去：
 
 - service 侧 collie 已经有了——`service/answer-server.ts` 的 `startApiServer` 监听一个 HTTP API（`service/main.ts` 启动时调用它；端点写进 `~/.local/state/collie/api.json`），设置读写走 `GET /settings/workspace`、`POST /settings/workspace/write`。
-- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Ticket 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
+- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Item 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
 
 结论：herdr 的执行底座（herdr-core + 终端 + 机器互联）本身与界面形态无关，shepherdr 已经证明可以整套搬到 web；collie 要跟上，得先把自己的 mod UI 从窗口 API 上解耦。
 

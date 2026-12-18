@@ -15,7 +15,7 @@ import type { Database } from "bun:sqlite";
 import { storeRoot, type Json } from "../plugins/task/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { artifactRead } from "./flows/artifacts.ts";
-import { autoCommand } from "./flows/automations.ts";
+import { autoCommand, type FireOutcome, type FireRequest } from "./flows/automations.ts";
 import { checkCommand, completeCommand, listCommand, progressCommand, readCommand, switchCommand } from "./flows/autopilot.ts";
 import { feedbackCommand } from "./flows/feedback.ts";
 import { homeCommand } from "./flows/home.ts";
@@ -26,6 +26,8 @@ export type CommandContext = {
   now: number;
   taskStore?: { dir?: string };
   db: Database;
+  /** What an automation asks for when it fires; the service's judge answers. */
+  onFire: (request: FireRequest) => Promise<FireOutcome>;
 };
 
 const rootOf = (ctx: CommandContext) => storeRoot(ctx.taskStore?.dir, ctx.db);
@@ -39,7 +41,7 @@ export async function auto(ctx: CommandContext, args: string[], caller: Caller =
   const settings = readSettings(settingsPath());
   const where = homeDir();
   const result = await autoCommand({
-    args, ...caller, root: rootOf(ctx), settings, home: where, now: ctx.now, run: ctx.run,
+    args, ...caller, root: rootOf(ctx), settings, home: where, now: ctx.now, run: ctx.run, onFire: ctx.onFire,
     machine: machineOf(settings, process.env),
     templates: process.env.COLLIE_TASK_TEMPLATES ?? join(where, ".config", "herdr-core", "templates"),
     worktreesRoot: process.env.COLLIE_WORKTREES ?? join(where, ".local", "share", "collie", "worktrees"),

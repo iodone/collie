@@ -12,8 +12,8 @@ if (!process.versions.bun) {
 
 const { CollieService } = await import("../service/main.ts");
 const { serveApi } = await import("./support/api.ts");
-const { projectWork } = await import("../mods/collie-inbox/core/inbox-projection.js");
-const { ticketStage, workLabel, workSuggestions } = await import("../mods/collie-inbox/lib/inbox-queue.js");
+const { projectWork } = await import("../mods/collie-chat/core/inbox-projection.js");
+const { itemStage, workLabel, workSuggestions } = await import("../mods/collie-chat/lib/inbox-queue.js");
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const scratch = mkdtempSync(join(tmpdir(), "collie-e2e-inbox-"));
@@ -181,13 +181,13 @@ try {
   const acceptedFixture = await readyTask("accept");
   works = projectWork(await snapshot());
   let acceptedWork = workFor(works, acceptedFixture.ref)[0];
-  assert.equal(ticketStage(acceptedWork), "needs", "ready Task must need acceptance");
+  assert.equal(itemStage(acceptedWork), "needs", "ready Task must need acceptance");
   assert.ok(workSuggestions(acceptedWork).some((item) => item.option === "accept"), "ready Task must offer Accept without a Request");
   await accept(acceptedFixture.ref, acceptedFixture.receipt, "accept");
   works = projectWork(await snapshot());
   acceptedWork = workFor(works, acceptedFixture.ref)[0];
   assert.equal(acceptedWork.task?.state, "done", "Accept must finish the Task");
-  assert.equal(ticketStage(acceptedWork), "settled", "accepted Task without a pending Request must be Settled");
+  assert.equal(itemStage(acceptedWork), "settled", "accepted Task without a pending Request must be Settled");
   assert.equal(workLabel(acceptedWork), "Settled · Accepted");
 
   const pendingFixture = await readyTask("pending");
@@ -198,7 +198,7 @@ try {
   assert.ok(pendingWork, "done Task with a pending Request must remain visible");
   assert.equal(pendingWork.task?.state, "done");
   assert.equal(pendingWork.request_id, pending.request.request_id);
-  assert.equal(ticketStage(pendingWork), "needs", "pending Request must take precedence over done Task");
+  assert.equal(itemStage(pendingWork), "needs", "pending Request must take precedence over done Task");
 
   const beforeNoop = new Set(works.map((work) => work.id));
   await run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn("noop")], JSON.stringify({
@@ -210,7 +210,7 @@ try {
   const standaloneWork = works.find((work) => work.request_id === standalone.request.request_id);
   assert.ok(standaloneWork, "standalone Question must render without a Decision or Task");
   assert.equal(standaloneWork.task_ref, null);
-  assert.equal(ticketStage(standaloneWork), "needs", "standalone Question must not become phantom Todo");
+  assert.equal(itemStage(standaloneWork), "needs", "standalone Question must not become phantom Todo");
   assert.equal(works.filter((work) => !beforeNoop.has(work.id) && work.id !== standalone.request.request_id).length, 0,
     "Decision-only noop must not create an active Work row");
 

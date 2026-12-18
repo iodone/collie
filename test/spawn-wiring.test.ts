@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { locate, openStore, readList, storePath, storeRoot, type StoreRoot } from "../plugins/task/store.ts";
+import { judge } from "./support/judge.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const fixture = await Bun.file(new URL("../protocol/fixtures/decision.json", import.meta.url)).json();
@@ -49,7 +50,7 @@ async function fakeHc(file: string, args: string[]): Promise<string> {
 }
 
 /** A machine's own service: no agent runner is injected, the task command is the service's own. */
-function machine(name: string, runtime: (file: string, args: string[]) => Promise<string>) {
+function machine(name: string, runtime: (file: string, args: string[]) => Promise<string>, turn: (job: any) => unknown) {
   const dirs = join(base, name);
   const repo = join(dirs, "repo");
   const store = join(dirs, "tasks");
@@ -64,6 +65,7 @@ function machine(name: string, runtime: (file: string, args: string[]) => Promis
     workspaces: { collie: { folder: repo } },
     taskStore: { dir: store },
     runtime: { run: runtime },
+    decide: judge(turn),
   });
   return { service, repo, store };
 }
@@ -92,13 +94,13 @@ function early(settled: unknown): void {
 
 describe("a spawn on a machine's own service", () => {
   test("runs the service's own task command, with no agent runner injected", async () => {
-    const { service, repo, store } = machine("spawn", fakeHc);
+    const { service, repo, store } = machine("spawn", fakeHc, () => result("human:turn:turn-spawn"));
     const root = storeRoot(store, service.db);
     const slug = storePath(root, repo).slug;
 
     let settled: unknown = null;
-    const committing = service.commitCoordinatorResult({
-      space: "collie", repodir: repo, turn_id: "turn-spawn", result: result("human:turn:turn-spawn"),
+    const committing = service.chatTurn({
+      space: "collie", repodir: repo, turn_id: "turn-spawn", message: "spawn it",
     }).then((value) => { settled = value; }, (error) => { settled = error; });
 
     // The add reached the task command: the spawn is under way.
@@ -122,7 +124,7 @@ describe("a spawn on a machine's own service", () => {
     const { service, repo, store } = machine("turn", async (file, args) => {
       if (file === "hc" && args[0] === "ls" && armed) { armed = false; await gate.promise; }
       return fakeHc(file, args);
-    });
+    }, () => result("human:turn:turn-turn"));
     const root = storeRoot(store, service.db);
     const slug = storePath(root, repo).slug;
 
@@ -144,8 +146,8 @@ describe("a spawn on a machine's own service", () => {
     expect(refused?.message).toContain("already locked in this process");
 
     let settled: unknown = null;
-    const committing = service.commitCoordinatorResult({
-      space: "collie", repodir: repo, turn_id: "turn-turn", result: result("human:turn:turn-turn"),
+    const committing = service.chatTurn({
+      space: "collie", repodir: repo, turn_id: "turn-turn", message: "spawn another",
     }).then((value) => { settled = value; }, (error) => { settled = error; });
     await Bun.sleep(50);
     // The spawn waits for the projection instead of colliding with it.

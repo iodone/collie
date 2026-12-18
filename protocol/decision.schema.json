@@ -10,8 +10,7 @@
     "key",
     "space",
     "origin",
-    "event_ref",
-    "case_ref",
+    "input_ref",
     "why",
     "decided_by",
     "decided_at",
@@ -27,7 +26,10 @@
       "description": "Decision 的不可变标识，也是 Approval action_ref 的前缀。"
     },
     "supersedes_ref": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^dc_[0-9a-z]{8,32}$",
       "description": "可选的先前 Decision 标识；续接写新事实，不改写原 Decision。"
     },
@@ -43,13 +45,23 @@
       "description": "判断所属的协作 space。"
     },
     "origin": {
-      "enum": ["event", "human", "system"],
+      "enum": [
+        "event",
+        "human",
+        "system"
+      ],
       "description": "产生判断的输入来源。"
     },
     "playbook": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": false,
-      "required": ["name", "version"],
+      "required": [
+        "name",
+        "version"
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -72,20 +84,21 @@
     },
     "space_candidates": {
       "type": "array",
-      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$" },
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+      },
       "uniqueItems": true,
       "maxItems": 8,
       "description": "Ingress 解算出的候选 space。"
     },
-    "event_ref": {
-      "type": ["string", "null"],
+    "input_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
       "maxLength": 240,
-      "description": "来源 Event 引用；人类或系统输入为 null。"
-    },
-    "case_ref": {
-      "type": ["string", "null"],
-      "maxLength": 240,
-      "description": "触发本次判断的 Case 引用。"
+      "description": "被判断的输入的 id。"
     },
     "why": {
       "type": "string",
@@ -94,7 +107,11 @@
       "description": "本次执行判断的一行理由。"
     },
     "decided_by": {
-      "enum": ["system", "coordinator", "human"],
+      "enum": [
+        "system",
+        "coordinator",
+        "human"
+      ],
       "description": "作出不可变判断的 actor。"
     },
     "decided_at": {
@@ -105,7 +122,12 @@
     "occurrence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["object_key", "kind", "round", "hops"],
+      "required": [
+        "object_key",
+        "kind",
+        "round",
+        "hops"
+      ],
       "description": "判断绑定的业务对象、轮次和权威委派深度。",
       "properties": {
         "object_key": {
@@ -135,17 +157,32 @@
     "actions": {
       "type": "array",
       "description": "本次判断的动作；只允许六种执行动作与 noop，且 applyGuard 拒绝多个 spawn_task。",
-      "items": { "$ref": "#/$defs/action" }
+      "items": {
+        "$ref": "#/$defs/action"
+      }
     },
     "risk": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tags", "requires_approval"],
+      "required": [
+        "tags",
+        "requires_approval"
+      ],
       "description": "applyGuard 重算的风险事实，不接受 Coordinator 自填为权威值。",
       "properties": {
         "tags": {
           "type": "array",
-          "items": { "enum": ["delete_data", "stop_service", "spend_money", "outbound_message", "product_direction", "rotate_secret", "change_permission"] },
+          "items": {
+            "enum": [
+              "delete_data",
+              "stop_service",
+              "spend_money",
+              "outbound_message",
+              "product_direction",
+              "rotate_secret",
+              "change_permission"
+            ]
+          },
           "uniqueItems": true,
           "maxItems": 7,
           "description": "动作实际命中的护栏标签。"
@@ -157,23 +194,51 @@
       },
       "allOf": [
         {
-          "if": { "required": ["tags"], "properties": { "tags": { "minItems": 1 } } },
-          "then": { "required": ["requires_approval"], "properties": { "requires_approval": { "const": true } } }
+          "if": {
+            "required": [
+              "tags"
+            ],
+            "properties": {
+              "tags": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "requires_approval"
+            ],
+            "properties": {
+              "requires_approval": {
+                "const": true
+              }
+            }
+          }
         }
       ]
     },
     "run": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "task_ref"],
+      "required": [
+        "kind",
+        "task_ref"
+      ],
       "description": "执行关联；continuation 通过 task_ref 指向同一 Task，而不是改写旧 Decision。",
       "properties": {
         "kind": {
-          "enum": ["build", "review", "verify"],
+          "enum": [
+            "build",
+            "review",
+            "verify"
+          ],
           "description": "Task 当前执行动作，不是 Task 状态或去重身份。"
         },
         "task_ref": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "maxLength": 240,
           "description": "canonical Task ref；尚未创建或不关联 Task 时为 null。"
@@ -181,9 +246,15 @@
       }
     },
     "proposal": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": false,
-      "required": ["draft_ref", "summary"],
+      "required": [
+        "draft_ref",
+        "summary"
+      ],
       "description": "propose_policy 产生的待审批草稿引用，不会直接修改 policy。",
       "properties": {
         "draft_ref": {
@@ -204,16 +275,37 @@
     "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "risk_tags"],
-      "description": "一条执行动作；问题与授权请求不是 Decision action。",
+      "required": [
+        "kind",
+        "risk_tags"
+      ],
+      "description": "一条动作：执行（spawn / priority / hold / emit_command / propose_policy / noop）或问人（ask）。",
       "properties": {
         "kind": {
-          "enum": ["spawn_task", "priority", "hold", "emit_command", "propose_policy", "noop"],
-          "description": "创建 Task、调序、挂起、对外交付、提议 policy 或不行动。"
+          "enum": [
+            "spawn_task",
+            "priority",
+            "hold",
+            "emit_command",
+            "propose_policy",
+            "noop",
+            "ask"
+          ],
+          "description": "创建 Task、调序、挂起、对外交付、提议 policy、不行动，或问人。"
         },
         "risk_tags": {
           "type": "array",
-          "items": { "enum": ["delete_data", "stop_service", "spend_money", "outbound_message", "product_direction", "rotate_secret", "change_permission"] },
+          "items": {
+            "enum": [
+              "delete_data",
+              "stop_service",
+              "spend_money",
+              "outbound_message",
+              "product_direction",
+              "rotate_secret",
+              "change_permission"
+            ]
+          },
           "uniqueItems": true,
           "maxItems": 7,
           "description": "动作声明的风险输入；applyGuard 还会从动作参数推导风险。"
@@ -227,7 +319,15 @@
         "spawn": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["title", "brief_ref", "base", "access", "repodir", "acceptance", "proof_required"],
+          "required": [
+            "title",
+            "brief_ref",
+            "base",
+            "access",
+            "repodir",
+            "acceptance",
+            "proof_required"
+          ],
           "description": "spawn_task 的执行目标与权限。Task 描述必须自足：仓库、目录、验收与 proof 要求都写在这里，不靠 Task 自己从正文猜。",
           "properties": {
             "title": {
@@ -240,11 +340,28 @@
             "object": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["kind", "id"],
+              "required": [
+                "kind",
+                "id"
+              ],
               "description": "这个 Task 关于哪个对象：service 用它保证一个对象只有一个活跃 Task，并把 Task 记进对象索引。省略时用 message.object；确实不属于任何对象写 kind 为 none。",
               "properties": {
-                "kind": { "enum": ["mr", "issue", "note", "pipeline", "none"], "description": "Collie 自己的对象种类；GitHub 的 PR 也是 mr。" },
-                "id": { "type": "string", "minLength": 1, "maxLength": 300, "description": "对象在来源侧的 id，例如 olap/sol-datum!90。" }
+                "kind": {
+                  "enum": [
+                    "mr",
+                    "issue",
+                    "note",
+                    "pipeline",
+                    "none"
+                  ],
+                  "description": "Collie 自己的对象种类；GitHub 的 PR 也是 mr。"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "对象在来源侧的 id，例如 olap/sol-datum!90。"
+                }
               }
             },
             "brief_ref": {
@@ -253,7 +370,11 @@
               "description": "Task brief 的本地绝对路径。"
             },
             "base": {
-              "enum": ["main", "current", "branch"],
+              "enum": [
+                "main",
+                "current",
+                "branch"
+              ],
               "description": "Task worktree 的起点类型。"
             },
             "branch": {
@@ -263,11 +384,18 @@
               "description": "base=branch 时使用的分支名。"
             },
             "access": {
-              "enum": ["read", "edit", "full"],
+              "enum": [
+                "read",
+                "edit",
+                "full"
+              ],
               "description": "worker 沙箱权限；full 会命中权限护栏。"
             },
             "repodir": {
-              "type": ["string", "null"],
+              "type": [
+                "string",
+                "null"
+              ],
               "pattern": "^(/|~/).+",
               "maxLength": 500,
               "description": "Task 运行的仓库目录（绝对路径）。null 表示『Space folder 就是仓库』——不许缺省，缺省就是猜。消息自己指名了仓库时 null 不成立，service 会问。"
@@ -277,45 +405,91 @@
               "additionalProperties": false,
               "description": "来源侧仓库事实，原样带进 brief 的 Repository 段。",
               "properties": {
-                "path": { "type": "string", "maxLength": 500, "description": "来源侧仓库路径，例如 group/project。" },
-                "url": { "type": "string", "maxLength": 500, "description": "clone URL。" },
-                "name": { "type": "string", "maxLength": 200, "description": "仓库名。" }
+                "path": {
+                  "type": "string",
+                  "maxLength": 500,
+                  "description": "来源侧仓库路径，例如 group/project。"
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 500,
+                  "description": "clone URL。"
+                },
+                "name": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "description": "仓库名。"
+                }
               }
             },
             "acceptance": {
               "type": "array",
               "minItems": 1,
               "maxItems": 10,
-              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
               "description": "验收条件：交付时必须成立的事实。Task 不自己推断。"
             },
             "proof_required": {
               "type": "array",
               "minItems": 0,
               "maxItems": 10,
-              "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
               "description": "proof.refs 必须给出的锚点，例如 commit:*、file:tests/…（结尾的 * 按前缀匹配）。留空表示这份交付没有约定的锚点：它必须有可以打开的凭据。"
             }
           },
           "allOf": [
             {
-              "if": { "required": ["base"], "properties": { "base": { "const": "branch" } } },
-              "then": { "required": ["branch"] }
+              "if": {
+                "required": [
+                  "base"
+                ],
+                "properties": {
+                  "base": {
+                    "const": "branch"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "branch"
+                ]
+              }
             }
           ]
         },
         "egress": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["target", "op", "payload_ref"],
+          "required": [
+            "target",
+            "op",
+            "payload_ref"
+          ],
           "description": "emit_command 的不可变对外动作参数。",
           "properties": {
             "target": {
-              "enum": ["gitlab", "github", "im"],
+              "enum": [
+                "gitlab",
+                "github",
+                "im"
+              ],
               "description": "对外交付目标。"
             },
             "op": {
-              "enum": ["merge", "comment", "close", "notify"],
+              "enum": [
+                "merge",
+                "comment",
+                "close",
+                "notify"
+              ],
               "description": "对外执行的操作。"
             },
             "payload_ref": {
@@ -328,7 +502,11 @@
         "hold": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["target_task", "until", "reason"],
+          "required": [
+            "target_task",
+            "until",
+            "reason"
+          ],
           "description": "hold 要写入的 Task 挂起 metadata。",
           "properties": {
             "target_task": {
@@ -338,7 +516,10 @@
               "description": "被挂起的 canonical Task ref。"
             },
             "until": {
-              "type": ["string", "null"],
+              "type": [
+                "string",
+                "null"
+              ],
               "format": "date-time",
               "description": "自动解除时刻；null 表示等待后续判断。"
             },
@@ -353,7 +534,10 @@
         "priority": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["target_task", "value"],
+          "required": [
+            "target_task",
+            "value"
+          ],
           "description": "priority 要写入的 Task 排序 metadata。",
           "properties": {
             "target_task": {
@@ -373,7 +557,10 @@
         "rule": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["draft_ref", "summary"],
+          "required": [
+            "draft_ref",
+            "summary"
+          ],
           "description": "propose_policy 的草稿，不会直接生效。",
           "properties": {
             "draft_ref": {
@@ -388,28 +575,149 @@
               "description": "规则提议的一行摘要。"
             }
           }
+        },
+        "ask": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "prompt"
+          ],
+          "description": "问人的内容；只有 kind = ask 的动作带它。",
+          "properties": {
+            "kind": {
+              "enum": [
+                "question",
+                "approval"
+              ],
+              "description": "问一个问题，还是请人授权一个动作。"
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "给人看的话。"
+            },
+            "context_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 240,
+              "description": "供界面推导建议的只读上下文引用。"
+            },
+            "task_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 240,
+              "description": "这个 ask 关联的 Task。"
+            },
+            "receipt_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 240,
+              "description": "这个 ask 关联的回执。"
+            },
+            "action_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 240,
+              "description": "approval 指向的 Decision 动作（`<decision id>:<index>`）。"
+            }
+          }
         }
       },
       "allOf": [
         {
-          "if": { "required": ["kind"], "properties": { "kind": { "const": "spawn_task" } } },
-          "then": { "required": ["spawn"] }
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "spawn_task"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "spawn"
+            ]
+          }
         },
         {
-          "if": { "required": ["kind"], "properties": { "kind": { "const": "emit_command" } } },
-          "then": { "required": ["egress"] }
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "emit_command"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "egress"
+            ]
+          }
         },
         {
-          "if": { "required": ["kind"], "properties": { "kind": { "const": "hold" } } },
-          "then": { "required": ["hold"] }
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "hold"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "hold"
+            ]
+          }
         },
         {
-          "if": { "required": ["kind"], "properties": { "kind": { "const": "priority" } } },
-          "then": { "required": ["priority"] }
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "priority"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "priority"
+            ]
+          }
         },
         {
-          "if": { "required": ["kind"], "properties": { "kind": { "const": "propose_policy" } } },
-          "then": { "required": ["rule"] }
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "propose_policy"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "rule"
+            ]
+          }
         }
       ]
     }

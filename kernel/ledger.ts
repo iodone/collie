@@ -3,10 +3,11 @@
 // questions.
 
 import { randomUUID } from "node:crypto";
-import { pendingRequest } from "../protocol/invariants.mjs";
+import { askOf, pendingAsk } from "../protocol/invariants.mjs";
+import { aboutOf, originOf } from "./input-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "event" | "message" | "case" | "decision" | "request" | "receipt" | "delivery";
+export type Kind = "input" | "decision" | "delivery";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -14,24 +15,28 @@ export const ledgerId = id;
 
 const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
-/** The identity a payload is known by: a Request's request_id, else its id. */
-export const identityOf = (payload: Json): string | undefined => payload.request_id ?? payload.id;
+/** What an input's body says. A receipt is an input whose body is the task layer's report. */
+const bodyOf = (payload: Json): Json => {
+  if (typeof payload.content !== "string") return payload;
+  try { return JSON.parse(payload.content) as Json; } catch { return payload; }
+};
+/** The receipt an input carries, or null when it carries none. */
+export const receiptOf = (payload: Json): Json | null => (aboutOf(payload) === "receipt" ? bodyOf(payload) : null);
+
+/** The identity a payload is known by. */
+export const identityOf = (payload: Json): string | undefined => payload.id;
 
 /** What a fact points at, by kind: the fact it continues or answers. */
 export const pointsAtOf = (kind: Kind, payload: Json): string | null => text(
-  kind === "decision" || kind === "request" ? payload.case_ref
-    : kind === "receipt" || kind === "delivery" ? payload.decision_ref
-    : kind === "case" ? payload.message?.ref
-    : kind === "message" ? payload.ref
-    : null,
+  kind === "decision" ? payload.input_ref
+    : kind === "delivery" ? payload.decision_ref
+    : receiptOf(payload)?.decision_ref ?? null,
 );
 
 /** The Task a fact is about, by kind. */
 export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
   kind === "decision" ? payload.run?.task_ref
-    : kind === "receipt" ? payload.task?.id
-    : kind === "request" ? payload.task_ref
-    : null,
+    : receiptOf(payload)?.task?.id ?? null,
 );
 
 /** What a history is kept in. An append is all of a batch or none of it. */
@@ -40,8 +45,8 @@ export type LedgerStore = {
   read(kind: Kind): Json[];
   /** One entry by its identity, or null. */
   one(kind: Kind, id: string): Json | null;
-  /** The event with this source and key, or null: an event's identity is what it is about. */
-  eventOf(source: string, key: string): Json | null;
+  /** The input an external source delivered under this key, or null: its identity is what it is about. */
+  inputOf(source: string, key: string): Json | null;
   /** The entries of one kind about one Task, oldest first. A store that cannot answer this says so
    *  by not having the method, and the history is filtered instead. */
   byTask?(kind: Kind, taskRef: string): Json[];
@@ -49,6 +54,21 @@ export type LedgerStore = {
   pointingAt?(kind: Kind, ref: string): Json[];
   /** The entries of one kind of this type, oldest first. */
   ofType?(kind: Kind, type: string): Json[];
+  /** The entries of one kind with this key, oldest first. */
+  byKey?(kind: Kind, key: string): Json[];
+  /** The entries of one kind that carry a reply, oldest first. */
+  withReply?(kind: Kind): Json[];
+  /** The entries of one kind that are about this, oldest first. */
+  ofAbout?(kind: Kind, about: string): Json[];
+  /** The entries of one kind that bind a Task or are named by `ids`, oldest first. */
+  taskBoundOr?(kind: Kind, ids: string[]): Json[];
+  /** The Decisions whose body carries an ask action, oldest first. A superset is enough: the
+   *  history still asks which of them really ask. */
+  asking?(): Json[];
+  /** The refs that entries of one kind supersede. */
+  superseding?(kind: Kind): string[];
+  /** The entries of one kind named by `ids`, oldest first. */
+  allOf?(kind: Kind, ids: string[]): Json[];
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -66,9 +86,16 @@ export class Ledger {
     this.ref = ref;
   }
 
+  /** The input an external source already delivered under this key, or null. */
+  inputOf(source: string, key: string): Json | null {
+    return this.#store.inputOf(source, key);
+  }
+
   append(kind: Kind, payload: Json): Json {
-    if (kind === "event") {
-      const duplicate = this.#store.eventOf(String(payload.source ?? ""), String(payload.key ?? ""));
+    // An input from an external system is known by what it is about: a redelivery is the same
+    // input, whatever delivery it came in on. A person's or the task layer's input is known by id.
+    if (kind === "input" && originOf(payload) === "event") {
+      const duplicate = this.#store.inputOf(String(payload.source ?? ""), String(payload.key ?? ""));
       if (duplicate) {
         if (duplicate.data_digest !== payload.data_digest) throw new Error("event key reused with different content");
         return duplicate;
@@ -97,13 +124,42 @@ export class Ledger {
     return this.#store.one(kind, id);
   }
 
-  get events(): Json[] { return this.latest("event"); }
-  get messages(): Json[] { return this.latest("message"); }
+  get inputs(): Json[] { return this.latest("input"); }
+
+  /** The task layer's reports: the inputs about a receipt, as the receipts they carry. A projection
+   *  over the inputs, not a kind of its own. */
+  get receipts(): Json[] {
+    return this.ofAbout("input", "receipt").map((input) => receiptOf(input)!);
+  }
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
-  get requests(): Json[] { return this.latest("request"); }
-  get receipts(): Json[] { return this.latest("receipt"); }
+  /** The Decisions that ask the person something: a projection over the decisions, not a kind. */
+  get asks(): Json[] {
+    return this.#store.asking?.().filter((decision) => askOf(decision) !== null)
+      ?? this.decisions.filter((decision) => askOf(decision) !== null);
+  }
   get deliveries(): Json[] { return this.latest("delivery"); }
+
+  /** The entries of one kind that bind a Task or are named by `ids`, oldest first: what a queue
+   *  projection reads, so that it never reads a whole kind. */
+  taskBoundOr(kind: Kind, ids: string[]): Json[] {
+    const wanted = new Set(ids);
+    return this.#store.taskBoundOr?.(kind, ids)
+      ?? this.read(kind).filter((entry) => taskRefOf(kind, entry) !== null || wanted.has(entry.id));
+  }
+
+  /** The refs that entries of one kind replace: what a projection drops as superseded. */
+  superseding(kind: Kind): string[] {
+    return this.#store.superseding?.(kind)
+      ?? this.read(kind).map((entry) => text(entry.supersedes_ref)).filter((ref): ref is string => ref !== null);
+  }
+
+  /** The entries of one kind named by `ids`, oldest first: one read instead of one per id. */
+  allOf(kind: Kind, ids: string[]): Json[] {
+    if (!ids.length) return [];
+    const wanted = new Set(ids);
+    return this.#store.allOf?.(kind, ids) ?? this.read(kind).filter((entry) => wanted.has(entry.id));
+  }
 
   /** The entries of one kind about one Task, oldest first: a Task's own history. */
   ofTask(kind: Kind, taskRef: string): Json[] {
@@ -120,9 +176,26 @@ export class Ledger {
     return this.#store.ofType?.(kind, type) ?? this.read(kind).filter((entry) => entry.type === type);
   }
 
-  pendingRequests(now: string = new Date().toISOString()): Json[] {
-    const requests = this.requests;
-    const replies = this.ofType("message", "human.reply");
-    return requests.filter((request) => pendingRequest(request, requests, replies, now));
+  /** The entries of one kind with this key, oldest first: what an idempotent entry looks itself up by. */
+  byKey(kind: Kind, key: string): Json[] {
+    return this.#store.byKey?.(kind, key) ?? this.read(kind).filter((entry) => entry.key === key);
+  }
+
+  /** The entries of one kind that carry a reply, oldest first. */
+  withReply(kind: Kind): Json[] {
+    return this.#store.withReply?.(kind) ?? this.read(kind).filter((entry) => entry.reply);
+  }
+
+  /** The entries of one kind that are about this, oldest first: the task layer's receipts are the
+   *  inputs about a receipt. */
+  ofAbout(kind: Kind, about: string): Json[] {
+    return this.#store.ofAbout?.(kind, about) ?? this.read(kind).filter((entry) => aboutOf(entry) === about);
+  }
+
+  /** The asks still waiting for an answer at this moment. */
+  pendingAsks(now: string = new Date().toISOString()): Json[] {
+    const asks = this.asks;
+    const replies = this.withReply("input");
+    return asks.filter((ask) => pendingAsk(ask, asks, replies, now));
   }
 }

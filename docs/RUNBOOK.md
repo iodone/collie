@@ -24,7 +24,7 @@
 - 至少一个已登录的 CLI agent（Claude Code / Codex）；
 - collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
 - 运行期与测试都不需要解释器；
-- Inbox 使用独立 layout；Ticket 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
+- Inbox 使用独立 layout；Item 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
 
 安装器在写入前检查 `bun`、`git`。
 
@@ -117,11 +117,11 @@ Coordinator chat 的 picker 记住的选择不写在 `coordinator.json`，而在
 
 space 配置覆盖 Everywhere；未配置有效 `cli` 时不会静默选择另一款 agent。Coordinator 输出 `CoordinatorResult { decision: Decision | null, request: Request | null, message: string | null }`，至少一个字段非空。service 直接追加有效的 Decision 和 / 或 Request，只 dispatch Decision actions；guard 可为精确 Decision action 产生独立 Approval Request。自然语言 `message` 只允许交互 Chat，Event 必须为 null。
 
-人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 通过公开命令提交 CoordinatorResult：`collie ticket create` 或 `collie decision commit`，并先通过 `collie role list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie question answer`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie ticket create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
+人的 New / Build 和自由文本 steering 在 coordinator chat 里说；Coordinator chat 用公开命令交输入：`collie inbox create` 或 `collie chat turn`（只带人的话，判断由 service 跑），并先通过 `collie role list` 读取当前 catalog。现有 Inbox 的 Accept / Reply / Archive 和 Request 回复通过 service 写成独立、不可变的人类 Reply；Accept / Archive 另写 Task `done`。公开 Reply 命令是 `collie question answer`，不改写 Decision。`collie` 安装在 `.local/bin/collie`。Collie 只有一个 HTTP API（`COLLIE_API_PORT`，默认 8787；`COLLIE_API_HOST`，默认 127.0.0.1），端点写在 `~/.local/state/collie/api.json`，CLI 与设置页都从那里读；没有 Unix socket。命令路由（`collie inbox create`、`collie task …`、`collie artifact …`）不需要 key；`POST /v1/ingress` 每次都要 app key。外部系统的事件由 service 轮询拉取，没有 webhook 入站面。
 
 app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次明文 key（配置里只留哈希与前缀）；`collie api GET /apps` 看前缀与活动；`collie api POST /app/rotate '{"name":"<name>"}'` 换 key（被替代的 key 立刻失效）；`collie api POST /app/remove '{"name":"<name>"}'` 立刻停用。要让别的机器发事件，把 `COLLIE_API_HOST` 放到可达地址并自行终结 TLS（网关或隧道）——Collie 自己只听 HTTP，而且命令路由不带鉴权，所以不要把 API 直接暴露到网络上。chat 不经过 ingress。没有配置 coordinator 时，New / Build 会明确报错。
 
-事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie decision commit` 提交 envelope。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision 和 / 或 Request；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox 条目，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
+事件路径中的 headless Coordinator invocation 是 CollieService 内部实现，不是新的正式实体。headless Event 与交互 Chat 都支持 `decision=null` 的独立 Question Request，不得为了提问伪造 Decision；交互 Chat 用 `collie chat turn` 交人的话，由 service 跑判断。只有完整 envelope 通过 schema、引用和 guard 校验后才追加 Decision（执行动作或 ask）；自然语言 message 不写 Decision。调用等待、失败和重试均不创建 Decision、Request、Todo 或其他 Inbox 条目，也不存在输出前的 pending Todo 投影；重试引用来源 Message / Case。
 
 ## 状态与队列
 
@@ -136,9 +136,9 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 - Inbox active items 只来自 Task 和 pending Requests。pending Coordinator invocation、noop 判断、内部 invocation failure 和已被取代的历史不创建 活跃条目；orphan Task 与没有 Task 或 Decision 的有效 Question Request 仍保持可见。
 - Inbox 条目的 Todo / Working / Needs you / Settled 是 Task、pending Request、Reply、Receipt、Delivery、live agent 与 UI Suggestions 的只读投影，不写回 Ledger 或 task store。精确规则见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)；running 且 live agent 明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - Inbox 是 Ledger 与 task 库的用户态读时投影（`kernel/projection.ts`），包含 Task 和 pending Requests，**不是**内部调用记录或全部 Decision 的镜像；Todo / Working 也不是等待 Decision 的队列。
-- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Ticket。
+- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Item。
 - Settled 必须同时满足 Task `done` 和没有 current pending Request；Task done 但仍有 pending Request 时不投影 Settled。Accept / Archive 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
-- Ticket 默认打开最左侧 Detail，展示 Task 元信息、pending Request / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
+- Item 默认打开最左侧 Detail，展示 Task 元信息、pending Request / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作可由 Coordinator 写 `Decision.run.kind = build | review | verify` 作为可选的不可变元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 在 Settings › Incoming 里写（Everywhere 或某个 Space），由 service 存进 `~/.config/collie/settings.json` 的 policy 层，coordinator 只读。
 - `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。预算耗尽不会伪造 pending Decision、Request 或新 Task：已有 `todo` Task 继续按 Todo 可见，没有 Task 的内部等待不生成 活跃条目。Todo 提供 Reply / Archive；Reply 默认建议“立即执行这个任务”，点击建议本身不创建 Decision，由 Coordinator 判断后才可追加引用当前 Task 的新 Decision；Archive 将当前 Task 终结为 `done`。`max_hops` 与 `ask_first` 护栏需要授权时产生 Approval Request。

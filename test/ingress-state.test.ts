@@ -10,7 +10,7 @@ import { CollieService } from "../service/main.ts";
 type Json = Record<string, any>;
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 
 /** A machine's own service over one state directory; a judgment asks a question, so a lane opens. */
 const serviceOver = (dir: string): CollieService => new CollieService({
@@ -29,18 +29,18 @@ const serviceOver = (dir: string): CollieService => new CollieService({
 });
 
 describe("a restart", () => {
-  test("keeps the lanes and the dedupe table the service had", async () => {
+  test("keeps the lanes the service had, and dedupes from the ledger's own facts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-ingress-state-"));
     try {
       const first = serviceOver(dir);
       await first.process(event);
-      const before = first.ingress.snapshot() as { events: [string, Json][]; lanes: [string, Json][] };
-      expect(before.events).toHaveLength(1);
+      const before = first.ingress.snapshot() as { lanes: [string, Json][] };
       expect(before.lanes).toHaveLength(1);
 
-      // The same lane, the same event, the same dedupe table: nothing a restart needs was lost.
+      // The same lane, and the same answer for a redelivery: nothing a restart needs was lost.
       const second = serviceOver(dir);
       expect(second.ingress.snapshot()).toEqual(before);
+      expect((await second.handleEvent(event)).status).toBe("duplicate");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

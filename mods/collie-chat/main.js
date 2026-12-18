@@ -61,6 +61,7 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 import { LABELS } from "./core/labels.js";
+import Inbox from "./inbox.js";
 
 // One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
@@ -172,7 +173,7 @@ const safe = (s) => String(s).replace(/[^\w.-]/g, "_");
 // panes still there; and the one showing a worker.
 const threads = () => Object.fromEntries(Object.entries(shared("collie-chat.threads") ?? {}).filter(([p]) => panes().some((x) => x.pane === p && x.mod === "collie-chat")));
 const threadOf = (terminal) => Object.entries(threads()).find(([, v]) => v?.terminal === terminal)?.[0] ?? null;
-// A task, its worker, or the task list: Collie's Inbox (its queue and ticket view), never a
+// A task, its worker, or the task list: Collie's Inbox (its queue and item view), never a
 // Tasks panel: the panel's chat drill-in went with Shepherdr.
 const openInbox = () => {
   run("layout.select", { stack: "panel-body", child: "collie" });
@@ -212,7 +213,7 @@ function parts(text) {
 
 let bound = false;
 
-export default class Chat extends View {
+class Chat extends View {
   init(_props, cx) {
     const P = props();
     this.origin = P?.terminal ?? null;
@@ -816,7 +817,7 @@ export default class Chat extends View {
     if (own) out.push({ id: `card:${own.id}`, at: own.opened, strips: screenStrips(own, { who: this.cli(),
       busy: this.screenBusy.has(own.id), error: this.screenErr.get(own.id),
       press: (i, cx) => this.pressScreen(own, i, cx), toTerminal: () => this.toTerminal() }) });
-    // A worker's: headed by its task, with the Inbox (its ticket) a quiet link at the right.
+    // A worker's: headed by its task, with the Inbox (its item) a quiet link at the right.
     const open = (id) => [linkCtl(`wask-open-${id}`, "Open chat", () => openInbox())];
     for (const a of this.wasks ?? []) {
       if (a.secret) {
@@ -1265,7 +1266,7 @@ export default class Chat extends View {
     if (!text && !this.files.length) return;
     const reply = this.workReply;
     if (reply && this.files.length) {
-      toast({ title: "Reply not sent", body: "Work replies accept text only; send attachments in an ordinary chat message.", level: "error" });
+      toast({ title: "Reply not sent", body: "Item replies accept text only; send attachments in an ordinary chat message.", level: "error" });
       return;
     }
     this.workReply = null;
@@ -1947,9 +1948,9 @@ export default class Chat extends View {
     for (const x of this.spaceTasks ?? []) if ((x.space ?? x.queue?.space) === space && x.ref && !tasks.has(x.ref)) tasks.set(x.ref, x);
     const all = [];
     for (const [ref, x] of tasks) {
-      if (Number.isFinite(x.started_at)) all.push({ id: `ticket:${ref}:started:${x.started_at}`, at: x.started_at, ref, event: "started", text: "", made: true });
-      if (Number.isFinite(x.ready_at)) all.push({ id: `ticket:${ref}:ready:${x.ready_at}`, at: x.ready_at, ref, event: "ready", text: "", made: true });
-      if (Number.isFinite(x.done_at)) all.push({ id: `ticket:${ref}:done:${x.done_at}`, at: x.done_at, ref, event: "done", text: "", made: true });
+      if (Number.isFinite(x.started_at)) all.push({ id: `item:${ref}:started:${x.started_at}`, at: x.started_at, ref, event: "started", text: "", made: true });
+      if (Number.isFinite(x.ready_at)) all.push({ id: `item:${ref}:ready:${x.ready_at}`, at: x.ready_at, ref, event: "ready", text: "", made: true });
+      if (Number.isFinite(x.done_at)) all.push({ id: `item:${ref}:done:${x.done_at}`, at: x.done_at, ref, event: "done", text: "", made: true });
     }
     all.sort((a, b) => a.at - b.at);
     const order = [], ordered = new Set();
@@ -1967,7 +1968,7 @@ export default class Chat extends View {
 
   // A news line's words: core/chat-view.js newsWords(), as the web app's chat has them.
 
-  // A task chip, or a news line: Collie's Inbox (its ticket view), where its task and worker are.
+  // A task chip, or a news line: Collie's Inbox (its item view), where its task and worker are.
   // k: the task itself, when known (ids repeat across folders).
   openTask(_id, _k = null) {
     openInbox();
@@ -2301,7 +2302,7 @@ export default class Chat extends View {
   // A task's chat: collie task switch starts its worker again on the pick, in the same session
   // when the CLI stays the same (else with a handover), and ends the old one. Only collie
   // starts it, so it never gets a pane, a tab or herdr.chat (the parked sweep would end it);
-  // and the Inbox's ticket follows the new worker, as after Resume.
+  // and the Inbox's item follows the new worker, as after Resume.
   switchTask(pick, cx) {
     if (this.restarting || !this.addr) return;
     this.restarting = true;
@@ -2334,7 +2335,7 @@ export default class Chat extends View {
   }
 
   // A finished or stopped task's Resume: collie task resume starts its agent again on its session
-  // (a handoff when that's gone); the Inbox's ticket then follows the new agent.
+  // (a handoff when that's gone); the Inbox's item then follows the new agent.
   resumeTask(cx) {
     const k = this.taskKey;
     if (!k || this.resuming) return;
@@ -3969,5 +3970,19 @@ export default class Chat extends View {
           this.frameNotify.schedule(cx, this);
         })
         .child(this.row(rows[i], t, "m-")))));
+  }
+}
+
+/** One mod, two shells: the Inbox workbench (a layout block with props.view) and the chat itself.
+ *  The chat is this class; an Inbox block is answered by the Inbox view it holds. */
+export default class Collie extends Chat {
+  init(_props, cx) {
+    if (!(_props?.view ?? props()?.view)) return super.init(_props, cx);
+    this.inbox = new Inbox();
+    return this.inbox.init(_props, cx);
+  }
+
+  render(cx) {
+    return this.inbox ? this.inbox.render(cx) : super.render(cx);
   }
 }

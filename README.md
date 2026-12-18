@@ -35,7 +35,7 @@
 ## 怎么做
 
 - **一个判断者**：每 space 一个 Coordinator；外部事件、人的话、任务层的回执都进同一个判断面，没有第二个 dispatcher。
-- **入口不是概念**：poll、intake、`collie ticket create`、`collie decision commit`、`collie reply`、receipt、automation 只是「谁在什么时候产生一条 Message」，它们不判断业务。
+- **入口不是概念**：poll、intake、`collie inbox create`、`collie decision commit`、`collie reply`、receipt、automation 只是「谁在什么时候产生一条 Message」，它们不判断业务。
 - **一个队列**：Inbox 只由 Task 的状态和待确认的 Decision 组成；Todo / Working 是执行投影，不是队列。判断等待、失败和 noop 不产生条目。
 - **一个正式出口**：需要人时是一条待确认的 Decision，渲染成无状态的 Card；worker 的权限 / 问题 hook 是另一类终端交互，不伪造 Decision。
 - **交付与证据分离**：Receipt 记录每次 ready 的 summary、details 和 proof 引用；Proof 通过 viewer 展示，不扫描日志、不按发布时间推断。

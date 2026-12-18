@@ -1,5 +1,5 @@
 // What needs the person, from every space and machine: Collie Inbox's "Needs you"
-// (mods/collie-inbox). Items are derived each time and never stored:
+// (mods/collie-chat/inbox.js). Items are derived each time and never stored:
 //   ask      a Claude agent asks through the chat's PermissionRequest hook
 //   blocked  a live agent is waiting for the person
 //   provider a coordinator's model provider kept cutting it off
@@ -13,7 +13,7 @@
 // its terminal meanwhile; Codex waits on the hook and is released when its terminal
 // comes on screen.
 //
-// This engine lives in the always-loaded tab bar; the Inbox UI is mods/collie-inbox.
+// This engine lives in the always-loaded tab bar; the Inbox UI is the chat mod's Inbox shell.
 // Pure helpers are shared through core/needs.js and core/spaces.js.
 
 import { REASONS, reqReason, reportReason } from "./core/needs.js";
@@ -323,7 +323,7 @@ export function toAgent(address) {
 }
 
 // A terminal with no pane (a task worker or reviewer, which has no tab by design): Herdr's
-// own peek. Collie's ticket page is not a terminal host, so there is no task-view branch.
+// own peek. Collie's item page is not a terminal host, so there is no task-view branch.
 export function peekTerminal(terminal) {
   run("terminal.peek", { terminal });
 }

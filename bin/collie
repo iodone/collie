@@ -5,7 +5,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
-import { closeSync, existsSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -29,6 +29,17 @@ function stateDir(root: string, flag?: string): string {
 }
 
 /** Where the service listens: `COLLIE_API_URL`, else the api.json the service writes when it starts. */
+/** The newest backup that holds a database. */
+function latestSnapshot(root: string): string | null {
+  let names: string[] = [];
+  try { names = readdirSync(root).sort(); } catch { return null; }
+  for (const name of names.reverse()) {
+    const snapshot = join(root, name, "collie-state.db");
+    if (existsSync(snapshot)) return snapshot;
+  }
+  return null;
+}
+
 function apiBase(root: string, flag?: string): string {
   const explicit = (process.env.COLLIE_API_URL ?? "").trim();
   if (explicit) return explicit.replace(/\/+$/, "");
@@ -250,43 +261,6 @@ async function roleCommand(root: string, state: string | undefined, args: string
   return 0;
 }
 
-async function ticketCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
-  const sub = args[0];
-  if (sub === "create") {
-    const { flags } = parseArgs(args.slice(1), {
-      value: ["--root", "--state-dir", "--space", "--repodir", "--playbook", "--title", "--brief", "--kind", "--key"],
-    });
-    const base = rootOf(flags);
-    const source = required(flags, "brief");
-    const brief = source === "-" ? await stdinText() : fileOrText(source);
-    const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
-    if (text(flags, "repodir") !== undefined) payload.repodir = text(flags, "repodir");
-    if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
-    if (text(flags, "key") !== undefined) payload.key = text(flags, "key");
-    printJson(await post(base, "/ticket", payload, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "adopt") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--task", "--folder", "--kind"] });
-    const base = rootOf(flags);
-    printJson(await post(base, "/ticket/adopt", {
-      space: required(flags, "space"), task_ref: required(flags, "task"), folder: required(flags, "folder"),
-      kind: text(flags, "kind") ?? "build",
-    }, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "show") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision", "--ticket"] });
-    const base = rootOf(flags);
-    const query = new URLSearchParams();
-    if (text(flags, "decision")) query.set("decision", text(flags, "decision") as string);
-    if (text(flags, "ticket")) query.set("ticket", text(flags, "ticket") as string);
-    printJson(await get(base, `/ticket/show?${query.toString()}`, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  throw new UsageError("collie ticket takes create, adopt or show");
-}
-
 async function intakeCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   if (args[0] !== "event") throw new UsageError("collie intake takes event");
   const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--file", "--space", "--token", "--token-env"] });
@@ -321,22 +295,6 @@ async function questionCommand(root: string, state: string | undefined, args: st
 
 async function decisionCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   const sub = args[0];
-  if (sub === "commit") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--file", "--turn-id"] });
-    const base = rootOf(flags);
-    const file = text(flags, "file") ?? "-";
-    const raw = file === "-" ? await stdinText() : readFileSync(file, "utf8");
-    let result: any;
-    try {
-      result = JSON.parse(raw);
-    } catch (error) {
-      throw new InstallError(`invalid CoordinatorResult JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    printJson(await post(base, "/coordinator/result", {
-      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null, result, turn_id: text(flags, "turn-id") ?? null,
-    }, text(flags, "state-dir") ?? state));
-    return 0;
-  }
   if (sub === "retry") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--message"] });
     const base = rootOf(flags);
@@ -349,7 +307,24 @@ async function decisionCommand(root: string, state: string | undefined, args: st
     printJson(await post(base, "/deliver", { decisionId: required(flags, "decision") }, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie decision takes commit, retry or deliver");
+  throw new UsageError("collie decision takes retry or deliver");
+}
+
+/** A person's turn in Chat. The service judges it; this command only carries the words. */
+async function chatCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "turn") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--repodir", "--message", "--file", "--title", "--turn-id"] });
+    const base = rootOf(flags);
+    const file = text(flags, "file");
+    const message = file ? (file === "-" ? await stdinText() : readFileSync(file, "utf8")) : required(flags, "message");
+    printJson(await post(base, "/chat/turn", {
+      space: required(flags, "space"), repodir: text(flags, "repodir") ?? null,
+      message, title: text(flags, "title") ?? null, turn_id: text(flags, "turn-id") ?? null,
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie chat takes turn");
 }
 
 /** What the installer beside this entry answers, by the verb a person types. Installing Collie's
@@ -411,22 +386,11 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(health)}\n`);
     return 0;
   }
-  // This machine's own data: a snapshot now, a restore, the text a person diffs, the one-shot
-  // import of an older Collie's files, and the spaces a backup would recreate.
+  // This machine's own data: a snapshot now, the text a person diffs, the spaces a backup would
+  // recreate, and the snapshot put back. A database is this Collie's, or it is not read.
   if (sub === "backup") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
     printJson(await post(rootOf(flags), "/backup", {}, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "restore") {
-    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
-    const file = rest[0];
-    if (!file) throw new UsageError("collie service restore needs the dump to read");
-    const path = resolve(expandUser(file));
-    // A dump is the tables as JSON; a backup round's snapshot is the database itself, which the
-    // service reads where it lies.
-    const body = isSnapshot(path) ? { database: path } : JSON.parse(readFileSync(path, "utf8"));
-    printJson(await post(rootOf(flags), "/state/import", body, text(flags, "state-dir") ?? state));
     return 0;
   }
   if (sub === "export") {
@@ -435,9 +399,59 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(await get(rootOf(flags), "/state/dump", text(flags, "state-dir") ?? state), 2)}\n`);
     return 0;
   }
-  if (sub === "migrate") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
-    printJson(await post(rootOf(flags), "/state/migrate", {}, text(flags, "state-dir") ?? state));
+  if (sub === "restore") {
+    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+    const dir = stateDir(rootOf(flags), text(flags, "state-dir") ?? state);
+    const db = join(dir, "state.db");
+    // The service that owns this database has to be down: it holds the file open and keeps writing
+    // to it, and a second history beside the one it is writing is worse than no restore at all.
+    const address = join(dir, "api.json");
+    if (existsSync(address)) {
+      let api: any = null;
+      try { api = JSON.parse(readFileSync(address, "utf8")); } catch { api = null; }
+      const base = api ? `http://${String(api.host).includes(":") ? `[${api.host}]` : api.host}:${api.port}` : null;
+      const alive = base
+        ? await fetch(`${base}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(1500) }).then(() => true, () => false)
+        : false;
+      if (alive) throw new InstallError("collie service is running: stop it before restoring a backup");
+    }
+    const backups = join(process.env.HERDR_APP_HOME ?? join(homedir(), ".config", "herdr-app"), "data", "backups");
+    // A flag left here would be read as a backup's name, and an unknown one as "the latest": a
+    // restore replaces a database, so it refuses what it does not understand.
+    if (rest.length > 1 || rest[0]?.startsWith("-")) {
+      throw new UsageError("collie service restore takes one backup's name, or none for the latest");
+    }
+    const named = rest[0] ?? null;
+    const snapshot = named ? join(backups, named, "collie-state.db") : latestSnapshot(backups);
+    if (!snapshot || !existsSync(snapshot)) {
+      throw new InstallError(`no backup holds a database${named ? ` named ${named}` : ""} under ${backups}`);
+    }
+    // The snapshot is opened as a database before anything is replaced: a file that is not one, or
+    // one that fails its own integrity check, is refused while the live database is still live.
+    const { Database } = await import("bun:sqlite");
+    let problems: { integrity_check: string }[];
+    try {
+      const check = new Database(snapshot, { readonly: true });
+      try { problems = check.query("PRAGMA integrity_check").all() as { integrity_check: string }[]; } finally { check.close(); }
+    } catch (error) {
+      throw new InstallError(`${snapshot} is not a readable database: ${(error as Error).message}`);
+    }
+    if (problems.length !== 1 || problems[0].integrity_check !== "ok") {
+      throw new InstallError(`${snapshot} fails its integrity check: ${problems.map((row) => row.integrity_check).join("; ")}`);
+    }
+    const incoming = `${db}.restore-${process.pid}`;
+    copyFileSync(snapshot, incoming);
+    // The database being replaced keeps its write-ahead files: without them its last pages are
+    // gone. They move aside with it, so nothing of the old history is left under the new file's name.
+    const replaced = existsSync(db);
+    if (replaced) renameSync(db, `${db}.pre-restore`);
+    for (const side of ["-wal", "-shm"]) {
+      if (!existsSync(`${db}${side}`)) continue;
+      if (replaced) renameSync(`${db}${side}`, `${db}.pre-restore${side}`);
+      else rmSync(`${db}${side}`, { force: true });
+    }
+    renameSync(incoming, db);
+    printJson({ restored: snapshot.split("/").at(-2), state: db, replaced });
     return 0;
   }
   if (sub === "rebuild") {
@@ -446,17 +460,7 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     printJson(await post(rootOf(flags), "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export, migrate or rebuild");
-}
-
-/** Whether a file is a SQLite database: what a backup round saves Collie's own state as. */
-function isSnapshot(path: string): boolean {
-  let fd: number;
-  try { fd = openSync(path, "r"); } catch { return false; }
-  try {
-    const head = Buffer.alloc(15);
-    return readSync(fd, head, 0, 15, 0) === 15 && head.toString("latin1") === "SQLite format 3";
-  } finally { closeSync(fd); }
+  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export or rebuild");
 }
 
 /** What happened while the window was closed, taken: each is shown once. */
@@ -468,11 +472,46 @@ async function messageCommand(root: string, state: string | undefined, args: str
   return sayText(args, await get(rootOf(flags), `/message/read?ref=${encodeURIComponent(ref)}`, text(flags, "state-dir") ?? state));
 }
 
-async function inboxCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "list") throw new UsageError("collie inbox takes list");
-  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
-  printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
-  return 0;
+async function inboxCommand(root: string, args: string[], state?: string): Promise<number> {
+  const sub = args[0];
+  if (sub === "list") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
+    printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
+    return 0;
+  }
+  if (sub === "create") {
+    const { flags } = parseArgs(args.slice(1), {
+      value: ["--root", "--state-dir", "--space", "--repodir", "--playbook", "--title", "--brief", "--kind", "--key"],
+    });
+    const base = rootOf(flags);
+    const source = required(flags, "brief");
+    const brief = source === "-" ? await stdinText() : fileOrText(source);
+    const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
+    if (text(flags, "repodir") !== undefined) payload.repodir = text(flags, "repodir");
+    if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
+    if (text(flags, "key") !== undefined) payload.key = text(flags, "key");
+    printJson(await post(base, "/inbox", payload, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "adopt") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--task", "--folder", "--kind"] });
+    const base = rootOf(flags);
+    printJson(await post(base, "/inbox/adopt", {
+      space: required(flags, "space"), task_ref: required(flags, "task"), folder: required(flags, "folder"),
+      kind: text(flags, "kind") ?? "build",
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "show") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision", "--item"] });
+    const base = rootOf(flags);
+    const query = new URLSearchParams();
+    if (text(flags, "decision")) query.set("decision", text(flags, "decision") as string);
+    if (text(flags, "item")) query.set("item", text(flags, "item") as string);
+    printJson(await get(base, `/inbox/show?${query.toString()}`, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie inbox takes list, create, adopt or show");
 }
 
 async function receiptCommand(root: string, args: string[]): Promise<number> {
@@ -558,8 +597,8 @@ function hookVerb(command: string, rest: string[]): { route: string; payload: Re
  *  refused with the one that replaced it, never answered twice. */
 const MOVED: Record<string, string> = {
   install: "service install", update: "service update", doctor: "service check", uninstall: "service remove",
-  status: "service status", state: "service export, service restore or service migrate",
-  backup: "service backup, service restore, service export, service migrate or service rebuild",
+  status: "service status", state: "service export or service restore",
+  backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
   machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
   "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
@@ -585,13 +624,13 @@ const USAGE = `usage: collie [-h] <group> <operation> [--args…]
 Every command is two words: a group is the thing a person deals with, an operation is what to do
 with it. Nothing follows the operation but its flags, and the one object the operation names.
 
-Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches all of it
+Collie's surface — the coordinator's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
-  ticket       create adopt show
   question     answer
-  decision     commit retry deliver
+  decision     retry deliver
+  chat         turn
   message      read
-  inbox        list
+  inbox        list create adopt show
   receipt      list
   artifact     publish list show export remove
   alert        send
@@ -601,7 +640,7 @@ Work — the coordinator's and the person's surface; skills/cli/SKILL.md teaches
 
 This machine — operations
   service      install update check remove enable disable start stop status health switch
-               backup restore export migrate rebuild
+               backup restore export rebuild
   machine      sync reach tell
   autopilot    (its own operations)
 
@@ -659,13 +698,13 @@ async function main(argv: string[]): Promise<number> {
     }
     case "secret": return secretCommand(rest);
     case "role": return roleCommand(homedir(), undefined, rest);
-    case "ticket": return ticketCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
+    case "chat": return chatCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "message": return messageCommand(homedir(), undefined, rest);
-    case "inbox": return inboxCommand(homedir(), rest);
+    case "inbox": return inboxCommand(homedir(), rest, undefined);
     case "receipt": return receiptCommand(homedir(), rest);
     case "machine": return machineCommand(homedir(), rest);
     case "autopilot": return autopilotCommand(homedir(), rest);

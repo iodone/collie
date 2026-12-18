@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const receiptFixture = await Bun.file(new URL("../protocol/fixtures/receipt.json", import.meta.url)).json();
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "collie-spawn-contract-"));
@@ -38,7 +39,7 @@ async function adopted(dir: string): Promise<{ service: CollieService; decisionI
     stateDir: dir, ruleset, agent: { run: inertAgent },
     workspaces: { collie: { folder: dir } },
   });
-  const created = await service.adoptTicket({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
+  const created = await service.inboxAdopt({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
   return { service, decisionId: created.decision_id };
 }
 
@@ -66,20 +67,6 @@ const spawned = (service: CollieService, proofRequired: string[]): void => {
 };
 
 describe("the spawn contract", () => {
-  test("a spawn that omits repodir, acceptance or proof_required is refused", async () => {
-    const dir = scratch();
-    try {
-      const service = new CollieService({
-        stateDir: dir, ruleset, agent: { run: inertAgent },
-        workspaces: { collie: { folder: dir } },
-        decide: () => spawnAction({ title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit" }),
-      });
-      // The Decision never reaches the ledger: the output contract refuses it first.
-      await expect(service.process(event)).rejects.toThrow("urn:collie:coordinator-result:v1");
-      expect(service.ledger.decisions).toEqual([]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
   test.each([
     ["repodir", { acceptance: ["改动已提交"], proof_required: ["commit:*"] }],
     ["acceptance", { repodir: null, proof_required: ["commit:*"] }],
@@ -92,7 +79,7 @@ describe("the spawn contract", () => {
         workspaces: { collie: { folder: dir } },
         decide: () => spawnAction({ title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit", ...present }),
       });
-      await expect(service.process(event)).rejects.toThrow("urn:collie:coordinator-result:v1");
+      await expect(service.process(event)).rejects.toThrow("urn:collie:decision:v2");
       expect(service.ledger.decisions).toEqual([]);
       expect(missing).toBeTruthy();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -128,7 +115,7 @@ describe("a delivery has to be checkable by someone", () => {
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, []), dir);
       expect(result.request).toBeNull();
       expect(service.ledger.receipts).toHaveLength(1);
-      expect(service.ledger.requests).toEqual([]);
+      expect(service.ledger.asks).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -138,7 +125,7 @@ describe("a delivery has to be checkable by someone", () => {
       const { service, decisionId } = await adopted(dir);
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["artifact:art-proof-1", "cmd:node --test"]), dir);
       expect(result.request).toBeNull();
-      expect(service.ledger.requests).toEqual([]);
+      expect(service.ledger.asks).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -150,7 +137,7 @@ describe("a delivery has to be checkable by someone", () => {
       spawned(service, ["file:tests/pipeline.test.ts"]);
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["commit:9f2c1ab"]), dir);
       expect(result.decision).toBeNull();
-      expect(result.request?.prompt).toContain("file:tests/pipeline.test.ts");
+      expect(askOf(result.request)?.prompt).toContain("file:tests/pipeline.test.ts");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -171,7 +158,7 @@ describe("a delivery has to be checkable by someone", () => {
       const result = await service.acceptReceipt(decisionId, receiptFor(decisionId, ["commit:9f2c1ab"]), dir);
       expect(result.request).toBeNull();
       expect(result.decision?.actions[0].kind).toBe("noop");
-      expect(service.ledger.requests).toEqual([]);
+      expect(service.ledger.asks).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

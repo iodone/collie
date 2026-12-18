@@ -1,4 +1,4 @@
-// Collie's artifact store on disk: where a folder's artifacts are listed, where a version's files
+// Collie's artifact library on disk: where a folder's artifacts are listed, where a version's files
 // are kept, and what a read of them returns. IO only; the words are the kernel's.
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,8 +18,8 @@ import { acquireSpan } from "../state/span.ts";
 
 export type ArtifactsHome = {
   home: string;
-  /** The store this CLI reads and writes: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
-  store: string;
+  /** The artifact library this CLI reads and writes: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
+  library: string;
   files: string;
   /** The Herdr app's own folder: $HERDR_APP_HOME, else ~/.config/herdr-app. */
   app: string;
@@ -29,16 +29,16 @@ export type ArtifactsHome = {
   db: Database;
 };
 
-/** Where a machine's artifact store is: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
-export function artifactsStore(env: Record<string, string | undefined>, home: string): string {
+/** Where a machine's artifact library is: $COLLIE_ARTIFACTS_HOME, else ~/.local/share/collie/artifacts. */
+export function artifactsLibrary(env: Record<string, string | undefined>, home: string): string {
   const asked = env.COLLIE_ARTIFACTS_HOME;
   return asked ? resolve(expandUser(asked, home)) : join(home, ".local", "share", "collie", "artifacts");
 }
 
 export function artifactsHome(input: { env: Record<string, string | undefined>; home: string; modDir: string; db: Database }): ArtifactsHome {
-  const store = artifactsStore(input.env, input.home);
+  const library = artifactsLibrary(input.env, input.home);
   const app = input.env.HERDR_APP_HOME || join(input.home, ".config", "herdr-app");
-  return { home: input.home, store, files: join(store, "files"), app, modDir: input.modDir, db: input.db };
+  return { home: input.home, library, files: join(library, "files"), app, modDir: input.modDir, db: input.db };
 }
 
 export function expandUser(path: string, home: string): string {
@@ -80,79 +80,64 @@ const real = (path: string): string => {
   try { return realpathSync(path); } catch { return resolve(path); }
 };
 
-const ARTIFACT_COLUMNS = ["title", "task", "created", "version", "at", "publisher"] as const;
-const ARTIFACT_VALUES = ["versions", "files"] as const;
-const parse = (value: unknown): Json | null => (typeof value === "string" ? JSON.parse(value) : null);
-
+/** What an artifact is filtered by, as columns. The artifact itself is the row's `data`. */
 function artifactOf(row: Record<string, any>): Json {
-  const art: Json = { id: row.id, folder: row.folder };
-  for (const name of ARTIFACT_COLUMNS) if (row[name] !== null && row[name] !== undefined) art[name] = row[name];
-  for (const name of ARTIFACT_VALUES) if (row[name] !== null && row[name] !== undefined) art[name] = parse(row[name]);
-  return Object.assign(art, parse(row.rest) ?? {});
+  return JSON.parse(row.data);
 }
 
 function rowOf(art: Json): (string | number | null)[] {
-  const rest: Json = {};
-  for (const [key, value] of Object.entries(art)) {
-    if (key === "id" || key === "folder" || (ARTIFACT_COLUMNS as readonly string[]).includes(key) || (ARTIFACT_VALUES as readonly string[]).includes(key)) continue;
-    rest[key] = value;
-  }
-  return [
-    ...ARTIFACT_COLUMNS.map((name) => (art[name] === undefined ? null : art[name])),
-    ...ARTIFACT_VALUES.map((name) => (art[name] === undefined ? null : JSON.stringify(art[name]))),
-    JSON.stringify(rest),
-  ];
+  return [art.task === undefined ? null : art.task];
 }
 
-/** A folder's slug in one artifact store: a slug another folder in that store already holds gets a
+/** A folder's slug in one artifact library: a slug another folder in that library already holds gets a
  *  short hash. */
-export function storePath(db: Database, store: string, folder: string, home: string): { slug: string } {
+export function libraryPath(db: Database, library: string, folder: string, home: string): { slug: string } {
   let slug = slugOf(folder, home);
-  const held = db.query("SELECT folder FROM artifacts WHERE store = ? AND slug = ? LIMIT 1").get(store, slug) as { folder: string } | null;
+  const held = db.query("SELECT folder FROM artifacts WHERE library = ? AND slug = ? LIMIT 1").get(library, slug) as { folder: string } | null;
   if (held && held.folder !== folder) slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
   return { slug };
 }
 
-export type OpenStore = { slug: string; data: Json };
+export type OpenLibrary = { slug: string; data: Json };
 
-/** One folder's artifacts as the store holds them, in the order its list has them. */
-export function readStore(input: { db: Database; store: string; loc: Located; home: string }): OpenStore {
-  const slug = input.loc.slug ?? storePath(input.db, input.store, input.loc.folder, input.home).slug;
+/** One folder's artifacts as the library holds them, in the order its list has them. */
+export function readLibrary(input: { db: Database; library: string; loc: Located; home: string }): OpenLibrary {
+  const slug = input.loc.slug ?? libraryPath(input.db, input.library, input.loc.folder, input.home).slug;
   return {
     slug,
     data: {
       version: 1, folder: input.loc.folder, kind: input.loc.kind, name: input.loc.name, slug,
-      artifacts: folderArtifacts(input.db, input.store, input.loc.folder),
+      artifacts: folderArtifacts(input.db, input.library, input.loc.folder),
     },
   };
 }
 
-/** One folder's artifacts in one store, in the order its list has them (newest first). */
-export function folderArtifacts(db: Database, store: string, folder: string): Json[] {
-  const rows = db.query("SELECT * FROM artifacts WHERE store = ? AND folder = ? ORDER BY position").all(store, folder) as Record<string, any>[];
+/** One folder's artifacts in one library, in the order its list has them (newest first). */
+export function folderArtifacts(db: Database, library: string, folder: string): Json[] {
+  const rows = db.query("SELECT * FROM artifacts WHERE library = ? AND folder = ? ORDER BY position").all(library, folder) as Record<string, any>[];
   return rows.map(artifactOf);
 }
 
-/** Every artifact in one store, list by list (a list by its slug), in the order each list has them. */
-export function everyArtifact(db: Database, store: string): Json[] {
-  return (db.query("SELECT * FROM artifacts WHERE store = ? ORDER BY slug, position").all(store) as Record<string, any>[]).map(artifactOf);
+/** Every artifact in one library, list by list (a list by its slug), in the order each list has them. */
+export function everyArtifact(db: Database, library: string): Json[] {
+  return (db.query("SELECT * FROM artifacts WHERE library = ? ORDER BY slug, position").all(library) as Record<string, any>[]).map(artifactOf);
 }
 
 /** An artifact in its list, or the words that say it isn't there. */
-export function findArtifact(store: OpenStore, ref: string): Json {
-  const found = (store.data.artifacts ?? []).find((art: Json) => art.id === ref);
-  if (!found) throw new ArtifactError(`No artifact ${quoted(ref)} in ${store.data.name}. \`collie artifact list\` shows them.`);
+export function findArtifact(library: OpenLibrary, ref: string): Json {
+  const found = (library.data.artifacts ?? []).find((art: Json) => art.id === ref);
+  if (!found) throw new ArtifactError(`No artifact ${quoted(ref)} in ${library.data.name}. \`collie artifact list\` shows them.`);
   return found;
 }
 
-/** The folder list that holds an artifact id in Collie's store. */
-export function findAnywhere(db: Database, store: string, ref: string): Located {
-  const row = db.query("SELECT folder, slug FROM artifacts WHERE store = ? AND id = ? ORDER BY folder LIMIT 1").get(store, ref) as { folder: string; slug: string } | null;
+/** The folder list that holds an artifact id in Collie's artifact library. */
+export function findAnywhere(db: Database, library: string, ref: string): Located {
+  const row = db.query("SELECT folder, slug FROM artifacts WHERE library = ? AND id = ? ORDER BY folder LIMIT 1").get(library, ref) as { folder: string; slug: string } | null;
   if (!row) throw new ArtifactError(`No artifact ${quoted(ref)} on this machine. \`collie artifact list --all\` shows them.`);
   return { folder: row.folder, kind: "folder", name: basename(row.folder) || "/", slug: row.slug };
 }
 
-/** A kept version's folder in Collie's store; null when it's gone. */
+/** A kept version's folder in Collie's artifact library; null when it's gone. */
 export function versionDir(files: string, id: string, version: number): string | null {
   const path = join(files, id, `v${version}`);
   return isDir(path) ? path : null;
@@ -181,30 +166,29 @@ export async function spawn(file: string, args: string[], options: {
   return { code: code ?? 1, stdout: Buffer.from(out), stderr: Buffer.from(err) };
 }
 
-// ---- writing the store ------------------------------------------------------------------------
+// ---- writing the library ------------------------------------------------------------------------
 
-/** One folder's list in one store, replaced whole in one transaction. */
-export function writeArtifacts(db: Database, store: string, folder: string, slug: string, artifacts: Json[]): void {
+/** One folder's list in one library, replaced whole in one transaction. */
+export function writeArtifacts(db: Database, library: string, folder: string, slug: string, artifacts: Json[]): void {
   db.transaction(() => {
-    db.run("DELETE FROM artifacts WHERE store = ? AND folder = ?", store, folder);
-    const insert = db.query(`INSERT INTO artifacts (store, folder, id, slug, position, ${ARTIFACT_COLUMNS.join(", ")}, ${ARTIFACT_VALUES.join(", ")}, rest)
-      VALUES (?, ?, ?, ?, ?, ${ARTIFACT_COLUMNS.map(() => "?").join(", ")}, ${ARTIFACT_VALUES.map(() => "?").join(", ")}, ?)`);
-    artifacts.forEach((art, position) => insert.run(store, folder, art.id, slug, position, ...rowOf(art)));
+    db.run("DELETE FROM artifacts WHERE library = ? AND folder = ?", library, folder);
+    const insert = db.query("INSERT INTO artifacts (library, folder, id, slug, position, task, data) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    artifacts.forEach((art, position) => insert.run(library, folder, art.id, slug, position, ...rowOf(art), JSON.stringify({ ...art, folder })));
   })();
 }
 
 /** One folder's artifacts for a read-modify-write; `body` marks the list dirty by calling `touch()`.
  *  A second writer is refused while one holds the list: the save writes what the span read. */
-export async function writeStore<T>(
-  input: { db: Database; store: string; loc: Located; home: string }, body: (store: OpenStore, touch: () => void) => T | Promise<T>,
+export async function writeLibrary<T>(
+  input: { db: Database; library: string; loc: Located; home: string }, body: (library: OpenLibrary, touch: () => void) => T | Promise<T>,
 ): Promise<T> {
-  const slug = input.loc.slug ?? storePath(input.db, input.store, input.loc.folder, input.home).slug;
-  const release = acquireSpan(`the artifact list ${input.store} ${slug}`, true);
+  const slug = input.loc.slug ?? libraryPath(input.db, input.library, input.loc.folder, input.home).slug;
+  const release = acquireSpan(`the artifact list ${input.library} ${slug}`, true);
   try {
-    const store = readStore({ ...input, loc: { ...input.loc, slug } });
+    const library = readLibrary({ ...input, loc: { ...input.loc, slug } });
     let dirty = false;
-    const result = await body(store, () => { dirty = true; });
-    if (dirty) writeArtifacts(input.db, input.store, input.loc.folder, slug, (store.data.artifacts ?? []) as Json[]);
+    const result = await body(library, () => { dirty = true; });
+    if (dirty) writeArtifacts(input.db, input.library, input.loc.folder, slug, (library.data.artifacts ?? []) as Json[]);
     return result;
   } finally {
     release();
@@ -355,9 +339,9 @@ export function writeMod(input: {
 /** This machine's artifact as this app's mod art-<id> (an older version as art-<id>--v<n>),
  *  written if it isn't there yet (or was installed before this app's Mark up). */
 export function localMod(input: { root: ArtifactsHome; id: string; version?: number | null }): string {
-  const loc = findAnywhere(input.root.db, input.root.store, input.id);
-  const store = readStore({ db: input.root.db, store: input.root.store, loc, home: input.root.home });
-  const art = asVersion(findArtifact(store, input.id), input.version ?? null, versionKept(input.root.files));
+  const loc = findAnywhere(input.root.db, input.root.library, input.id);
+  const library = readLibrary({ db: input.root.db, library: input.root.library, loc, home: input.root.home });
+  const art = asVersion(findArtifact(library, input.id), input.version ?? null, versionKept(input.root.files));
   const mod = art.version === art.latest ? `art-${input.id}` : versionMod(`art-${input.id}`, art.version);
   if (!current({ app: input.root.app, modDir: input.root.modDir, mod, version: art.version })) {
     const dir = versionDir(input.root.files, art.id, art.version);
@@ -555,7 +539,7 @@ export async function packVersion(input: { root: ArtifactsHome; art: Json }): Pr
 
 /** The notes folder, as a path a remote machine can write: relative to HOME when it is under it. */
 export function notesRel(root: ArtifactsHome): string {
-  const notes = real(join(root.store, "notes"));
+  const notes = real(join(root.library, "notes"));
   return notes.startsWith(`${root.home}/`) ? relative(root.home, notes) : notes;
 }
 

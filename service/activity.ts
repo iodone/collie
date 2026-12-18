@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 
 type Json = Record<string, any>;
 
@@ -13,26 +14,21 @@ const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 
 export const emptySourceActivity = (): SourceActivity => ({ last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts() });
 export const emptyClientActivity = (): ClientActivity => ({ last_event_at: null, last_error: null, counts: emptyCounts() });
 
-/** What polling has seen, as the database holds it: one row per source and per client. */
+/** What polling has seen, as the database holds it: two memos, sources and clients. */
 export function readActivity(db: Database): IngressActivity {
   const out: IngressActivity = { sources: {}, clients: {} };
-  const rows = db.query("SELECT scope, key, value FROM pass_state WHERE pass = 'activity'").all() as { scope: string; key: string; value: string }[];
-  for (const row of rows) {
-    const value = JSON.parse(row.value) as Json;
-    if (row.scope === "sources") out.sources[row.key] = { ...emptySourceActivity(), ...value, counts: { ...emptyCounts(), ...(value.counts ?? {}) } };
-    else if (row.scope === "clients") out.clients[row.key] = { ...emptyClientActivity(), ...value, counts: { ...emptyCounts(), ...(value.counts ?? {}) } };
+  for (const [scope, into] of [["sources", out.sources], ["clients", out.clients]] as const) {
+    for (const [name, value] of Object.entries(readPassState(db, "activity", scope) as Record<string, Json>)) {
+      const empty = scope === "sources" ? emptySourceActivity() : emptyClientActivity();
+      into[name] = { ...empty, ...value, counts: { ...emptyCounts(), ...(value.counts ?? {}) } };
+    }
   }
   return out;
 }
 
 export function writeActivity(db: Database, activity: IngressActivity): void {
-  db.transaction(() => {
-    db.run("DELETE FROM pass_state WHERE pass = 'activity'");
-    const insert = db.query("INSERT INTO pass_state (pass, scope, key, value, at) VALUES ('activity', ?, ?, ?, ?)");
-    const at = new Date().toISOString();
-    for (const [name, value] of Object.entries(activity.sources)) insert.run("sources", name, JSON.stringify(value), at);
-    for (const [name, value] of Object.entries(activity.clients)) insert.run("clients", name, JSON.stringify(value), at);
-  })();
+  writePassState(db, "activity", activity.sources, "sources");
+  writePassState(db, "activity", activity.clients, "clients");
 }
 
 /** One more of something a source or a client did; an unknown status is not counted. */

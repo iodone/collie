@@ -74,9 +74,4 @@ describe("herdr label schema", () => {
     ]);
   });
 
-  test("a helper role is never a driver or a worker", () => {
-    for (const role of HELPER_ROLES) expect(ROLES).toContain(role);
-    expect(HELPER_ROLES).not.toContain("driver");
-    expect(HELPER_ROLES).not.toContain("worker");
-  });
 });

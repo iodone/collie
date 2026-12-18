@@ -135,7 +135,7 @@ export default class InboxSettings extends View {
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
       this.roles = [
-        { name: "coordinator", description: "判断、选择 playbook、分发 Ticket/Task", origin: "system" },
+        { name: "coordinator", description: "判断、选择 playbook、分发 Item/Task", origin: "system" },
         { name: "driver", description: "按 playbook 编排 task", origin: "system" },
       ];
     }

@@ -91,7 +91,7 @@ describe("the ported tree is every file shepherdr's chat has, adapted, and it lo
     }
   });
 
-  // The chat's task links and cards are Collie's: the Inbox's queue and ticket (mods/collie,
+  // The chat's task links and cards are Collie's: the Inbox's queue and item (mods/collie,
   // mods/collie-tabs), its own artifacts (mods/collie-artifacts). Shepherdr's Tasks panel and
   // its Accept card are not ported: the shared cores in core/ (task data, read-only) are not UI.
   test("no Tasks panel is left in the chat's views: no panel.js, no accept card, no mods/tasks", () => {

@@ -4,11 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Ingress } from "../kernel/ingress.ts";
-import { identityProblem, messageKey } from "../kernel/message-shape.ts";
+import { identityProblem, inputKey } from "../kernel/input-shape.ts";
 import { judge, type Verdict } from "../kernel/pipeline.ts";
 import { buildEvent } from "../service/poll.ts";
 import { intakeEvent } from "../service/intake.ts";
 import { loadProtocol } from "../protocol/validate.mjs";
+import { ledgerKnown } from "./support/known.ts";
 
 type Json = Record<string, any>;
 
@@ -33,8 +34,8 @@ const note = {
 /** Every adapter's output has to be a Message the pipeline can judge, and a valid Event. */
 function conforming(message: Json, ingress: Ingress): Verdict {
   expect(identityProblem(message)).toBeNull();
-  expect(message.key).toBe(messageKey(message.object, message.revision));
-  const validated = protocol.validate(message, "urn:collie:event:v1");
+  expect(message.key).toBe(inputKey(message.object, message.revision));
+  const validated = protocol.validate(message, "urn:collie:input:v1");
   expect(validated.valid ? [] : validated.errors).toEqual([]);
   return judge(message, (input) => ingress.ingest(input));
 }
@@ -49,7 +50,7 @@ describe("adapter conformance", () => {
       });
       expect("event" in built).toBe(true);
       if (!("event" in built)) return;
-      expect(conforming(built.event, new Ingress())).toMatchObject({ stage: "coordinate", verdict: "judge" });
+      expect(conforming(built.event, new Ingress(() => null))).toMatchObject({ stage: "coordinate", verdict: "judge" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -62,7 +63,7 @@ describe("adapter conformance", () => {
       });
       expect("event" in built).toBe(true);
       if (!("event" in built)) return;
-      expect(conforming(built.event, new Ingress())).toMatchObject({ stage: "coordinate", verdict: "judge" });
+      expect(conforming(built.event, new Ingress(() => null))).toMatchObject({ stage: "coordinate", verdict: "judge" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -85,14 +86,15 @@ describe("adapter conformance", () => {
       if (!("event" in built)) return;
       expect(built.event.object.id).toBe("iodone/collie!187");
       expect(built.event.object.url).toBe("https://github.com/iodone/collie/pull/187");
-      expect(conforming(built.event, new Ingress())).toMatchObject({ stage: "coordinate", verdict: "judge" });
+      expect(conforming(built.event, new Ingress(() => null))).toMatchObject({ stage: "coordinate", verdict: "judge" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("the ingress API and the CLI fill the same shape, and a redelivery is a duplicate", () => {
     const dir = scratch("collie-conformance-intake-");
     try {
-      const ingress = new Ingress();
+      const { known, ingest } = ledgerKnown();
+      const ingress = new Ingress(known);
       const envelope = {
         native_id: "delivery-1", event: "merge_request.approved", source: "gitlab",
         object: { kind: "mr", id: "olap/miergo!187", url: "https://git.example/olap/miergo/-/merge_requests/187" },
@@ -100,16 +102,16 @@ describe("adapter conformance", () => {
         space: "spf57", payload: { object_attributes: { iid: 187 } },
       };
       const first = intakeEvent(envelope, dir);
-      expect(conforming(first, ingress)).toMatchObject({ stage: "coordinate", verdict: "judge" });
+      expect(judge(first, ingest(ingress))).toMatchObject({ stage: "coordinate", verdict: "judge" });
 
       // The same object at the same version, redelivered under a new delivery id.
       const again = intakeEvent({ ...envelope, native_id: "delivery-2" }, dir);
       expect(again.key).toBe(first.key);
       expect(again.id).toBe(first.id);
       expect(again.data_digest).toBe(first.data_digest);
-      expect(conforming(again, ingress)).toMatchObject({ stage: "lane", verdict: "duplicate" });
-      // One Message in the lane: a redelivery never opens a second Case.
-      expect(ingress.snapshot().events).toHaveLength(1);
+      expect(judge(again, ingest(ingress))).toMatchObject({ stage: "lane", verdict: "duplicate" });
+      // One input in the lane: a redelivery never opens a second lane.
+      expect(ingress.snapshot().lanes).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -134,7 +136,7 @@ describe("adapter conformance", () => {
       // Identity is the object plus its version, so both adapters name the same Message.
       expect(pushed.key).toBe(pulled.event.key);
       const verdicts = [pulled.event, pushed].map((message) => {
-        const verdict = judge(message, (input) => new Ingress().ingest(input));
+        const verdict = judge(message, (input) => new Ingress(() => null).ingest(input));
         return {
           outcome: `${verdict.stage}/${verdict.verdict}`,
           lane: verdict.stage === "coordinate" ? verdict.dispatch.laneKey : null,

@@ -14,7 +14,7 @@ License: MIT, Copyright (c) 2026 Elias Stravik (see `LICENSE`).
 | `markup.js` | `markup.js` |
 | `recipe-view.js` | `recipe-view.js` |
 | `core/recipe.js` | `core/recipe.js` |
-| `main.js` | `mods/task-artifacts/main.js` (the ticket's list), with the viewer's toolbar mode added |
+| `main.js` | `mods/task-artifacts/main.js` (the item's list), with the viewer's toolbar mode added |
 | `bar.js` | `mods/chat-image/artifact-bar.js` (the viewer's toolbar; the sidebar button removed) |
 | `mod.json` | `{ "place": "none" }`, as both upstream mods |
 | `artifacts.svg`, `check.svg`, `markup.svg`, `send.svg` | same |
@@ -35,6 +35,6 @@ image viewer; collie has no artifacts sidebar.
 - `open`/`link`: keep Shepherdr's web app when one is linked, but a missing link is a message, not a
   failure. `open` exits 0 when the artifact exists.
 - New `export <id> [--version] [--out DIR]`: copies a version's files to `DIR/<id>-v<n>`, prints
-  `{path}` with `--json`, and never changes the store. `pack` stays internal.
+  `{path}` with `--json`, and never changes the artifact library. `pack` stays internal.
 - Remote installs target `~/.local/bin/collie-artifact` (never Shepherdr's `herdr-artifact`).
 - `tests/artifact-cli.test.sh`: temp-HOME CLI test, no Shepherdr mod required.

@@ -175,13 +175,6 @@ describe("the installer", () => {
     }
   }, 30_000);
 
-  test("the installed task CLI loads without the source tree", async () => {
-    await install();
-    const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--help"], { env: { HOME: root, PATH: sandboxPath() } });
-    expect(result.code).toBe(0);
-    expect(result.out).toContain("list");
-  }, 30_000);
-
   test("the installed reply CLI loads without the source tree", async () => {
     await install();
     const result = await spawn([BUN, join(root, ".local/bin/collie"), "question", "answer", "--root", root,
@@ -386,12 +379,12 @@ describe("the installer", () => {
     mkdirSync(dirname(library), { recursive: true });
     writeFileSync(library, "export const value = 1;\n");
     const copies = join(source, "lib/COPIES");
-    writeFileSync(copies, `${readFileSync(copies, "utf8")}shared.js: collie-inbox\n`);
+    writeFileSync(copies, `${readFileSync(copies, "utf8")}shared.js: collie-chat\n`);
     const env = { HOME: home };
     const command = [BUN, join(source, "bin/collie-sync"), "--root", source];
     expect((await spawn([...command, "--check"], { env })).code).toBe(1);
     expect((await spawn([...command, "--dry-run"], { env })).code).toBe(0);
-    const copied = join(source, "mods/collie-inbox/lib/shared.js");
+    const copied = join(source, "mods/collie-chat/lib/shared.js");
     expect(existsSync(copied)).toBe(false);
     expect((await spawn(command, { env })).code).toBe(0);
     expect(readFileSync(copied, "utf8")).toBe(readFileSync(library, "utf8"));

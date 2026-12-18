@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { ObjectFacts } from "../kernel/message-shape.ts";
+import type { ObjectFacts } from "../kernel/input-shape.ts";
+import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 
 type Json = Record<string, any>;
 
@@ -24,10 +25,10 @@ export function rememberSightings(state: PollState, sightings: Sighting[]): void
   }
 }
 
-/** What one source's poll saw, as the database holds it: one row per object. */
+/** What one source's poll saw, as the database holds it: that source's memo. */
 export function readPollState(db: Database, source: string): PollState {
-  const rows = db.query("SELECT key, value FROM pass_state WHERE pass = 'poll' AND scope = ?").all(source) as { key: string; value: string }[];
-  return { version: 1, objects: Object.fromEntries(rows.map((row) => [row.key, JSON.parse(row.value)])) };
+  const state = readPassState(db, "poll", source) as Partial<PollState>;
+  return { version: 1, objects: state.objects ?? {} };
 }
 
 /** What one source's poll saw, replaced: the objects it stopped reporting go with the eviction. */
@@ -39,11 +40,7 @@ export function writePollState(db: Database, source: string, state: PollState): 
     objects.sort((a, b) => String(b[1].seen_at).localeCompare(String(a[1].seen_at)));
     state.objects = Object.fromEntries(objects.slice(0, MAX_OBJECTS));
   }
-  db.transaction(() => {
-    db.run("DELETE FROM pass_state WHERE pass = 'poll' AND scope = ?", source);
-    const insert = db.query("INSERT INTO pass_state (pass, scope, key, value, at) VALUES ('poll', ?, ?, ?, ?)");
-    for (const [key, seen] of Object.entries(state.objects)) insert.run(source, key, JSON.stringify(seen), new Date().toISOString());
-  })();
+  writePassState(db, "poll", { version: 1, objects: state.objects }, source);
 }
 
 /** The fields whose value differs between two sightings of one object. */

@@ -73,52 +73,23 @@ export function autoPrefix(name: string): string {
 export const isTaskList = (data: unknown): boolean =>
   Boolean(data) && typeof (data as Json).folder === "string" && Array.isArray((data as Json).tasks);
 
-const LIST_COLUMNS = "list_id, folder, kind, name, slug, prefix, next, rest";
+const LIST_COLUMNS = "list_id, folder, slug, prefix, next, data";
 
 /** A list's automations, in the order the list has them. */
 function automationsOf(db: Database, listId: number): Json[] {
-  return (db.query("SELECT body FROM automations WHERE list_id = ? ORDER BY position").all(listId) as { body: string }[]).map((row) => JSON.parse(row.body));
+  return (db.query("SELECT data FROM automations WHERE list_id = ? ORDER BY position").all(listId) as { data: string }[]).map((row) => JSON.parse(row.data));
 }
-const TASK_COLUMNS = ["title", "prompt", "mode", "state", "created_at", "started_at", "ready_at", "done_at", "done_by",
-  "space", "project", "worktree", "branch", "base", "head", "ended_at", "summary", "details", "archived", "playbook",
-  "agents_md", "base_set", "agent", "model", "queued_at", "scheduled_for", "attention", "object_kind", "object_id"] as const;
-/** Columns that hold a value, not a scalar: {address: turns} is the shape ready_turns has. */
-const TASK_VALUES = ["agents", "backup", "ready_turns"] as const;
-/** Columns that hold a flag: `true`/`false` in a task, 1/0 in a row. */
-const FLAGS = new Set<string>(["base_set"]);
 
-const parse = (value: unknown): Json | null => (typeof value === "string" ? JSON.parse(value) : null);
+/** What a task is filtered by, as columns. The task itself is the row's `data`: a key it has is
+ *  there, a key it never had is not, and nothing has to say which is which. */
+const TASK_INDEX = ["state", "space", "object_kind", "object_id", "created_at"] as const;
 
 function taskOf(row: Record<string, any>): Task {
-  // A task keeps the keys it was written with: a column it has as null comes back as null, one it
-  // never had stays absent. `absent` lists the columns the task has no key for.
-  const absent = new Set<string>((parse(row.absent) as string[] | null) ?? []);
-  const task: Json = { id: row.id };
-  for (const name of TASK_COLUMNS) {
-    if (absent.has(name)) continue;
-    const value = row[name] ?? null;
-    // A flag is a boolean in a task and an integer in a row.
-    task[name] = FLAGS.has(name) && value !== null ? Boolean(value) : value;
-  }
-  for (const name of TASK_VALUES) {
-    if (row[name] === null || row[name] === undefined) continue;
-    task[name] = parse(row[name]);
-  }
-  return Object.assign(task, parse(row.rest) ?? {});
+  return JSON.parse(row.data);
 }
 
 function rowOf(task: Task): (string | number | null)[] {
-  const rest: Json = {};
-  for (const [key, value] of Object.entries(task)) {
-    if (key === "id" || (TASK_COLUMNS as readonly string[]).includes(key) || (TASK_VALUES as readonly string[]).includes(key)) continue;
-    rest[key] = value;
-  }
-  return [
-    ...TASK_COLUMNS.map((name) => (task[name] === undefined ? null : task[name])),
-    ...TASK_VALUES.map((name) => (task[name] === undefined ? null : JSON.stringify(task[name]))),
-    JSON.stringify(rest),
-    JSON.stringify(TASK_COLUMNS.filter((name) => task[name] === undefined)),
-  ];
+  return TASK_INDEX.map((name) => (task[name] === undefined ? null : task[name]));
 }
 
 /** One list as it is kept, or null when this root has none for that slug. */
@@ -128,10 +99,10 @@ export function readList(root: StoreRoot, slug: string): Json | null {
   const tasks = (root.db.query("SELECT * FROM tasks WHERE list_id = ? ORDER BY id").all(list.list_id) as Record<string, any>[]).map(taskOf);
   const automations = automationsOf(root.db, list.list_id);
   return {
-    version: 1, folder: list.folder, kind: list.kind, name: list.name, slug: list.slug,
+    ...JSON.parse(list.data),
+    folder: list.folder, slug: list.slug,
     ...(list.prefix ? { prefix: list.prefix } : {}), next: list.next, tasks,
     ...(automations.length ? { automations } : {}),
-    ...(parse(list.rest) ?? {}),
   };
 }
 
@@ -226,21 +197,21 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       try {
         if (!(commit && write && dirty)) return;
         root.db.transaction(() => {
-          const { automations, tasks, version: _version, folder: _folder, kind: _kind, name: _name, slug: _slug, prefix, next, ...rest } = data as Json;
+          const { automations, tasks, folder: _folder, slug: _slug, prefix, next, ...rest } = data as Json;
           const listId = (existing?.list_id
-            ?? Number(root.db.query("INSERT INTO task_lists (folder, kind, name, slug, prefix, next, rest) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING list_id")
-              .get(loc.folder, loc.kind, loc.name, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
-          root.db.run("UPDATE task_lists SET folder = ?, kind = ?, name = ?, prefix = ?, next = ?, rest = ? WHERE list_id = ?",
-            loc.folder, loc.kind, loc.name, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
+            ?? Number(root.db.query("INSERT INTO task_lists (folder, slug, prefix, next, data) VALUES (?, ?, ?, ?, ?) RETURNING list_id")
+              .get(loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
+          root.db.run("UPDATE task_lists SET folder = ?, slug = ?, prefix = ?, next = ?, data = ? WHERE list_id = ?",
+            loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
           // The list's automations are rows of their own, replaced whole with the list.
           root.db.run("DELETE FROM automations WHERE list_id = ?", listId);
-          const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, body) VALUES (?, ?, ?, ?)");
+          const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, data) VALUES (?, ?, ?, ?)");
           (automations ?? []).forEach((automation: Json, position: number) =>
             insertAutomation.run(listId, position, automation?.id ?? null, JSON.stringify(automation)));
           root.db.run("DELETE FROM tasks WHERE list_id = ?", listId);
-          const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_COLUMNS.join(", ")}, ${TASK_VALUES.join(", ")}, rest, absent)
-            VALUES (?, ?, ${TASK_COLUMNS.map(() => "?").join(", ")}, ${TASK_VALUES.map(() => "?").join(", ")}, ?, ?)`);
-          for (const task of tasks) insert.run(listId, task.id, ...rowOf(task));
+          const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_INDEX.join(", ")}, data)
+            VALUES (?, ?, ${TASK_INDEX.map(() => "?").join(", ")}, ?)`);
+          for (const task of tasks) insert.run(listId, task.id, ...rowOf(task), JSON.stringify(task));
         })();
       } finally {
         release();

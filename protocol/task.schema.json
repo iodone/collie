@@ -111,7 +111,7 @@
       "items": {
         "type": "object",
         "additionalProperties": true,
-        "description": "task store 保存的 agent/session 记录；live 状态由 Work 读取时投影。"
+        "description": "task store 保存的 agent/session 记录；live 状态由 Inbox 读取时投影。"
       },
       "description": "属于这个 task 的 agent/session 记录，不是 helper Task。"
     },

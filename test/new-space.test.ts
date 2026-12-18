@@ -1,12 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { INITIAL_WORKDIR, submitWorkdir } from "../mods/collie-space/workdir.js";
+import { submitWorkdir } from "../mods/collie-space/workdir.js";
 import { isWorktreePath } from "../core/paths.js";
 
 describe("New space workdir", () => {
-  test("initial value is blank instead of cwd", () => {
-    expect(INITIAL_WORKDIR).toBe("");
-  });
-
   test("empty folder runs no command and creates nothing", async () => {
     let called = false;
     const result = await submitWorkdir("", {

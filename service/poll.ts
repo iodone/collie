@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import type { ConnectionConfig, SourceConfig } from "./ingress-config.ts";
 import { providerFor } from "./providers/index.ts";
 import type { ProviderItem } from "./providers/types.ts";
-import { buildMessage, factRef, messageId, messageKey, type MessageObject, type MessageRevision, type ObjectFacts } from "../kernel/message-shape.ts";
+import { buildInput, factRef, inputId, inputKey, type InputObject, type InputRevision, type ObjectFacts } from "../kernel/input-shape.ts";
 import { changedFields, readPollState, type Sighting } from "./poll-state.ts";
 
 type Json = Record<string, any>;
@@ -113,22 +113,22 @@ export function buildEvent(input: {
   if (!space) return { refused: repo };
   const objectKind = kind === "merge_request" ? "mr" : kind === "note" ? "note" : "issue";
   const objectId = objectIdFor(repo, kind, iid);
-  const object: MessageObject = { kind: objectKind, id: objectId, url };
-  const revision: MessageRevision = { kind: "updated_at", value: updatedAt };
-  const id = messageId(sourceName, messageKey(object, revision));
+  const object: InputObject = { kind: objectKind, id: objectId, url };
+  const revision: InputRevision = { kind: "updated_at", value: updatedAt };
+  const id = inputId(sourceName, inputKey(object, revision));
   const body = canonicalBody(kind, repo, item, read, facts);
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) return { error: `${repo} ${kind} ${objectId}: body over ${MAX_BODY_BYTES} bytes` };
   const digest = hash(body);
   // The body is kept with the event it belongs to: a provider that reports a volatile field for
   // an unchanged revision cannot overwrite what the ledger recorded.
-  const dataRef = factRef("event", id);
+  const dataRef = factRef("input", id);
   const opened = typeof read.created_at === "string" && read.created_at === updatedAt;
   const seenBefore = input.previous && input.previous.revision !== updatedAt ? input.previous : undefined;
   // A repository's local directory is declared, never inferred: the source says where it lives,
   // or the pipeline asks.
   const repodir = typeof source.repo_dirs?.[repo] === "string" && source.repo_dirs[repo] ? source.repo_dirs[repo] : undefined;
   return {
-    event: buildMessage({
+    event: buildInput({
       source: sourceName,
       type: `${kind}.${opened ? "opened" : "updated"}`,
       object,

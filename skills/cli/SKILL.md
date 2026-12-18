@@ -14,7 +14,7 @@ work surface is eleven groups:
 | group | operations | who reaches for it |
 |---|---|---|
 | `task` | add list show edit start status ready accept done rm config switch | the Coordinator creates and steers; the Driver reports and delivers |
-| `ticket` | create adopt show | Coordinator |
+| `item` | create adopt show | Coordinator |
 | `decision` | commit retry deliver | Coordinator |
 | `question` | answer | whoever the question is for |
 | `inbox` | list | what is waiting now |
@@ -41,7 +41,7 @@ type CoordinatorResult = {
 }
 ```
 
-Use `collie decision commit` for this envelope. The service appends a valid Decision and / or Request directly and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent Question Request; neither may fabricate a Decision just to ask. Natural-language `message` is Chat-only and must be null for Event.
+The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
 
 A Decision is an immutable judgment only about dispatching or continuing work, delivery, or noop. It has no lifecycle state and never contains a Question, Approval Request, Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
 
@@ -60,7 +60,7 @@ Choose a playbook from the returned registry.
 ## Create a Task
 
 ```sh
-collie ticket create \
+collie inbox create \
   --space <space> \
   --title "<title>" \
   --brief <path|-> \
@@ -70,10 +70,10 @@ collie ticket create \
   [--key <key>]
 ```
 
-`--space` is a Space **id**, and the Space a ticket belongs to is the one the work is for — not
+`--space` is a Space **id**, and the Space a item belongs to is the one the work is for — not
 whatever Space happens to be at hand. `collie api GET /spaces` lists every Space Collie knows
 (`id`, `name`, `folder`); several Spaces may share one folder, so pick by name and pass its id. A
-ticket created under the wrong Space attaches its Task to that Space instead.
+item created under the wrong Space attaches its Task to that Space instead.
 
 - `build`: produce or change a deliverable.
 - `review`: assess quality, risks, and findings.
@@ -81,10 +81,10 @@ ticket created under the wrong Space attaches its Task to that Space instead.
 - `--brief -` reads stdin. Inline brief text is also accepted.
 - `--repodir` is the repository directory the Task runs in (absolute, or `~/…`); it defaults to the Space's folder.
 - `--playbook` is a playbook **name** from `collie role list`.
-- `--key` makes a retry idempotent: the same key raises the ticket it already raised.
-- Output JSON contains `decision_id` and `ticket_ref`.
+- `--key` makes a retry idempotent: the same key raises the item it already raised.
+- Output JSON contains `decision_id` and `item_ref`.
 
-`collie ticket adopt` gives an existing Task the same anchor a spawn writes, when the work is already
+`collie inbox adopt` gives an existing Task the same anchor a spawn writes, when the work is already
 tracked somewhere and only needs a Decision that points at it.
 
 ## Continue an existing Task
@@ -107,10 +107,11 @@ Read `snapshot.active` in the current Case. When the input belongs to an existin
 ```
 
 ```sh
-collie decision commit --space <space> --file <path|-> [--repodir <dir>] [--turn-id <id>]
+collie chat turn --space <space> (--message <words> | --file <path|->) [--repodir <dir>] [--turn-id <id>]
 ```
 
-- `--file -` reads the CoordinatorResult envelope from stdin.
+- This carries what the person said. The service judges it; you do not.
+- `--file -` reads the words from stdin.
 - `--repodir` is the repository directory the Task runs in; it defaults to the Space's folder.
 - Reuse the same `--turn-id` when retrying.
 - Continuing an existing Task always appends a new Decision and reuses its current Task ref; never revise the old Decision or create a same-ID revision.
@@ -122,8 +123,8 @@ collie decision commit --space <space> --file <path|-> [--repodir <dir>] [--turn
 ## Read what is there
 
 ```sh
-collie ticket show --decision <decision_id>
-collie ticket show --ticket <task_ref>
+collie inbox show --decision <decision_id>
+collie inbox show --item <task_ref>
 collie task list --json
 collie task show <task> --json
 collie inbox list
@@ -138,7 +139,7 @@ carries. Read both instead of guessing from chat.
 
 | Command | Use |
 |---|---|
-| `collie task add <title> [--prompt <brief>] [--prompt-file <path>] [--space <space>]` | Create a `todo` Task. Execution options: `--agent`, `--model`, `--effort`, `--fast`, `--perm`, `--set KEY=VALUE`, `--base`, `--branch`, `--here` / `--worktree`, `--at` / `--in`, `--depends-on`, `--start-notes`, `--finish-notes`. There is no object flag: which object a Task is about is recorded by the service when a Decision spawns it (`spawn.object`, or the Message's own object) or when `collie ticket adopt` binds one. |
+| `collie task add <title> [--prompt <brief>] [--prompt-file <path>] [--space <space>]` | Create a `todo` Task. Execution options: `--agent`, `--model`, `--effort`, `--fast`, `--perm`, `--set KEY=VALUE`, `--base`, `--branch`, `--here` / `--worktree`, `--at` / `--in`, `--depends-on`, `--start-notes`, `--finish-notes`. There is no object flag: which object a Task is about is recorded by the service when a Decision spawns it (`spawn.object`, or the Message's own object) or when `collie inbox adopt` binds one. |
 | `collie task list --json [--all] [--slim] [--archived] [--folder <path>]` | List Tasks. There is no state or object filter: read `state` from the JSON and keep what is still active. |
 | `collie task show <task> --json [--evidence]` | Read one Task; `--evidence` adds what its Accept card shows. |
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |

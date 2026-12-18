@@ -1,60 +1,64 @@
-// What the queue projection and the lane binding derive from the Ledger and the Ingress.
+// What the queue projection derives from the Ledger.
 // Pure: every input is passed in, so these run without a service, a clock or a filesystem.
 
-import type { Ingress } from "./ingress.ts";
 import type { Ledger } from "./ledger.ts";
+import { askOf } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
 
-/** Where a fact came from: its first Case's message, never rewritten by later facts. */
-export function originInfo(ledger: Ledger, fact: Json): Json | null {
-  const sourceCase = fact.case_ref ? ledger.factOf("case", fact.case_ref) : null;
-  const message = sourceCase?.message;
-  if (!message) return null;
+/** Where a fact came from, from the input it judged: never rewritten by later facts. */
+export function originInfoOf(input: Json | null, fact: Json): Json | null {
+  if (!input) return null;
+  const human = input.source === "human";
   return {
-    kind: sourceCase.origin ?? fact.origin ?? "event",
-    source: sourceCase.origin === "human" ? "chat" : message.source ?? "event",
-    title: message.title ?? null,
-    received_at: message.received_at ?? null,
-    occurrences: message.occurrences ?? 1,
+    kind: human ? "human" : fact.origin ?? "event",
+    source: human ? "chat" : input.source ?? "event",
+    title: input.title ?? null,
+    received_at: input.received_at ?? null,
   };
 }
 
-/** The queue document: the Tasks the service knows, the Decisions that still mean something, and pending Requests. */
+/** Where a fact came from, read from the history. */
+export function originInfo(ledger: Ledger, fact: Json): Json | null {
+  return originInfoOf(fact.input_ref ? ledger.factOf("input", fact.input_ref) : null, fact);
+}
+
+/** The queue document: the Tasks the service knows, the Decisions that still mean something, and the asks still waiting for a person. */
 export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: string }): Json {
   const { ledger, at } = input;
-  const requests = ledger.pendingRequests(at);
-  const every = ledger.decisions;
-  const superseded = new Set(every.map((decision) => decision.supersedes_ref).filter(Boolean));
-  const approvalDecisions = new Set(requests.map((request) => request.action_ref?.split(":")[0]).filter(Boolean));
-  const decisions = every
-    .filter((decision) => !superseded.has(decision.id) && (decision.run?.task_ref || approvalDecisions.has(decision.id))
-      && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")))
-    .map((decision) => ({ ...decision, origin_info: originInfo(ledger, decision) }));
+  const requests = ledger.pendingAsks(at);
+  const superseded = new Set(ledger.superseding("decision"));
+  const approvalIds = requests.map((ask) => askOf(ask)?.action_ref?.split(":")[0]).filter((id): id is string => Boolean(id));
+  // What still means something is the Decisions that bound a Task and the ones a pending approval
+  // names. The history answers that with a query, so this projection never reads a whole kind.
+  const kept = ledger.taskBoundOr("decision", approvalIds)
+    .filter((decision) => !superseded.has(decision.id)
+      && !(decision.actions.length && decision.actions.every((action: Json) => action.kind === "noop")));
+  // Where each kept fact came from: one read for all of them, not one per fact.
+  const inputs = new Map(ledger.allOf("input", [...new Set([...kept, ...requests].map((fact) => fact.input_ref).filter(Boolean))])
+    .map((entry) => [entry.id, entry]));
+  const decisions = kept.map((decision) => ({ ...decision, origin_info: originInfoOf(inputs.get(decision.input_ref) ?? null, decision) }));
   return {
     tasks: [...input.tasks].map((task) => structuredClone(task)),
     decisions,
-    requests: requests.map((request) => ({ ...request, origin_info: originInfo(ledger, request) })),
+    // The inbox answers in the words its readers already use; the fact behind it is an ask Decision.
+    requests: requests.map((ask) => {
+      const question = askOf(ask)!;
+      return {
+        request_id: ask.id,
+        space: ask.space,
+        kind: question.kind,
+        prompt: question.prompt,
+        context_ref: question.context_ref,
+        task_ref: question.task_ref,
+        receipt_ref: question.receipt_ref,
+        action_ref: question.action_ref,
+        supersedes_ref: ask.supersedes_ref ?? null,
+        created_by: ask.decided_by,
+        created_at: ask.decided_at,
+        input_ref: ask.input_ref,
+        origin_info: originInfoOf(inputs.get(ask.input_ref) ?? null, ask),
+      };
+    }),
   };
-}
-
-/** Binds a Decision to the lane it continues: the one it supersedes, else the one its Task already has. */
-export function bindLane(input: { ingress: Ingress; ledger: Ledger; decision: Json; fallback?: string }): void {
-  const { ingress, ledger, decision, fallback } = input;
-  let laneKey = decision.supersedes_ref ? ingress.laneForDecision(decision.supersedes_ref) : null;
-  if (!laneKey && decision.run?.task_ref) {
-    for (const candidate of [...ledger.ofTask("decision", decision.run.task_ref)].reverse()) {
-      if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
-        laneKey = ingress.laneForDecision(candidate.id);
-        if (laneKey) break;
-      }
-    }
-  }
-  laneKey ??= fallback ?? null;
-  if (laneKey) {
-    try { ingress.bindDecision(laneKey, decision.id); }
-    catch (error) {
-      if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
-    }
-  }
 }

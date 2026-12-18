@@ -111,7 +111,7 @@ export async function backupPass(input: {
     mkdirSync(tmp, { recursive: true });
     for (const [name, content] of Object.entries(files)) writeFileSync(join(tmp, name), JSON.stringify(content, null, 1));
     // Collie's own state, as the database itself: one consistent snapshot of every table, not a
-    // JSON copy of it. `collie state import` reads either back.
+    // JSON copy of it. `collie service restore` puts the snapshot back, service stopped.
     input.db.run("VACUUM INTO ?", join(tmp, SNAPSHOT));
     renameSync(tmp, made);
     names = backups(input.appHome);

@@ -8,13 +8,14 @@ import {
   approvalError,
   assertRulesetGuard,
   checkBudget,
-  checkEventAcceptable,
+  checkInputAcceptable,
   checkHops,
   checkPriorityChange,
+  askOf,
   isFinalReply,
   judgeProgress,
   nextHops,
-  pendingRequest,
+  pendingAsk,
   priorityChanges,
 } from "../invariants.mjs";
 
@@ -31,8 +32,24 @@ const NOW = "2026-11-13T12:00:00Z";
 const minutesAgo = (n) => new Date(Date.parse(NOW) - n * 60000).toISOString();
 const hoursAgo = (n) => new Date(Date.parse(NOW) - n * 3600000).toISOString();
 
-function requestWith(overrides = {}) {
-  return { ...clone(requestFixture), ...overrides };
+/** A Decision that asks the person something. */
+function askWith(overrides = {}) {
+  const { ask, ...rest } = overrides;
+  return {
+    ...clone(decisionFixture),
+    id: "dc_ask0000000001",
+    why: "需要选择哪个目标？",
+    actions: [{
+      kind: "ask", risk_tags: [],
+      ask: {
+        kind: "question", prompt: "需要选择哪个目标？", context_ref: null,
+        task_ref: null, receipt_ref: null, action_ref: null, ...(ask ?? {}),
+      },
+    }],
+    run: { kind: "build", task_ref: null },
+    supersedes_ref: null,
+    ...rest,
+  };
 }
 
 function replyWith(requestId, overrides = {}) {
@@ -41,14 +58,8 @@ function replyWith(requestId, overrides = {}) {
   return message;
 }
 
-function approvalWith(decision = decisionFixture, overrides = {}) {
-  return requestWith({
-    kind: "approval",
-    request_id: "req_approval01",
-    action_ref: `${decision.id}:0`,
-    created_by: "system",
-    ...overrides,
-  });
+function approvalWith(decision = decisionFixture, ask = {}) {
+  return askWith({ ask: { kind: "approval", action_ref: `${decision.id}:0`, ...ask } });
 }
 
 // ── Final Reply / pending Request ─────────────────────────────
@@ -57,7 +68,7 @@ test("final Reply 接受非 later option 或实质正文", () => {
   assert.equal(isFinalReply(replyWith("req_scope01", { option: "accept", message: "" })), true);
   assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  保持兼容  " })), true);
   assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  \n" })), false);
-  assert.equal(isFinalReply({ type: "human.message", reply: replyFixture.reply }), false);
+  assert.equal(isFinalReply({ source: "gitlab", reply: replyFixture.reply }), false);
 });
 
 test("later 永远不是 final，即使同时带正文", () => {
@@ -69,41 +80,41 @@ test("later 永远不是 final，即使同时带正文", () => {
   assert.equal(isFinalReply(later), false);
 });
 
-test("pending Request 只认匹配 request_id 的最终 Reply", () => {
-  const request = requestWith();
-  assert.equal(pendingRequest(request, [request], [], NOW), true);
-  assert.equal(pendingRequest(request, [request], [replyWith("req_other01", { option: "accept" })], NOW), true);
-  assert.equal(pendingRequest(request, [request], [replyWith(request.request_id, { option: "accept", message: "" })], NOW), false);
-  assert.equal(pendingRequest(request, [request], [replyWith(request.request_id, { option: null, message: "答案" })], NOW), false);
+test("pending ask 只认匹配它 id 的最终 Reply", () => {
+  const ask = askWith();
+  assert.equal(pendingAsk(ask, [ask], [], NOW), true);
+  assert.equal(pendingAsk(ask, [ask], [replyWith("dc_other00000001", { option: "accept" })], NOW), true);
+  assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: "accept", message: "" })], NOW), false);
+  assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: null, message: "答案" })], NOW), false);
 });
 
 test("later 在 snooze 到期时重新 pending，边界时刻即到期", () => {
-  const request = requestWith();
-  const later = replyWith(request.request_id, {
+  const ask = askWith();
+  const later = replyWith(ask.id, {
     option: "later",
     message: "",
     snooze_until: "2026-11-13T13:00:00Z",
   });
-  assert.equal(pendingRequest(request, [request], [later], NOW), false);
-  assert.equal(pendingRequest(request, [request], [later], "2026-11-13T13:00:00Z"), true);
-  assert.equal(pendingRequest(request, [request], [later], "2026-11-13T13:00:01Z"), true);
+  assert.equal(pendingAsk(ask, [ask], [later], NOW), false);
+  assert.equal(pendingAsk(ask, [ask], [later], "2026-11-13T13:00:00Z"), true);
+  assert.equal(pendingAsk(ask, [ask], [later], "2026-11-13T13:00:01Z"), true);
 });
 
 test("多个 later 使用最新 snooze_until", () => {
-  const request = requestWith();
+  const ask = askWith();
   const replies = [
-    replyWith(request.request_id, { option: "later", message: "", snooze_until: "2026-11-13T12:30:00Z" }),
-    replyWith(request.request_id, { option: "later", message: "", snooze_until: "2026-11-13T14:00:00Z" }),
+    replyWith(ask.id, { option: "later", message: "", snooze_until: "2026-11-13T12:30:00Z" }),
+    replyWith(ask.id, { option: "later", message: "", snooze_until: "2026-11-13T14:00:00Z" }),
   ];
-  assert.equal(pendingRequest(request, [request], replies, "2026-11-13T13:00:00Z"), false);
-  assert.equal(pendingRequest(request, [request], replies, "2026-11-13T14:00:00Z"), true);
+  assert.equal(pendingAsk(ask, [ask], replies, "2026-11-13T13:00:00Z"), false);
+  assert.equal(pendingAsk(ask, [ask], replies, "2026-11-13T14:00:00Z"), true);
 });
 
-test("新 Request 通过 supersedes_ref 取代旧 Request，双方事实不变", () => {
-  const old = requestWith();
-  const replacement = requestWith({ request_id: "req_scope02", supersedes_ref: old.request_id });
-  assert.equal(pendingRequest(old, [old, replacement], [], NOW), false);
-  assert.equal(pendingRequest(replacement, [old, replacement], [], NOW), true);
+test("新的 ask 通过 supersedes_ref 取代旧的，双方事实不变", () => {
+  const old = askWith();
+  const replacement = askWith({ id: "dc_ask0000000002", supersedes_ref: old.id });
+  assert.equal(pendingAsk(old, [old, replacement], [], NOW), false);
+  assert.equal(pendingAsk(replacement, [old, replacement], [], NOW), true);
   assert.equal(old.supersedes_ref, null);
 });
 
@@ -111,24 +122,24 @@ test("新 Request 通过 supersedes_ref 取代旧 Request，双方事实不变",
 
 test("current pending Approval 的匹配 final accept 可以授权", () => {
   const approval = approvalWith();
-  const accept = replyWith(approval.request_id, { option: "accept", message: "" });
+  const accept = replyWith(approval.id, { option: "accept", message: "" });
   assert.equal(approvalError(approval, accept, decisionFixture, [approval], [], NOW), null);
 });
 
 test("重复 accept 被历史 final Reply 拒绝", () => {
   const approval = approvalWith();
-  const first = replyWith(approval.request_id, { option: "accept", message: "", turn_id: "turn-first" });
-  const duplicate = replyWith(approval.request_id, { option: "accept", message: "", turn_id: "turn-second" });
+  const first = replyWith(approval.id, { option: "accept", message: "", turn_id: "turn-first" });
+  const duplicate = replyWith(approval.id, { option: "accept", message: "", turn_id: "turn-second" });
   assert.match(approvalError(approval, duplicate, decisionFixture, [approval], [first], NOW), /not currently pending/);
 });
 
 test("superseded 或 snoozed Approval 的迟到 accept 不得授权", () => {
   const approval = approvalWith();
-  const accept = replyWith(approval.request_id, { option: "accept", message: "" });
-  const replacement = requestWith({ request_id: "req_approval02", supersedes_ref: approval.request_id });
+  const accept = replyWith(approval.id, { option: "accept", message: "" });
+  const replacement = askWith({ id: "dc_ask0000000002", supersedes_ref: approval.id, ask: { kind: "approval" } });
   assert.equal(approvalError(approval, accept, decisionFixture, [approval, replacement], [], NOW) !== null, true);
 
-  const later = replyWith(approval.request_id, {
+  const later = replyWith(approval.id, {
     option: "later",
     message: "",
     snooze_until: minutesAgo(-30),
@@ -141,20 +152,21 @@ test("superseded 或 snoozed Approval 的迟到 accept 不得授权", () => {
 test("Approval 只接受结构化 accept，不认自由文本或其他 option", () => {
   const approval = approvalWith();
   for (const reply of [
-    replyWith(approval.request_id, { option: null, message: "同意" }),
-    replyWith(approval.request_id, { option: "drop", message: "" }),
-    replyWith(approval.request_id, { option: "later", message: "同意", snooze_until: minutesAgo(1) }),
+    replyWith(approval.id, { option: null, message: "同意" }),
+    replyWith(approval.id, { option: "drop", message: "" }),
+    replyWith(approval.id, { option: "later", message: "同意", snooze_until: minutesAgo(1) }),
   ]) {
     assert.equal(approvalError(approval, reply, decisionFixture, [approval], [], NOW) !== null, true);
   }
   assert.match(
-    approvalError(approval, replyWith("req_other01", { option: "accept" }), decisionFixture, [approval], [], NOW),
+    approvalError(approval, replyWith("dc_other00000001", { option: "accept" }), decisionFixture, [approval], [], NOW),
     /request_id/,
   );
 });
 
 test("Approval action_ref 精确绑定 Decision id 与现有 action index", () => {
-  const accept = replyWith("req_approval01", { option: "accept", message: "" });
+  const approval = approvalWith();
+  const accept = replyWith(approval.id, { option: "accept", message: "" });
   for (const actionRef of [
     "dc_other0001:0",
     `${decisionFixture.id}:1`,
@@ -290,13 +302,14 @@ test("hops 第 8 跳可派发，第 9 跳只记录并要求 Request", () => {
 test("预算全局每小时 100 次，人类消息不计费", () => {
   const cases = Array.from({ length: 100 }, (_, index) => ({
     origin: "event",
+    input_ref: `ev_${index}`,
     created_at: minutesAgo(index % 30),
     space: `space-${index % 3}`,
   }));
   assert.equal(checkBudget(cases, NOW).allowed, false);
-  assert.equal(checkBudget([...cases, { origin: "human", created_at: NOW }], NOW).used, 100);
+  assert.equal(checkBudget([...cases, { origin: "human", input_ref: "msg_1", created_at: NOW }], NOW).used, 100);
   assert.equal(checkBudget(cases.slice(1), NOW).allowed, true);
-  assert.equal(checkBudget([{ origin: "event", created_at: minutesAgo(61) }], NOW).used, 0);
+  assert.equal(checkBudget([{ origin: "event", input_ref: "ev_old", created_at: minutesAgo(61) }], NOW).used, 0);
 });
 
 test("长任务 idle 或 stalled 都不是 failure", async () => {
@@ -316,10 +329,10 @@ test("长任务 idle 或 stalled 都不是 failure", async () => {
   assert.equal(judgeProgress(receipt, NOW).is_failure, false);
 });
 
-test("Event 不携带执行参数，正文只使用本地绝对路径", async () => {
-  const event = await fixture("event");
-  assert.equal(checkEventAcceptable(event).ok, true);
-  assert.equal(checkEventAcceptable({ ...event, cwd: "/tmp" }).ok, false);
-  assert.equal(checkEventAcceptable({ ...event, data_ref: "https://example.com" }).ok, false);
-  assert.equal(checkEventAcceptable({ ...event, title: "{id}" }).ok, false);
+test("输入不携带执行参数，正文只使用本地绝对路径", async () => {
+  const event = await fixture("input");
+  assert.equal(checkInputAcceptable(event).ok, true);
+  assert.equal(checkInputAcceptable({ ...event, cwd: "/tmp" }).ok, false);
+  assert.equal(checkInputAcceptable({ ...event, data_ref: "https://example.com" }).ok, false);
+  assert.equal(checkInputAcceptable({ ...event, title: "{id}" }).ok, false);
 });

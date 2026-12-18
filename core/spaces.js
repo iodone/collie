@@ -1,7 +1,8 @@
 import { LABELS } from "./labels.js";
-// What the window needs to know about the spaces' chats: the core labels an agent and its chat pane
-// are marked with (herdr.chat, herdr.chat.read, herdr.chat.slot), and which machine an address
-// belongs to. The window gets the spaces themselves from Herdr (spaces()).
+// What a mod needs to know about the spaces' chats: the core labels an agent and its chat pane
+// are marked with (herdr.chat, herdr.chat.read, herdr.chat.slot), which machine an address
+// belongs to, a space's Assistant, and whether it has something new. The mods get the spaces
+// themselves from Herdr (spaces()).
 // Shared core: the source is core/spaces.js; bin/collie-sync copies it into the mods in lib/COPIES.
 
 export const READ = LABELS.chatRead;
@@ -55,4 +56,23 @@ export function coordinatorChatTarget(space, terms, ps) {
     if (tab) unloaded = { pane: null, tab, terminal: k.address ?? null };
   }
   return unloaded;
+}
+
+// A space's Assistant: the live coordinator terminal labelled for it, on the space's machine.
+export function assistantOf(space, ts) {
+  const id = String(space.id).split("/").pop();
+  return ts.find((k) => k.state === "live" && k.labels?.[LABELS.role] === "coordinator"
+    && k.labels?.[LABELS.coordinatorSpace] === id && machineOf(k.address) === (space.machine ?? null)) ?? null;
+}
+
+// The turn last read. Before any mark: the turn the window last saw it done at (its "collie-chat.seen").
+export function readTurn(k, seen = {}) {
+  const mark = Number(k.labels?.[READ]);
+  return Number.isFinite(mark) ? mark : seen[k.address] ?? 0;
+}
+
+// Unread, as Slack has it: only an Assistant counts; task chats never make a row bold.
+export function isUnread(k, seen = {}, asked = 0) {
+  if (!k || k.labels?.[LABELS.role] !== "coordinator") return false;
+  return (k.turn ?? 0) > Math.max(readTurn(k, seen), asked);
 }

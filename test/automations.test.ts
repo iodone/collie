@@ -5,13 +5,16 @@ import { join } from "node:path";
 import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, matches, nextRun, parseOn } from "../kernel/automations.ts";
 import { parseEvery } from "../kernel/schedule.ts";
 import { automationsPass, statusOf } from "../service/flows/automations.ts";
+import { CollieService } from "../service/main.ts";
 import { locate, openStore, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
+import { judge } from "./support/judge.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // Automations: the words, lookups, events and next times are compared with the answers recorded for fixed records (test/goldens/auto.json, captured once), then fired.
 // The answers for these fixed inputs, captured once in test/goldens/.
 const recorded = JSON.parse(readFileSync(new URL("./goldens/auto.json", import.meta.url), "utf8"));
+const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const NOW = recorded.now as number;
 
 const AUTO: Json = {
@@ -114,48 +117,60 @@ describe("the automations pass", () => {
     seedList(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, ...data })
   };
 
-  test("a time that came fires it once, with a fresh agent; its own tasks never set it off again", async () => {
+  test("a time that came fires it once and asks the judge; it writes no Task of its own", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { tasks: [], automations: [{ ...AUTO, space: "alpha", next_run: NOW - 1000, on: null, match: null, every: parseEvery("every 30 minutes", NOW) }], auto_next: 2 });
-      const store = openStore(root, locate(root, folder));
       const report: Json = { fired: [] };
       const seen: Json = {};
-      const options = { root, settings: {}, now: NOW, run, home: dir, machine, templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees") };
-      await automationsPass({ ...options, store, seen, report });
+      const asked: Json[] = [];
+      const options = {
+        root, settings: {}, now: NOW, run, home: dir, machine, templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"),
+        onFire: async (request: Json) => { asked.push(request); return { decision: "dc_auto0001", task: "FOLD-1" }; },
+        ownsTask: (_automation: Json, ref: string) => ref === "FOLD-1",
+      };
+      await automationsPass({ ...options, folder, seen, report });
       expect(report.fired).toEqual([{ folder, automation: "FOLD-A1", task: "FOLD-1", why: "time" }]);
-      const task = store.data.tasks[0];
-      expect(task).toMatchObject({ id: 1, title: "Nightly  build ", prompt: "do it", automation: 1, state: "running", agents: [{ address: "t9" }] });
+      // What it asked for, in its own words and its own launch; the Task is the judge's to create.
+      expect(asked).toMatchObject([{ title: "Nightly  build ", prompt: "do it", space: "alpha", mode: "here", agent: "codex", why: "time" }]);
+      const store = openStore(root, locate(root, folder));
+      expect(store.data.tasks).toEqual([]);
       const automation = store.data.automations[0];
       expect(automation.next_run).toBeGreaterThan(NOW);
-      expect(automation.runs).toEqual([{ at: NOW, why: "time", task: "FOLD-1" }]);
+      expect(automation.runs).toEqual([{ at: NOW, why: "time", decision: "dc_auto0001", task: "FOLD-1" }]);
       expect(automation.last_task).toBe("FOLD-1");
-      // Its time moved on: nothing fires again, and its own task doesn't set it off either.
+      store.close(false);
+      // Its time moved on: nothing fires again.
       const again: Json = { fired: [] };
-      await automationsPass({ ...options, store, seen, report: again });
+      await automationsPass({ ...options, folder, seen, report: again });
       expect(again.fired).toEqual([]);
-      expect(store.data.tasks).toHaveLength(1);
-      store.close(true);
 
       // An event it hears: a task that became ready since the last look fires it once.
       seed(root, folder, {
         next: 2,
-        tasks: [{ id: 1, title: "Ship it", prompt: "", mode: "here", state: "todo", created_at: 1, agents: [], depends_on: [] }],
+        tasks: [{ id: 1, title: "Ship it", prompt: "", mode: "here", state: "ready", created_at: 1, agents: [], depends_on: [] }],
         automations: [{ ...EVENT_AUTO, space: "alpha" }], auto_next: 3,
       });
-      const second = openStore(root, locate(root, folder));
-      const seen2: Json = { _init: true, "1": { state: "todo", status: "todo", needs: null, attention: null, quiet: null, stalled: false } };
-      second.data.tasks[0].state = "ready";
       const fired: Json = { fired: [] };
-      await automationsPass({ ...options, store: second, seen: seen2, report: fired });
+      const asked2: Json[] = [];
+      await automationsPass({ ...options, folder, report: fired, ownsTask: () => false,
+        seen: { _init: true, "1": { state: "todo", status: "todo", needs: null, attention: null, quiet: null, stalled: false } },
+        onFire: async (request: Json) => { asked2.push(request); return { decision: "dc_auto0002", task: "FOLD-2" }; } });
       expect(fired.fired).toEqual([{ folder, automation: "FOLD-A2", task: "FOLD-2", why: "ready: FOLD-1" }]);
-      expect(second.data.tasks[1].prompt).toContain("Set off by: task FOLD-1 (Ship it) is ready, in this folder.");
-      // The task it added is its own: it never sets it off again.
+      expect(asked2[0].prompt).toContain("Set off by: task FOLD-1 (Ship it) is ready, in this folder.");
+      // The Task the judge created for it is its own: it never sets it off again.
+      seed(root, folder, {
+        next: 3,
+        tasks: [
+          { id: 1, title: "Ship it", prompt: "", mode: "here", state: "ready", created_at: 1, agents: [], depends_on: [] },
+          { id: 2, title: "On ready", prompt: "", mode: "here", state: "ready", created_at: 2, agents: [], depends_on: [] },
+        ],
+        automations: [{ ...EVENT_AUTO, space: "alpha" }], auto_next: 4,
+      });
       const third: Json = { fired: [] };
-      second.data.tasks[1].state = "ready";
-      await automationsPass({ ...options, store: second, seen: { _init: true, "1": { state: "ready", status: "ready", needs: null, attention: null, quiet: null, stalled: false }, "2": { state: "running", status: "working", needs: null, attention: null, quiet: null, stalled: false } }, report: third });
+      await automationsPass({ ...options, folder, report: third, ownsTask: (_automation: Json, ref: string) => ref === "FOLD-2",
+        seen: { _init: true, "1": { state: "ready", status: "ready", needs: null, attention: null, quiet: null, stalled: false }, "2": { state: "running", status: "working", needs: null, attention: null, quiet: null, stalled: false } } });
       expect(third.fired).toEqual([]);
-      second.close(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -163,26 +178,79 @@ describe("the automations pass", () => {
     const { root, folder, dir } = sandbox();
     try {
       seed(root, folder, { tasks: [], automations: [{ ...AUTO, space: "alpha", next_run: NOW - 1000, paused: true }], auto_next: 2 });
-      const store = openStore(root, locate(root, folder));
       const report: Json = { fired: [] };
       await automationsPass({
         root, settings: {}, now: NOW, run, home: dir, machine, templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"),
-        store, seen: {}, report,
+        folder, seen: {}, report, onFire: async () => { throw new Error("a paused automation asks nothing"); },
       });
       expect(report.fired).toEqual([]);
-      store.close(false);
 
       seed(root, folder, { tasks: [], automations: [{ ...AUTO, space: "alpha", next_run: NOW - 1000 }], auto_next: 2 });
-      const off = openStore(root, locate(root, folder));
       const quiet: Json = { fired: [] };
       await automationsPass({
         root, settings: { everywhere: { automations: { enabled: false } } }, now: NOW, run, home: dir, machine,
-        templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"), store: off, seen: {}, report: quiet,
+        templates: join(dir, "templates"), worktreesRoot: join(dir, "worktrees"), folder, seen: {}, report: quiet,
+        onFire: async () => { throw new Error("an automation that is off asks nothing"); },
       });
       expect(quiet.fired).toEqual([]);
       // Its time still moved on while it was off, so it doesn't fire a burst when turned back on.
+      const off = openStore(root, locate(root, folder));
       expect(off.data.automations[0].next_run).toBeGreaterThan(NOW);
       off.close(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("an automation that fires on the service", () => {
+  test("writes an input, the judge decides, and the service's own spawn path creates the Task", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-auto-judge-"));
+    try {
+      const folder = join(dir, "folder");
+      mkdirSync(folder, { recursive: true });
+      // A Task runs in a git repository; the service checks the directory it is told to spawn in.
+      const git = (args: string[]) => Bun.spawnSync([Bun.which("git") ?? "git", ...args], { cwd: folder });
+      git(["init", "-q", "-b", "main"]);
+      writeFileSync(join(folder, "README.md"), "a repo\n");
+      git(["add", "README.md"]);
+      git(["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "init"]);
+      const calls: string[][] = [];
+      const service = new CollieService({
+        stateDir: join(dir, "state"), ruleset,
+        agent: { run: async (args: string[]) => {
+          calls.push([...args]);
+          if (args[0] === "list") return [];
+          if (args[0] === "add") return { ref: "FOLD-1" };
+          if (args[0] === "start" || args[0] === "release") return { ok: true };
+          return { ref: "FOLD-1", state: "ready", started_at: 1, ready_at: 2,
+            evidence: { summary: "done", details: "- x", commits: { list: [] }, proof: { id: "proof-1", title: "proof" } } };
+        } },
+        workspaces: { alpha: { folder } },
+        taskStore: { dir: join(dir, "tasks") },
+        decide: judge(() => ({ decision: null, request: null, message: null })),
+      });
+      seedList(storeRoot(join(dir, "tasks"), service.db), folder, {
+        version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, tasks: [],
+        automations: [{ ...AUTO, space: "alpha", on: null, match: null }], auto_next: 2,
+      });
+
+      await service.autoCommand(["run-now", "A1"], { cwd: folder });
+
+      // The automation wrote an input in its own words, with the launch it asks for.
+      const input = service.ledger.inputs.find((message: Json) => message.source === "automation")!;
+      expect(input).toMatchObject({
+        title: "Nightly  build ", content: "do it", repodir: folder,
+        intent: { kind: "build", mode: "here", agent: "codex" },
+      });
+      // The judge spawned; the service's own spawn path created the Task, launched as asked.
+      const add = calls.find((call) => call[0] === "add")!;
+      expect(add).toContain("--here");
+      expect(add[add.indexOf("--agent") + 1]).toBe("codex");
+      // …and the ledger says which automation's input this Task came from, so it never sets that
+      // automation off again.
+      const spawned = service.ledger.decisions.find((decision: Json) => decision.run?.task_ref === "FOLD-1")!;
+      const fired = service.ledger.factOf("input", spawned.input_ref);
+      expect(fired.source).toBe("automation");
+      expect(String(fired.key).startsWith(`automation:${AUTO.id}:`)).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

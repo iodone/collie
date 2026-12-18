@@ -17,7 +17,7 @@ export type Case = { name: string; steps: Step[] };
 export type Answer = { out: string; err: string; code: number };
 export type Recorded = { name: string; steps: (Answer & { name: string })[] };
 export type Sandbox = {
-  base: string; home: string; store: string; app: string; bin: string; folder: string; env: Record<string, string>;
+  base: string; home: string; library: string; app: string; bin: string; folder: string; env: Record<string, string>;
 };
 
 /** What a command answers with, given a sandbox. */
@@ -33,15 +33,15 @@ const RECIPE = {
 };
 const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#2f81f7"/></svg>\n';
 
-/** A store, a folder to publish from, and the two tools a command may ask for. */
+/** An artifact library, a folder to publish from, and the two tools a command may ask for. */
 export function sandbox(): Sandbox {
   const base = mkdtempSync(join(tmpdir(), "collie-artifacts-"));
   const home = join(base, "home");
-  const store = join(base, "store");
+  const library = join(base, "library");
   const app = join(base, "app");
   const bin = join(base, "bin");
   const folder = join(base, "work");
-  for (const dir of [home, store, join(app, "mods"), bin, folder, join(folder, "report"), join(folder, "wrong"), join(folder, "broken"), join(folder, "panel")]) {
+  for (const dir of [home, library, join(app, "mods"), bin, folder, join(folder, "report"), join(folder, "wrong"), join(folder, "broken"), join(folder, "panel")]) {
     mkdirSync(dir, { recursive: true });
   }
   writeFileSync(join(folder, "report", "recipe.json"), `${JSON.stringify(RECIPE, null, 2)}\n`);
@@ -60,11 +60,11 @@ esac
   // No terminal of the caller's: a publisher is what a case says, never what this machine runs in.
   const env = {
     ...(process.env as Record<string, string>),
-    HOME: home, COLLIE_ARTIFACTS_HOME: store, HERDR_APP_HOME: app, PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOME: home, COLLIE_ARTIFACTS_HOME: library, HERDR_APP_HOME: app, PATH: `${bin}:${process.env.PATH ?? ""}`,
   };
   delete env.HC_TERMINAL_ID;
   delete env.HERDR_BROWSER_TASK;
-  return { base, home, store, app, bin, folder, env };
+  return { base, home, library, app, bin, folder, env };
 }
 
 export const CASES: Case[] = [
@@ -137,7 +137,7 @@ const idsIn = (text: string): string[] => {
 
 /** Everything a machine or a run changes: the sandbox's paths, an id's random tail, a clock. */
 export function scrub(text: string, box: Sandbox, ids: string[]): string {
-  // A store key is the folder's path with its separators turned into dashes.
+  // A library key is the folder's path with its separators turned into dashes.
   let out = text.replaceAll(box.base, "{BASE}").replaceAll(box.base.replaceAll("/", "-").replace(/^-/, ""), "{DASHED}");
   for (const id of ids) out = out.replaceAll(id, "{ID}");
   return out
