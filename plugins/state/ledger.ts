@@ -57,10 +57,33 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
   const byKey = (kind: Kind, key: string): Json[] =>
     rows("SELECT body FROM facts WHERE kind = ? AND key = ? ORDER BY seq", kind, key);
   // A person's answer carries the request it answers; that reference is what makes an input a reply.
+  // The index is partial on the one kind that carries a reply, so that kind names itself in the
+  // query: a bound parameter cannot be matched against a partial index's own condition.
   const withReply = (kind: Kind): Json[] =>
-    rows("SELECT body FROM facts WHERE kind = ? AND json_extract(body, '$.reply') IS NOT NULL ORDER BY seq", kind);
+    kind === "input"
+      ? rows("SELECT body FROM facts WHERE kind = 'input' AND json_extract(body, '$.reply') IS NOT NULL ORDER BY seq")
+      : rows("SELECT body FROM facts WHERE kind = ? AND json_extract(body, '$.reply') IS NOT NULL ORDER BY seq", kind);
   const ofAbout = (kind: Kind, about: string): Json[] =>
     rows("SELECT body FROM facts WHERE kind = ? AND about = ? ORDER BY seq", kind, about);
+  const taskBoundOr = (kind: Kind, ids: string[]): Json[] =>
+    ids.length
+      ? rows(`SELECT body FROM facts WHERE kind = ? AND (task_ref IS NOT NULL OR id IN (${ids.map(() => "?").join(",")})) ORDER BY seq`, kind, ...ids)
+      : rows("SELECT body FROM facts WHERE kind = ? AND task_ref IS NOT NULL ORDER BY seq", kind);
+  // An ask is a Decision whose actions carry one. The index is partial on the body mentioning an
+  // ask action, so the rows that cannot ask are never read; `askOf` still decides which do.
+  const asking = (): Json[] =>
+    rows(`SELECT body FROM facts WHERE kind = 'decision' AND instr(body, '"kind":"ask"') > 0 ORDER BY seq`);
+  // Same reason as above: the supersedes index is partial on decisions.
+  const superseding = (kind: Kind): string[] => {
+    const found = kind === "decision"
+      // The planner reaches for another index here and then sorts; this one answers the whole
+      // question from its own entries, so the query names it.
+      ? db.query("SELECT DISTINCT json_extract(body, '$.supersedes_ref') AS ref FROM facts INDEXED BY facts_supersedes WHERE kind = 'decision' AND json_extract(body, '$.supersedes_ref') IS NOT NULL").all()
+      : db.query("SELECT DISTINCT json_extract(body, '$.supersedes_ref') AS ref FROM facts WHERE kind = ? AND json_extract(body, '$.supersedes_ref') IS NOT NULL").all(kind);
+    return (found as { ref: string }[]).map((row) => row.ref);
+  };
+  const allOf = (kind: Kind, ids: string[]): Json[] =>
+    rows(`SELECT body FROM facts WHERE kind = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY seq`, kind, ...ids);
   const insert = db.query(INSERT);
   const known = db.query("SELECT 1 FROM facts WHERE kind = ? AND id = ?");
   const append = db.transaction((entries: { kind: Kind; payload: Json }[]): void => {
@@ -70,6 +93,6 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
       insert.run(kind, identity ?? null, ...indexOf(kind, payload), JSON.stringify(payload));
     }
   });
-  const store: LedgerStore = { read, one, inputOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, append: (entries) => append(entries) };
+  const store: LedgerStore = { read, one, inputOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, taskBoundOr, asking, superseding, allOf, append: (entries) => append(entries) };
   return new Ledger(store, ref);
 }

@@ -105,6 +105,8 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS facts_task   ON facts(kind, task_ref)`,
   `CREATE INDEX IF NOT EXISTS facts_object ON facts(kind, object_key)`,
   `CREATE INDEX IF NOT EXISTS facts_space  ON facts(kind, space, at)`,
+  `CREATE INDEX IF NOT EXISTS facts_supersedes ON facts(json_extract(body, '$.supersedes_ref')) WHERE kind = 'decision'`,
+  `CREATE INDEX IF NOT EXISTS facts_ask ON facts(kind) WHERE kind = 'decision' AND instr(body, '"kind":"ask"') > 0`,
   // Memos: what a pass keeps between its rounds. One row per owner and scope; the pass's whole
   // state is that row's value.
   `CREATE TABLE IF NOT EXISTS memos (

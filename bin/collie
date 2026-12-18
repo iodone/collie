@@ -5,7 +5,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
-import { closeSync, existsSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -29,6 +29,17 @@ function stateDir(root: string, flag?: string): string {
 }
 
 /** Where the service listens: `COLLIE_API_URL`, else the api.json the service writes when it starts. */
+/** The newest backup that holds a database. */
+function latestSnapshot(root: string): string | null {
+  let names: string[] = [];
+  try { names = readdirSync(root).sort(); } catch { return null; }
+  for (const name of names.reverse()) {
+    const snapshot = join(root, name, "collie-state.db");
+    if (existsSync(snapshot)) return snapshot;
+  }
+  return null;
+}
+
 function apiBase(root: string, flag?: string): string {
   const explicit = (process.env.COLLIE_API_URL ?? "").trim();
   if (explicit) return explicit.replace(/\/+$/, "");
@@ -375,9 +386,8 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(health)}\n`);
     return 0;
   }
-  // This machine's own data: a snapshot now, the text a person diffs, and the spaces a backup
-  // would recreate. Restoring a snapshot is stopping the service and copying the file over
-  // `state.db`: a database is this Collie's, or it is not read.
+  // This machine's own data: a snapshot now, the text a person diffs, the spaces a backup would
+  // recreate, and the snapshot put back. A database is this Collie's, or it is not read.
   if (sub === "backup") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"] });
     printJson(await post(rootOf(flags), "/backup", {}, text(flags, "state-dir") ?? state));
@@ -389,13 +399,68 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     say(`${sortedJson(await get(rootOf(flags), "/state/dump", text(flags, "state-dir") ?? state), 2)}\n`);
     return 0;
   }
+  if (sub === "restore") {
+    const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
+    const dir = stateDir(rootOf(flags), text(flags, "state-dir") ?? state);
+    const db = join(dir, "state.db");
+    // The service that owns this database has to be down: it holds the file open and keeps writing
+    // to it, and a second history beside the one it is writing is worse than no restore at all.
+    const address = join(dir, "api.json");
+    if (existsSync(address)) {
+      let api: any = null;
+      try { api = JSON.parse(readFileSync(address, "utf8")); } catch { api = null; }
+      const base = api ? `http://${String(api.host).includes(":") ? `[${api.host}]` : api.host}:${api.port}` : null;
+      const alive = base
+        ? await fetch(`${base}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(1500) }).then(() => true, () => false)
+        : false;
+      if (alive) throw new InstallError("collie service is running: stop it before restoring a backup");
+    }
+    const backups = join(process.env.HERDR_APP_HOME ?? join(homedir(), ".config", "herdr-app"), "data", "backups");
+    // A flag left here would be read as a backup's name, and an unknown one as "the latest": a
+    // restore replaces a database, so it refuses what it does not understand.
+    if (rest.length > 1 || rest[0]?.startsWith("-")) {
+      throw new UsageError("collie service restore takes one backup's name, or none for the latest");
+    }
+    const named = rest[0] ?? null;
+    const snapshot = named ? join(backups, named, "collie-state.db") : latestSnapshot(backups);
+    if (!snapshot || !existsSync(snapshot)) {
+      throw new InstallError(`no backup holds a database${named ? ` named ${named}` : ""} under ${backups}`);
+    }
+    // The snapshot is opened as a database before anything is replaced: a file that is not one, or
+    // one that fails its own integrity check, is refused while the live database is still live.
+    const { Database } = await import("bun:sqlite");
+    let problems: { integrity_check: string }[];
+    try {
+      const check = new Database(snapshot, { readonly: true });
+      try { problems = check.query("PRAGMA integrity_check").all() as { integrity_check: string }[]; } finally { check.close(); }
+    } catch (error) {
+      throw new InstallError(`${snapshot} is not a readable database: ${(error as Error).message}`);
+    }
+    if (problems.length !== 1 || problems[0].integrity_check !== "ok") {
+      throw new InstallError(`${snapshot} fails its integrity check: ${problems.map((row) => row.integrity_check).join("; ")}`);
+    }
+    const incoming = `${db}.restore-${process.pid}`;
+    copyFileSync(snapshot, incoming);
+    // The database being replaced keeps its write-ahead files: without them its last pages are
+    // gone. They move aside with it, so nothing of the old history is left under the new file's name.
+    const replaced = existsSync(db);
+    if (replaced) renameSync(db, `${db}.pre-restore`);
+    for (const side of ["-wal", "-shm"]) {
+      if (!existsSync(`${db}${side}`)) continue;
+      if (replaced) renameSync(`${db}${side}`, `${db}.pre-restore${side}`);
+      else rmSync(`${db}${side}`, { force: true });
+    }
+    renameSync(incoming, db);
+    printJson({ restored: snapshot.split("/").at(-2), state: db, replaced });
+    return 0;
+  }
   if (sub === "rebuild") {
     // No backup named: the latest one.
     const { flags, rest } = leading(args.slice(1), ["--root", "--state-dir"]);
     printJson(await post(rootOf(flags), "/restore-spaces", rest[0] && !rest[0].startsWith("--") ? { backup: rest[0] } : {}, text(flags, "state-dir") ?? state));
     return 0;
   }
-  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, export or rebuild");
+  throw new UsageError("collie service takes install, update, check, remove, enable, disable, start, stop, status, health, switch, backup, restore, export or rebuild");
 }
 
 /** What happened while the window was closed, taken: each is shown once. */
@@ -532,8 +597,8 @@ function hookVerb(command: string, rest: string[]): { route: string; payload: Re
  *  refused with the one that replaced it, never answered twice. */
 const MOVED: Record<string, string> = {
   install: "service install", update: "service update", doctor: "service check", uninstall: "service remove",
-  status: "service status", state: "service export, service restore or service migrate",
-  backup: "service backup, service restore, service export, service migrate or service rebuild",
+  status: "service status", state: "service export or service restore",
+  backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
   machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
   "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
@@ -575,7 +640,7 @@ Collie's surface — the coordinator's and the person's commands; skills/cli/SKI
 
 This machine — operations
   service      install update check remove enable disable start stop status health switch
-               backup restore export migrate rebuild
+               backup restore export rebuild
   machine      sync reach tell
   autopilot    (its own operations)
 

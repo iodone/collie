@@ -60,6 +60,15 @@ export type LedgerStore = {
   withReply?(kind: Kind): Json[];
   /** The entries of one kind that are about this, oldest first. */
   ofAbout?(kind: Kind, about: string): Json[];
+  /** The entries of one kind that bind a Task or are named by `ids`, oldest first. */
+  taskBoundOr?(kind: Kind, ids: string[]): Json[];
+  /** The Decisions whose body carries an ask action, oldest first. A superset is enough: the
+   *  history still asks which of them really ask. */
+  asking?(): Json[];
+  /** The refs that entries of one kind supersede. */
+  superseding?(kind: Kind): string[];
+  /** The entries of one kind named by `ids`, oldest first. */
+  allOf?(kind: Kind, ids: string[]): Json[];
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -125,8 +134,32 @@ export class Ledger {
   get cases(): Json[] { return this.latest("case"); }
   get decisions(): Json[] { return this.latest("decision"); }
   /** The Decisions that ask the person something: a projection over the decisions, not a kind. */
-  get asks(): Json[] { return this.decisions.filter((decision) => askOf(decision) !== null); }
+  get asks(): Json[] {
+    return this.#store.asking?.().filter((decision) => askOf(decision) !== null)
+      ?? this.decisions.filter((decision) => askOf(decision) !== null);
+  }
   get deliveries(): Json[] { return this.latest("delivery"); }
+
+  /** The entries of one kind that bind a Task or are named by `ids`, oldest first: what a queue
+   *  projection reads, so that it never reads a whole kind. */
+  taskBoundOr(kind: Kind, ids: string[]): Json[] {
+    const wanted = new Set(ids);
+    return this.#store.taskBoundOr?.(kind, ids)
+      ?? this.read(kind).filter((entry) => taskRefOf(kind, entry) !== null || wanted.has(entry.id));
+  }
+
+  /** The refs that entries of one kind replace: what a projection drops as superseded. */
+  superseding(kind: Kind): string[] {
+    return this.#store.superseding?.(kind)
+      ?? this.read(kind).map((entry) => text(entry.supersedes_ref)).filter((ref): ref is string => ref !== null);
+  }
+
+  /** The entries of one kind named by `ids`, oldest first: one read instead of one per id. */
+  allOf(kind: Kind, ids: string[]): Json[] {
+    if (!ids.length) return [];
+    const wanted = new Set(ids);
+    return this.#store.allOf?.(kind, ids) ?? this.read(kind).filter((entry) => wanted.has(entry.id));
+  }
 
   /** The entries of one kind about one Task, oldest first: a Task's own history. */
   ofTask(kind: Kind, taskRef: string): Json[] {
