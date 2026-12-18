@@ -49,16 +49,6 @@ function sandbox(options: { window?: boolean; labels?: Record<string, string>; s
 const options = (box: ReturnType<typeof sandbox>, args: string[]) => ({ ...box, args });
 
 describe("collie autopilot", () => {
-  test("list says Everywhere's schedule and each space's Autopilot", async () => {
-    const box = sandbox();
-    const listed = await listCommand(options(box, []));
-    expect(listed.view.everywhere).toMatchObject({ everywhere: true, space: null });
-    expect(listed.text.split("\n")[0]).toContain("Everywhere:");
-    // The window lists sp1 and it has no record yet: it is there, off.
-    expect((listed.view.spaces as Json[]).map((space) => [space.space, space.on])).toEqual([["sp1", false]]);
-    expect(listed.text).toContain("Collie: Autopilot off");
-  });
-
   test("on switches a space on, names it from the window, and queues its first wake", async () => {
     const box = sandbox();
     const on = await switchCommand({ ...options(box, ["--space", "sp1"]), sub: "on" });

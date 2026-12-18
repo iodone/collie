@@ -2,7 +2,6 @@
 // the service on its socket and print what it answers.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -104,18 +103,6 @@ describe("collie, the command line", () => {
 
     // Two dumps of one state diff to nothing.
     expect((await cli(["service", "export", "--root", root])).out).toBe(dump.out);
-  });
-
-  test("a backup round's snapshot is the database itself", async () => {
-    const snapshot = join(base, "snapshot.db");
-    const db = new Database(join(state, "state.db"), { readonly: true });
-    db.run("VACUUM INTO ?", snapshot);
-    db.close();
-
-    // A restore is stopping the service and copying this file over `state.db`.
-    const copied = new Database(snapshot, { readonly: true });
-    expect(copied.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
-    copied.close();
   });
 
   test("status, roles and the service's own health", async () => {

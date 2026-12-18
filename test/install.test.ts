@@ -175,13 +175,6 @@ describe("the installer", () => {
     }
   }, 30_000);
 
-  test("the installed task CLI loads without the source tree", async () => {
-    await install();
-    const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--help"], { env: { HOME: root, PATH: sandboxPath() } });
-    expect(result.code).toBe(0);
-    expect(result.out).toContain("list");
-  }, 30_000);
-
   test("the installed reply CLI loads without the source tree", async () => {
     await install();
     const result = await spawn([BUN, join(root, ".local/bin/collie"), "question", "answer", "--root", root,

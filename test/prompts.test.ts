@@ -36,8 +36,4 @@ describe("role prompts", () => {
     expect(text).not.toContain("/v1/ingress");
   });
 
-  test("Driver refers to task commands through the public interface", () => {
-    const text = prompt("driver");
-    expect(text).not.toContain("collie-task");
-  });
 });

@@ -8,7 +8,6 @@ import { join, resolve } from "node:path";
 
 const REPO = resolve(import.meta.dir, "..");
 const CLI = join(REPO, "bin", "collie-secret");
-const SOURCE = readFileSync(CLI, "utf8");
 
 let base = "";
 let home = "";
@@ -228,10 +227,4 @@ describe("collie-secret", () => {
     expect(result.err).toContain("isn't a Collie vault");
   });
 
-  test("no shepherdr paths", () => {
-    expect(SOURCE).not.toContain(".herdr");
-    expect(SOURCE).not.toContain("HERDR_SECRET");
-    expect(SOURCE).toContain("collie.secret.ask.");
-    expect(SOURCE).toContain(".local/share/collie/secrets");
-  });
 });

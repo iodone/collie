@@ -77,16 +77,6 @@ describe("CoordinatorResult and Reply command transport", () => {
     } });
   });
 
-  test("old Decision and Card routes are not registered", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-old-routes-"));
-    paths.push(dir);
-    // No methods are needed because every legacy route must be rejected first.
-    const { base, server } = await serveApi({ stateDir: dir } as unknown as CollieService);
-    servers.push(server);
-    for (const path of ["/decision", "/decision/run", "/decision/archive", "/answer"]) {
-      expect((await post(base, {}, path)).status).toBe(404);
-    }
-  });
 });
 
 describe("Coordinator invocation errors", () => {

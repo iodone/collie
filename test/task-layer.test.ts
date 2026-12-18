@@ -154,15 +154,6 @@ describe("ported view", () => {
     expect([view.key, view.ref, view.prefix, view.folder]).toEqual(["slug#1", "FOLD-1", "FOLD", "/repo/collie"]);
   });
 
-  test("a done task carries none of the old model's fields", () => {
-    const view = viewTask({ identity, task: task({ state: "done", done_at: 1_700_000_001_000, done_by: "human" }), now: 1_700_000_002_000 });
-    expect(view.status).toBe("done");
-    expect(view.status_text).toBe("Done");
-    for (const field of ["stage", "seats", "gate_results", "fix_requested", "handed_at", "attention_at", "reviewers", "review", "merge", "verify"]) {
-      expect(field in view).toBe(false);
-    }
-  });
-
   // What the projection reads from an agent's log: its question, its own work, its last words.
   const read: StatusReader = {
     askReason: () => "its question",

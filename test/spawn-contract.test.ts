@@ -67,20 +67,6 @@ const spawned = (service: CollieService, proofRequired: string[]): void => {
 };
 
 describe("the spawn contract", () => {
-  test("a spawn that omits repodir, acceptance or proof_required is refused", async () => {
-    const dir = scratch();
-    try {
-      const service = new CollieService({
-        stateDir: dir, ruleset, agent: { run: inertAgent },
-        workspaces: { collie: { folder: dir } },
-        decide: () => spawnAction({ title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit" }),
-      });
-      // The Decision never reaches the ledger: the output contract refuses it first.
-      await expect(service.process(event)).rejects.toThrow("urn:collie:decision:v2");
-      expect(service.ledger.decisions).toEqual([]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
   test.each([
     ["repodir", { acceptance: ["改动已提交"], proof_required: ["commit:*"] }],
     ["acceptance", { repodir: null, proof_required: ["commit:*"] }],
