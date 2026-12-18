@@ -1,4 +1,4 @@
-// The Assistant directory and messages between Assistants: every live Assistant on every machine
+// The Coordinator directory and messages between Coordinators: every live Coordinator on every machine
 // reachable from here, and a message to one of them — here as news is (typed in, held while the
 // person writes), on another machine as a plain send on its own machine, reached through the
 // route. IO only; the routes are the kernel's.
@@ -13,7 +13,7 @@ import { reach, type Sh } from "./reach.ts";
 
 const ATTACH = 'hc attach --observe "$1" </dev/null 2>/dev/null & p=$!; sleep 1; kill $p 2>/dev/null; wait $p 2>/dev/null; true';
 
-/** Every live Assistant on every machine reachable from here: [{target, machine, route, how,
+/** Every live Coordinator on every machine reachable from here: [{target, machine, route, how,
  *  address, space, space_name, folder}]. target is how to address it (vm-demo/t3, laptop>vm-x/t3,
  *  t3 here). */
 export async function directory(input: {
@@ -23,10 +23,10 @@ export async function directory(input: {
   const rows: Row[] = [];
   for (const { node, route } of nodes(map.graph)) {
     const r = routeText(route);
-    for (const assistant of node.assistants ?? []) {
+    for (const coordinator of node.assistants ?? []) {
       rows.push({
-        target: r ? `${r}/${assistant.address}` : assistant.address, machine: node.core?.name ?? null,
-        route: r || null, how: route.map((hop) => hop.how), ...assistant,
+        target: r ? `${r}/${coordinator.address}` : coordinator.address, machine: node.core?.name ?? null,
+        route: r || null, how: route.map((hop) => hop.how), ...coordinator,
       });
     }
   }
@@ -45,7 +45,7 @@ export async function deliver(input: {
   for (let i = 0; i < 12; i++) {
     const terminal = JSON.parse((await there(["hc", "get", input.address, "--json"])).out || "null");
     if (!(await typing({ run: async () => "", address: input.address, terminal, now: input.now, screen }))) break;
-    if (i === 11) throw new Error("not sent: the person is writing to that Assistant right now; try again in a few minutes");
+    if (i === 11) throw new Error("not sent: the person is writing to that Coordinator right now; try again in a few minutes");
     await pause(5000);
   }
   if ((await there(["hc", "send", input.address, input.text])).code !== 0) return false;
@@ -61,7 +61,7 @@ export async function deliver(input: {
 
 const esc = (value: unknown): string => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-/** A message to another Assistant, here or on a machine reachable from here. */
+/** A message to another Coordinator, here or on a machine reachable from here. */
 export async function tell(input: {
   target: string; text: string; root: StoreRoot; run: RuntimeRunner; now: number; sender?: string; home: string;
   sh?: Sh; screen?: ScreenReader; sleep?: (ms: number) => Promise<void>;
@@ -73,13 +73,13 @@ export async function tell(input: {
     ({ map, rows } = await directory({ ...probeInput, refresh: true, maxAge: 30_000 }));
     hits = find(rows, input.target);
   }
-  if (hits.length === 0) throw new Error(`no live Assistant ${quoted(input.target)} reachable from here (collie machine reach --assistants lists them)`);
-  if (hits.length > 1) throw new Error(`${quoted(input.target)} is more than one Assistant: ${hits.map((hit) => hit.target).join(", ")}`);
+  if (hits.length === 0) throw new Error(`no live Coordinator ${quoted(input.target)} reachable from here (collie machine reach --coordinators lists them)`);
+  if (hits.length > 1) throw new Error(`${quoted(input.target)} is more than one Coordinator: ${hits.map((hit) => hit.target).join(", ")}`);
   const to = hits[0];
   const me = input.sender ?? process.env.HC_TERMINAL_ID ?? "";
   const graph = map.graph ?? {};
   const here = graph.core ?? {};
-  const mine = (graph.assistants ?? []).find((assistant: Json) => assistant.address === me) ?? null;
+  const mine = (graph.assistants ?? []).find((coordinator: Json) => coordinator.address === me) ?? null;
   const receiver = nodes(graph).find(({ route }) => routeText(route) === (to.route ?? ""))?.node ?? {};
   const back = to.route ? pathBack(graph, receiver.core?.id, here.id) : [];
   const attrs: Record<string, string> = {

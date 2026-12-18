@@ -1,6 +1,6 @@
 // Who last took the keyboard in the window (shared "keyboard.holder" = { who, at }): a chat's box (its areaKey(): its
 // pane, or "thread" for a task's chat in the Tasks panel), or the Tasks panel's list or search ("tasks"). The Tasks
-// panel is a layout block, not a pane, so Herdr still counts the Assistant chat's pane as focused while the person
+// panel is a layout block, not a pane, so Herdr still counts the Coordinator chat's pane as focused while the person
 // types there; that chat gives its box the keyboard back only while it is the holder (#633).
 import { shared, setShared } from "herdr";
 

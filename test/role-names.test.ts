@@ -21,9 +21,9 @@ describe("public role names", () => {
     const find = (address) => [coordinator, driver].find((item) => item.address === address);
     expect(senderName("t1", null, { find })).toBe("Coordinator");
     expect(senderName("t2", null, { find })).toBe("Driver@COLL-4");
-    expect(selfName({ assistant: true })).toBe("Coordinator");
+    expect(selfName({ coordinator: true })).toBe("Coordinator");
     expect(selfName({ task: "COLL-4" })).toBe("Driver@COLL-4");
-    expect(fromName({ assistant: { space: "Home" } })).toBe("Coordinator · Home");
+    expect(fromName({ coordinator: { space: "Home" } })).toBe("Coordinator · Home");
     expect(sentTo({ how: "assistant", to: "Home" })).toBe("Coordinator · Home");
     expect(sentTo({ how: "assistant", to: "t1" }, (address) => senderName(address, null, { find }))).toBe("Coordinator");
   });

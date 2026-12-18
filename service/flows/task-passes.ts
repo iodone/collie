@@ -38,7 +38,7 @@ const lists = (root: StoreRoot): { folder: string; data: Json }[] => {
 
 
 /** hc kill / rm of a Done task's terminal, asked as its parent: a parent that ends its own child
- *  has seen the news, so no "exited" note is typed into the Assistant. */
+ *  has seen the news, so no "exited" note is typed into the Coordinator. */
 async function quietHc(run: RuntimeRunner, verb: "kill" | "rm", terminal: Json): Promise<boolean> {
   try {
     await run("hc", [verb, String(terminal.address)], {

@@ -1,7 +1,7 @@
 // #-mentions of spaces in a chat, the window's and the web app's: typing "#" lists the spaces the machine that runs this
-// chat's agent can reach (collie's reach map, the same one `collie assistants` and `tell-assistant` follow:
+// chat's agent can reach (collie's reach map, the same one `collie coordinators` and `tell-coordinator` follow:
 // herdr-core links and ssh it can log into, one way as each machine sees it), and a picked one goes to the agent as
-// `[#shop](space:vm-demo/sp1)`: its name, then the target `collie tell-assistant` takes (the route from the agent's
+// `[#shop](space:vm-demo/sp1)`: its name, then the target `collie tell-coordinator` takes (the route from the agent's
 // machine, then the space's id; a space on the agent's own machine is just its id). Rows show it as a chip; a space the
 // agent can't reach (or the viewer doesn't see) shows locked, like Slack's private channel links.
 // Shared core: the source is core/mentions.js; bin/sync-shared copies it into the mods in lib/COPIES.
@@ -30,8 +30,8 @@ export function nodes(graph) {
   return out;
 }
 
-// The spaces a reach map's start can reach, its own first: [{ id, name, route, machine, target, emoji?, assistant }].
-// route: "" here, "vm-demo" or "laptop>vm-x"; machine: that machine's own name; target: what tell-assistant takes.
+// The spaces a reach map's start can reach, its own first: [{ id, name, route, machine, target, emoji?, coordinator }].
+// route: "" here, "vm-demo" or "laptop>vm-x"; machine: that machine's own name; target: what tell-coordinator takes.
 // Only each machine's own spaces (another machine's, mirrored in its document, carry a machine and are left out).
 export function reachable(graph) {
   const out = [], seen = new Set();
@@ -42,7 +42,7 @@ export function reachable(graph) {
       if (!s?.id || s.machine || seen.has(s.id)) continue;
       seen.add(s.id);
       out.push({ id: s.id, name: s.name || s.id, route: r, machine: node.core?.name || route[route.length - 1] || node.host || "",
-        target: targetOf(r, s.id), ...(s.icon ? { emoji: s.icon } : {}), assistant: live.has(s.id) });
+        target: targetOf(r, s.id), ...(s.icon ? { emoji: s.icon } : {}), coordinator: live.has(s.id) });
     }
   }
   return out;

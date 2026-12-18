@@ -1,4 +1,4 @@
-// What a space's Assistant knows of the person's settings: the ones that shape how it makes and
+// What a space's Coordinator knows of the person's settings: the ones that shape how it makes and
 // runs tasks, resolved for its space (Everywhere's, then this machine's from before, then the
 // space's own), as a short "Your settings" block, like the Settings block a worker's brief ends
 // with. Pure: the settings file, Autopilot's state and the clock are passed in.
@@ -11,7 +11,7 @@ import { feedbackRepo, TURNED_OFF, TURNED_ON } from "./reactions.ts";
 
 export type Json = Record<string, any>;
 
-/** What an Assistant was last told, on its terminal: a short hash of each settings line. */
+/** What an Coordinator was last told, on its terminal: a short hash of each settings line. */
 export const LABEL = LABELS.settings;
 
 export const HEAD = ("Your settings: (Shepherdr settings for this space, the truth for every task you add; a task's own --set wins, "
@@ -24,7 +24,7 @@ export const NOTICE_END = "Nothing to answer: reply only <hc no-reply/>.";
 export function layers(d: Json, space: string | null | undefined): [string, Json][] {
   const obj = (value: unknown): Json => {
     const x = value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Json) } : {};
-    // Reactions as they were kept for the Assistant alone, where the layer has no agents'.
+    // Reactions as they were kept under the old `assistant` section, where the layer has no agents'.
     const old = x.assistant && typeof x.assistant === "object" ? x.assistant : {};
     if (typeof old.reactions === "boolean") {
       x.agents = { reactions: old.reactions, ...(x.agents && typeof x.agents === "object" ? x.agents : {}) };
@@ -132,7 +132,7 @@ export const parseLabel = (label: string | null | undefined): Record<string, str
 
 const attr = (value: unknown): string => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-/** The message a running Assistant gets when some of its settings changed: one hidden
+/** The message a running Coordinator gets when some of its settings changed: one hidden
  *  <herdr-setting> line each, the last saying nothing needs an answer. */
 export function notice(changed: Row[]): string {
   return changed.map((row, index) => {

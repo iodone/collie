@@ -119,7 +119,7 @@ const release = (id) => writeTextFile(`${ASKS()}/ans/${id}.json`, "", null).catc
 // the Tasks row does.
 async function alert(a) {
   if (chatOf(a.terminal) || terminals().find((k) => k.address === a.terminal)?.status === "blocked") return;
-  // An Assistant whose space's Notify is Off stays quiet.
+  // An Coordinator whose space's Notify is Off stays quiet.
   if (!notifies(terminals().find((k) => k.address === a.terminal), "need")) return;
   let req = null;
   try { req = JSON.parse(await readTextFile(`${ASKS()}/req/${a.id}.json`) ?? ""); } catch {}
@@ -135,7 +135,7 @@ async function alert(a) {
 // terminal gets the core label herdr.alert = { id, at, title, body, task?, about? }, which every
 // Herdr client sees at once. Each new one: the blocked sound and a toast, a click on it goes to
 // the agent (its chat, or its terminal when it has no pane). A task's agent, or an alert about a task
-// (--task), always reaches the person; an Assistant's follows its space's Notify (notify.js).
+// (--task), always reaches the person; an Coordinator's follows its space's Notify (notify.js).
 // After a restart, only those from the last 15 seconds still show.
 const ALERT = LABELS.alert;
 const shownAlert = new Map(); // terminal -> the id of its alert last seen
@@ -196,7 +196,7 @@ async function readTasksNow() {
   await readRetries();
 }
 
-// Assistants (coordinators) here that their provider kept cutting off (what collie's retry pass
+// Coordinators (coordinators) here that their provider kept cutting off (what collie's retry pass
 // remembers): an item each, and once a toast.
 const told = new Set();
 async function readRetries() {

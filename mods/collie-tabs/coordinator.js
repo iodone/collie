@@ -21,7 +21,7 @@ import { LABELS } from "./core/labels.js";
 // "vm/tb12" -> ["vm", "tb12"]; this machine's ids have no prefix.
 const split = (id) => (id?.includes("/") ? [id.split("/")[0], id.split("/").slice(1).join("/")] : ["", id]);
 
-// Collie Coordinators are identified by their explicit role; legacy Shepherdr assistant
+// Collie Coordinators are identified by their explicit role; legacy Shepherdr coordinator
 // templates are not adopted into a Collie space.
 export const isCoordinator = (k) => k?.state === "live" && k.labels?.[LABELS.role] === "coordinator";
 
@@ -126,9 +126,9 @@ async function app(name, args) {
 // Whether a machine (null: this computer) has its layout here now: Herdr adds tabs only then.
 const machineReady = (name) => machines().find((m) => (m.name ?? null) === (name ?? null))?.layout === "ready";
 
-// A space's Assistant already running on its machine with no chat of its own here (started from
+// A space's Coordinator already running on its machine with no chat of its own here (started from
 // the web app, or its tab closed while it ran on): the new tab takes it instead of starting another.
-function runningAssistant(space, ps = panes()) {
+function runningCoordinator(space, ps = panes()) {
   const id = String(space.id).split("/").pop(), machine = space.machine ?? "";
   const shown = (k) => ps.some((p) => p.terminal === k.address || (p.mod === "collie-chat" && p.pane === chatPane(k)));
   return terminals().find((k) => isCoordinator(k) && split(k.address)[0] === machine && !shown(k)
@@ -149,7 +149,7 @@ export async function openCoordinator(space, show = true, settings = null) {
     return;
   }
   if (existing) {
-    // An agentless tab may carry legacy Assistant props. Rebuild it so reopening from Files +
+    // An agentless tab may carry legacy Coordinator props. Rebuild it so reopening from Files +
     // uses the same Coordinator template, CLI skill injection and keep-mode launch as a new space.
     await app("tab.close", { id: existing.id, confirmed: true });
     const slots = shared("coordinator.slots") ?? {};
@@ -161,7 +161,7 @@ export async function openCoordinator(space, show = true, settings = null) {
     return;
   }
   const folder = folderOf(space);
-  // Inbox has its own coordinator settings; never fall back to Shepherdr's Assistant.
+  // Inbox has its own coordinator settings; never fall back to Shepherdr's Coordinator.
   if (!settings) {
     const raw = await readTextFile(`${home()}/.config/collie/coordinator.json`).catch(() => null);
     const cfg = raw ? JSON.parse(raw) : {};
@@ -184,7 +184,7 @@ export async function openCoordinator(space, show = true, settings = null) {
     return;
   }
   const was = focused();
-  const running = runningAssistant(space);
+  const running = runningCoordinator(space);
   try {
     const out = await app("tab.new", {
       space: space.id,
@@ -291,8 +291,8 @@ export async function createSpace(folder, settings, machine = null, icon = null)
   return out.space;
 }
 
-// A machine's home space (HERD-51): the space at its home folder, whose Assistant also looks after
-// the machine (collie's home round). Made when missing, with its Assistant tab, and the view
+// A machine's home space (HERD-51): the space at its home folder, whose Coordinator also looks after
+// the machine (collie's home round). Made when missing, with its Coordinator tab, and the view
 // goes back to where the person was: Herdr's space.new shows the new space.
 export async function makeHomeSpace(machine = null) {
   const at = await homeOf(machine);
@@ -364,7 +364,7 @@ function liveSlots() {
 }
 
 // Whether a machine runs a Shepherdr window of its own (its herdr-app home has mods): that window
-// gives its own new spaces their Assistant, so this one leaves them be. Asked once per machine.
+// gives its own new spaces their Coordinator, so this one leaves them be. Asked once per machine.
 const ownWindow = new Map();
 function hasOwnWindow(machine) {
   if (!ownWindow.has(machine)) {
@@ -383,7 +383,7 @@ const wasReady = new Set();
 // first ran, made while it was off, or made on a machine while it was away, are left alone.
 export function watchNewSpaces(spaces) {
   if (machines().find((m) => m.name == null)?.layout !== "ready") return;
-  // A menu that closes at once (the + menu, a space's Start Assistant) asks the tab bar to open a
+  // A menu that closes at once (the + menu, a space's Start Coordinator) asks the tab bar to open a
   // coordinator tab for it.
   const req = shared("coordinator.openreq");
   if (req) {
@@ -404,7 +404,7 @@ export function watchNewSpaces(spaces) {
     }
     if (Object.keys(left).length !== Object.keys(pending).length) setShared("coordinator.pending", left);
   }
-  // Settings > Machines turned a machine's Home Assistant on: its home space, made if missing.
+  // Settings > Machines turned a machine's Home Coordinator on: its home space, made if missing.
   const home = shared("home.makereq");
   if (home) {
     setShared("home.makereq", null);

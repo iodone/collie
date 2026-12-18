@@ -32,7 +32,7 @@ export const WORDS = {
   emptyTitle: "What should the Coordinator do?",
   emptyBody: "It plans the work, starts a task for each part and keeps you posted.",
   late: "Not in the conversation. Check the terminal.",
-  // an Assistant asked for on a machine that's offline: its first message waits for it
+  // an Coordinator asked for on a machine that's offline: its first message waits for it
   offline: (machine) => `${machine} is offline. The Coordinator starts when it's back.`,
   stopping: "Stopping…",
   working: "Working",
@@ -52,7 +52,7 @@ export const WORDS = {
   notFoundBody: "Chat reads the agent's own session log, and Herdr can't tell which one this agent writes. Rather than show the wrong one, it shows none.",
   noAgent: "No agent to show",
   noAgentBody: "This chat pane isn't tied to an agent.",
-  startingAssistant: "Starting the Coordinator…",
+  startingCoordinator: "Starting the Coordinator…",
   sessionGone: "Earlier session was gone, starting a new one…",
 };
 
@@ -61,7 +61,7 @@ export const WORDS = {
 export const LOST = /\bno (?:saved )?(?:conversation|session|rollout)\b.*\bfound\b|\b(?:conversation|session)\b.*\bnot found\b/i;
 // What a new agent hears when its earlier session is gone (Shepherdr's words); the chat shows it as one quiet row.
 export const FRESH = "Your earlier session is gone, so this is a new one that remembers none of it. Check what is already here and preserve existing work.";
-// The new agent's first message: the handover, its task (a worker's), and an Assistant's role again (its template's
+// The new agent's first message: the handover, its task (a worker's), and an Coordinator's role again (its template's
 // words, after the front matter).
 export function lostMessage({ ref = null, template = null } = {}) {
   let msg = `<restart>${FRESH}</restart>`;
@@ -137,7 +137,7 @@ export function bandOrder(side, acts, { time = true, react = true } = {}) {
 }
 
 // A message another agent sent with hc often names its sender in its first words ("From HERD-76 (t12u?): …", "From
-// the person's Assistant on m3 (t10v): …"). The
+// the person's Coordinator on m3 (t10v): …"). The
 // quiet row already says who, so its preview starts after them; the name stands in when the sender's address is
 // unknown.
 const SIGNED = /^\s*(?:\*\*)?(?:[Mm]essage\s+)?[Ff]rom\s+(?:the person's\s+|your\s+)?([A-Z][\w.-]*(?:\s+[\w.-]+){0,2}?)\s*(?:\([^)\n]{0,40}\))?\s*:(?:\*\*)?\s*/;
@@ -161,7 +161,7 @@ export function ownWords(users, pending, matches) {
 }
 
 // Who sent a message with hc (<hc from="t7 herd-12-fix-login">): its role or task as people know it ("Reviewer",
-// "HERD-12", "Assistant on vm-ssa"), never its terminal address. An artifact's form says its title; the person's own
+// "HERD-12", "Coordinator on vm-ssa"), never its terminal address. An artifact's form says its title; the person's own
 // lines (a kept secret) are "You". A sender outside any terminal (from="<machine>/ppid:123") or one gone goes by the
 // name it signed the message with, else "Another agent".
 //   find(address): that terminal ({ name, labels, template }), else null; machine: the chat's agent's machine (null:
@@ -190,20 +190,20 @@ export function senderName(from, text = null, { find = () => null, machine = nul
   return `${name || signed || "Another agent"}${away}`;
 }
 
-// Agent to agent, as a group chat (SHEP-27). Who sent a user item another agent sent: another Assistant's
-// (<herdr-assistant>, x.assistant: { machine, space }) by its machine and space ("Assistant on Mac mini · Home"; its
-// machine unsaid when it is this one), else senderName's ("SHEP-4", "Reviewer", "Assistant on m3").
+// Agent to agent, as a group chat (SHEP-27). Who sent a user item another agent sent: another Coordinator's
+// (<herdr-assistant>, x.coordinator: { machine, space }) by its machine and space ("Coordinator on Mac mini · Home"; its
+// machine unsaid when it is this one), else senderName's ("SHEP-4", "Reviewer", "Coordinator on m3").
 //   sender(from, text): senderName with the chat's lookups; machineName(key): the name people read for a machine
 //   key (null: unknown); here: this machine's key in herdr-core.
 export function fromName(x, sender = (f) => f, { machineName = (m) => m, here = null } = {}) {
-  const a = x?.assistant;
+  const a = x?.coordinator;
   if (!a) return sender(x?.from, x?.text);
   const m = a.machine && a.machine !== here ? machineName(a.machine) || a.machine : null;
   return `Coordinator${m ? ` on ${m}` : ""}${a.space ? ` · ${a.space}` : ""}`;
 }
 
 // Whom a message the chat's agent sent went to (a "sent" item: { to, how }): a terminal by senderName ("SHEP-4",
-// "Assistant on m3"); tell-assistant's target is an Assistant, by its address or its space's name ("Assistant ·
+// "Coordinator on m3"); tell-coordinator's target is an Coordinator, by its address or its space's name ("Coordinator ·
 // Home").
 export function sentTo(x, sender = (f) => f) {
   const to = String(x?.to ?? "");
@@ -213,10 +213,10 @@ export function sentTo(x, sender = (f) => f) {
   return String(sender(to.split(">").pop())).replace(/^(Another agent|t\d[0-9a-z]*)\b/, "Coordinator");
 }
 
-// Who the chat's own agent is in its group chat: "Assistant" for a space's, its task's ref for a task's worker, else
+// Who the chat's own agent is in its group chat: "Coordinator" for a space's, its task's ref for a task's worker, else
 // its CLI's name ("Claude").
-export function selfName({ assistant = false, task = null, kind = null } = {}) {
-  if (assistant) return "Coordinator";
+export function selfName({ coordinator = false, task = null, kind = null } = {}) {
+  if (coordinator) return "Coordinator";
   if (task) return roleName("driver", task);
   return { claude: "Claude", codex: "Codex" }[kind] ?? "Agent";
 }
@@ -228,7 +228,7 @@ export const initialOf = (name) => (String(name ?? "").trim().match(/[A-Za-z0-9]
 // before it). -1: none.
 export const firstUser = (items) => (items ?? []).findIndex((x) => x?.kind === "user");
 
-// The names an Assistant's first words (what the person asked when its chat started it) are kept under in
+// The names an Coordinator's first words (what the person asked when its chat started it) are kept under in
 // data/chat-first/<name>.txt: the window's chat writes its slot's (else its origin's), the web app's its slot's (else
 // the agent's address). A chat opened again by the agent's address (after a reload) finds them by its labels (#592).
 export function firstKeys({ slot = null, labels = {}, origin = null, addr = null } = {}) {
@@ -300,9 +300,9 @@ export function fitThumbs(sizes, width = Infinity) {
 }
 
 // ---- subagents: an agent's own helper agents in herdr (SHEP-54) ----
-// What a worker (or an Assistant) starts with `hc run` for itself: a reviewer, a second opinion. Each is an hc child of
+// What a worker (or an Coordinator) starts with `hc run` for itself: a reviewer, a second opinion. Each is an hc child of
 // its terminal, with herdr.role naming its local role (herdr.task: its worker's task). Never a task's worker (an
-// Assistant's children are mostly workers: herdr.task without a local role) nor an Assistant. Shown over its parent's
+// Coordinator's children are mostly workers: herdr.task without a local role) nor an Coordinator. Shown over its parent's
 // chat as a subagent row: its role and CLI, working / needs / done, how long, opening to its last messages and its own
 // chat. One that ended stays a while (it reported, its parent ended it).
 export const isRoleAgent = (k) => {

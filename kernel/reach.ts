@@ -52,7 +52,7 @@ export function edges(graph: Node | null | undefined): Json[] {
 
 export type Row = Json & { target: string; route: string | null; space?: string; space_name?: string };
 
-/** The Assistant a target names: a chat's #-mention whole or its target, a space, a space name. */
+/** The Coordinator a target names: a chat's #-mention whole or its target, a space, a space name. */
 export function find(rows: Row[], target: string): Row[] {
   let t = target.trim();
   const mention = /^\[#[^\]]*\]\(space:([^)\s]+)\)$/.exec(t);

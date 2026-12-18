@@ -1,5 +1,5 @@
 // The reach map from this machine: its own node (herdr-core, the links it sees, its spaces and
-// live Assistants, the ssh hosts its config and Tailscale name), checked over ssh, and the next
+// live Coordinators, the ssh hosts its config and Tailscale name), checked over ssh, and the next
 // hops through each link that works. IO only; the routes are the kernel's.
 
 import {execFile} from "node:child_process";

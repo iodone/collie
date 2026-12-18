@@ -64,7 +64,7 @@ export const NUDGE = "Your last turn was cut off by the model's provider ({}). "
   + "Carry on where you left off within your existing authorization.";
 export const NUDGE_MARK = "cut off by the model's provider";
 
-/** An assistant line's words (Claude Code's, or Codex's response item), or null for anything else. */
+/** An coordinator line's words (Claude Code's, or Codex's response item), or null for anything else. */
 export function said(entry: Json): string | null {
   let message: Json | null = null;
   if (entry.type === "assistant" && !entry.isSidechain && !entry.isApiErrorMessage) message = entry.message ?? null;

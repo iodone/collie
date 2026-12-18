@@ -268,7 +268,7 @@ type LayoutNode = {
   children?: LayoutNode[];
 };
 
-test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 页面", () => {
+test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Coordinator 页面", () => {
   const layout: unknown = JSON.parse(
     readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"),
   );

@@ -109,7 +109,7 @@ flowchart TB
 
 ### 2.6 特性
 
-自带状态、骑在循环上；循环不依赖它们，也不进核心词汇：pass、artifact、machine、assistant、feedback、backup、vault、install。
+自带状态、骑在循环上；循环不依赖它们，也不进核心词汇：pass、artifact、machine、coordinator、feedback、backup、vault、install。
 
 ### 2.7 状态三类
 

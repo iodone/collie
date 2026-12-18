@@ -30,8 +30,8 @@ export const AGENT_NOTE = ("Feedback for Shepherdr (on in Settings): when Shephe
   + "person whether to file it. Never file an issue yourself; no secrets, private paths or whole logs.");
 
 /** Settings › Agents › Reactions in a space, for every agent there: the space's own, else
- *  Everywhere's, else on. A layer's agents.reactions, else what was kept as assistant.reactions
- *  (when only the Assistant reacted): the window and the web app move it. */
+ *  Everywhere's, else on. A layer's agents.reactions, else what was kept as coordinator.reactions
+ *  (when only the Coordinator reacted): the window and the web app move it. */
 export function reactionsOn(space: string | null | undefined, d: Json): boolean {
   const own = space ? (d.spaces ?? {})[bare(space)] : null;
   for (const layer of [own, d.everywhere]) {

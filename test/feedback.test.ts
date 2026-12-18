@@ -57,7 +57,7 @@ describe("the feedback command", () => {
     return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
   const worker = (slug: string) => ({ address: "t1", state: "live", name: "hat-1", foreground: { name: "claude", argv: ["claude"] }, labels: { "herdr.task": `${slug}#1`, "herdr.task.space": "alpha" } });
-  const assistant = { address: "c1", state: "live", template: "coordinator", foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" } };
+  const coordinator = { address: "c1", state: "live", template: "coordinator", foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" } };
 
   test("an agent's report goes to its Coordinator as news, once per problem", async () => {
     const { root, folder, dir } = sandbox();
@@ -68,15 +68,15 @@ describe("the feedback command", () => {
       })
       const mine = worker(storePath(root, folder).slug);
       const run: RuntimeRunner = async (_file, args) => {
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : args[1] === "t1" ? mine : { state: "dead" });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : args[1] === "t1" ? mine : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator] : [] });
         return "{}";
       };
       const options = { root, cfg: {}, now: NOW, run, home: dir, appHome: join(dir, "app"), me: "t1" };
       const first = await feedbackCommand({ ...options, args: [LINE, "--details", "goal: prove it; what happened: it refused"] });
       expect(first.view).toMatchObject({ sent: true, to: "c1" });
       expect(first.text).toBe("Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.");
-      // Held for the Assistant, as the news pass's held messages (sent by its next pass).
+      // Held for the Coordinator, as the news pass's held messages (sent by its next pass).
       await Bun.sleep(50);
       const held = readPassState(root.db, "held");
       expect(held.c1).toHaveLength(1);
@@ -108,8 +108,8 @@ describe("the feedback command", () => {
           if (args[1] === "list") return JSON.stringify(dupes);
           return "https://github.com/o/r/issues/8\n";
         }
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : { state: "dead" });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator] : [] });
         return "{}";
       };
       const options = { root, cfg: { everywhere: { agents: { feedback_repo: "o/r" } } }, now: NOW, run, home: dir, appHome: join(dir, "app"), me: "c1" };

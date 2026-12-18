@@ -86,7 +86,7 @@ export function leftoverWorktrees(input: { root: StoreRoot; worktrees: string; h
   return out;
 }
 
-/** This machine's facts: {home, at, space?, assistant?, news?, health, top, stuck, worktrees}.
+/** This machine's facts: {home, at, space?, coordinator?, news?, health, top, stuck, worktrees}.
  *  candidates: [[space id, folder]] of this machine's spaces; the first at the home folder is
  *  the home space. since: news log lines after this time (ms). */
 export async function localReport(input: {
@@ -98,7 +98,7 @@ export async function localReport(input: {
   const space = (input.candidates ?? []).find(([, folder]) => folder && realpathSync(folder) === real)?.[0] ?? null;
   if (space) {
     out.space = space;
-    out.assistant = await coordinatorIn(input.run, space);
+    out.coordinator = await coordinatorIn(input.run, space);
   }
   if (input.since !== null && input.since !== undefined) {
     const log = readPassState(input.root.db, "newslog").entries;
@@ -135,7 +135,7 @@ export async function remoteReport(input: {
   return data;
 }
 
-/** Whether machine `key` ("local" or its name) has a home Assistant: its own setting, else on
+/** Whether machine `key` ("local" or its name) has a home Coordinator: its own setting, else on
  *  for this computer only. */
 export function homeOn(cfg: Json, key: string): boolean {
   const value = ((cfg.machines ?? {})[key] ?? {}).home;

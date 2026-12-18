@@ -15,7 +15,7 @@ import type { Sh } from "../machines/reach.ts";
 export const BACKUP_EVERY_MS = 10 * 60_000;
 export const BACKUP_KEEP = 48;
 export const THIS = "this-computer";
-/** The sidebar's state in shared.json: the space icons Collie keeps, space colors and the Assistant slots. */
+/** The sidebar's state in shared.json: the space icons Collie keeps, space colors and the Coordinator slots. */
 export const SIDEBAR_KEYS = ["collie.spaceIcons", "space.colors", "coordinator.slots"];
 /** What a terminal was, enough to start it again (its status and turn change all the time). */
 export const TERMINAL_KEYS = ["address", "name", "agent", "template", "cwd", "parent", "state"];

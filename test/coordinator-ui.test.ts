@@ -77,7 +77,7 @@ beforeEach(() => {
 });
 
 describe("Coordinator reopen", () => {
-  test("does not adopt a legacy Shepherdr assistant", () => {
+  test("does not adopt a legacy Shepherdr coordinator", () => {
     expect(isCoordinator({ state: "live", template: "assistant", labels: {} })).toBe(false);
     expect(isCoordinator({ state: "live", template: "coordinator", labels: { "herdr.role": "coordinator" } })).toBe(true);
   });

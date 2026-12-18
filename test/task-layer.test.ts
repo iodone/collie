@@ -1595,7 +1595,7 @@ describe("the tick's passes over finished work", () => {
       const { calls, options } = pass(root, folder, { t1: terminal });
       const ended = await endDonePass(options);
       expect(ended).toEqual(["t1"]);
-      // Ended as its parent, so no "exited" note is typed into the Assistant; then removed.
+      // Ended as its parent, so no "exited" note is typed into the Coordinator; then removed.
       expect(calls.filter((call) => call.args[0] === "kill")).toEqual([{ args: ["kill", "t1"], env: { HC_TERMINAL_ID: "t9" }, unset: ["HC_TERMINAL_ID"] }]);
       expect(calls.some((call) => call.args[0] === "rm" && call.args[1] === "t1")).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }

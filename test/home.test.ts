@@ -76,21 +76,21 @@ describe("the home round", () => {
     return { root: scratchRoot(dir), dir, appHome, home: join(dir, "home") };
   };
 
-  test("a machine's health news goes to its home Assistant, and each machine's task news to the main one", async () => {
+  test("a machine's health news goes to its home Coordinator, and each machine's task news to the main one", async () => {
     const { root, dir, appHome, home } = sandbox();
     try {
       mkdirSync(home, { recursive: true });
       const sent: string[][] = [];
-      const assistant = { address: "c1", state: "live", turn: 4, template: "coordinator", status: { state: "idle" }, foreground: { name: "claude" }, labels: { "herdr.space": "sp0", "herdr.role": "coordinator" } };
+      const coordinator = { address: "c1", state: "live", turn: 4, template: "coordinator", status: { state: "idle" }, foreground: { name: "claude" }, labels: { "herdr.space": "sp0", "herdr.role": "coordinator" } };
       const run: RuntimeRunner = async (file, args) => {
         if (file === "herdr-app") return JSON.stringify({ spaces: [{ id: "sp0", name: "Home", folder: home, machine: null }] });
         if (args[0] === "machine") return JSON.stringify({ machines: [{ name: "vm-b", state: "connected" }] });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant] : [] });
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : { state: "dead" });
         if (args[0] === "exec") {
           // Another machine's facts, and its news.
           return JSON.stringify({
-            home: "/home/me", at: NOW, space: "sp1", assistant: "t3", health: HEALTH,
+            home: "/home/me", at: NOW, space: "sp1", coordinator: "t3", health: HEALTH,
             top: REP.top, stuck: REP.stuck, worktrees: REP.worktrees,
             news: [{ at: NOW - 5000, space: "sp1", folder: "shop", to: "t3", lines: ['<herdr-news task="SHOP-4" event="ready">SHOP-4 is ready: Ship it · For AGENTS.md: use pnpm</herdr-news>'] }],
           });
@@ -102,12 +102,12 @@ describe("the home round", () => {
       writePassState(root.db, "newslog", { entries: [
         { at: NOW - 4000, space: "sp0", folder: "home", to: "c1", lines: ['<herdr-news task="HOME-1" event="ready">HOME-1 is ready: Fix the roof</herdr-news>'] },
       ] });
-      // vm-b has a home Assistant of its own (its own setting; unset, only this computer has one).
+      // vm-b has a home Coordinator of its own (its own setting; unset, only this computer has one).
       const options = { root, cfg: { machines: { "vm-b": { home: true } } }, now: NOW, run, home, appHome, worktrees: join(dir, "worktrees"), screen: async () => "" };
       const report: Json = {};
       await homePass({ ...options, report });
       // This machine's own news is its own (it had them); the other machine's goes to the overview.
-      // Its own Assistant isn't live: its lines wait in the outbox for a later round.
+      // Its own Coordinator isn't live: its lines wait in the outbox for a later round.
       const lines = sent.filter((call) => call[0] === "send").map((call) => call[2]);
       expect(lines.length).toBe(1);
       const toMain = lines[0];
@@ -116,7 +116,7 @@ describe("the home round", () => {
       expect(toMain).not.toContain("For AGENTS.md");
       expect(toMain).toContain('event="health"');
       expect(report.home?.map((x: Json) => x.to)).toEqual(["c1"]);
-      // Its own health lines wait for its Assistant: two meters over, the stuck processes, the worktrees.
+      // Its own health lines wait for its Coordinator: two meters over, the stuck processes, the worktrees.
       const waiting = readPassState(root.db, "home").outbox as Json[];
       expect(waiting.map((x) => x.to)).toEqual(["home:vm-b", "home:vm-b", "home:vm-b", "home:vm-b"]);
       expect(waiting.map((x) => String(x.line).match(/event="([^"]+)"/)![1])).toEqual(["memory-over", "disk-over", "stuck", "worktrees"]);
@@ -124,9 +124,9 @@ describe("the home round", () => {
       const second: Json = {};
       await homePass({ ...options, now: NOW + 1000, report: second });
       expect(second.home).toBeUndefined();
-      expect(readPassState(root.db, "home").machines.local.assistant).toBe("c1");
+      expect(readPassState(root.db, "home").machines.local.coordinator).toBe("c1");
 
-      // What the home Assistant asks: its role and the machine now.
+      // What the home Coordinator asks: its role and the machine now.
       const shown = await homeCommand({ ...options, args: ["show"] });
       expect(shown.view).toMatchObject({ home: false, on: true });
       expect(shown.text).toContain("Now: CPU");

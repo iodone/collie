@@ -50,7 +50,7 @@ service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 
 | `collie service enable` / `disable` | 写 / 撤后台 unit 并启动（installer 回答） |
 | `collie service start` / `stop` / `status` / `health` / `switch` | 启停、service 与 Coordinator 概览、健康探针、把 Task 的 agent 切回来 |
 | `collie service backup` / `restore` / `export` / `migrate` / `rebuild` | 现在存一份快照 / 恢复（收 dump 也收快照）/ 导出可 grep 可 diff 的文本 / 老文件搬进库 / 按备份重建空间 |
-| `collie machine sync` / `reach` / `tell` | 把 Collie 同步到连着的机器 / 可达图（`--assistants` 是图里的 Assistant 行，`--map` 是图本身）/ 给另一个 Assistant 带话 |
+| `collie machine sync` / `reach` / `tell` | 把 Collie 同步到连着的机器 / 可达图（`--coordinators` 是图里的 Coordinator 行，`--map` 是图本身）/ 给另一个 Coordinator 带话 |
 | `collie autopilot …` | Autopilot 自己的操作（`on` `off` `set` `progress` `complete` `run-now` `heartbeat`）；它唤醒的 agent 按它的 prompt 用 |
 
 ### 外部系统
@@ -352,7 +352,7 @@ collie service backup           # 现在存一份快照，不等十分钟的轮�
 collie service export           # 可 grep、可 diff 的文本
 collie service rebuild [backup] # 按备份重建空间
 collie machine sync [--check] [--force] [machine…]
-collie machine reach [--refresh] [--map] [--assistants]
+collie machine reach [--refresh] [--map] [--coordinators]
 collie machine tell <target> "<text>"
 ```
 

@@ -15,8 +15,8 @@ export const FILING_MS = 10 * 60_000; // a filing under way: another --file of t
 export const KEEP_MS = 90 * 24 * 3_600_000; // what's remembered of a problem, the person's No too
 const GH = process.env.COLLIE_GH || "gh";
 
-/** The problems under their own span (an agent and the Assistant may write it at once). state:
- *  told (sent to the Assistant), later (noted on an Autopilot wake), offered, declined, filed. */
+/** The problems under their own span (an agent and the Coordinator may write it at once). state:
+ *  told (sent to the Coordinator), later (noted on an Autopilot wake), offered, declined, filed. */
 export function withProblems<T>(input: { root: StoreRoot; now: number }, body: (problems: Json) => T | Promise<T>): Promise<T> {
   return withPassState(input.root.db, "feedback", async (state, touch) => {
     const problems: Json = state.problems && typeof state.problems === "object" && !Array.isArray(state.problems) ? state.problems : {};

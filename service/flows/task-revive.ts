@@ -1,7 +1,7 @@
 // Agents come back after a crash, a power loss or a reboot.
 //
 // herdr-core keeps a kept terminal through a lost program but never runs it again: the terminal
-// comes back with its labels and a plain shell. So while an Assistant or a task's agent runs, this
+// comes back with its labels and a plain shell. So while an Coordinator or a task's agent runs, this
 // pass records on its terminal (label herdr.resume) how to start it again on its own session; a
 // terminal whose process changed since, and where no agent runs now, gets its agent typed back
 // into that shell — the same terminal, labels, chat and task, resuming that very session.
@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const LABEL = LABELS.resume;
-const ASSISTANT_TEMPLATES = ["coordinator"];
+const COORDINATOR_TEMPLATES = ["coordinator"];
 /** Claude Code: "No conversation found with session ID: …". Codex: "ERROR: No saved session found…". */
 const LOST = /\bno (?:saved )?(?:conversation|session|rollout)\b.*\bfound\b|\b(?:conversation|session)\b.*\bnot found\b/i;
 const FRESH = "Your earlier session is gone, so this is a new one that remembers none of it. Check what is already here "
@@ -122,9 +122,9 @@ const writeRecord = async (run: RuntimeRunner, terminal: Json, record: Json): Pr
   }
 };
 
-/** An Assistant or a task's agent (its worker or reviewer): what comes back. */
+/** An Coordinator or a task's agent (its worker or reviewer): what comes back. */
 const watched = (terminal: Json): boolean =>
-  terminal.labels?.[LABELS.role] === "coordinator" || ASSISTANT_TEMPLATES.includes(String(terminal.template)) || Boolean(terminal.labels?.[LABELS.task]);
+  terminal.labels?.[LABELS.role] === "coordinator" || COORDINATOR_TEMPLATES.includes(String(terminal.template)) || Boolean(terminal.labels?.[LABELS.task]);
 
 /** A task agent's task id from its old title-based or new role-based name. */
 export function taskRef(terminal: Json): string | null {
@@ -215,7 +215,7 @@ async function plan(input: {
 }): Promise<["running" | "resume" | "fresh", string[] | null, boolean] | null> {
   const { terminal, now } = input;
   const labels = terminal.labels ?? {};
-  const assistant = labels[LABELS.role] === "coordinator" || ASSISTANT_TEMPLATES.includes(String(terminal.template));
+  const coordinator = labels[LABELS.role] === "coordinator" || COORDINATOR_TEMPLATES.includes(String(terminal.template));
   // A task's agent only while its task is at work: a finished task's stays a shell.
   const task = labels[LABELS.task] ? taskOf(input.root, terminal) : null;
   if (labels[LABELS.task] && !["running", "ready"].includes(String(task?.state))) return null;
@@ -237,9 +237,9 @@ async function plan(input: {
   if (record?.session && record.log && existsSync(String(record.log))) {
     return ["resume", resumeArgv(String(record.kind), record.argv, String(record.session), record.working ? CUT : null), !record.shell];
   }
-  // Its session is gone: a new one, with the handover (and an Assistant's role, its template's words).
-  let [command, template] = assistant ? templateOf(input.home, "coordinator") : [null, null];
-  if (assistant && !template) [command, template] = templateOf(input.home);
+  // Its session is gone: a new one, with the handover (and an Coordinator's role, its template's words).
+  let [command, template] = coordinator ? templateOf(input.home, "coordinator") : [null, null];
+  if (coordinator && !template) [command, template] = templateOf(input.home);
   const argv = record?.argv ?? (command ? command.split(/\s+/).filter(Boolean) : null);
   if (!argv) return null;
   return ["fresh", [...argv, lostMessage(taskRef(terminal), template)], !record?.shell];
@@ -251,7 +251,7 @@ export type ReviveOptions = {
   report?: Json;
 };
 
-/** Records each running Assistant's and task agent's session here, and brings back the ones the
+/** Records each running Coordinator's and task agent's session here, and brings back the ones the
  *  core gave a plain shell. */
 export async function revivePass(options: ReviveOptions): Promise<Json> {
   const report = options.report ?? {};

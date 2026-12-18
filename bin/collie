@@ -566,14 +566,14 @@ async function machineCommand(root: string, args: string[]): Promise<number> {
   if (sub === "sync") return sayText(args, await post(root, "/machines", { argv: ["sync", ...args.slice(1)] }));
   if (sub === "reach") {
     const rest = args.slice(1);
-    // `--assistants` is the map's assistants as rows; `--map` is the map itself, which no words describe.
-    if (rest.includes("--assistants")) return sayText(args, await post(root, "/assistants", rest.includes("--refresh") ? { refresh: true } : {}));
+    // `--coordinators` is the map's coordinators as rows; `--map` is the map itself, which no words describe.
+    if (rest.includes("--coordinators")) return sayText(args, await post(root, "/coordinators", rest.includes("--refresh") ? { refresh: true } : {}));
     return sayText(args, await post(root, "/reach", { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) }));
   }
   if (sub === "tell") {
     // What is said is every word that is not a flag: `collie machine tell shop "…" --json` must not send `--json`.
     const rest = args.slice(1);
-    return sayText(args, await post(root, "/tell-assistant", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
+    return sayText(args, await post(root, "/tell-coordinator", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
   }
   throw new UsageError("collie machine takes sync, reach or tell");
 }
@@ -600,7 +600,7 @@ const MOVED: Record<string, string> = {
   status: "service status", state: "service export or service restore",
   backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
-  machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
+  machines: "machine sync", reach: "machine reach", assistants: "machine reach --coordinators",
   "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
 };
 

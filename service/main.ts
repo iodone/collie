@@ -74,14 +74,14 @@ import { autopilotPass } from "./flows/autopilot.ts";
 import { homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
-import { sessionNote } from "../plugins/agent/assistant-settings.ts";
+import { sessionNote } from "../plugins/agent/coordinator-settings.ts";
 import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { askCard } from "../plugins/herdr/ask.ts";
 import { restartCoordinator } from "../plugins/herdr/restart.ts";
 import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
-import { directory, tell } from "../plugins/machines/assistants.ts";
+import { directory, tell } from "../plugins/machines/coordinators.ts";
 import { machinesPass } from "../plugins/machines/pass.ts";
 import { defaultSh, probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
@@ -1758,7 +1758,7 @@ export class CollieService {
   }
 
   /** What an agent's new session is told (collie-chat's SessionStart hook asks
-   *  `collie _session-note <terminal>`): an Assistant's settings block and the Reactions
+   *  `collie _session-note <terminal>`): an Coordinator's settings block and the Reactions
    *  guide, any other agent's Reactions words; "" outside Herdr. */
   async sessionNote(terminal: string): Promise<string> {
     if (!this.#options.taskStore) return "";
@@ -1809,10 +1809,10 @@ export class CollieService {
    *  its Coordinator offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
-  /** `home show|report|pass`: what the home Assistant asks, and one round now. */
+  /** `home show|report|pass`: what the home Coordinator asks, and one round now. */
   async homeCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.home(this.#commands(), args, caller); }
 
-  /** `autopilot`: what an Assistant on Autopilot saves, a schedule checked without saving, and
+  /** `autopilot`: what an Coordinator on Autopilot saves, a schedule checked without saving, and
    *  switching a Space's Autopilot on or off.
   async autopilotCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.autopilot(this.#commands(), args, caller); }
 
@@ -1823,8 +1823,8 @@ export class CollieService {
    *  links to. */
   async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
 
-  /** Every live Assistant on every machine reachable from here (`collie machine reach --assistants`). */
-  async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
+  /** Every live Coordinator on every machine reachable from here (`collie machine reach --coordinators`). */
+  async coordinators(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
@@ -1832,9 +1832,9 @@ export class CollieService {
     return rows;
   }
 
-  /** A message to another Assistant, here or on a machine reachable from here
+  /** A message to another Coordinator, here or on a machine reachable from here
    *  (`collie machine tell <target> <text>`). */
-  async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
+  async tellCoordinator(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
       target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(),
       home: process.env.HOME ?? "", now: this.#options.now ? this.#options.now().getTime() : Date.now(),

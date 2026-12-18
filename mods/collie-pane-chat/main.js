@@ -275,14 +275,14 @@ export default class Pane extends View {
     const lazy = chatMode && !entry && lazySlot(self.pane);
     const prog = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "Shell";
     // A Coordinator reads as its space, never its role or what it runs: the space's name, then its folder, quieter.
-    const isAssistant = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.[LABELS.role] === "coordinator";
-    const space = isAssistant ? spaces().find((s) => s.tabs?.some((x) => x.id === self.tab)) : null;
-    const name = isAssistant ? spaceName(space, home()) : chatMode && p === self ? "Chat" : prog;
+    const isCoordinator = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.[LABELS.role] === "coordinator";
+    const space = isCoordinator ? spaces().find((s) => s.tabs?.some((x) => x.id === self.tab)) : null;
+    const name = isCoordinator ? spaceName(space, home()) : chatMode && p === self ? "Chat" : prog;
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = self.pane;
     // Chat | Terminal belongs to the Coordinator only; worker panes keep their plain header.
-    const canSwitch = isAssistant;
+    const canSwitch = isCoordinator;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -312,7 +312,7 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, self.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .when(!isAssistant, (el) => el.child(chatMode && entry
+        .when(!isCoordinator, (el) => el.child(chatMode && entry
           ? this.button(t, `ph-x-${pane}`, "close", null, null, () => this.closeChat(pane))
           : this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }))))
       .when(canSwitch, (el) => el.child(this.switcher(`ph-mode-${pane}`, page,

@@ -3,18 +3,18 @@ import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { block, digest, LABEL, layers, notice, parseLabel, pickWords, resolveSettings, rows } from "../kernel/assistant-settings.ts";
+import { block, digest, LABEL, layers, notice, parseLabel, pickWords, resolveSettings, rows } from "../kernel/coordinator-settings.ts";
 import { autopilotLayers, directionOf, resolve, triggerOf } from "../kernel/autopilot.ts";
 import { feedbackOn, feedbackRepo, GUIDE, OFF, reactionsOn, repoOf, scopeOf, told } from "../kernel/reactions.ts";
 import { daysWords, parseDays, parseEvery, parseHhmm, triggerWords } from "../kernel/schedule.ts";
-import { sessionNote, settingsPass } from "../plugins/agent/assistant-settings.ts";
+import { sessionNote, settingsPass } from "../plugins/agent/coordinator-settings.ts";
 import { reactionsPass } from "../plugins/agent/reactions.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 import type { Json } from "../plugins/agent/provider.ts";
 
-// What an Assistant knows of the person's settings, and what every agent is taught about
+// What an Coordinator knows of the person's settings, and what every agent is taught about
 // Reactions: the kernel is compared with the answers recorded for fixed settings
 // (test/goldens/settings.json, captured once), then the two passes are driven.
 // The answers for these fixed inputs, captured once in test/goldens/.
@@ -48,7 +48,7 @@ const CASES: [string, string | null, string][] = [
   ["space", "alpha", "on_direction"], ["old_reactions", null, "off"], ["argv_driver", null, "off"], ["notes_both", null, "off"],
 ];
 
-describe("what an Assistant knows of the person's settings", () => {
+describe("what an Coordinator knows of the person's settings", () => {
   test("the layers, the values that apply and an agent pick are the recorded ones", () => {
     expect(Object.fromEntries([["empty", null], ["machine", "alpha"], ["space", "alpha"], ["old_reactions", null]]
       .map(([name, space]) => [`${name}/${pyKey(space as string | null)}`, layers(SETTINGS[name as string], space as string | null)]))).toEqual(recorded.layers);
@@ -128,7 +128,7 @@ describe("the settings and reactions passes", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     return { root: scratchRoot(dir), dir };
   };
-  const assistant = (over: Json = {}): Json => ({
+  const coordinator = (over: Json = {}): Json => ({
     address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },
     foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" }, ...over,
   });
@@ -144,7 +144,7 @@ describe("the settings and reactions passes", () => {
       const labels: string[] = [];
       const run: RuntimeRunner = async (_file, args) => {
         calls.push(args);
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant() : worker());
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator() : worker());
         if (args[0] === "label") { labels.push(`${args[1]} ${args[2]}`); return ""; }
         return "";
       };
@@ -163,7 +163,7 @@ describe("the settings and reactions passes", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("a running Assistant is told once what changed for its space, and never for a save that changed nothing", async () => {
+  test("a running Coordinator is told once what changed for its space, and never for a save that changed nothing", async () => {
     const { root, dir } = sandbox();
     try {
       const calls: string[][] = [];
@@ -171,8 +171,8 @@ describe("the settings and reactions passes", () => {
       const rs = rows({ space: "alpha", d, auto: [false, "Every hour", ""] });
       const run: RuntimeRunner = async (_file, args) => {
         calls.push(args);
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
-        if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator()] : [] });
+        if (args[0] === "get") return JSON.stringify(coordinator({ labels: { ...coordinator().labels, [LABEL]: digest(rs) } }));
         return "";
       };
       const options = { report: {} as Json, quiet: {} as Json, now: NOW, run, home: dir, root, d, screen: async () => "" };
@@ -187,8 +187,8 @@ describe("the settings and reactions passes", () => {
       const sent: string[][] = [];
       const run2: RuntimeRunner = async (_file, args) => {
         sent.push(args);
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
-        if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator()] : [] });
+        if (args[0] === "get") return JSON.stringify(coordinator({ labels: { ...coordinator().labels, [LABEL]: digest(rs) } }));
         return "";
       };
       await settingsPass({ ...second, run: run2 });

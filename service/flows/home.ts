@@ -1,7 +1,7 @@
-// Home: each machine's home space (the space at its home folder) has an Assistant that also
+// Home: each machine's home space (the space at its home folder) has an Coordinator that also
 // looks after the machine — its disk, load and memory, processes stuck busy, and worktrees
 // finished tasks left behind. Herdr tells it in tagged lines only what changed; the main
-// machine's home Assistant also keeps every machine's overview. The main machine's round reads
+// machine's home Coordinator also keeps every machine's overview. The main machine's round reads
 // each home machine once a minute, judges, and sends.
 
 
@@ -23,7 +23,7 @@ export type HomeOptions = {
   me?: string; cwd?: string;
 };
 
-/** Sends one message of lines to an Assistant; false when it can't take it now. idleOnly: not
+/** Sends one message of lines to an Coordinator; false when it can't take it now. idleOnly: not
  *  while it works (the overview alone never steers a turn about something else). */
 export async function deliver(input: HomeOptions & { to: string; lines: string[]; quiet?: Json; idleOnly?: boolean }): Promise<boolean> {
   const terminal = JSON.parse(await input.run("hc", ["get", input.to, "--json"]).catch(() => "null") || "null") ?? {};
@@ -40,8 +40,8 @@ export async function deliver(input: HomeOptions & { to: string; lines: string[]
 }
 
 /** The main machine's round, at most every EVERY_MS: each home machine's health news to its own
- *  home Assistant; every machine's task news and each home machine's health news, one line each,
- *  to the main machine's home Assistant. only: just this machine; to: send everything here. */
+ *  home Coordinator; every machine's task news and each home machine's health news, one line each,
+ *  to the main machine's home Coordinator. only: just this machine; to: send everything here. */
 export async function homePass(input: HomeOptions & { force?: boolean; only?: string | null; to?: string | null }): Promise<void> {
   const report = input.report ?? {};
   if (!mainHere(input.appHome) && !input.to) return;
@@ -85,7 +85,7 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
 
   const outbox = (state.outbox ??= []) as Json[];
   const mainRep = reports.local ?? {};
-  const mainTo = input.to ?? mainRep.assistant ?? null;
+  const mainTo = input.to ?? mainRep.coordinator ?? null;
   for (const m of names) {
     const k = key(m);
     const rep = reports[k];
@@ -94,7 +94,7 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
     if (rep.news?.length) st.news_at = Math.max(...rep.news.map((x: Json) => x.at ?? 0));
     if (!homeOn(input.cfg, k) || !("health" in rep)) continue;
     st.space = rep.space ?? null;
-    st.assistant = rep.assistant ? (m ? `${m}/${rep.assistant}` : rep.assistant) : null;
+    st.coordinator = rep.coordinator ? (m ? `${m}/${rep.coordinator}` : rep.coordinator) : null;
     for (const [line, words] of healthLines(m, rep, st, input.now)) {
       outbox.push({ to: `home:${k}`, line, at: input.now });
       if (m && mainOn) {
@@ -114,16 +114,16 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
         for (const line of x.lines ?? []) {
           const mt = /^<herdr-news task="([^"]*)" event="([^"]*)">(.*)<\/herdr-news>$/.exec(line);
           const [task, event, raw] = mt ? [mt[1], mt[2], mt[3]] : [null, null, String(line).replace(/<[^>]+>/g, "")];
-          const text = String(raw).split(" · For AGENTS.md:")[0]; // the space's own Assistant decides that
+          const text = String(raw).split(" · For AGENTS.md:")[0]; // the space's own Coordinator decides that
           outbox.push({ to: "home:local", line: tagged("herdr-overview", `${place}: ${text}`, { machine: m ?? "", space, task, event }), at: input.now });
         }
       }
     }
   }
-  // Each line waits for its home's Assistant (as seen this round): one that isn't live yet, or
+  // Each line waits for its home's Coordinator (as seen this round): one that isn't live yet, or
   // whose machine didn't answer, gets it on a later round.
   const homes: Record<string, string | null> = {};
-  for (const k of Object.keys(reports)) if (k in machines) homes[`home:${k}`] = input.to ?? machines[k].assistant ?? null;
+  for (const k of Object.keys(reports)) if (k in machines) homes[`home:${k}`] = input.to ?? machines[k].coordinator ?? null;
   homes["home:local"] = mainTo;
   const quiet = (state.quiet ??= {}) as Json;
   const sent = (report.home ??= []) as Json[];
@@ -159,7 +159,7 @@ export async function homePass(input: HomeOptions & { force?: boolean; only?: st
   } catch { /* read-only */ }
 }
 
-/** `home show` (default): is this Assistant its machine's home one, the main machine's, and the
+/** `home show` (default): is this Coordinator its machine's home one, the main machine's, and the
  *  machine now. `home report`: the facts, for the main machine's round. `home pass`: one round now. */
 export async function homeCommand(input: HomeOptions & { args: string[] }): Promise<{ view: Json; text: string }> {
   const [what = "show", ...rest] = input.args;
@@ -201,8 +201,8 @@ export async function homeCommand(input: HomeOptions & { args: string[] }): Prom
     home, main: home && mainHere(input.appHome), machine: here === "local" ? null : here, on: homeOn(input.cfg, here),
     health: rep.health, top: rep.top, stuck: rep.stuck, worktrees: rep.worktrees,
   };
-  const role = view.main ? "the main machine's home Assistant: this machine, plus every machine's overview"
-    : home ? "this machine's home Assistant" : `not a home Assistant${view.on ? "" : " (Home Assistant is off for this machine in Settings)"}`;
+  const role = view.main ? "the main machine's home Coordinator: this machine, plus every machine's overview"
+    : home ? "this machine's home Coordinator" : `not a home Coordinator${view.on ? "" : " (Home Coordinator is off for this machine in Settings)"}`;
   const text = [
     `You are ${role}.`,
     `Now: ${metersWords(rep.health)}`,

@@ -308,7 +308,7 @@ describe("a item whose Decision names a repository", () => {
 describe("public command surfaces", () => {
   test("rejects Task subcommands this service does not answer before touching the Task store", async () => {
     const dir = scratch();
-    for (const command of ["review", "verify", "merge", "assistants", "tell-assistant", "tick"]) {
+    for (const command of ["review", "verify", "merge", "coordinators", "tell-coordinator", "tick"]) {
       const child = Bun.spawn([bun, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
       const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(code).toBe(2);

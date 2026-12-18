@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { edges, find, hops, nodes, pathBack, routeText, type Json } from "../kernel/reach.ts";
-import { directory, tell } from "../plugins/machines/assistants.ts";
+import { directory, tell } from "../plugins/machines/coordinators.ts";
 import { probeNode, type Sh } from "../plugins/machines/reach.ts";
 import { storeRoot } from "../plugins/task/store.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// The reach map, the Assistant directory and a message between Assistants: the routes, lookups
+// The reach map, the Coordinator directory and a message between Coordinators: the routes, lookups
 // and messages are compared with the answers recorded for a fixed map
 // (test/goldens/reach.json, captured once).
 // The answers for these fixed inputs, captured once in test/goldens/.
@@ -61,7 +61,7 @@ describe("the reach map", () => {
     }).toEqual(recorded.hops);
   });
 
-  test("the directory is every live Assistant on every machine reachable from here", async () => {
+  test("the directory is every live Coordinator on every machine reachable from here", async () => {
     const { root, dir } = sandbox();
     try {
       const { rows } = await directory({ root, run: async () => "{}", now: NOW });
@@ -69,7 +69,7 @@ describe("the reach map", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("a message to an Assistant is the recorded answer, here or through the route", async () => {
+  test("a message to an Coordinator is the recorded answer, here or through the route", async () => {
     for (const target of Object.keys(recorded.tell)) {
       const { root, dir } = sandbox();
       try {
@@ -94,7 +94,7 @@ describe("the reach map", () => {
         if (expected.error) {
           // The ported layer names its own entry in the message; the vendored one still says
           // collie-task. Everything else about the refusal is the recorded answer.
-          const wanted = expected.error.replace("collie-task assistants", "collie machine reach --assistants");
+          const wanted = expected.error.replace("collie-task coordinators", "collie machine reach --coordinators");
           expect({ [target]: got }).toEqual({ [target]: { error: wanted } });
           continue;
         }

@@ -94,7 +94,7 @@ describe("the autopilot pass", () => {
     foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" },
   });
 
-  test("a due schedule wakes its idle Assistant, and the wake is settled when its turn ends", async () => {
+  test("a due schedule wakes its idle Coordinator, and the wake is settled when its turn ends", async () => {
     const { root, dir, home } = sandbox();
     try {
       mkdirSync(home, { recursive: true });
@@ -134,7 +134,7 @@ describe("the autopilot pass", () => {
       expect(settled.inflight).toBeUndefined();
       expect(settled.last_wake.outcome).toBe("Turn ended, no progress saved");
 
-      // What the Assistant saves, and a goal met.
+      // What the Coordinator saves, and a goal met.
       const saved = await progressCommand({ ...options, now: NOW + 120_000, args: ["--space", "alpha", "Started HAT-4; next: check its review"] });
       expect(saved.text).toBe("Progress saved.");
       expect(saved.view.progress).toMatchObject({ text: "Started HAT-4; next: check its review" });

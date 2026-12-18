@@ -1,4 +1,4 @@
-// Reactions on the wire: what a new session of an agent that isn't an Assistant is taught, and
+// Reactions on the wire: what a new session of an agent that isn't an Coordinator is taught, and
 // what a running one is told once when the setting changes for its space. IO only.
 
 import {statSync} from "node:fs";
@@ -20,7 +20,7 @@ import type {Json} from "./provider.ts";
 
 const EVERY_MS = 60_000; // looked at again this often, and at once when the settings file changes
 
-/** The space an agent works for: its terminal's label (an Assistant's, a task's), else the space
+/** The space an agent works for: its terminal's label (an Coordinator's, a task's), else the space
  *  whose folder holds its folder (a plain agent tab), else null (Everywhere's). */
 export function spaceOf(terminal: Json | null | undefined, d: Json): string | null {
   const labels = terminal?.labels ?? {};
@@ -39,7 +39,7 @@ export function spaceOf(terminal: Json | null | undefined, d: Json): string | nu
   return best ? best[0] : null;
 }
 
-/** What a new session of an agent that isn't an Assistant (a task worker, an automation's run, an
+/** What a new session of an agent that isn't an Coordinator (a task worker, an automation's run, an
  *  agent tab) is told: when and how with Reactions on in its space, never with them off. */
 export async function agentNote(input: { terminal: string; agent: Json; d: Json; run: RuntimeRunner }): Promise<string> {
   const space = spaceOf(input.agent, input.d);
@@ -48,7 +48,7 @@ export async function agentNote(input: { terminal: string; agent: Json; d: Json;
   return (on ? GUIDE : OFF) + (feedbackOn(space, input.d) ? `\n${AGENT_NOTE}` : "");
 }
 
-/** The live agents here its hook taught (labelled), Assistants left out: theirs is the settings pass. */
+/** The live agents here its hook taught (labelled), Coordinators left out: theirs is the settings pass. */
 export async function agents(run: RuntimeRunner): Promise<string[]> {
   const found: string[] = [];
   for (const value of ["on", "off"]) {
@@ -71,7 +71,7 @@ function looked(input: { db: Database; now: number; settings: string }): boolean
   return true;
 }
 
-/** Tells each live agent here that isn't an Assistant once when Reactions changed for its space
+/** Tells each live agent here that isn't an Coordinator once when Reactions changed for its space
  *  since it was last taught (its label). One started before this (no label) isn't told: its next
  *  start teaches it. quiet: the news pass's {address: {turn, at}}, so a no-reply leaves a read
  *  chat read. */

@@ -72,7 +72,7 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
   const line = oneLine(words.join(" "));
   const { address, terminal } = await me(input);
   const labels = terminal.labels ?? {};
-  const assistant = Boolean(terminal.state) && isCoordinator(terminal);
+  const coordinator = Boolean(terminal.state) && isCoordinator(terminal);
   const space = callerSpace(labels) ?? spaceOf(terminal, input.cfg);
   const say = (view: Json, text: string) => ({ view, text });
 
@@ -87,7 +87,7 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
   if (!line && !flags.key) {
     throw new Error('Say the problem in one line: collie feedback send "Ready refused my proof" --details "…"');
   }
-  if ((flags.file || flags.no || flags.later) && !assistant) {
+  if ((flags.file || flags.no || flags.later) && !coordinator) {
     throw new Error("Only a Coordinator asks the person and files feedback: run collie feedback send \"<one line>\" --details \"…\" "
       + "and your Coordinator offers it. Carry on with your work.");
   }
@@ -106,7 +106,7 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
         flags.file ? "Feedback offers are off in Settings: nothing filed."
           : "Feedback offers are off in Settings: nothing sent, nothing to offer. Carry on.");
     }
-    if (!flags.file) return offerOrTell({ ...input, problems, key, problem, line: said, terminal, address, labels, assistant, space, flags });
+    if (!flags.file) return offerOrTell({ ...input, problems, key, problem, line: said, terminal, address, labels, coordinator, space, flags });
     const known = { ...(problem ?? {}) };
     if (known.state === "filed" && !flags["dry-run"]) {
       return say({ key, filed: true, url: known.url }, `Already filed: ${known.url}. Nothing filed again.`);
@@ -136,11 +136,11 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
   }
 }
 
-/** Not filing, under the problems' lock: an Assistant is told whether to offer; any other agent's
- *  report goes to its Assistant as news, once per problem. */
+/** Not filing, under the problems' lock: an Coordinator is told whether to offer; any other agent's
+ *  report goes to its Coordinator as news, once per problem. */
 async function offerOrTell(input: FeedbackOptions & {
   problems: Json; key: string; problem: Json | undefined; line: string; terminal: Json; address: string | null;
-  labels: Json; assistant: boolean; space: string | null; flags: Record<string, string | true>;
+  labels: Json; coordinator: boolean; space: string | null; flags: Record<string, string | true>;
 }): Promise<{ view: Json; text: string }> {
   const { problems, key, problem: p, line, flags } = input;
   const state = p?.state;
@@ -154,9 +154,9 @@ async function offerOrTell(input: FeedbackOptions & {
   const entry: Json = {
     ...(p ?? {}), line, at: input.now, space: input.space,
     ...(flags.details ? { details: trim(flags.details) } : {}),
-    ...(agent && !input.assistant ? { agent } : {}),
+    ...(agent && !input.coordinator ? { agent } : {}),
   };
-  if (input.assistant) {
+  if (input.coordinator) {
     if (state === "offered" && recent(p, input.now)) return say({ key, offer: false, why: "offered" }, "Already offered: don't offer it again.");
     if (flags.later) {
       problems[key] = { ...entry, state: "later" };
@@ -175,7 +175,7 @@ async function offerOrTell(input: FeedbackOptions & {
   }
   const [ref, title] = taskRef(input.root, input.labels) ?? [input.terminal.name ?? input.address ?? "Agent", null];
   const text = newsLine({ ref, title, line, details: typeof flags.details === "string" ? flags.details : null, key });
-  // Held for the Assistant (sent by the next news pass): the lock may be busy for seconds while a
+  // Held for the Coordinator (sent by the next news pass): the lock may be busy for seconds while a
   // send goes out, and a report never waits on it.
   void hold(input.root.db, to, text, "news", input.now).catch(() => null);
   problems[key] = { ...entry, state: "told", by: ref };

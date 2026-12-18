@@ -111,9 +111,9 @@ export function directionOf(space: string | null | undefined, cfg: Json): string
 
 import { OLD_STARTERS, STARTER } from "./autopilot-text.ts";
 
-export const PENDING_MAX_MS = 6 * 3_600_000; // a wake that found no Assistant this long: missed
+export const PENDING_MAX_MS = 6 * 3_600_000; // a wake that found no Coordinator this long: missed
 export const TURN_MAX_MS = 3_600_000; // a wake's turn not seen ending this long: closed anyway
-export const IDLE_AFTER_MS = 120_000; // a wake this old whose Assistant sits idle: its turn ended
+export const IDLE_AFTER_MS = 120_000; // a wake this old whose Coordinator sits idle: its turn ended
 export const HEARTBEAT_MAX = 8000; // characters of the heartbeat in a wake (the rest: read the file)
 export const OWN_WORDS: Record<string, string> = { every: "schedule", events: "events", heartbeat: "heartbeat", direction: "direction" };
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

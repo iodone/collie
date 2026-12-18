@@ -25,7 +25,7 @@ const parse = (text: string): Json | null => {
   try { const value = JSON.parse(text || "{}"); return value && typeof value === "object" ? value as Json : null; } catch { return null; }
 };
 
-/** An Assistant's terminal: its role label, or the template it runs as. */
+/** An Coordinator's terminal: its role label, or the template it runs as. */
 export const isCoordinator = (terminal: Json): boolean =>
   terminal?.labels?.[LABELS.role] === "coordinator" || terminal?.template === "coordinator";
 

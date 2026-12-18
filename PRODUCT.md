@@ -68,7 +68,7 @@
 
 ### 1.8 Non-goals
 
-- 不复制 Herdr 的 Tasks / Assistant / Files / Changes 全套独立导航。
+- 不复制 Herdr 的 Tasks / Coordinator / Files / Changes 全套独立导航。
 - 不让 Coordinator 逐 role 调度或接管 Task 内部执行。
 - 不把 worktree 创建为新的 Space 或 Coordinator。
 - 不从 chat 日志、agent 状态或时间窗口推断 Receipt。

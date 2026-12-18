@@ -81,7 +81,7 @@ Collie 的虚拟列表和分页骨架已经具备，行派生缓存与有界高�
 | `backgroundWords`、reviewer 命名 | 属于 Shepherdr 的角色体系，Collie 用 Driver/Worker 命名（issue #46） |
 | web 路由、`useSnap`、snapshot store | Collie 是 GPUI mod，状态源是 `live.js` 与 service |
 | 全量 DOM 消息列表 | 与 Collie 虚拟列表方向相反，不引入 |
-| "Assistant" 显示名 | Collie 应显示 Coordinator，不沿用 |
+| "Coordinator" 显示名 | Collie 应显示 Coordinator，不沿用 |
 
 ## 三、Collie 的性能解剖
 

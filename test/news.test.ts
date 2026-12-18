@@ -7,12 +7,12 @@ import { backupNews, minutes, newsEvent, newsLine, stallOf } from "../kernel/new
 import { activity } from "../plugins/agent/news.ts";
 import { slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
-import { digest, LABEL, rows } from "../kernel/assistant-settings.ts";
+import { digest, LABEL, rows } from "../kernel/coordinator-settings.ts";
 import { autopilotOf } from "../plugins/autopilot/state.ts";
 import { newsPass } from "../service/flows/task-news.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// What Herdr tells a space's Assistant: the words, events and stalls are compared with the
+// What Herdr tells a space's Coordinator: the words, events and stalls are compared with the
 // answers recorded for fixed tasks and views (test/goldens/news.json, captured once).
 // The answers for these fixed inputs, captured once in test/goldens/.
 const recorded = JSON.parse(readFileSync(new URL("./goldens/news.json", import.meta.url), "utf8"));
@@ -37,7 +37,7 @@ const VIEWS: Record<string, Json> = {
 const REF = "FOLD-1";
 const line = (t: Json, view: Json, event: string, words?: string) => newsLine({ ref: REF, task: t, view, event, words });
 
-describe("what Herdr tells a space's Assistant", () => {
+describe("what Herdr tells a space's Coordinator", () => {
   test("the line, the event and a backup's words are the recorded ones", () => {
     expect(Object.fromEntries([0, 0.5, 1, 5, 59, 60, 90, 120, 200].map((n) => [String(n), minutes(n)]))).toEqual(recorded.minutes);
     const backup = task({ backup: { from: "claude", to: "codex", why: "Out of allowance" } });
@@ -98,12 +98,12 @@ describe("the news pass", () => {
     })
   };
 
-  test("a change is told once, as one message to the Space's Assistant, once it has settled", async () => {
+  test("a change is told once, as one message to the Space's Coordinator, once it has settled", async () => {
     const { root, folder, dir } = sandbox();
     try {
       const calls: string[][] = [];
       const run = hc(calls);
-      // Its Assistant was told its settings already: the settings pass has nothing to add.
+      // Its Coordinator was told its settings already: the settings pass has nothing to add.
       const settings = {};
       const told = digest(rows({ space: "alpha", d: settings, auto: autopilotOf({ root, space: "alpha", cfg: settings, now: NOW }) }));
       coordinator.labels = { ...coordinator.labels, [LABEL]: told };
@@ -131,7 +131,7 @@ describe("the news pass", () => {
       expect(sent.news).toEqual([{ to: "c1", lines: [state.outbox[0].text] }]);
       expect(sent.news[0].lines[0]).toBe('<herdr-news task="FOLD-1" event="done">FOLD-1 is done (Ship it)</herdr-news>');
       expect(calls.some((call) => call[0] === "send" && call[1] === "c1")).toBe(true);
-      // Kept for the main machine's overview, and the Assistant read before it stays read.
+      // Kept for the main machine's overview, and the Coordinator read before it stays read.
       expect(readPassState(root.db, "newslog").entries[0]).toMatchObject({ space: "alpha", to: "c1", folder: "folder" });
       const after = readPassState(root.db, "news");
       expect(after.outbox).toEqual([]);

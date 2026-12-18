@@ -1,6 +1,6 @@
-// News: what changed in a space's tasks, told to its Assistant.
+// News: what changed in a space's tasks, told to its Coordinator.
 //
-// Herdr itself tells a space's Assistant (its coordinator) when one of its tasks needs the person
+// Herdr itself tells a space's Coordinator (its coordinator) when one of its tasks needs the person
 // (with the reason), is Ready, is Done, failed, or went quiet: one tagged line each, and the lines
 // of one moment as one message. Workers don't report. The status is the one people see. Each
 // task's last told status is kept in .news.json, so a change is told once, also across restarts.
@@ -14,7 +14,7 @@ import {backupNews, newsEvent, newsLine, NEWS_KEEP_MS, NEWS_SETTLE_MS, stallOf} 
 import {STATUSES} from "../../kernel/task.ts";
 import {bare} from "../../kernel/settings.ts";
 import {viewTask} from "../../kernel/task.ts";
-import {settingsPass} from "../../plugins/agent/assistant-settings.ts";
+import {settingsPass} from "../../plugins/agent/coordinator-settings.ts";
 import {activity, heldPass, logNews, newsRead, newsSend} from "../../plugins/agent/news.ts";
 import {reactionsPass} from "../../plugins/agent/reactions.ts";
 import type {ScreenReader} from "../../plugins/agent/screen.ts";
@@ -53,7 +53,7 @@ async function newsState(input: {
 }
 
 /** Notes each task's status; queues a line for each change worth telling, and sends the lines
- *  that settled, one message per Assistant. */
+ *  that settled, one message per Coordinator. */
 export async function newsPass(options: NewsOptions): Promise<Json> {
   const report = options.report ?? {};
   const { root, now, run, home } = options;
@@ -163,7 +163,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
       outbox.length = 0;
       outbox.push(...rest);
       report.news.push({ to, lines: batch.map((item) => item.text) });
-      // Kept for the main machine's home Assistant, which keeps every machine's overview.
+      // Kept for the main machine's home Coordinator, which keeps every machine's overview.
       try {
         logNews(root.db, [{
           at: now, space, folder: batch[0].folder, to, lines: batch.map((item) => item.text),
@@ -176,7 +176,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
       }
     }
   }
-  // Settings changed for a space: its running Assistant told once, in one message. Reactions
+  // Settings changed for a space: its running Coordinator told once, in one message. Reactions
   // changed for a space: every other running agent its hook taught told once.
   const screen = options.screen ? { screen: options.screen } : {};
   try {

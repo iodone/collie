@@ -28,7 +28,7 @@ export const LABELS = {
   /** How an agent terminal is resumed, and that a resume is pending. */
   resume: "herdr.resume",
   recovery: "herdr.recovery",
-  /** What an Assistant was last told of the person's settings (a short hash per line), and what
+  /** What an Coordinator was last told of the person's settings (a short hash per line), and what
    *  any agent was last taught of Reactions ("on" or "off"). */
   settings: "herdr.settings",
   reactions: "herdr.reactions",
