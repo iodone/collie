@@ -1,5 +1,5 @@
 // The model menu's words and the choices each agent offers, shared by the chat's picker and the
-// coordinator settings rows. Everything else Shepherdr kept in this core (Tasks, Web, Add-ons)
+// assistant settings rows. Everything else Shepherdr kept in this core (Tasks, Web, Add-ons)
 // belonged to panels Collie does not run, and is not ported.
 
 import { NAMES, levelName, current, rowFor, menuFor } from "./agents.js";

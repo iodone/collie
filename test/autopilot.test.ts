@@ -89,20 +89,20 @@ describe("the autopilot pass", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     return { root: scratchRoot(dir), dir, home: join(dir, "home") };
   };
-  const coordinator = (turn: number): Json => ({
-    address: "c1", state: "live", turn, template: "coordinator", status: { state: "idle" }, status_ms: NOW + 1,
-    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" },
+  const assistant = (turn: number): Json => ({
+    address: "c1", state: "live", turn, template: "assistant", status: { state: "idle" }, status_ms: NOW + 1,
+    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "assistant" },
   });
 
-  test("a due schedule wakes its idle Coordinator, and the wake is settled when its turn ends", async () => {
+  test("a due schedule wakes its idle Assistant, and the wake is settled when its turn ends", async () => {
     const { root, dir, home } = sandbox();
     try {
       mkdirSync(home, { recursive: true });
       const sent: string[][] = [];
       let turn = 1;
       const run: RuntimeRunner = async (_file, args) => {
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator(turn)] : [] });
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator(turn) : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant(turn)] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant(turn) : { state: "dead" });
         sent.push(args);
         return "";
       };
@@ -134,7 +134,7 @@ describe("the autopilot pass", () => {
       expect(settled.inflight).toBeUndefined();
       expect(settled.last_wake.outcome).toBe("Turn ended, no progress saved");
 
-      // What the Coordinator saves, and a goal met.
+      // What the Assistant saves, and a goal met.
       const saved = await progressCommand({ ...options, now: NOW + 120_000, args: ["--space", "alpha", "Started HAT-4; next: check its review"] });
       expect(saved.text).toBe("Progress saved.");
       expect(saved.view.progress).toMatchObject({ text: "Started HAT-4; next: check its review" });

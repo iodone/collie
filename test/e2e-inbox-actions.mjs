@@ -124,7 +124,7 @@ async function snapshot() {
   return JSON.parse(await execute(collie, ["inbox"]));
 }
 function request(prompt, taskRef = null, receiptRef = null, name = "question") {
-  return run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn(name)], JSON.stringify({
+  return run(["assistant", "commit", "--space", space, "--file", "-", "--turn-id", turn(name)], JSON.stringify({
     decision: null,
     request: { kind: "question", prompt, context_ref: null, task_ref: taskRef, receipt_ref: receiptRef, action_ref: null, supersedes_ref: null },
     message: null,
@@ -154,7 +154,7 @@ const workFor = (works, ref) => works.filter((work) => work.task_ref === ref);
 const ruleset = JSON.parse(readFileSync(join(root, "protocol", "fixtures", "ruleset.json"), "utf8"));
 const service = new CollieService({ stateDir: state, configDir: join(scratch, "config"), ruleset,
   agent: { run: agent }, runtime: { run: runtime }, workspaces: { collie: { folder: project } },
-  // A receipt continues through the Coordinator, and this sandbox has no agent to ask: it decides
+  // A receipt continues through the Assistant, and this sandbox has no agent to ask: it decides
   // that nothing more is needed.
   decide: () => ({ decision: { why: "nothing more to do", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } }, request: null, message: null }) });
 const { base, server } = await serveApi(service);
@@ -163,7 +163,7 @@ env.COLLIE_API_URL = base;
 try {
   const brief = join(scratch, "spawn.md");
   writeFileSync(brief, "A new spawn must be visible immediately in Inbox.");
-  const spawned = await run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn("spawn")], JSON.stringify({
+  const spawned = await run(["assistant", "commit", "--space", space, "--file", "-", "--turn-id", turn("spawn")], JSON.stringify({
     decision: {
       why: title("spawn"), actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
         title: title("spawn"), brief_ref: brief, base: "current", access: "edit",
@@ -201,7 +201,7 @@ try {
   assert.equal(itemStage(pendingWork), "needs", "pending Request must take precedence over done Task");
 
   const beforeNoop = new Set(works.map((work) => work.id));
-  await run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn("noop")], JSON.stringify({
+  await run(["assistant", "commit", "--space", space, "--file", "-", "--turn-id", turn("noop")], JSON.stringify({
     decision: { why: title("noop"), actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } },
     request: null, message: null,
   }));
@@ -214,7 +214,7 @@ try {
   assert.equal(works.filter((work) => !beforeNoop.has(work.id) && work.id !== standalone.request.request_id).length, 0,
     "Decision-only noop must not create an active Work row");
 
-  await run(["coordinator", "commit", "--space", space, "--file", "-", "--turn-id", turn("continuation")], JSON.stringify({
+  await run(["assistant", "commit", "--space", space, "--file", "-", "--turn-id", turn("continuation")], JSON.stringify({
     decision: {
       why: title("continuation"), actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: acceptedFixture.ref },
       supersedes_ref: acceptedFixture.decision.id,

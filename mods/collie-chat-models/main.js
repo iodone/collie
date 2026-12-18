@@ -14,7 +14,7 @@
 // The overlay is frameless and as tall as the menu at its tallest (the chat counts it with the
 // sizes below); the menu sits at its bottom and grows upward, so nothing is ever cut off.
 // Restart goes back through shared "collie-chat.restartreq" = { pane, at, pick }.
-// Pick mode (for the coordinator settings rows, mods/collie-chat/settings.js): a plain list,
+// Pick mode (for the assistant settings rows, mods/collie-chat/settings.js): a plain list,
 //   props { pick: field, key, options: [{ id, label, icon?, tint? }], current, width, height };
 // the choice goes back through shared "newspace.pick" = { key, field, value, at }.
 // Settings mode (settings.js settingsButton): the whole menu without Restart; every change

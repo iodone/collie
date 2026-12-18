@@ -24,8 +24,8 @@ const HERDR = {
   hc: async (args: string[]) => { state.hc.push(args); return { code: 0, stdout: "{}", stderr: "" }; },
   run: (command: string, args: any) => { if (command === "tab.select") state.selected.push(args.id); },
   openOverlay: () => {},
-  shared: (key: string) => key === "coordinator.slots" ? state.slots : {},
-  setShared: (key: string, value: any) => { if (key === "coordinator.slots") state.slots = value; },
+  shared: (key: string) => key === "assistant.slots" ? state.slots : {},
+  setShared: (key: string, value: any) => { if (key === "assistant.slots") state.slots = value; },
   home: () => "/home",
   machines: () => [{ name: null, layout: "ready" }],
   focused: () => null,
@@ -40,7 +40,7 @@ const HERDR = {
 };
 
 // bun's module mocks are process-wide and the first registration of a module wins for every
-// file this process runs later. Naming only what coordinator.js imports leaves gpui-kit and
+// file this process runs later. Naming only what assistant.js imports leaves gpui-kit and
 // gpui-base short for the mod tests that follow, so those fail with "Export named ... not
 // found". Each mock therefore names every export any mod imports from it.
 for (const [name, module] of [
@@ -62,7 +62,7 @@ for (const [name, module] of [
 }
 
 // Test-only dynamic import: Herdr and GPUI mocks must be registered before module evaluation.
-const { isCoordinator, openCoordinator } = await import("../mods/collie-tabs/coordinator.js");
+const { isAssistant, openAssistant } = await import("../mods/collie-tabs/assistant.js");
 const space = { id: "sp", active: true, folder: "/repo", tabs: [{ id: "tab-old" }] };
 
 beforeEach(() => {
@@ -76,54 +76,54 @@ beforeEach(() => {
   state.tabProps = null;
 });
 
-describe("Coordinator reopen", () => {
-  test("does not adopt a legacy Shepherdr coordinator", () => {
-    expect(isCoordinator({ state: "live", template: "assistant", labels: {} })).toBe(false);
-    expect(isCoordinator({ state: "live", template: "coordinator", labels: { "herdr.role": "coordinator" } })).toBe(true);
+describe("Assistant reopen", () => {
+  test("does not adopt a legacy Shepherdr assistant", () => {
+    expect(isAssistant({ state: "live", template: "assistant", labels: {} })).toBe(false);
+    expect(isAssistant({ state: "live", template: "assistant", labels: { "herdr.role": "assistant" } })).toBe(true);
   });
 
-  test("rebuilds an agentless old tab with current Coordinator props", async () => {
-    await openCoordinator(space, true);
+  test("rebuilds an agentless old tab with current Assistant props", async () => {
+    await openAssistant(space, true);
     expect(state.commands).toEqual(["tab.close", "tab.new", "tab.move"]);
     expect(state.slots.old).toBeUndefined();
     expect(Object.values(state.slots)[0]).toMatchObject({ tab: "tab-new", pane: "pane-new" });
     expect(state.selected).toEqual(["tab-new"]);
   });
 
-  test("keeps an adopted live Coordinator and does not rebuild its tab", async () => {
+  test("keeps an adopted live Assistant and does not rebuild its tab", async () => {
     space.tabs = [];
     state.terminals = [{ address: "c1", state: "live", labels: {
-      "herdr.role": "coordinator", "herdr.coordinator.space": "sp",
+      "herdr.role": "assistant", "herdr.assistant.space": "sp",
     } }];
-    await openCoordinator(space, true);
+    await openAssistant(space, true);
     expect(state.commands).toEqual(["tab.new", "tab.move"]);
     expect(state.hc[0]).toEqual(["keep", "c1"]);
     expect(state.hc[1][0]).toBe("label");
     space.tabs = [{ id: "tab-old" }];
   });
 
-  test("selects a healthy existing Coordinator without recreating it", async () => {
+  test("selects a healthy existing Assistant without recreating it", async () => {
     state.terminals = [{ address: "c1", state: "live", labels: {
-      "herdr.role": "coordinator", "herdr.tab": "tab-old",
+      "herdr.role": "assistant", "herdr.tab": "tab-old",
     } }];
-    await openCoordinator(space, true);
+    await openAssistant(space, true);
     expect(state.commands).toEqual([]);
     expect(state.selected).toEqual(["tab-old"]);
   });
 
-  test("starts an interactive Coordinator with its configured CLI and model profile", async () => {
-    state.config = { everywhere: { coordinator: {
+  test("starts an interactive Assistant with its configured CLI and model profile", async () => {
+    state.config = { everywhere: { assistant: {
       cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
     } } };
-    await openCoordinator(space, true);
+    await openAssistant(space, true);
     expect(state.tabProps.settings).toMatchObject({
       agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
     });
   });
 
   test("leaves model and effort unset when the CLI should use its defaults", async () => {
-    state.config = { everywhere: { coordinator: { cli: "codex" } } };
-    await openCoordinator(space, true);
+    state.config = { everywhere: { assistant: { cli: "codex" } } };
+    await openAssistant(space, true);
     expect(state.tabProps.settings).toMatchObject({ agent: "codex", model: null, effort: null, fast: false, perm: "auto" });
   });
 });

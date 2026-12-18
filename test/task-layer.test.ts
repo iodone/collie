@@ -1595,7 +1595,7 @@ describe("the tick's passes over finished work", () => {
       const { calls, options } = pass(root, folder, { t1: terminal });
       const ended = await endDonePass(options);
       expect(ended).toEqual(["t1"]);
-      // Ended as its parent, so no "exited" note is typed into the Coordinator; then removed.
+      // Ended as its parent, so no "exited" note is typed into the Assistant; then removed.
       expect(calls.filter((call) => call.args[0] === "kill")).toEqual([{ args: ["kill", "t1"], env: { HC_TERMINAL_ID: "t9" }, unset: ["HC_TERMINAL_ID"] }]);
       expect(calls.some((call) => call.args[0] === "rm" && call.args[1] === "t1")).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1608,9 +1608,9 @@ describe("the tick's passes over finished work", () => {
       seedDone(root, folder);
       const working = { ...agent("t1", { status: { state: "working" } }), labels: { "herdr.task": key } };
       expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
-      // A coordinator, and the terminal that asked, are never ended.
-      const coordinator = { ...agent("t2", { labels: { "herdr.task": key, "herdr.role": "coordinator" } }) };
-      expect(await endDonePass(pass(root, folder, { t2: coordinator }).options)).toEqual([]);
+      // A assistant, and the terminal that asked, are never ended.
+      const assistant = { ...agent("t2", { labels: { "herdr.task": key, "herdr.role": "assistant" } }) };
+      expect(await endDonePass(pass(root, folder, { t2: assistant }).options)).toEqual([]);
       // A task that only just became Done waits for its news to go out first.
       seedDone(root, folder, { done_at: NOW - 1000 });
       expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
@@ -1687,9 +1687,9 @@ describe("the tick's passes over finished work", () => {
       const key = `${slugOf(root, folder)}#1`;
       seedDone(root, folder);
       const terminal = { ...agent("t1"), labels: { "herdr.task": key } };
-      // No scheduler runs any more: the alert goes on this machine's live Coordinator.
-      const coordinator = { address: "t9", state: "live", labels: { "herdr.role": "coordinator" } };
-      const { calls, options } = pass(root, folder, { t1: terminal, t9: coordinator }, {
+      // No scheduler runs any more: the alert goes on this machine's live Assistant.
+      const assistant = { address: "t9", state: "live", labels: { "herdr.role": "assistant" } };
+      const { calls, options } = pass(root, folder, { t1: terminal, t9: assistant }, {
         storeDir: root.dir,
         sample: () => ({ at: NOW, cores: 8, load: 1, cpu: 12, mem_total: 1, mem_used: 1, memory: 92, disk: 10, disks: [] }),
       });

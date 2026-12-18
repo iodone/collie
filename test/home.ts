@@ -1,5 +1,5 @@
 // Every test runs against a home of its own. A CollieService that is given no `configDir` reads and
-// writes `~/.config/collie`, so a test that writes a setting, a source, a Coordinator or an app
+// writes `~/.config/collie`, so a test that writes a setting, a source, a Assistant or an app
 // would otherwise leave it in the person's real configuration — and a test that lists Tasks would
 // read the real stores.
 import { mkdtempSync } from "node:fs";

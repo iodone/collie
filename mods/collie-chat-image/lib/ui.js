@@ -217,14 +217,14 @@ export function countBadge(need, ready, line) {
 
 // Toasts -------------------------------------------------------------------------------------
 // Everything that reaches the person as a toast goes through toast(), which is Herdr's own
-// notify(): one title format for what an agent says ("Driver@HERD-4 · what", "~ Coordinator · what").
+// notify(): one title format for what an agent says ("Driver@HERD-4 · what", "~ Assistant · what").
 // n: { title, body, level: "info" | "success" | "warning" | "error" | "alert", action: { name,
 // args }, timeout (ms) }. "alert" is an agent saying it can't wait, or needing the person: red.
 export function toast(n) {
   return notify({ ...n, level: n.level === "alert" ? "error" : n.level ?? "info" });
 }
 
-// Who a toast is from: a task's role, a Coordinator by its space, anything else by its program.
+// Who a toast is from: a task's role, a Assistant by its space, anything else by its program.
 // (terminals()); task: a task ref when known.
 export function toastWho(k, task = null) {
   const l = k?.labels ?? {};
@@ -234,10 +234,10 @@ export function toastWho(k, task = null) {
     const role = l[LABELS.role] === "reviewer" || l[LABELS.role] === "verifier" ? `${l[LABELS.role][0].toUpperCase()}${l[LABELS.role].slice(1)}` : l[LABELS.role] === "helper" ? "Worker" : "Driver";
     return `${role}@${ref}${m ? ` on ${m}` : ""}`;
   }
-  if (l[LABELS.role] === "coordinator") {
-    const id = l[LABELS.coordinatorSpace] ?? l[LABELS.space];
+  if (l[LABELS.role] === "assistant") {
+    const id = l[LABELS.assistantSpace] ?? l[LABELS.space];
     const name = id && spaces().find((s) => s.id === (m ? `${m}/${id}` : id))?.name;
-    return name ? `${name} Coordinator` : "Coordinator";
+    return name ? `${name} Assistant` : "Assistant";
   }
   return k?.program?.name ?? "Agent";
 }

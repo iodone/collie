@@ -21,7 +21,7 @@ const question = (prompt: string) => ({
   message: null,
 });
 
-describe("a Reply that is already with a Coordinator", () => {
+describe("a Reply that is already with a Assistant", () => {
   test("records the fact, starts no judgment, and closes the lane the question came from", async () => {
     const dir = scratch();
     let judged = 0;
@@ -45,13 +45,13 @@ describe("a Reply that is already with a Coordinator", () => {
 
       // The human Reply is a fact in the ledger…
       expect(service.ledger.inputs.some((m: Json) => m.reply?.turn_id === "turn-record-only")).toBe(true);
-      // …and nothing else happened: no second Coordinator run, no Case, no Decision.
+      // …and nothing else happened: no second Assistant run, no Case, no Decision.
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);
       expect(service.ledger.decisions.length).toBe(factsBefore);
       // The question is answered, so its lane closes and a later update can be judged.
       const lane = (service.ingress.snapshot().lanes as [string, any][])
-        .find(([key]) => key === "coordinator:mr:mr!93")?.[1];
+        .find(([key]) => key === "assistant:mr:mr!93")?.[1];
       expect(lane?.open).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

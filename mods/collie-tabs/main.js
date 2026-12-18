@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, readTextFile, writeTextFile, appHome } from "herdr";
 import { spacesWithChats as spaces, sweep } from "./parked.js";
-import { isCoordinatorTab, coordinatorTab, closeTab, closeSpace, watchNewSpaces, newSpace, openCoordinator, renameTab, renameSpace, createSpace } from "./coordinator.js";
+import { isAssistantTab, assistantTab, closeTab, closeSpace, watchNewSpaces, newSpace, openAssistant, renameTab, renameSpace, createSpace } from "./assistant.js";
 import { keepSpaceNames } from "./space-names.js";
 import { startInbox, countsByTab, readyByTab, showInbox, toAlert } from "./inbox-engine.js";
 import { countBadge, H, TEXT, RADIUS, toast, plainError } from "./lib/ui.js";
@@ -85,13 +85,13 @@ export default class Tabs extends View {
           }
           newSpace(on?.machine ? { machine: on.machine } : null);
         }
-        // A space's coordinator tab, opened (a script's way to the + menu's Coordinator): the space
-        // in data/coordinator-openreq.json ({ space }), else the shown one.
-        if (c === "coordinator") {
+        // A space's assistant tab, opened (a script's way to the + menu's Assistant): the space
+        // in data/assistant-openreq.json ({ space }), else the shown one.
+        if (c === "assistant") {
           let id = null;
-          try { id = JSON.parse(await readTextFile(`${appHome()}/data/coordinator-openreq.json`) ?? "null")?.space ?? null; } catch {}
+          try { id = JSON.parse(await readTextFile(`${appHome()}/data/assistant-openreq.json`) ?? "null")?.space ?? null; } catch {}
           const s = spaces().find(s => (id ? s.id === id : s.active));
-          if (s) openCoordinator(s, true);
+          if (s) openAssistant(s, true);
         }
         // A toast's "needs you": the Inbox, on its Active tab.
         if (c === "collie") showInbox();
@@ -139,8 +139,8 @@ export default class Tabs extends View {
     watchNewSpaces(spaces());
     const t = theme();
     const space = spaces().find(p => p.active);
-    // A coordinator's tab is pinned first.
-    const shown = [...(space?.tabs ?? [])].sort((a, b) => isCoordinatorTab(b.id) - isCoordinatorTab(a.id));
+    // A assistant's tab is pinned first.
+    const shown = [...(space?.tabs ?? [])].sort((a, b) => isAssistantTab(b.id) - isAssistantTab(a.id));
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(H.sm).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).cursor_pointer().text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
@@ -150,8 +150,8 @@ export default class Tabs extends View {
     const item = (c, i) => {
       const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
       const name = tabName(c.name, program?.name);
-      // Coordinator is permanent.
-      const locked = isCoordinatorTab(c.id);
+      // Assistant is permanent.
+      const locked = isAssistantTab(c.id);
       return h_flex().id(`tab-${c.id}`).h(H.sm).px(8).gap(6).rounded(RADIUS.control).items_center().flex_none().text_size(TEXT.body)
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
         .cursor_pointer().hover(s => s.bg(t.hover))
@@ -201,7 +201,7 @@ export default class Tabs extends View {
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
-      .child(button("tab-new", "+", () => coordinatorTab(space)
+      .child(button("tab-new", "+", () => assistantTab(space)
         ? openOverlay({ mod: "collie-new-menu", kind: "popup", width: 250 })
         : openOverlay({ mod: "collie-menu", kind: "popup", width: 250, props: { mode: "new", target: { space: space.id } } })))
       .child(panelButton("files", "Files", "mods/collie-files/file.svg", [0, 0], ["changes"]))

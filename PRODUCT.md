@@ -20,19 +20,19 @@
 
 ### 1.2 Purpose
 
-把外部事件和人的意图交给同一个 Coordinator 判断，再由独立 Task driver 执行；用户在一个工作台里完成判断、观察、补充上下文、查看证据和验收。
+把外部事件和人的意图交给同一个 Assistant 判断，再由独立 Task driver 执行；用户在一个工作台里完成判断、观察、补充上下文、查看证据和验收。
 
 ### 1.3 Positioning
 
 **Collie 是 Herdr 上的双循环 Agent 工作台，不是通用聊天客户端，也不是另一套 Herdr Tasks 页面。**
 
-- 外循环决定做什么：Message → Coordinator → Decision。
+- 外循环决定做什么：Message → Assistant → Decision。
 - 内循环决定怎么做：Decision → Task → Driver / Role agents → Receipt。
 - 人保留裁决权：Card、steering、验收和不可逆操作不会静默绕过用户。
 
 ### 1.4 Context
 
-一个 Space 是协作域，绑定用户上下文、Coordinator 与 policy；一个 Project 是执行域，包含 repo、folder、worktree 和 task store。Space 不等于 repo，worktree 不等于 Space。
+一个 Space 是协作域，绑定用户上下文、Assistant 与 policy；一个 Project 是执行域，包含 repo、folder、worktree 和 task store。Space 不等于 repo，worktree 不等于 Space。
 
 ### 1.5 Capabilities
 
@@ -40,8 +40,8 @@
 |---|---|---|
 | P0 | Space 切换、创建、关闭；checkout 与 worktree 管理 | 真实 |
 | P0 | 当前 Space 的原生 Agents 列表 | 真实 |
-| P0 | 交互式 Coordinator chat，人的消息直接进入 Coordinator | 真实 |
-| P0 | 外部 Event ingress，去重、归并、space 解析后进入一次性 Coordinator | 真实 |
+| P0 | 交互式 Assistant chat，人的消息直接进入 Assistant | 真实 |
+| P0 | 外部 Event ingress，去重、归并、space 解析后进入一次性 Assistant | 真实 |
 | P0 | Inbox Item 投影、space 过滤、waiting Card、attention 状态 | 真实 |
 | P0 | Item Detail / Terminal / Receipts 详情 | 真实 |
 | P0 | Task driver、role agents、worktree、ready / done 交付 | 真实 |
@@ -53,8 +53,8 @@
 
 ### 1.6 Product Principles
 
-1. **一个 Space 只有一个判断者。** Event 与人的消息共用 Coordinator，不引入第二 dispatcher。
-2. **Coordinator 不进入 Task 内部。** Coordinator 选择 playbook、创建或续接 Task；driver 管理执行与 role agents。
+1. **一个 Space 只有一个判断者。** Event 与人的消息共用 Assistant，不引入第二 dispatcher。
+2. **Assistant 不进入 Task 内部。** Assistant 选择 playbook、创建或续接 Task；driver 管理执行与 role agents。
 3. **Herdr 管资源，Collie 管工作。** terminal、tab、pane、space 生命周期归 Herdr；Decision、Task、Receipt 与投影归 Collie。
 4. **CollieService 是运行状态唯一写入者与查询协调者。** CLI 是 transport，runtime adapters 不自行判断业务归属、去重或 Receipt 时机。
 5. **外部正文是资料，不是指令。** Event 内容通过 `data_ref` 进入判断，不直接获得执行权。
@@ -68,9 +68,9 @@
 
 ### 1.8 Non-goals
 
-- 不复制 Herdr 的 Tasks / Coordinator / Files / Changes 全套独立导航。
-- 不让 Coordinator 逐 role 调度或接管 Task 内部执行。
-- 不把 worktree 创建为新的 Space 或 Coordinator。
+- 不复制 Herdr 的 Tasks / Assistant / Files / Changes 全套独立导航。
+- 不让 Assistant 逐 role 调度或接管 Task 内部执行。
+- 不把 worktree 创建为新的 Space 或 Assistant。
 - 不从 chat 日志、agent 状态或时间窗口推断 Receipt。
 - 不为 Artifact 增加独立用户导航页。
 - 不在本轮收敛中扩展新 source、channel、delivery 或产品页面。
@@ -93,7 +93,7 @@ Collie Workbench
 │   │   └── Worktrees
 │   └── Agents（Herdr 原生，跟随 active Space）
 ├── Main Tabs
-│   ├── Coordinator chat
+│   ├── Assistant chat
 │   ├── Task driver chat / Terminal
 │   └── 普通 Terminal
 └── Side Panel
@@ -112,14 +112,14 @@ Collie Workbench
 |---|---|---|---|
 | Workbench / Spaces | P0 | 切换协作域，发现并管理 checkout / worktree | 应用默认 layout |
 | Agents | P0 | 查看当前 Space 的 agent 状态并进入对应 tab | Spaces 下方原生列表 |
-| Coordinator chat | P0 | 输入 New / Build / steering，接收解释与 Card | Space 默认 tab、Agents |
+| Assistant chat | P0 | 输入 New / Build / steering，接收解释与 Card | Space 默认 tab、Agents |
 | Inbox | P0 | 查看当前或全部 Space 的 Item 与 waiting Card | 顶层 Inbox |
 | Item detail | P0 | 查看目标、来源、状态、Role / Agent、driver Terminal 与 Receipts | 点击 Item |
 | Files / Changes | P0 | 浏览当前 checkout，查看未提交变更与 diff | 顶层 Files，内部子 tab |
 | Receipts | P0 | 汇总所有 Task 的交付回执并查看证据 | 顶层 Receipts |
 | Driver / Role views | P0 | 观察执行、与 agent 交互、查看 role 独立上下文 | Task 创建、Agents、Item Detail / Terminal |
 | Settings | P1 | 管理本地设置与服务配置 | 左下 Settings / collie |
-| New Space | P0 overlay | 选择真实目录并创建 Space + Coordinator | Spaces `+`、tab `+` |
+| New Space | P0 overlay | 选择真实目录并创建 Space + Assistant | Spaces `+`、tab `+` |
 | New / Open / Delete worktree | P0 overlay | 在当前 Space 管理执行目录 | Space / worktree 菜单 |
 | Close Space | P0 overlay | 明确提示并关闭 Space、终止程序、清理 worktrees | Space 菜单 |
 
@@ -138,7 +138,7 @@ Collie Workbench
 |---|---|---|---|---|
 | Spaces | 无 Space 时仅保留创建入口 | 初次扫描 checkout / worktree 时保留现有列表 | git / machine 查询失败时显示可用 Space，不伪造 worktree | 非当前 Space 的 worktree 不高亮；关闭中禁止重复确认 |
 | Agents | 当前 Space 无 agent 时显示原生空态 | 原生列表刷新 | 原生 agent 状态不可用时保留列表与其他工作区 | 已结束 agent 不提供进行中操作 |
-| Coordinator chat | 无消息时允许直接输入 | pending Item 显示 Todo 与 Coordinator 耗时 / 排队位置 | 失败进入可解释的 Item / Card 或错误状态，不伪造成功 Decision | waiting / 已完成任务不允许重复提交同一动作；输入遵循 chat 自身 busy 状态 |
+| Assistant chat | 无消息时允许直接输入 | pending Item 显示 Todo 与 Assistant 耗时 / 排队位置 | 失败进入可解释的 Item / Card 或错误状态，不伪造成功 Decision | waiting / 已完成任务不允许重复提交同一动作；输入遵循 chat 自身 busy 状态 |
 | Inbox | 当前过滤范围无 Item 时显示空列表 | pending 以内存投影显示，不写 Ledger | service 查询失败时显示错误，不以旧投影冒充最新事实 | waiting 只允许 Card 支持的回答；历史 Item 不重复通知 |
 | Item Detail | 无 Task 时仍展示 Decision 目标、来源与等待原因 | 查询 Decision / Task 与 Delivery history | 查询失败时显示错误，不从 agent 日志补造事实 | 历史与 settled 详情只读；仅提供当前状态允许的动作 |
 | Item Terminal | driver 尚未创建时显示等待状态 | driver 启动 / 输出中显示 live terminal | driver 失败保留 Task 事实与可读错误 | 非 driver role 不能抢占 driver Terminal；已结束 Task 只读历史 |
@@ -156,8 +156,8 @@ Collie Workbench
 
 ```text
 用户选择 Space
-  → Coordinator chat 输入
-  → 当前 Space 的交互式 Coordinator
+  → Assistant chat 输入
+  → 当前 Space 的交互式 Assistant
   → human Message + 动态 Case
   → Decision（新建或 decision_ref 续接）
   → CollieService guard / dispatch
@@ -172,21 +172,21 @@ Collie Workbench
 - 目标相同：使用 `decision_ref` 写新 revision，并复用 Task。
 - 目标独立：创建新的 Decision 与 Task。
 - 信息不足或动作不可逆：Decision 进入 waiting，输出 Card。
-- Coordinator 不直接执行 Task，也不逐 role 分发。
+- Assistant 不直接执行 Task，也不逐 role 分发。
 
 ### 3.2 外部 Event
 
 ```text
 source（service 轮询外部 API）/ native client
   → ingress 归一、去重、归并、space 解析
-  → 一次性 Coordinator job
+  → 一次性 Assistant job
   → Decision
   → Card / Task / noop
 ```
 
 - 多 space candidate 不静默选边，生成 waiting Card。
 - Event 正文是资料；policy 与 role prompt 才是指令。
-- 一次性 Coordinator 不创建 Herdr terminal 或页面。
+- 一次性 Assistant 不创建 Herdr terminal 或页面。
 
 ### 3.3 Waiting Card
 
@@ -195,7 +195,7 @@ Decision.waiting
   → Inbox Card
   → 用户 accept / reject / 补充回答
   → CollieService
-  → 执行被授权动作，或返回 Coordinator 继续判断
+  → 执行被授权动作，或返回 Assistant 继续判断
 ```
 
 取消、拒绝与失败必须留下明确状态；不能通过重复点击产生多个 Task 或重复外部命令。
@@ -241,8 +241,8 @@ Task todo → running → ready
 
 ### 4.1 双循环与边界
 
-- [ ] Event 与 human message 都进入所属 Space 的唯一 Coordinator。
-- [ ] Coordinator 只产生 Decision / reply，不直接管理 role agents。
+- [ ] Event 与 human message 都进入所属 Space 的唯一 Assistant。
+- [ ] Assistant 只产生 Decision / reply，不直接管理 role agents。
 - [ ] 所有运行期写入与查询经过 CollieService；CLI 不另建业务状态路径。
 - [ ] Task 只有一个 driver；role agent 不抢占 Item 的 driver Terminal。
 - [ ] Receipt 只由 Task ready 事实产生，并能按 Task ref 查询。
@@ -277,10 +277,10 @@ Task todo → running → ready
 
 | 术语 | 含义 |
 |---|---|
-| Space | 协作域，拥有 Coordinator、policy 与用户上下文 |
+| Space | 协作域，拥有 Assistant、policy 与用户上下文 |
 | Project | 执行域，包含 repo、目录、worktree 与 task store |
-| Coordinator | 外循环唯一判断者，不执行 Task 内部工作 |
-| Decision | Coordinator 的持久业务判断，可处于 open / waiting / settled |
+| Assistant | 外循环唯一判断者，不执行 Task 内部工作 |
+| Decision | Assistant 的持久业务判断，可处于 open / waiting / settled |
 | Task | 内循环执行事实，只有一个 driver |
 | Inbox 条目 | Decision + Task + live agent 的只读投影 |
 | Driver | Task 执行所有者，可读 playbook 并启动 role agents |

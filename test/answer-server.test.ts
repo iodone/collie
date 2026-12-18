@@ -29,9 +29,9 @@ async function get(base: string, path: string): Promise<any> {
   return { status: response.status, body: await response.json() };
 }
 
-describe("CoordinatorResult and Reply command transport", () => {
-  test("CLI forwards CoordinatorResult and Reply without changing their fields", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-coordinator-http-"));
+describe("AssistantResult and Reply command transport", () => {
+  test("CLI forwards AssistantResult and Reply without changing their fields", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-assistant-http-"));
     paths.push(dir);
     const service = {
       stateDir: dir,
@@ -79,19 +79,19 @@ describe("CoordinatorResult and Reply command transport", () => {
 
 });
 
-describe("Coordinator invocation errors", () => {
+describe("Assistant invocation errors", () => {
   test("commit failures do not synthesize a Decision payload", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-invocation-error-"));
     paths.push(dir);
     const service = {
       stateDir: dir,
-      chatTurn: async () => { throw new Error("coordinator invocation failed"); },
+      chatTurn: async () => { throw new Error("assistant invocation failed"); },
     // Partial service double: only the failing commit route is exercised.
     } as unknown as CollieService;
     const { base, server } = await serveApi(service);
     servers.push(server);
     const response = await post(base, { space: "collie", message: "hello" }, "/chat/turn");
-    expect(response).toEqual({ status: 400, body: { error: "coordinator invocation failed" } });
+    expect(response).toEqual({ status: 400, body: { error: "assistant invocation failed" } });
   });
 });
 
@@ -158,7 +158,7 @@ describe("Native event ingress", () => {
 });
 
 describe("HTTP delivery and authenticated client space", () => {
-  test("POST /coordinator/retry and /deliver forward source and Decision ids", async () => {
+  test("POST /assistant/retry and /deliver forward source and Decision ids", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-deliver-http-"));
     paths.push(dir);
     const service = {
@@ -170,7 +170,7 @@ describe("HTTP delivery and authenticated client space", () => {
     const { base, server } = await serveApi(service);
     servers.push(server);
 
-    const retried = await post(base, { message: "msg_source" }, "/coordinator/retry");
+    const retried = await post(base, { message: "msg_source" }, "/assistant/retry");
     expect(retried).toEqual({ status: 200, body: { retried: "msg_source" } });
     const delivered = await post(base, { decisionId: "dc_authorized" }, "/deliver");
     expect(delivered).toEqual({ status: 200, body: { delivered: "dc_authorized" } });

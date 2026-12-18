@@ -19,7 +19,7 @@ const configDir = join(scratch, "config");
 // Every configuration file lives where the service expects it, so a write the page made itself
 // would show up here.
 const settingsPath = join(configDir, "settings.json");
-const coordinatorPath = join(configDir, "coordinator.json");
+const assistantPath = join(configDir, "assistant.json");
 const sourcesPath = join(configDir, "sources.json");
 mkdirSync(stateDir, { recursive: true });
 mkdirSync(configDir, { recursive: true });
@@ -48,12 +48,12 @@ const POLL_ITEM = {
   created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
 };
 const service = new CollieService({
-  stateDir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+  stateDir, configDir, ruleset, settingsPath, assistant: { settingsPath: assistantPath },
   agent: { run: async () => [] },
   // The Connections page's Poll now reads a source; here it reads a known object instead of the network.
   poll: { fetchItems: async () => [POLL_ITEM] },
   // A polled Event goes to a judgment; this page test is about the page, so the judgment is a stub
-  // that asks a question instead of needing a configured Coordinator runner.
+  // that asks a question instead of needing a configured Assistant runner.
   decide: async () => ({
     decision: null,
     request: { kind: "question", prompt: "这条事件需要怎么处理？", context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null },
@@ -349,7 +349,7 @@ describe("Settings › Workspace", () => {
     const shown = texts();
     expect(shown).toContain("Notify");
     expect(shown).toContain("Alerts on this device");
-    expect(shown).toContain("What reaches you from this space's Coordinator. Tasks always alert.");
+    expect(shown).toContain("What reaches you from this space's Assistant. Tasks always alert.");
     expect(shown).toContain("Off: this device gets no alerts.");
     expect(shown.filter((text) => text === "Inherited from Default")).toHaveLength(2);
     expect(byId("ws-notify-level-all")).not.toBeNull();
@@ -362,29 +362,29 @@ describe("Settings › Workspace", () => {
     expect(texts()).toContain("Set for this space ·");
   });
 
-  test("role, Coordinator and ingress writes are queued for the service, never written by the page", async () => {
+  test("role, Assistant and ingress writes are queued for the service, never written by the page", async () => {
     const before = readFileSync(settingsPath, "utf8");
     view.saveRole("reviewer", { model: "sonnet", effort: "high" }, cx);
-    view.saveCoordinator({ effort: "xhigh" }, cx);
+    view.saveAssistant({ effort: "xhigh" }, cx);
     view.saveIngress({ source: "gitlab", value: { adapter: "gitlab", space: "alpha" } }, cx);
     await settle();
 
     const posted = queued();
     expect(posted.some((item) => item.kind === "role" && item.key === "model" && item.value === "sonnet")).toBe(true);
     expect(posted.some((item) => item.kind === "role" && item.key === "effort" && item.value === "high")).toBe(true);
-    expect(posted.some((item) => item.kind === "coordinator" && item.key === "effort" && item.value === "xhigh")).toBe(true);
+    expect(posted.some((item) => item.kind === "assistant" && item.key === "effort" && item.value === "xhigh")).toBe(true);
     expect(posted.some((item) => item.kind === "ingress" && item.source === "gitlab")).toBe(true);
     // The page wrote none of the three files itself: it posted them, and the service applied them.
     expect(JSON.parse(readFileSync(settingsPath, "utf8")).everywhere.roles.reviewer)
       .toEqual({ model: "sonnet", effort: "high" });
-    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator).toEqual({ effort: "xhigh" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant).toEqual({ effort: "xhigh" });
     expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources.gitlab.space).toBe("alpha");
 
     await tick();
 
     // The tabs read the service's snapshot, not the files they used to open themselves.
     expect(view.roleRunners.reviewer).toEqual({ value: { model: "sonnet", effort: "high" }, source: "everywhere", own: true });
-    expect(view.coordinatorRunner).toEqual({ value: { effort: "xhigh" }, source: "everywhere", own: true });
+    expect(view.assistantRunner).toEqual({ value: { effort: "xhigh" }, source: "everywhere", own: true });
     expect(view.ingressState.sources.gitlab).toEqual({ adapter: "gitlab", space: "alpha" });
     expect(view.pushedFrom).toBeNull();
   });

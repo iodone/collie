@@ -1,7 +1,7 @@
-// New space: the folder and machine a new space is made in, asked here. Opened by coordinator.js
+// New space: the folder and machine a new space is made in, asked here. Opened by assistant.js
 // newSpace (the + menu, the Spaces sidebar, Ctrl+Shift+N, through the tab bar), which finds that
 // machine's recent folders and home first (props { recent, machine, home }).
-// It draws its own panel (frame "none"), centered, at the sizes coordinator.js NEWSPACE names.
+// It draws its own panel (frame "none"), centered, at the sizes assistant.js NEWSPACE names.
 // On another machine, folders are looked up there. Create asks the tab bar to make the space and
 // land in it (shared "collie.spacereq"), so the work isn't cut short by this dialog closing.
 
@@ -13,7 +13,7 @@ import { INITIAL_WORKDIR, submitWorkdir } from "./workdir.js";
 
 import { dialogFooter } from "./lib/ui.js";
 
-// The panel's parts, in px (coordinator.js NEWSPACE, the height the overlay gets).
+// The panel's parts, in px (assistant.js NEWSPACE, the height the overlay gets).
 const K = { pad: 18, title: 20, label: 16, gap: 4, field: 32, row: 31, buttons: 32, section: 16, note: 24 };
 const SHOWN = 5;
 const REQ = "collie.spacereq";
@@ -113,8 +113,8 @@ export default class NewSpace extends View {
     });
   }
 
-  // Makes the folder when it isn't there, then asks the tab bar for the space (coordinator.js
-  // createSpace: its Coordinator tab, on the machine's Collie settings) and closes.
+  // Makes the folder when it isn't there, then asks the tab bar for the space (assistant.js
+  // createSpace: its Assistant tab, on the machine's Collie settings) and closes.
   create(cx) {
     const folder = this.folder();
     this.error = "";

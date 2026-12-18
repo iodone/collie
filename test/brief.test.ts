@@ -18,7 +18,7 @@ const decision = {
   }],
 };
 
-const dispatch = { kind: "coordinator", laneKey: "lane", space: "collie", input: event };
+const dispatch = { kind: "assistant", laneKey: "lane", space: "collie", input: event };
 
 describe("task brief", () => {
   test("renders the playbook metadata and path, never its body", () => {

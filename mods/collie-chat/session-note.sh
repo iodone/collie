@@ -1,7 +1,7 @@
 #!/bin/sh
 # SessionStart hook (Claude Code's settings.json, Codex's hooks.json): inside Herdr only
 # ($HC_TERMINAL_ID), tells the agent how the chat's reactions travel (mods/collie-chat log.js).
-# An Coordinator also gets its "Your settings" block; every agent (Coordinator, task worker, automation
+# An Assistant also gets its "Your settings" block; every agent (Assistant, task worker, automation
 # run, agent tab) gets Shepherdr's Reactions for its space: when and how to react, or never
 # (collie _session-note, which notes on its terminal what it was told). Outside Herdr it says nothing.
 [ -n "${HC_TERMINAL_ID:-}" ] || exit 0

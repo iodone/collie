@@ -3,17 +3,17 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  coordinatorCliArgs, defaultRunner, enqueueCoordinatorJob, runCoordinator, validateCoordinatorResult,
-} from "../plugins/agent/coordinator.ts";
-import type { CoordinatorRunnerInput } from "../plugins/agent/coordinator.ts";
+  assistantCliArgs, defaultRunner, enqueueAssistantJob, runAssistant, validateAssistantResult,
+} from "../plugins/agent/assistant.ts";
+import type { AssistantRunnerInput } from "../plugins/agent/assistant.ts";
 
-const rolePromptRef = resolve(new URL("../templates/coordinator.md", import.meta.url).pathname);
+const rolePromptRef = resolve(new URL("../templates/assistant.md", import.meta.url).pathname);
 const paths: string[] = [];
-const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-coordinator-")); paths.push(path); return path; };
+const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-assistant-")); paths.push(path); return path; };
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 const job = {
   id: "ca_1", space: { primary: "alpha" },
-  instruction: { role_prompt_ref: rolePromptRef, output_contract: "urn:collie:coordinator-result:v1" },
+  instruction: { role_prompt_ref: rolePromptRef, output_contract: "urn:collie:assistant-result:v1" },
 };
 const noop = {
   decision: {
@@ -33,19 +33,19 @@ const question = {
   message: null,
 };
 
-describe("one-shot Coordinator", () => {
+describe("one-shot Assistant", () => {
   test("uses headless CLI modes with the configured model and effort", () => {
-    expect(coordinatorCliArgs({ cli: "codex", model: "gpt-5", effort: "high" }))
+    expect(assistantCliArgs({ cli: "codex", model: "gpt-5", effort: "high" }))
       .toEqual(["exec", "--json", "-", "--model", "gpt-5", "-c", 'model_reasoning_effort="high"']);
-    expect(coordinatorCliArgs({ cli: "claude", model: "default", effort: "medium" }))
+    expect(assistantCliArgs({ cli: "claude", model: "default", effort: "medium" }))
       .toEqual(["-p", "--output-format", "json", "--strict-mcp-config", "--effort", "medium"]);
   });
 
-  test("passes configured speed and permissions to one-shot Coordinators", () => {
-    expect(coordinatorCliArgs({ cli: "codex", fast: false, perm: "read-only" })).toEqual([
+  test("passes configured speed and permissions to one-shot Assistants", () => {
+    expect(assistantCliArgs({ cli: "codex", fast: false, perm: "read-only" })).toEqual([
       "exec", "--json", "-", "-c", 'service_tier="default"', "-s", "read-only", "-a", "on-request",
     ]);
-    expect(coordinatorCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
+    expect(assistantCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
       "-p", "--output-format", "json", "--strict-mcp-config", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
     ]);
   });
@@ -60,9 +60,9 @@ describe("one-shot Coordinator", () => {
     await expect(pending).rejects.toThrow("provider waiting");
   });
 
-  test("完整最终 CoordinatorResult 输出后立即完成，不等待卡住的进程退出", async () => {
+  test("完整最终 AssistantResult 输出后立即完成，不等待卡住的进程退出", async () => {
     const line = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(noop) } });
-    const output = await runCoordinator(job, { cli: "codex" }, {
+    const output = await runAssistant(job, { cli: "codex" }, {
       timeoutMs: 1_000,
       run: (input) => defaultRunner({
         ...input,
@@ -73,7 +73,7 @@ describe("one-shot Coordinator", () => {
     expect(output.result).toEqual(noop);
   });
 
-  test("不完整的 CoordinatorResult 输出仍按超时失败", async () => {
+  test("不完整的 AssistantResult 输出仍按超时失败", async () => {
     const line = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: '{"decision":' } });
     const pending = defaultRunner({
       command: process.execPath,
@@ -92,9 +92,9 @@ describe("one-shot Coordinator", () => {
     expect(output).toBe(realpathSync(cwd));
   });
 
-  test("passes the role and job to a fresh process and validates CoordinatorResult", async () => {
-    const calls: CoordinatorRunnerInput[] = [];
-    const output = await runCoordinator(job, { cli: "codex", model: "default" }, {
+  test("passes the role and job to a fresh process and validates AssistantResult", async () => {
+    const calls: AssistantRunnerInput[] = [];
+    const output = await runAssistant(job, { cli: "codex", model: "default" }, {
       run: async (input) => {
         calls.push(input);
         return JSON.stringify({ ...noop, session_id: "session-1" });
@@ -103,17 +103,17 @@ describe("one-shot Coordinator", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toBe("codex");
     expect(calls[0].input).toContain("ca_1");
-    expect(calls[0].input).toContain("# Coordinator");
-    expect(calls[0].input).toContain("CoordinatorResult");
+    expect(calls[0].input).toContain("# Assistant");
+    expect(calls[0].input).toContain("AssistantResult");
     expect(calls[0].input).toContain(job.instruction.output_contract);
     expect(calls[0].timeoutMs).toBe(120_000);
     expect(output.session).toBe("session-1");
     expect(output.result).toEqual(noop);
   });
 
-  test("parses a fenced CoordinatorResult from JSONL output", async () => {
+  test("parses a fenced AssistantResult from JSONL output", async () => {
     const body = "```json\n" + JSON.stringify(noop) + "\n```";
-    const output = await runCoordinator(job, { cli: "codex" }, {
+    const output = await runAssistant(job, { cli: "codex" }, {
       run: async () => `${JSON.stringify({ type: "thread.started", thread_id: "thread-1" })}\n${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: body } })}`,
     });
     expect(output.session).toBe("thread-1");
@@ -123,29 +123,29 @@ describe("one-shot Coordinator", () => {
   test("同一 space 的一次性 job 串行：后一个等前一个结束", async () => {
     const gate = Promise.withResolvers<void>();
     const order: string[] = [];
-    const first = enqueueCoordinatorJob("queue", async () => {
+    const first = enqueueAssistantJob("queue", async () => {
       order.push("a1");
       await gate.promise;
       order.push("a2");
     });
-    const second = enqueueCoordinatorJob("queue", async () => { order.push("b"); });
+    const second = enqueueAssistantJob("queue", async () => { order.push("b"); });
     gate.resolve();
     await Promise.all([first, second]);
     expect(order).toEqual(["a1", "a2", "b"]);
   });
 });
 
-describe("CoordinatorResult validation", () => {
+describe("AssistantResult validation", () => {
   const options = { space: "alpha", at: "2026-12-03T00:00:00Z" };
 
   test("accepts an independent Question without kernel-owned identities", () => {
-    expect(validateCoordinatorResult(question, options)).toEqual(question);
+    expect(validateAssistantResult(question, options)).toEqual(question);
   });
 
   test("accepts a Chat-only natural message without inferring its origin", async () => {
     const message = { decision: null, request: null, message: "已记录。" };
-    expect(validateCoordinatorResult(message, options)).toEqual(message);
-    const output = await runCoordinator({ ...job, origin: "event" }, { cli: "codex" }, {
+    expect(validateAssistantResult(message, options)).toEqual(message);
+    const output = await runAssistant({ ...job, origin: "event" }, { cli: "codex" }, {
       run: async () => JSON.stringify(message),
     });
     expect(output.result).toEqual(message);
@@ -155,7 +155,7 @@ describe("CoordinatorResult validation", () => {
     // A model that omits `message` and writes a long `why` still made a decision: the envelope's
     // spelling is repaired, and the summary is cut to the cap the schema states.
     const long = "x".repeat(160);
-    const normalized = validateCoordinatorResult({
+    const normalized = validateAssistantResult({
       decision: { why: long, actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } },
       request: null,
     }, options);
@@ -164,9 +164,9 @@ describe("CoordinatorResult validation", () => {
   });
 
   test("rejects an all-null result and blank messages", () => {
-    expect(() => validateCoordinatorResult({ decision: null, request: null, message: null }, options))
+    expect(() => validateAssistantResult({ decision: null, request: null, message: null }, options))
       .toThrow("at least one");
-    expect(() => validateCoordinatorResult({ decision: null, request: null, message: "  \n" }, options))
+    expect(() => validateAssistantResult({ decision: null, request: null, message: "  \n" }, options))
       .toThrow("invalid");
   });
 
@@ -175,17 +175,17 @@ describe("CoordinatorResult validation", () => {
       { state: "open" }, { settled: null }, { card: null }, { human_boundary: null },
       { ack: null }, { decision_ref: "dc_previous01" },
     ]) {
-      expect(() => validateCoordinatorResult({
+      expect(() => validateAssistantResult({
         ...noop, decision: { ...noop.decision, ...legacy },
       }, options)).toThrow("invalid");
     }
   });
 
   test("validates v2 action and Request shapes while leaving guard checks to the kernel", () => {
-    expect(() => validateCoordinatorResult({
+    expect(() => validateAssistantResult({
       ...noop, decision: { ...noop.decision, actions: [{ kind: "spawn_task", risk_tags: [] }] },
     }, options)).toThrow("invalid");
-    expect(() => validateCoordinatorResult({
+    expect(() => validateAssistantResult({
       ...question, request: { ...question.request, kind: "approval" },
     }, options)).toThrow("invalid");
   });

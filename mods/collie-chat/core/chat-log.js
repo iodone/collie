@@ -91,7 +91,7 @@ BEGIN { pos = base; first = base; msgs = 0 }
   }
   keep = 0
   if (index(head, "\"isSidechain\":false")) {
-    if (index(line, "\"type\":\"user\",\"message\"") || index(line, "\"type\":\"coordinator\",\"uuid\"") || (index(line, "\"type\":\"attachment\",\"uuid\"") && index(line, "\"queued_command\""))) keep = 1
+    if (index(line, "\"type\":\"user\",\"message\"") || index(line, "\"type\":\"assistant\",\"uuid\"") || (index(line, "\"type\":\"attachment\",\"uuid\"") && index(line, "\"queued_command\""))) keep = 1
   } else if (index(head, "\"type\":\"response_item\"")) {
     if (index(head, "\"type\":\"message\"") || index(head, "_call\"")) keep = 1
   } else if (index(head, "\"type\":\"event_msg\"")) {
@@ -172,9 +172,9 @@ const CODEX_INJECTED = /^\s*(# AGENTS\.md instructions|<(environment_context|use
 //   the agent   <hc react="👀" to="first words of the person's message"/>   on a line of its own
 //               <hc no-reply/>   a reply that is only this shows nothing (<no-reply> too); on an Autopilot
 //               wake <hc no-reply why="Waiting on your Accept of TG-2"/> puts its why on the wake's line
-// Task news Herdr sends an Coordinator (collie's news_pass) is one <herdr-news> tag per line:
+// Task news Herdr sends an Assistant (collie's news_pass) is one <herdr-news> tag per line:
 // each is a news item of its own ({ kind: "news", ref, event, text }), shown as a slim line in
-// an Coordinator's chat (mods/collie-chat newsLines()); the tags themselves never show.
+// an Assistant's chat (mods/collie-chat newsLines()); the tags themselves never show.
 // None of these lines show in the chat; the reactions show on the messages they name.
 // A value ends at the quote before the next attribute or the tag's end, so a quote inside it
 // (an agent quoting the person's "words" in to=) doesn't break the line (SHEP-47).
@@ -238,7 +238,7 @@ function replyOf(t) {
 }
 
 // Where a message has code, fenced (```) or inline (`…`): [[start, end]]. Herdr's own tags never start inside code: a
-// role template's or brief's examples there (coordinator.md's <herdr-news> lines) are words, not tags (#589). A real
+// role template's or brief's examples there (assistant.md's <herdr-news> lines) are words, not tags (#589). A real
 // tag may hold code (a failed check's log): only where it starts counts.
 function codeRanges(t) {
   return [...String(t).matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g)].map((m) => [m.index, m.index + m[0].length]);
@@ -260,7 +260,7 @@ function newsOf(t) {
 
 // An Autopilot wake (collie's <herdr-autopilot reason=…>): { reason }, else null. Its words never show; the chat
 // shows one quiet line for it (pilotLine()).
-// Only a message that is the wake itself (the CLI may wrap it as pasted): an Coordinator's brief shows the tag as an example.
+// Only a message that is the wake itself (the CLI may wrap it as pasted): an Assistant's brief shows the tag as an example.
 function pilotOf(t) {
   const m = /^<herdr-autopilot\b([^>]*)>/.exec(String(t).replace(/<\/?pasted_content\b[^>]*>/g, "").trim());
   return m ? { reason: unattr(/\breason="([^"]*)"/.exec(m[1])?.[1] ?? "") } : null;
@@ -312,14 +312,14 @@ function cleanWords(t) {
   }
   if (INJECTED.test(t)) return null;
   t = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/<\/?pasted_content\b[^>]*>\n?/g, "");
-  // Another Coordinator's message (collie tell-coordinator): <herdr-assistant from="mac/t13" machine="mac"
+  // Another Assistant's message (collie tell-assistant): <herdr-assistant from="mac/t13" machine="mac"
   // space="Home" can-reply="no">text</herdr-assistant>, the whole message (the CLI may wrap it as pasted).
   const peer = /^\s*<herdr-assistant\b([^>]*)>([\s\S]*?)<\/herdr-assistant\s*>\s*$/.exec(t);
   if (peer) {
     const at = (k) => unattr(new RegExp(`\\b${k}="([^"]*)"`).exec(peer[1])?.[1] ?? "");
     const from = at("from");
     if (from) return { text: peer[2].replace(/&lt;\/herdr-assistant/g, "</herdr-assistant").trim(), from,
-      coordinator: { machine: at("machine"), space: at("space"), reply: at("can-reply") === "yes" } };
+      assistant: { machine: at("machine"), space: at("space"), reply: at("can-reply") === "yes" } };
   }
   // Task mentions (#4) come with a tag line each for the agent; the chat shows the "#4".
   t = replaceOutsideCode(t, /<hc task="[^"]*"[^>]*>[\s\S]*?<\/hc>\n?/g, "");
@@ -358,7 +358,7 @@ function claudeUser(c) {
   if (!parts.length) return images ? { text: "", images } : null;
   const reactions = parts.flatMap((p) => p.reactions ?? []), news = parts.flatMap((p) => p.news ?? []);
   const pilot = parts.find((p) => p.pilot)?.pilot;
-  return { text: parts.map((p) => p.text).filter(Boolean).join("\n\n"), from: parts[0].from, ...(parts[0].coordinator ? { coordinator: parts[0].coordinator } : {}), images, reactions, news, ...(pilot ? { pilot } : {}),
+  return { text: parts.map((p) => p.text).filter(Boolean).join("\n\n"), from: parts[0].from, ...(parts[0].assistant ? { assistant: parts[0].assistant } : {}), images, reactions, news, ...(pilot ? { pilot } : {}),
     replyTo: parts[0].replyTo, quoted: parts[0].quoted, rest: parts[0].rest };
 }
 
@@ -381,13 +381,13 @@ const short = (p) => {
 const clip = (s, n = 90) => { s = String(s ?? "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 
 // The messages a shell command sends other agents: [{ to, text, how }], how "hc" (`hc send [flags] <terminal>
-// <text>`, to a terminal) or "assistant" (`collie tell-coordinator <address or space> <text>`). Read with a small
+// <text>`, to a terminal) or "assistant" (`collie tell-assistant <address or space> <text>`). Read with a small
 // shell lexer: quotes, escapes, `;` `&&` `||` `|` and new lines between commands, heredoc bodies skipped, and a text
 // given as "$VAR" taken from a VAR=… set earlier in the same command. A text it can't know is left out.
 const VALUED = new Set(["--if", "--timeout", "--on"]);
 export function sendsOf(command) {
   const s = String(command ?? "");
-  if (!/\b(hc|collie)\b/.test(s) || !/\b(send|tell-coordinator)\b/.test(s)) return [];
+  if (!/\b(hc|collie)\b/.test(s) || !/\b(send|tell-assistant)\b/.test(s)) return [];
   const cmds = [], vars = new Map();
   let words = [], w = null, i = 0, heredocs = [];
   // w: { text, var? (the word was only $NAME) }
@@ -565,10 +565,10 @@ function codexStep(name, args) {
 //   (images: how many were sent; paths: where the ones Claude Code read from files came from;
 //   replyTo: the start of the message it answers)
 //   { kind: "mark", id }  (a message of only reactions: ends the turn, shows nothing)
-//   { kind: "news", id, at, ref, event, text }  (one line of task news Herdr told an Coordinator)
+//   { kind: "news", id, at, ref, event, text }  (one line of task news Herdr told an Assistant)
 //   { kind: "sent", id, at, to, text, how }  (a message the agent sent another agent: sendsOf())
-//   a user item's from: who sent it (another agent's address); coordinator: { machine, space, reply } when it is
-//   another Coordinator's (<herdr-assistant>)
+//   a user item's from: who sent it (another agent's address); assistant: { machine, space, reply } when it is
+//   another Assistant's (<herdr-assistant>)
 //   { kind: "pilot", id, at, reason, steps, said, quiet }  (an Autopilot wake, its quiet line: pilotLine())
 //   { kind: "tools", id, steps: [{ id, kind, line, out? }] }  (calls in a row, between texts;
 //                                             out: where the call's result line is)
@@ -668,7 +668,7 @@ export class Conversation {
     for (const r of u?.reactions ?? []) this.react("you", r);
     // Task news: an item per line, at the moment Herdr told it.
     (u?.news ?? []).forEach((n, i) => this.push({ kind: "news", id: `${id}:n${i}`, at: u.at, ...n }));
-    // An Autopilot wake: its line, which what the Coordinator then does fills in (pilotLine()); anything else said to it
+    // An Autopilot wake: its line, which what the Assistant then does fills in (pilotLine()); anything else said to it
     // ends that wake's watch.
     this.pilot = null;
     if (u?.pilot) {
@@ -685,7 +685,7 @@ export class Conversation {
       replyTo = u.quoted;
       text = u.rest;
     }
-    this.push({ kind: "user", id, text, replyTo, from: u.from, ...(u.coordinator ? { coordinator: u.coordinator } : {}), at: u.at, images: u.images || 0 });
+    this.push({ kind: "user", id, text, replyTo, from: u.from, ...(u.assistant ? { assistant: u.assistant } : {}), at: u.at, images: u.images || 0 });
     this.doing = null;
   }
 
@@ -798,7 +798,7 @@ export class Conversation {
         continue;
       }
       const a = tagOf(line);
-      // <no-reply> too (an Coordinator's answer to task news it has nothing to add to).
+      // <no-reply> too (an Assistant's answer to task news it has nothing to add to).
       if (!(a && "no-reply" in a) && !/^<hc\s+no-reply\s*\/>/.test(line.trim()) && !/^<\/?no-reply\b/.test(line.trim())) out.push(line);
       else if (this.pilot) { this.pilot.quiet = true; if (a?.why) this.pilot.why = unattr(a.why); }
     }

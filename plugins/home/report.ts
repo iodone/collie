@@ -8,7 +8,7 @@ import {existsSync, readdirSync, realpathSync, statSync} from "node:fs";
 import {basename, join} from "node:path";
 import {LEFTOVER_MS, stuckRows, topRows, type Json} from "../../kernel/home.ts";
 import {sampleMachine} from "../machine/sample.ts";
-import {coordinatorIn} from "../herdr/launch.ts";
+import {assistantIn} from "../herdr/launch.ts";
 import {isTaskList, readList, storeFiles, type StoreRoot} from "../task/store.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
 
@@ -86,7 +86,7 @@ export function leftoverWorktrees(input: { root: StoreRoot; worktrees: string; h
   return out;
 }
 
-/** This machine's facts: {home, at, space?, coordinator?, news?, health, top, stuck, worktrees}.
+/** This machine's facts: {home, at, space?, assistant?, news?, health, top, stuck, worktrees}.
  *  candidates: [[space id, folder]] of this machine's spaces; the first at the home folder is
  *  the home space. since: news log lines after this time (ms). */
 export async function localReport(input: {
@@ -98,7 +98,7 @@ export async function localReport(input: {
   const space = (input.candidates ?? []).find(([, folder]) => folder && realpathSync(folder) === real)?.[0] ?? null;
   if (space) {
     out.space = space;
-    out.coordinator = await coordinatorIn(input.run, space);
+    out.assistant = await assistantIn(input.run, space);
   }
   if (input.since !== null && input.since !== undefined) {
     const log = readPassState(input.root.db, "newslog").entries;
@@ -135,7 +135,7 @@ export async function remoteReport(input: {
   return data;
 }
 
-/** Whether machine `key` ("local" or its name) has a home Coordinator: its own setting, else on
+/** Whether machine `key` ("local" or its name) has a home Assistant: its own setting, else on
  *  for this computer only. */
 export function homeOn(cfg: Json, key: string): boolean {
   const value = ((cfg.machines ?? {})[key] ?? {}).home;

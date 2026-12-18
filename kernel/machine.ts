@@ -13,7 +13,7 @@ export type Sample = {
  *  fullest disk (home, /tmp) is over this share (%). A limit set to null is off. */
 export const HOLD: Record<string, number | null> = { start_load: 1.0, start_memory: 80, start_disk: 90 };
 
-/** What the home Coordinator is told about: the 1-minute load over this many times the cores, or
+/** What the home Assistant is told about: the 1-minute load over this many times the cores, or
  *  memory or the fullest disk over this share (%). */
 export const ALERT = { load: 1.5, memory: 90, disk: 90 };
 

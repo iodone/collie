@@ -55,7 +55,7 @@ describe("collie autopilot", () => {
     expect(on.text).toContain("Autopilot is on:");
     const record = (readState(box.root).spaces as Record<string, Json>).sp1;
     expect([record.on, record.name, record.folder]).toEqual([true, "Collie", join(box.dir, "folder")]);
-    // Its first wake goes now, queued until its Coordinator is idle: with no Coordinator here it waits.
+    // Its first wake goes now, queued until its Assistant is idle: with no Assistant here it waits.
     expect(record.pending).toBeTruthy();
     expect(on.text).toContain("First wake queued:");
     // Everywhere's heartbeat file is written with its starter.
@@ -82,7 +82,7 @@ describe("collie autopilot", () => {
     expect((readState(box.root).spaces as Record<string, Json>).sp1.on).toBe(true);
     await expect(switchCommand({ ...options(box, ["--everywhere"]), sub: "on" })).rejects.toThrow("pass --space");
     await expect(switchCommand({ ...options(box, ["--everywhere"]), sub: "run-now" }))
-      .rejects.toThrow("Run now wakes one space's Coordinator: pass --space.");
+      .rejects.toThrow("Run now wakes one space's Assistant: pass --space.");
   });
 
   test("set writes what a space sets itself, and default follows Everywhere again", async () => {

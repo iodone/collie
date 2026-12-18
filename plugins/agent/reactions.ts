@@ -1,4 +1,4 @@
-// Reactions on the wire: what a new session of an agent that isn't an Coordinator is taught, and
+// Reactions on the wire: what a new session of an agent that isn't an Assistant is taught, and
 // what a running one is told once when the setting changes for its space. IO only.
 
 import {statSync} from "node:fs";
@@ -12,7 +12,7 @@ import {bare} from "../../kernel/settings.ts";
 import {settingsPath} from "../state/files.ts";
 import {readPassState, writePassState} from "../state/pass-state.ts";
 import type {StoreRoot} from "../task/store.ts";
-import {isCoordinator} from "../herdr/launch.ts";
+import {isAssistant} from "../herdr/launch.ts";
 import {newsSend} from "./news.ts";
 import type {ScreenReader} from "./screen.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
@@ -20,11 +20,11 @@ import type {Json} from "./provider.ts";
 
 const EVERY_MS = 60_000; // looked at again this often, and at once when the settings file changes
 
-/** The space an agent works for: its terminal's label (an Coordinator's, a task's), else the space
+/** The space an agent works for: its terminal's label (an Assistant's, a task's), else the space
  *  whose folder holds its folder (a plain agent tab), else null (Everywhere's). */
 export function spaceOf(terminal: Json | null | undefined, d: Json): string | null {
   const labels = terminal?.labels ?? {};
-  for (const key of [LABELS.space, LABELS.coordinatorSpace, LABELS.taskSpace]) {
+  for (const key of [LABELS.space, LABELS.assistantSpace, LABELS.taskSpace]) {
     if (labels[key]) return String(labels[key]);
   }
   if (!terminal?.cwd) return null;
@@ -39,7 +39,7 @@ export function spaceOf(terminal: Json | null | undefined, d: Json): string | nu
   return best ? best[0] : null;
 }
 
-/** What a new session of an agent that isn't an Coordinator (a task worker, an automation's run, an
+/** What a new session of an agent that isn't an Assistant (a task worker, an automation's run, an
  *  agent tab) is told: when and how with Reactions on in its space, never with them off. */
 export async function agentNote(input: { terminal: string; agent: Json; d: Json; run: RuntimeRunner }): Promise<string> {
   const space = spaceOf(input.agent, input.d);
@@ -48,7 +48,7 @@ export async function agentNote(input: { terminal: string; agent: Json; d: Json;
   return (on ? GUIDE : OFF) + (feedbackOn(space, input.d) ? `\n${AGENT_NOTE}` : "");
 }
 
-/** The live agents here its hook taught (labelled), Coordinators left out: theirs is the settings pass. */
+/** The live agents here its hook taught (labelled), Assistants left out: theirs is the settings pass. */
 export async function agents(run: RuntimeRunner): Promise<string[]> {
   const found: string[] = [];
   for (const value of ["on", "off"]) {
@@ -71,7 +71,7 @@ function looked(input: { db: Database; now: number; settings: string }): boolean
   return true;
 }
 
-/** Tells each live agent here that isn't an Coordinator once when Reactions changed for its space
+/** Tells each live agent here that isn't an Assistant once when Reactions changed for its space
  *  since it was last taught (its label). One started before this (no label) isn't told: its next
  *  start teaches it. quiet: the news pass's {address: {turn, at}}, so a no-reply leaves a read
  *  chat read. */
@@ -81,7 +81,7 @@ export async function reactionsPass(input: {
   if (!looked({ db: input.root.db, now: input.now, settings: settingsPath() })) return;
   for (const address of await agents(input.run)) {
     const terminal = JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null") ?? {};
-    if (terminal.state !== "live" || isCoordinator(terminal)) continue;
+    if (terminal.state !== "live" || isAssistant(terminal)) continue;
     const labels = terminal.labels ?? {};
     const space = spaceOf(terminal, input.d);
     const want = reactionsOn(space, input.d) ? "on" : "off";

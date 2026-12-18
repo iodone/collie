@@ -8,7 +8,7 @@
 | 对象 | 作用 |
 |:--|:--|
 | **Input** | 进入判断面的一条记录（`urn:collie:input:v1`）：外部系统的、人的、任务层的都是它。`origin` 是谁说的（`event` / `human` / `collie`），`source` 是发送者的名字；外部系统的输入按 `source + key` 去重。 |
-| **CoordinatorResult** | `{ decision, request, message }` 结果信封；至少一项非空，让独立提问无需伪造执行 Decision |
+| **AssistantResult** | `{ decision, request, message }` 结果信封；至少一项非空，让独立提问无需伪造执行 Decision |
 | **Decision** | `urn:collie:decision:v2` 的不可变判断：执行动作是投递、续接、delivery 或 noop，问人是 `ask` 动作；没有生命周期 |
 | **ask** | Decision 的 `ask` 动作：`question / approval` 两种，内容不可变；approval 通过 `action_ref` 指向另一条 Decision 的 guarded action |
 | **Reply** | `type=human.reply` 的不可变人类 Message；回答 ask 时携带匹配的 `request_id`（那条 ask Decision 的 id），不自动生成新的判断 |
@@ -19,7 +19,7 @@
 | **Card** | Work / ask / Reply / Suggestion 的无状态渲染，不保存 `open / answered / closed` |
 | **Policy** | 内置默认 policy + 用户可编辑的 per-space policy（自然语言） |
 
-Card 不是新对象；Queue 也不是新对象，而是 Task 与当前 pending ask 的现算用户态视图。Coordinator 拥有业务判断；service 管理调用、校验、Task、ask / Reply 授权和 Delivery，Driver 不写 Decision。
+Card 不是新对象；Queue 也不是新对象，而是 Task 与当前 pending ask 的现算用户态视图。Assistant 拥有业务判断；service 管理调用、校验、Task、ask / Reply 授权和 Delivery，Driver 不写 Decision。
 
 ## 状态与事实
 
@@ -30,10 +30,10 @@ Work:     Todo | Working（kind=build/review/verify） | Needs you | Settled
 Suggestion / Card: read-only projections
 ```
 
-- Coordinator 分析中、排队、失败和重试属于 service 内部调用，不是 Decision phase，也不形成 Inbox Work。
+- Assistant 分析中、排队、失败和重试属于 service 内部调用，不是 Decision phase，也不形成 Inbox Work。
 - 正式 Decision 只在完整输出通过 schema 校验后写入；CLI 失败、无效输出和超时不产生 waiting Decision。
-- Coordinator 可以输出 Decision、提问或自然语言回复；service guard 可以为 Decision 动作写 Approval ask。headless Event 和交互式 Chat 都使用 CoordinatorResult 信封，service 把 `request` 写成一条带 `ask` 动作的 Decision，只有执行动作进入分发，message 只回到 Chat。
-- 点击 Reply 只写人类 Message。只有后续 Coordinator 决定投递、续接或 delivery 时才产生新 Decision；回答问题本身不产生 Decision。
+- Assistant 可以输出 Decision、提问或自然语言回复；service guard 可以为 Decision 动作写 Approval ask。headless Event 和交互式 Chat 都使用 AssistantResult 信封，service 把 `request` 写成一条带 `ask` 动作的 Decision，只有执行动作进入分发，message 只回到 Chat。
+- 点击 Reply 只写人类 Message。只有后续 Assistant 决定投递、续接或 delivery 时才产生新 Decision；回答问题本身不产生 Decision。
 - 普通 ready 验收不需要 ask，Task `ready` + Receipt 直接生成 Accept / Reply / Archive Suggestions。
 - Driver 只推进到 `ready`；Accept、Archive 或明确 drop 由 service 根据 Reply 终结为 `done`，rework 通过 `start` 复用同一 Task。外部 merged / commented 等结果来自 Delivery facts。
 - `failed` 不是 Task 状态。执行中断通过 Task running + stopped 事实显示 Interrupted；需要结构化选择时新增 ask。
@@ -49,10 +49,10 @@ Suggestion / Card: read-only projections
 1. **事件不可变**：Event 只追加；外部正文不拼进提示词。
 2. **判断不可变**：Decision 写入后不通过 revision 改变状态；续接创建新的 Decision。
 3. **答复不可变**：Reply 通过 `request_id` 对应原 ask Decision；高风险授权要求原 Approval ask 仍 current、未替代且未 snooze，Reply 为最终 accept，并匹配原不可变 guarded action。迟到 Reply 只保留历史，不执行失效动作。
-4. **一个判断者**：每 Space 一个 Coordinator；没有第二个 dispatcher。
+4. **一个判断者**：每 Space 一个 Assistant；没有第二个 dispatcher。
 5. **一个执行状态机**：只有 Task 持有执行生命周期；Work 四态是投影。
 6. **一个 Message 契约**：事件和人的消息共用 Message envelope；人的消息不伪造 Event。
-7. **policy 是人的**：Coordinator 只能起草，不能自改。
-8. **所有外部事件过 Coordinator**：外部事件统一交给 Coordinator 判断。
+7. **policy 是人的**：Assistant 只能起草，不能自改。
+8. **所有外部事件过 Assistant**：外部事件统一交给 Assistant 判断。
 9. **hops 熔断**：超过上限只记录来源并由 service guard 写 ask，不继续派发。
 10. **无兼容分支**：不保留旧 Decision / Card 生命周期、dual-read、dual-write、迁移器或旧恢复逻辑。

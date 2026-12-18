@@ -70,7 +70,7 @@ describe("the ported tree is every file shepherdr's chat has, adapted, and it lo
   });
 
   test("the mods are named as Collie's, and loaded", () => {
-    for (const [dir, title] of [["collie-chat", "Coordinator"], ["collie-chat-models", "Model menu"], ["collie-chat-react", "Reactions"], ["collie-chat-image", "Image"]]) {
+    for (const [dir, title] of [["collie-chat", "Assistant"], ["collie-chat-models", "Model menu"], ["collie-chat-react", "Reactions"], ["collie-chat-image", "Image"]]) {
       const mod = JSON.parse(readFileSync(join(MODS, dir, "mod.json"), "utf8"));
       expect([dir, mod.place, mod.title]).toEqual([dir, "none", title]);
     }
@@ -82,7 +82,7 @@ describe("the ported tree is every file shepherdr's chat has, adapted, and it lo
     const banned = [
       "mods/chat", "\"chat-models\"", "\"chat-react\"", "\"chat-image\"",
       "shared(\"chat.", "setShared(\"chat.", "mod: \"chat\"", ".mod === \"chat\"",
-      "mods/coordinator/restart.sh", "herdr-task", "herdr-artifact", "herdr-agent-state",
+      "mods/assistant/restart.sh", "herdr-task", "herdr-artifact", "herdr-agent-state",
       "mods/workspace-chrome", "mods/tasks/", "shepherdr-settings",
     ];
     for (const f of js) {

@@ -54,7 +54,7 @@ export function objectKey(object: InputObject): string {
 
 /** The lane an input is judged in: one per object, never one per source or per delivery. */
 export function laneKeyFor(object: InputObject): string {
-  return `coordinator:${objectKey(object)}`;
+  return `assistant:${objectKey(object)}`;
 }
 
 /** The key a Decision's occurrence and a lane's snapshot are counted by; one owner for both. */
@@ -71,7 +71,7 @@ export function sameObject(
 }
 
 /**
- * The flat shape the Coordinator judges from, and the one owner of it: a field added to the input
+ * The flat shape the Assistant judges from, and the one owner of it: a field added to the input
  * reaches both the job and the schema instead of one of them.
  */
 export function projectInput(input: Json): Json {
@@ -88,7 +88,7 @@ export function projectInput(input: Json): Json {
     // What the person asked for, and the repository they named: the judge sees both.
     ...(input.intent ? { intent: input.intent } : {}),
     ...(input.repodir ? { repodir: input.repodir } : {}),
-    // What the source says about the object, and what changed this time: the Coordinator judges
+    // What the source says about the object, and what changed this time: the Assistant judges
     // from these, not from the body.
     ...carried("state"), ...carried("author"), ...carried("labels"), ...carried("draft"),
     ...carried("assignees"), ...carried("reviewers"), ...carried("milestone"),

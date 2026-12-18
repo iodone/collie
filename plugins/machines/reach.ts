@@ -1,5 +1,5 @@
 // The reach map from this machine: its own node (herdr-core, the links it sees, its spaces and
-// live Coordinators, the ssh hosts its config and Tailscale name), checked over ssh, and the next
+// live Assistants, the ssh hosts its config and Tailscale name), checked over ssh, and the next
 // hops through each link that works. IO only; the routes are the kernel's.
 
 import {execFile} from "node:child_process";
@@ -72,12 +72,12 @@ export async function probeNode(input: {
         me.links!.push({ how: "herdr-core", to: machine.name, id: machine.id, target: machine.target, state: machine.state, ok: machine.state === "connected" });
       }
     }
-    // Coordinators: live terminals labelled herdr.role=coordinator, or started from the coordinator template.
+    // Assistants: live terminals labelled herdr.role=assistant, or started from the assistant template.
     const found = new Map<string, Json>();
-    for (const [args, filtered] of [[["--label", "herdr.role=coordinator"], true], [[], false]] as [string[], boolean][]) {
+    for (const [args, filtered] of [[["--label", "herdr.role=assistant"], true], [[], false]] as [string[], boolean][]) {
       for (const terminal of (await hc(["ls", "--json", ...args]))?.terminals ?? []) {
         if (String(terminal.address ?? "").includes("/") || terminal.state !== "live") continue;
-        if (filtered || terminal.template === "coordinator") found.set(terminal.address, terminal);
+        if (filtered || terminal.template === "assistant") found.set(terminal.address, terminal);
       }
     }
     const docs = join(process.env.XDG_STATE_HOME ?? join(home, ".local", "state"), "herdr-core", "default", "docs.json");
@@ -91,8 +91,8 @@ export async function probeNode(input: {
     for (const address of found.keys()) {
       const terminal = await hc(["get", address, "--json"]) ?? {};
       const labels = terminal.labels ?? {};
-      const space = labels["herdr.space"] ?? labels["herdr.coordinator.space"];
-      if (terminal.state !== "live" || !(labels["herdr.role"] === "coordinator" || terminal.template === "coordinator")) continue;
+      const space = labels["herdr.space"] ?? labels["herdr.assistant.space"];
+      if (terminal.state !== "live" || !(labels["herdr.role"] === "assistant" || terminal.template === "assistant")) continue;
       const known = names.get(space) ?? {};
       me.assistants.push({
         address, space, space_name: known.name ?? (basename(String(terminal.cwd ?? "")) || null),

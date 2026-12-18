@@ -1,4 +1,4 @@
-// Starting one agent for a task: an hc child of the Space's coordinator, reached through the Tasks
+// Starting one agent for a task: an hc child of the Space's assistant, reached through the Tasks
 // panel, labelled so every window and the service find it again.
 //
 // The adapter does the IO — herdr calls, the role's template file, the tracker — and the words come
@@ -25,56 +25,56 @@ const parse = (text: string): Json | null => {
   try { const value = JSON.parse(text || "{}"); return value && typeof value === "object" ? value as Json : null; } catch { return null; }
 };
 
-/** An Coordinator's terminal: its role label, or the template it runs as. */
-export const isCoordinator = (terminal: Json): boolean =>
-  terminal?.labels?.[LABELS.role] === "coordinator" || terminal?.template === "coordinator";
+/** An Assistant's terminal: its role label, or the template it runs as. */
+export const isAssistant = (terminal: Json): boolean =>
+  terminal?.labels?.[LABELS.role] === "assistant" || terminal?.template === "assistant";
 
-/** The live coordinators' addresses on this machine (without labels: hc get each). */
-export async function coordinators(run: RuntimeRunner): Promise<string[]> {
-  // Only coordinators get an hc get (labels): there can be thousands of terminals.
+/** The live assistants' addresses on this machine (without labels: hc get each). */
+export async function assistants(run: RuntimeRunner): Promise<string[]> {
+  // Only assistants get an hc get (labels): there can be thousands of terminals.
   const listed = JSON.parse(await run("hc", ["ls", "--json"]).catch(() => "{}") || "{}").terminals ?? [];
-  const found: Json[] = listed.filter((terminal: Json) => terminal.template === "coordinator");
-  const byRole = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
+  const found: Json[] = listed.filter((terminal: Json) => terminal.template === "assistant");
+  const byRole = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=assistant`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
   return [...new Set([...found, ...byRole]
     .filter((terminal: Json) => terminal.state === "live" && !String(terminal.address).includes("/"))
     .map((terminal: Json) => String(terminal.address)))];
 }
 
-/** A coordinator to report to, if it's still there (one that restarted has a new address). */
+/** A assistant to report to, if it's still there (one that restarted has a new address). */
 export async function liveParent(run: RuntimeRunner, address?: string | null): Promise<string | null> {
   if (!address) return null;
   const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
   return terminal && terminal.state === "live" ? address : null;
 }
 
-/** The tab a coordinator lives in, or null when the address isn't a coordinator. */
-export async function coordinatorTab(run: RuntimeRunner, address?: string | null): Promise<string | null> {
+/** The tab a assistant lives in, or null when the address isn't a assistant. */
+export async function assistantTab(run: RuntimeRunner, address?: string | null): Promise<string | null> {
   if (!address) return null;
   const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
-  if (!terminal || !isCoordinator(terminal)) return null;
-  return terminal.labels?.[LABELS.tab] ?? terminal.labels?.[LABELS.coordinatorTab] ?? null;
+  if (!terminal || !isAssistant(terminal)) return null;
+  return terminal.labels?.[LABELS.tab] ?? terminal.labels?.[LABELS.assistantTab] ?? null;
 }
 
-/** The Space's live coordinator on this machine, or null. */
-export async function coordinatorIn(run: RuntimeRunner, space?: string | null): Promise<string | null> {
+/** The Space's live assistant on this machine, or null. */
+export async function assistantIn(run: RuntimeRunner, space?: string | null): Promise<string | null> {
   if (!space) return null;
-  const listed = (parse(await run("hc", ["ls", "--json"]))?.terminals ?? []).filter((terminal: Json) => terminal.template === "coordinator");
-  const byRole = parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]))?.terminals ?? [];
+  const listed = (parse(await run("hc", ["ls", "--json"]))?.terminals ?? []).filter((terminal: Json) => terminal.template === "assistant");
+  const byRole = parse(await run("hc", ["ls", "--label", `${LABELS.role}=assistant`, "--json"]))?.terminals ?? [];
   const addresses = [...new Set([...listed, ...byRole]
     .filter((terminal: Json) => terminal.state === "live" && !String(terminal.address).includes("/"))
     .map((terminal: Json) => String(terminal.address)))];
   for (const address of addresses) {
     const terminal = parse(await run("hc", ["get", address, "--json"]).catch(() => "null"));
     if (!terminal || terminal.state !== "live") continue;
-    const spaces = [terminal.labels?.[LABELS.space], terminal.labels?.[LABELS.coordinatorSpace]];
+    const spaces = [terminal.labels?.[LABELS.space], terminal.labels?.[LABELS.assistantSpace]];
     if (spaces.includes(bare(space))) return address;
   }
   return null;
 }
 
-/** A task agent's parent: the given one while it's live, else the Space's coordinator. */
+/** A task agent's parent: the given one while it's live, else the Space's assistant. */
 export async function parentFor(run: RuntimeRunner, parent: string | null | undefined, space: string): Promise<string | null> {
-  return (await liveParent(run, parent)) ?? (await coordinatorIn(run, space));
+  return (await liveParent(run, parent)) ?? (await assistantIn(run, space));
 }
 
 /** The agent's hc name: driver-fold-4 (hc allows no @), never one a live terminal already has. */
@@ -150,7 +150,7 @@ export async function launchAgent(input: {
   const { run, machine } = input;
   // The caller resolved the parent (as begin does): resolving again would ask herdr twice.
   const parent = input.parent ?? null;
-  const tab = await coordinatorTab(run, parent);
+  const tab = await assistantTab(run, parent);
   const name = await agentName(run, input.ref);
   const agent = input.argv[0].split("/").at(-1)!;
 
@@ -158,7 +158,7 @@ export async function launchAgent(input: {
     "--label", `${LABELS.task}=${input.key}`,
     "--label", `${LABELS.taskSpace}=${bare(input.space)}`,
     "--label", `${LABELS.agent}=${agent}`,
-    ...(tab ? ["--label", `${LABELS.coordinator}=${tab}`] : []),
+    ...(tab ? ["--label", `${LABELS.assistant}=${tab}`] : []),
   ];
   const relation = parent ? ["--parent", parent, "--outlive-parent"] : ["--no-parent"];
   let command = ownArgv(input.resume ?? input.argv, { entry: machine.entry, browserPath: machine.browserPath });

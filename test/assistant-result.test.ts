@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coordinate } from "../kernel/coordinator.ts";
+import { coordinate } from "../kernel/assistant.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { humanInput } from "../kernel/input.ts";
@@ -36,7 +36,7 @@ const dispatchFor = (n: number, origin: "event" | "human" = "event") => {
   }) : {
     ...structuredClone(fixture), id, key: `result:${n}`, space_candidates: ["alpha"], hops: 0,
   };
-  return { kind: "coordinator" as const, laneKey: `lane:${n}`, space: "alpha", input: message };
+  return { kind: "assistant" as const, laneKey: `lane:${n}`, space: "alpha", input: message };
 };
 const spawn = (access = "edit", object?: { kind: string; id: string }) => ({
   kind: "spawn_task", risk_tags: [],
@@ -52,7 +52,7 @@ const question = (contextRef: string | null = null) => ({
 
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
-describe("public kernel CoordinatorResult", () => {
+describe("public kernel AssistantResult", () => {
   test("persists and returns a complete immutable Decision result", async () => {
     const ledger = scratch();
     const result = await coordinate(dispatchFor(1), {
@@ -64,7 +64,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(result.request).toBeNull();
     expect(result.message).toBeNull();
     expect(result.decision).toMatchObject({
-      space: "alpha", origin: "event", decided_by: "coordinator",
+      space: "alpha", origin: "event", decided_by: "assistant",
       why: "记录判断，无需行动", run: { kind: "build", task_ref: null },
       risk: { tags: [], requires_approval: false },
     });
@@ -84,7 +84,7 @@ describe("public kernel CoordinatorResult", () => {
       ...structuredClone(fixture), id: "msg_receipt0001", key: "rc_1", source: "collie",
       space_candidates: ["alpha"], hops: 0,
     };
-    await expect(coordinate({ kind: "coordinator", laneKey: "lane:receipt", space: "alpha", input: receipt }, {
+    await expect(coordinate({ kind: "assistant", laneKey: "lane:receipt", space: "alpha", input: receipt }, {
       ledger, ruleset, now: at,
       decide: () => envelope({ why: "再来一个", actions: [spawn()], run: { kind: "build", task_ref: null } }),
     })).rejects.toThrow(/receipt cannot spawn/);
@@ -118,7 +118,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(askOf(result.request)).toMatchObject({ kind: "question", prompt: "需要选择哪个目标？" });
     expect(result.request).toMatchObject({
       space: "alpha", input_ref: dispatchFor(3).input.id,
-      decided_by: "coordinator", decided_at: at().toISOString(),
+      decided_by: "assistant", decided_at: at().toISOString(),
     });
     expect(result.request?.id).toStartWith("dc_");
     // An ask is a Decision that asks; it acts on nothing.
@@ -343,7 +343,7 @@ describe("public kernel CoordinatorResult", () => {
       ledger, ruleset, now: at, activeTasks,
       decide: () => ({ decision: null, request: question(), message: null }),
     });
-    expect(questioned.request?.decided_by).toBe("coordinator");
+    expect(questioned.request?.decided_by).toBe("assistant");
     expect(questioned.decision).toBeNull();
   });
 
@@ -400,7 +400,7 @@ describe("public kernel CoordinatorResult", () => {
     expect(reopen(ledger).decisions.map((item) => item.id)).toEqual(["dc_existing01"]);
   });
 
-  test("budget exhaustion returns a system noop without waking the Coordinator", async () => {
+  test("budget exhaustion returns a system noop without waking the Assistant", async () => {
     const ledger = scratch();
     ledger.append("decision", {
       id: "dc_budget01", origin: "event", input_ref: "ev_budget01", decided_at: "2026-12-03T09:30:00Z",

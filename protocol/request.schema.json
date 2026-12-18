@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:collie:request:v1",
   "title": "Request",
-  "description": "Coordinator 写在 CoordinatorResult.request 里的提问提案；service 把它写成一条带 ask 动作的不可变 Decision，身份、来源和时间由 service 给。",
+  "description": "Assistant 写在 AssistantResult.request 里的提问提案；service 把它写成一条带 ask 动作的不可变 Decision，身份、来源和时间由 service 给。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -99,10 +99,10 @@
     },
     "created_by": {
       "enum": [
-        "coordinator",
+        "assistant",
         "system"
       ],
-      "description": "Coordinator 创建 Question，或 system guard 创建 Approval。"
+      "description": "Assistant 创建 Question，或 system guard 创建 Approval。"
     }
   },
   "allOf": [

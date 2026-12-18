@@ -8,7 +8,7 @@ import { openLedger } from "../plugins/state/ledger.ts";
 import { pointsAtOf, receiptOf } from "../kernel/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { humanInput } from "../kernel/input.ts";
-import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
+import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type AssistantResult } from "../kernel/assistant.ts";
 import { aboutOf, factRef, laneKeyFor, occurrenceKey, parseFactRef } from "../kernel/input-shape.ts";
 import { briefText } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
@@ -21,7 +21,7 @@ import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
 import { startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
-import { coordinatorConfig, enqueueCoordinatorJob, runCoordinator, type CoordinatorRunner } from "../plugins/agent/coordinator.ts";
+import { assistantConfig, enqueueAssistantJob, runAssistant, type AssistantRunner } from "../plugins/agent/assistant.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
@@ -74,14 +74,14 @@ import { autopilotPass } from "./flows/autopilot.ts";
 import { homePass } from "./flows/home.ts";
 import { newsPass } from "./flows/task-news.ts";
 import { retryPass } from "./flows/task-retry.ts";
-import { sessionNote } from "../plugins/agent/coordinator-settings.ts";
+import { sessionNote } from "../plugins/agent/assistant-settings.ts";
 import { backupPass, restoreSpaces } from "../plugins/backups/state.ts";
 import { askedCommand, ownCommand } from "../kernel/allow.ts";
 import { askCard } from "../plugins/herdr/ask.ts";
-import { restartCoordinator } from "../plugins/herdr/restart.ts";
+import { restartAssistant } from "../plugins/herdr/restart.ts";
 import { notReal } from "../plugins/runtime/env.ts";
 import { sendAlert } from "../plugins/herdr/alert.ts";
-import { directory, tell } from "../plugins/machines/coordinators.ts";
+import { directory, tell } from "../plugins/machines/assistants.ts";
 import { machinesPass } from "../plugins/machines/pass.ts";
 import { defaultSh, probeNode, reach, reachView } from "../plugins/machines/reach.ts";
 import { revivePass } from "./flows/task-revive.ts";
@@ -89,8 +89,8 @@ import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 import {
-  DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeCoordinatorRunner, NOTIFY_KEYS, POLICY_MAX,
-  resolveCoordinator, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setCoordinatorRunner,
+  DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeAssistantRunner, NOTIFY_KEYS, POLICY_MAX,
+  resolveAssistant, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setAssistantRunner,
   setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
 } from "../kernel/settings-model.ts";
 
@@ -146,7 +146,7 @@ export interface CollieServiceOptions {
   rolePromptRef?: string;
   workspaces?: Record<string, WorkspaceConfig>;
   delivery?: { gitlab?: DeliveryRunner; github?: DeliveryRunner; im?: DeliveryRunner };
-  coordinator?: { settings?: Json; settingsPath?: string; run?: CoordinatorRunner; timeoutMs?: number };
+  assistant?: { settings?: Json; settingsPath?: string; run?: AssistantRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
   settingsPath?: string;
   /** Where the page's settings snapshot is written; the state directory unless told otherwise. */
@@ -219,8 +219,8 @@ export class CollieService {
     return this.#options.settingsPath ?? join(this.configDir, "settings.json");
   }
 
-  #coordinatorPath(): string {
-    return this.#options.coordinator?.settingsPath ?? join(this.configDir, "coordinator.json");
+  #assistantPath(): string {
+    return this.#options.assistant?.settingsPath ?? join(this.configDir, "assistant.json");
   }
 
   /** Every Space the page can pick: those with a layer of their own, and those Collie acts in. */
@@ -228,13 +228,13 @@ export class CollieService {
     return [...new Set([...knownSpaces(this.#taskSettings()), ...Object.keys(this.#options.workspaces ?? {})])].sort();
   }
 
-  /** Everywhere's Coordinator runner and role runners, each with its layer and whether Everywhere
+  /** Everywhere's Assistant runner and role runners, each with its layer and whether Everywhere
    *  sets it: what the Settings page's Collaboration tab shows. */
   collaborationView(): Json {
     const asMap = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
     const settings = this.#taskSettings();
-    const coordinatorFile = this.#coordinatorSettings();
-    const ownCoordinator = asMap(asMap(coordinatorFile.everywhere).coordinator);
+    const assistantFile = this.#assistantSettings();
+    const ownAssistant = asMap(asMap(assistantFile.everywhere).assistant);
     const ownRoles = asMap(asMap(settings.everywhere).roles);
     const roles: Json = {};
     for (const role of this.collaboration.roleCatalog().roles) {
@@ -245,7 +245,7 @@ export class CollieService {
     }
     return {
       pushed_from: settings.pushed_from ?? null,
-      coordinator: { ...resolveCoordinator(coordinatorFile, null), own: Object.keys(ownCoordinator).length > 0 },
+      assistant: { ...resolveAssistant(assistantFile, null), own: Object.keys(ownAssistant).length > 0 },
       roles,
     };
   }
@@ -304,10 +304,10 @@ export class CollieService {
       if (isPushedCopy(settings)) {
         throw new Error("This machine's settings are a copy pushed from the machine whose window sets them: change them there.");
       }
-      if (input.file === "coordinator") {
-        if (!input.key) throw new Error("a coordinator setting needs a key");
-        const next = setCoordinatorRunner(this.#coordinatorSettings(), where, normalizeCoordinatorRunner({ [input.key]: input.value ?? null }));
-        this.#writeJson(this.#coordinatorPath(), next);
+      if (input.file === "assistant") {
+        if (!input.key) throw new Error("a assistant setting needs a key");
+        const next = setAssistantRunner(this.#assistantSettings(), where, normalizeAssistantRunner({ [input.key]: input.value ?? null }));
+        this.#writeJson(this.#assistantPath(), next);
         void this.refreshSettingsSnapshot();
         return this.workspaceSettings(readBack);
       }
@@ -326,7 +326,7 @@ export class CollieService {
         if (!input.role) throw new Error("a role setting needs a role");
         this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
       } else if (input.kind === "policy") {
-        // The Coordinator's standing instructions for this scope; an empty text deletes them.
+        // The Assistant's standing instructions for this scope; an empty text deletes them.
         this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
       } else {
         throw new Error(`unknown setting kind: ${input.kind}`);
@@ -473,7 +473,7 @@ export class CollieService {
     const settings = resolveNotify(this.#taskSettings(), { space });
     // This device shows nothing at all when its alerts are off.
     if (settings.alerts.value === false) return;
-    // A Task always alerts; what the Space's Coordinator pushes follows its Notify level.
+    // A Task always alerts; what the Space's Assistant pushes follows its Notify level.
     if (kind === "request" && settings.level.value === "off") return;
     notify(this.db, id, title, body);
   }
@@ -505,7 +505,7 @@ export class CollieService {
     this.#notify(decision.id, "New item", `${source} · ${title}`, decision.space ?? null, "task");
   }
 
-  #notifyResult(result: CoordinatorResult): void {
+  #notifyResult(result: AssistantResult): void {
     if (result.request && this.ledger.pendingAsks(this.#at()).some((ask) => ask.id === result.request?.id)) {
       this.#notify(result.request.id, "Needs your reply", askOf(result.request)?.prompt ?? "", result.request.space ?? null, "request");
     }
@@ -529,12 +529,12 @@ export class CollieService {
   }
 
   /** The one event boundary: the pipeline judges the Message, the service records and executes. */
-  async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: CoordinatorResult[] }> {
+  async handleEvent(event: Json, rules?: RelevanceRules): Promise<{ status: string; event: Json; results: AssistantResult[] }> {
     const verdict = judge(event, (message) => this.ingress.ingest(message), { rules: rules ?? this.#rulesFor(String(event.source ?? "")) });
     if (verdict.stage === "validate") throw new Error(verdict.reasons.join("; "));
     this.ledger.append("input", verdict.input);
     this.#projectIngress();
-    const results: CoordinatorResult[] = [];
+    const results: AssistantResult[] = [];
     const at = this.#at();
     if (verdict.stage === "relevance") {
       this.#dismiss(verdict.input, verdict.reason, verdict.laneKey, verdict.input.space_candidates?.[0] ?? null, at, verdict.opened);
@@ -553,7 +553,7 @@ export class CollieService {
     return { status: verdict.stage === "lane" ? verdict.verdict : verdict.stage === "relevance" ? "dismissed" : "accepted", event: verdict.input, results };
   }
 
-  async process(event: Json): Promise<CoordinatorResult[]> {
+  async process(event: Json): Promise<AssistantResult[]> {
     return (await this.handleEvent(event)).results;
   }
 
@@ -617,7 +617,7 @@ export class CollieService {
       tasks: withOwn(tasks, ownTasks, TASK_STORE_KEYS),
       notify: withOwn(notify, ownNotify, NOTIFY_KEYS),
       policy: {
-        // `value` is what the Coordinator reads for this scope; `own_text` is what this layer
+        // `value` is what the Assistant reads for this scope; `own_text` is what this layer
         // itself sets, which is what a Space's editor holds (empty means it inherits); `preset` is
         // Collie's own policy, which Everywhere's Reset puts back.
         ...resolvePolicy(settings, target),
@@ -989,7 +989,7 @@ export class CollieService {
       },
     };
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
+    const dispatch: Dispatch = { kind: "assistant", laneKey: laneKeyFor(message.object), space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -1023,17 +1023,17 @@ export class CollieService {
       this.#runtimeJson("herdr-app", ["status"]).catch(() => null),
       this.#runtimeJson("hc", ["ls", "--json"]).catch(() => ({ terminals: [] })),
     ]);
-    const coordinators = (listed?.terminals ?? []).filter((terminal: Json) => {
+    const assistants = (listed?.terminals ?? []).filter((terminal: Json) => {
       const labels = terminal.labels ?? {};
-      return labels[LABELS.role] === "coordinator" || labels[LABELS.inbox] === "true";
+      return labels[LABELS.role] === "assistant" || labels[LABELS.inbox] === "true";
     }).map((terminal: Json) => {
       const labels = terminal.labels ?? {};
-      return { address: terminal.address, state: terminal.state, space: labels[LABELS.coordinatorSpace] ?? labels[LABELS.space] };
+      return { address: terminal.address, state: terminal.state, space: labels[LABELS.assistantSpace] ?? labels[LABELS.space] };
     });
     return {
       root: this.stateDir,
       service: { running: true, pid: process.pid, state_dir: this.stateDir },
-      core, app, coordinators,
+      core, app, assistants,
     };
   }
 
@@ -1047,18 +1047,18 @@ export class CollieService {
     return { backup: made };
   }
 
-  async restartCoordinator(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
+  async restartAssistant(input: { terminal?: string; argv?: string[]; chat?: string; resume?: boolean }): Promise<Json> {
     if (typeof input.terminal !== "string" || !input.terminal || input.terminal.includes("/")) {
-      throw new Error("local coordinator restart requires a local terminal address");
+      throw new Error("local assistant restart requires a local terminal address");
     }
     const args: string[] = [];
     let argv = input.argv;
     if (!argv) {
       const current = await this.#runtimeJson("hc", ["get", input.terminal, "--json"]);
       const labels = current.labels ?? {};
-      const space = labels[LABELS.coordinatorSpace] ?? labels[LABELS.space];
-      if (typeof space !== "string" || !space) throw new Error("coordinator terminal has no Space");
-      const config = coordinatorConfig(this.#coordinatorSettings(), space);
+      const space = labels[LABELS.assistantSpace] ?? labels[LABELS.space];
+      if (typeof space !== "string" || !space) throw new Error("assistant terminal has no Space");
+      const config = assistantConfig(this.#assistantSettings(), space);
       const built = argvFor({
         agent: config.cli,
         model: config.model && config.model !== "default" ? config.model : null,
@@ -1068,7 +1068,7 @@ export class CollieService {
       argv = built.argv;
     }
     const home = process.env.HOME ?? "";
-    const terminal = await restartCoordinator({
+    const terminal = await restartAssistant({
       terminal: input.terminal, argv: argv ?? [],
       ...(input.chat ? { chat: input.chat } : {}), ...(input.resume ? { resume: true } : {}),
       run: this.#run(), home, appHome: process.env.HERDR_APP_HOME ?? join(home, ".config", "herdr-app"),
@@ -1121,11 +1121,11 @@ export class CollieService {
     return guide;
   }
 
-  #coordinatorSettings(): Json {
-    if (this.#options.coordinator?.settingsPath && existsSync(this.#options.coordinator.settingsPath)) {
-      return JSON.parse(readFileSync(this.#options.coordinator.settingsPath, "utf8"));
+  #assistantSettings(): Json {
+    if (this.#options.assistant?.settingsPath && existsSync(this.#options.assistant.settingsPath)) {
+      return JSON.parse(readFileSync(this.#options.assistant.settingsPath, "utf8"));
     }
-    return this.#options.coordinator?.settings ?? {};
+    return this.#options.assistant?.settings ?? {};
   }
 
   #taskSettings(): Json {
@@ -1140,9 +1140,9 @@ export class CollieService {
     return roleProfile(role, settings);
   }
 
-  #coordinatorPrompt(): string {
-    const prompt = this.#options.rolePromptRef ?? this.collaboration.roles.get("coordinator")?.prompt;
-    if (!prompt) throw new Error("coordinator role prompt is not installed");
+  #assistantPrompt(): string {
+    const prompt = this.#options.rolePromptRef ?? this.collaboration.roles.get("assistant")?.prompt;
+    if (!prompt) throw new Error("assistant role prompt is not installed");
     return prompt;
   }
 
@@ -1189,14 +1189,14 @@ export class CollieService {
     return { ...(this.#options.agent ?? {}), run: this.#snapshotRunner() };
   }
 
-  async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
+  async #coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<AssistantResult> {
     const tasks = await herdrTaskSnapshot(dispatch.space, {
       run: this.#snapshotRunner(),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
     this.#rememberTasks([{ tasks: tasks.active }]);
     return coordinate(dispatch, {
-      rolePromptRef: this.#coordinatorPrompt(), ...options,
+      rolePromptRef: this.#assistantPrompt(), ...options,
       running: tasks.running, activeTasks: tasks.active,
       taskObjects: loadObjects(this.db),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
@@ -1314,7 +1314,7 @@ export class CollieService {
     return completed.decision ?? bound;
   }
 
-  async #executeResult(result: CoordinatorResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<CoordinatorResult> {
+  async #executeResult(result: AssistantResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<AssistantResult> {
     this.#notifyResult(result);
     if (result.dismissed) {
       // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
@@ -1362,7 +1362,7 @@ export class CollieService {
   }
 
   /**
-   * Narrow item entry: a human (or its coordinator) names space/title/brief and the
+   * Narrow item entry: a human (or its assistant) names space/title/brief and the
    * kernel builds the Decision itself. No second LLM round, so a human message cannot
    * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
    */
@@ -1399,7 +1399,7 @@ export class CollieService {
       ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
+    const dispatch: Dispatch = { kind: "assistant", laneKey: laneKeyFor(message.object), space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -1418,7 +1418,7 @@ export class CollieService {
 
   /** A person's turn in Chat: one input, judged like any other. The turn id makes a retry the same
    *  turn — the same words get back the judgment they already got. */
-  async chatTurn(input: { space?: string; repodir?: string; turn_id?: string; message?: string; title?: string }): Promise<CoordinatorResult> {
+  async chatTurn(input: { space?: string; repodir?: string; turn_id?: string; message?: string; title?: string }): Promise<AssistantResult> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const words = input.message;
@@ -1447,7 +1447,7 @@ export class CollieService {
       });
       this.ledger.append("input", message);
     }
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
+    const dispatch: Dispatch = { kind: "assistant", laneKey: laneKeyFor(message.object), space, input: message };
     // What a judgment of this turn already left: a retried turn gets that back.
     const persistedDecision = this.ledger.pointingAt("decision", message.id)[0] ?? null;
     const persistedRequest = this.ledger.pointingAt("decision", message.id).find((item) => askOf(item)) ?? null;
@@ -1463,7 +1463,7 @@ export class CollieService {
       : await this.#coordinate(dispatch, {
         ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
         origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
-        spaceNote: `Coordinator chat：${message.title}`,
+        spaceNote: `Assistant chat：${message.title}`,
         decide: judge.decide,
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
@@ -1475,7 +1475,7 @@ export class CollieService {
   }
 
   /**
-   * Repair entry: a task entry exists but has no Decision (the coordinator used the task
+   * Repair entry: a task entry exists but has no Decision (the assistant used the task
    * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Item can
    * project the existing Task without duplicating it.
    */
@@ -1522,18 +1522,18 @@ export class CollieService {
       intent: { kind, task_ref: taskRef },
     });
     this.ledger.append("input", message);
-    return { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
+    return { kind: "assistant", laneKey: laneKeyFor(message.object), space, input: message };
   }
 
   /** The one judgment path: whoever asks, the space's judge answers. No caller brings its own
-   *  decision — the Coordinator when one is configured, the deterministic fallback when none is. */
-  #judge(space: string): { decide: (job: Json) => Promise<CoordinatorResult>; decided_by: "coordinator" | "system" } {
+   *  decision — the Assistant when one is configured, the deterministic fallback when none is. */
+  #judge(space: string): { decide: (job: Json) => Promise<AssistantResult>; decided_by: "assistant" | "system" } {
     const inner = this.#options.decide
-      ?? (this.#options.coordinator
-        ? (job: Json) => this.#decideWithCoordinator(job, space)
+      ?? (this.#options.assistant
+        ? (job: Json) => this.#decideWithAssistant(job, space)
         : async (job: Json) => this.#fallback(job));
     return {
-      decided_by: this.#options.decide || this.#options.coordinator ? "coordinator" : "system",
+      decided_by: this.#options.decide || this.#options.assistant ? "assistant" : "system",
       decide: async (job: Json) => {
         const result = await inner(job);
         // A judgment that names a playbook this collaboration does not have is refused before it
@@ -1546,7 +1546,7 @@ export class CollieService {
   }
 
   /** No judge is configured: what the input itself says is enough to act on, or it is asked about. */
-  #fallback(job: Json): CoordinatorResult {
+  #fallback(job: Json): AssistantResult {
     // The job carries a projection of its input; the rule reads the input itself.
     const projected = (job.message ?? {}) as Json;
     const message = (typeof projected.ref === "string" ? this.ledger.factOf("input", projected.ref) : null) ?? projected;
@@ -1608,16 +1608,16 @@ export class CollieService {
     };
   }
 
-  /** Each ingress job gets a fresh headless Coordinator, serialized per space. */
-  async #decideWithCoordinator(job: Json, space: string): Promise<CoordinatorResult> {
-    const config = coordinatorConfig(this.#coordinatorSettings(), space);
+  /** Each ingress job gets a fresh headless Assistant, serialized per space. */
+  async #decideWithAssistant(job: Json, space: string): Promise<AssistantResult> {
+    const config = assistantConfig(this.#assistantSettings(), space);
     const folder = this.spaces.get(space)?.folder;
-    const { result } = await enqueueCoordinatorJob(space, () => runCoordinator(job, config, {
-      ...(this.#options.coordinator?.run ? { run: this.#options.coordinator.run } : {}),
+    const { result } = await enqueueAssistantJob(space, () => runAssistant(job, config, {
+      ...(this.#options.assistant?.run ? { run: this.#options.assistant.run } : {}),
       // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
       // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the
       // lane open, so the budget is generous on purpose.
-      timeoutMs: this.#options.coordinator?.timeoutMs ?? 1_200_000,
+      timeoutMs: this.#options.assistant?.timeoutMs ?? 1_200_000,
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(folder ? { cwd: folder } : {}),
     }));
@@ -1639,9 +1639,9 @@ export class CollieService {
     }
   }
 
-  async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<CoordinatorResult> {
+  async #dispatch(dispatch: Dispatch, verdict?: Verdict): Promise<AssistantResult> {
     if (dispatch.kind === "record_only") return this.#recordOnly(dispatch);
-    if (dispatch.kind === "coordinator") {
+    if (dispatch.kind === "assistant") {
       const candidates = dispatch.input?.space_candidates ?? [];
       // The pipeline decides whether a Space has to be chosen; a retry without a verdict asks the
       // same question from the Message itself.
@@ -1684,7 +1684,7 @@ export class CollieService {
         this.#dismiss(lane.input, refusal, lane.laneKey, lane.space, this.#at(), true);
         continue;
       }
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, input: lane.input };
+      const dispatch: Dispatch = { kind: "assistant", laneKey: lane.laneKey, space: lane.space, input: lane.input };
       try {
         await this.#dispatch(dispatch);
       } catch (error) {
@@ -1698,7 +1698,7 @@ export class CollieService {
     return due.length;
   }
 
-  #recordOnly(dispatch: Dispatch): CoordinatorResult {
+  #recordOnly(dispatch: Dispatch): AssistantResult {
     const request = this.ledger.append("decision", recordOnlyRequest(dispatch, this.#at()));
     const result = { decision: null, request, message: null };
     this.#notifyResult(result);
@@ -1758,7 +1758,7 @@ export class CollieService {
   }
 
   /** What an agent's new session is told (collie-chat's SessionStart hook asks
-   *  `collie _session-note <terminal>`): an Coordinator's settings block and the Reactions
+   *  `collie _session-note <terminal>`): an Assistant's settings block and the Reactions
    *  guide, any other agent's Reactions words; "" outside Herdr. */
   async sessionNote(terminal: string): Promise<string> {
     if (!this.#options.taskStore) return "";
@@ -1806,13 +1806,13 @@ export class CollieService {
   }
 
   /** `collie feedback send "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
-   *  its Coordinator offers it to the person and files it only on yes. */
+   *  its Assistant offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
-  /** `home show|report|pass`: what the home Coordinator asks, and one round now. */
+  /** `home show|report|pass`: what the home Assistant asks, and one round now. */
   async homeCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.home(this.#commands(), args, caller); }
 
-  /** `autopilot`: what an Coordinator on Autopilot saves, a schedule checked without saving, and
+  /** `autopilot`: what an Assistant on Autopilot saves, a schedule checked without saving, and
    *  switching a Space's Autopilot on or off.
   async autopilotCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.autopilot(this.#commands(), args, caller); }
 
@@ -1823,8 +1823,8 @@ export class CollieService {
    *  links to. */
   async machinesCommand(args: string[]): Promise<Json> { return commands.machines(this.#commands(), args); }
 
-  /** Every live Coordinator on every machine reachable from here (`collie machine reach --coordinators`). */
-  async coordinators(input: { refresh?: boolean } = {}): Promise<Json[]> {
+  /** Every live Assistant on every machine reachable from here (`collie machine reach --assistants`). */
+  async assistants(input: { refresh?: boolean } = {}): Promise<Json[]> {
     const { rows } = await directory({
       root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(), home: process.env.HOME ?? "",
       now: this.#options.now ? this.#options.now().getTime() : Date.now(), ...(input.refresh ? { refresh: true } : {}),
@@ -1832,9 +1832,9 @@ export class CollieService {
     return rows;
   }
 
-  /** A message to another Coordinator, here or on a machine reachable from here
+  /** A message to another Assistant, here or on a machine reachable from here
    *  (`collie machine tell <target> <text>`). */
-  async tellCoordinator(input: { target: string; text: string; sender?: string }): Promise<Json> {
+  async tellAssistant(input: { target: string; text: string; sender?: string }): Promise<Json> {
     return tell({
       target: input.target, text: input.text, root: storeRoot(this.#options.taskStore?.dir, this.db), run: this.#run(),
       home: process.env.HOME ?? "", now: this.#options.now ? this.#options.now().getTime() : Date.now(),
@@ -2277,12 +2277,12 @@ export class CollieService {
     // Nothing else in a pass: every step above is the service's own.
     const result: Json = {};
     const live = await this.#liveTerminals().catch(() => []);
-    // A machine to tick is one whose Coordinator or resumable agent is live here.
+    // A machine to tick is one whose Assistant or resumable agent is live here.
     const machines = new Set<string>();
     for (const terminal of live) {
       const labels = terminal.labels ?? {};
       const address = String(terminal.address ?? "");
-      if (address.includes("/") && (labels[LABELS.role] === "coordinator" || labels[LABELS.resume])) {
+      if (address.includes("/") && (labels[LABELS.role] === "assistant" || labels[LABELS.resume])) {
         machines.add(address.split("/")[0]);
       }
     }
@@ -2423,7 +2423,7 @@ export class CollieService {
     return { ok: true, folder: target };
   }
 
-  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "coordinator" | "human", folderOverride?: string): Promise<Json> {
+  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "assistant" | "human", folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
@@ -2465,7 +2465,7 @@ export class CollieService {
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
     option?: string; message?: string | null; turn_id: string; snooze_until?: string;
-    /** Record the fact only: the Coordinator that already has the words judges and commits. */
+    /** Record the fact only: the Assistant that already has the words judges and commits. */
     record_only?: boolean;
   }): Promise<Json> {
     // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
@@ -2533,7 +2533,7 @@ export class CollieService {
     const wasPending = request
       ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at())
       : false;
-    let result: CoordinatorResult | null = null;
+    let result: AssistantResult | null = null;
     let delivery: Json | null = null;
     if (directTaskReply && taskRef) {
       const taskDecision = linked ?? { space, run: { kind: "build", task_ref: taskRef } };
@@ -2561,19 +2561,19 @@ export class CollieService {
         const source = request.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
         if (!source) throw new Error("approval source input is unavailable");
         const dispatch: Dispatch = {
-          kind: "coordinator", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }),
+          kind: "assistant", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }),
           space, input: source,
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
     } else if (!input.record_only && input.option !== "later" && (!request || wasPending) && !answered
-      && (this.#options.decide || this.#options.coordinator)) {
+      && (this.#options.decide || this.#options.assistant)) {
       const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
       const sourceLane = request
         ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : undefined)
         : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, input: saved };
+      const dispatch: Dispatch = { kind: "assistant", laneKey: sourceLane, space, input: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
       const persistedRequest = this.ledger.pointingAt("decision", savedIdentity).find((item) => askOf(item)) ?? null;
       const coordinated = persistedDecision || persistedRequest
@@ -2581,7 +2581,7 @@ export class CollieService {
         : await this.#coordinate(dispatch, {
           ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
           decide: this.#judge(space).decide,
-          origin: "human", decided_by: "coordinator", policy: this.#policy(space),
+          origin: "human", decided_by: "assistant", policy: this.#policy(space),
           ...(this.#options.now ? { now: this.#options.now } : {}),
           ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
         });
@@ -2601,13 +2601,13 @@ export class CollieService {
     return outcome;
   }
 
-  async retryMessage(inputId: string): Promise<CoordinatorResult> {
+  async retryMessage(inputId: string): Promise<AssistantResult> {
     const source = this.ledger.factOf("input", inputId);
     if (!source) throw new Error(`unknown input: ${inputId}`);
     const space = source.space_candidates?.[0];
     if (typeof space !== "string") throw new Error("source has no resolved space");
     const dispatch: Dispatch = {
-      kind: "coordinator", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }), space, input: source,
+      kind: "assistant", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }), space, input: source,
     };
     return this.#dispatch(dispatch);
   }
@@ -2661,7 +2661,7 @@ export class CollieService {
     return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
   }
 
-  async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<CoordinatorResult> {
+  async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<AssistantResult> {
     const decision = this.ledger.factOf("decision", decisionId);
     if (!decision) throw new Error(`unknown decision: ${decisionId}`);
     if (receipt.decision_ref !== decisionId) throw new Error(`receipt ${receipt.id} belongs to another Decision`);
@@ -2711,7 +2711,7 @@ export class CollieService {
       : [];
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message!.object), space: decision.space, input: message! };
+    const dispatch: Dispatch = { kind: "assistant", laneKey: laneKeyFor(message!.object), space: decision.space, input: message! };
     // A delivery has to be checkable by someone: by the anchors its Decision demanded, or by the
     // person, who opens the proof and reads the conclusion. A review changes nothing, so it has no
     // commit and no changed file — refusing it says "cannot be checked" about something the person
@@ -2740,7 +2740,7 @@ export class CollieService {
     }
     const persistedDecision = this.ledger.pointingAt("decision", message!.id)[0] ?? null;
     const persistedRequest = this.ledger.pointingAt("decision", message!.id).find((item) => askOf(item)) ?? null;
-    let result: CoordinatorResult;
+    let result: AssistantResult;
     if (persistedDecision || persistedRequest) {
       result = { decision: persistedDecision, request: persistedRequest, message: null };
     } else {
@@ -2776,13 +2776,13 @@ if (import.meta.main) {
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
   const workspacesPath = join(configDir, "workspaces.json");
-  const coordinatorPath = join(configDir, "coordinator.json");
+  const assistantPath = join(configDir, "assistant.json");
   const service = new CollieService({
     stateDir,
     configDir,
     ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
     ...(existsSync(workspacesPath) ? { workspaces: JSON.parse(readFileSync(workspacesPath, "utf8")) } : {}),
-    coordinator: { settingsPath: coordinatorPath },
+    assistant: { settingsPath: assistantPath },
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
   // One HTTP API for everything: the CLI's command routes and the ingress route. The service

@@ -13,11 +13,11 @@ describe("role prompts", () => {
       .toContain("collie artifact publish");
   });
 
-  test("Coordinator prompt leaves the judging to the service", () => {
-    const text = prompt("coordinator");
+  test("Assistant prompt leaves the judging to the service", () => {
+    const text = prompt("assistant");
     // The service runs the judge and appends what it returns; no command commits a judgment.
     expect(text).not.toContain("collie decision commit");
-    expect(text).not.toContain("collie coordinator commit");
+    expect(text).not.toContain("collie assistant commit");
     expect(text).not.toContain("collie inbox create");
     expect(text).not.toContain("collie-task");
   });
@@ -29,7 +29,7 @@ describe("role prompts", () => {
     expect(text).toContain("collie inbox create");
     expect(text).toContain("collie chat turn");
     expect(text).not.toContain("collie decision commit");
-    expect(text).not.toContain("collie coordinator commit");
+    expect(text).not.toContain("collie assistant commit");
     expect(text).toContain("collie task ready");
     expect(text).not.toContain("/inbox");
     expect(text).not.toContain("/decision");

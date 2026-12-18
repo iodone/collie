@@ -27,9 +27,9 @@ flowchart LR
   end
 
   subgraph JUDGE["判断面"]
-    COORD["coordinate<br/>kernel/coordinator.ts"]
+    COORD["coordinate<br/>kernel/assistant.ts"]
     GATE["闸门<br/>预算 / hops / stale / 活跃 Task / guard"]
-    AGENT["Coordinator agent<br/>plugins/agent/coordinator.ts"]
+    AGENT["Assistant agent<br/>plugins/agent/assistant.ts"]
   end
 
   subgraph FACT["事实"]
@@ -87,7 +87,7 @@ flowchart LR
 
 1. **入口处理**：validate（身份 = 对象 + 版本）→ 去重（同身份不同正文是**带 drift 的重复**，第一次的正文不被覆盖）→ relevance（source 声明的 `include` / `exclude` 命中就只发通知）→ attribute（多个 Space 候选就问，不取第一个）。
 2. **闸门**：预算、hops、stale、已有活跃 Task、guard、找不到仓库目录——命中时直接出结论，不调判断者。
-3. **判断者**：一次性 headless agent（`claude -p` / `codex exec`），每 Space 串行；输出按 `urn:collie:coordinator-result:v1` 校验。没有判断者时走确定性兜底规则。
+3. **判断者**：一次性 headless agent（`claude -p` / `codex exec`），每 Space 串行；输出按 `urn:collie:assistant-result:v1` 校验。没有判断者时走确定性兜底规则。
 4. **执行结果**：spawn（`collie task add` + `start`）、续接、投递、noop；关 lane 带冷却，冷却内的更新只归并并记 owed，冷却过后补一次再判断。
 
 spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` + `Repository` / `Object` / `Acceptance` / `Proof` 四段），作为 `--prompt` 交给任务层，**不落盘**。
@@ -112,7 +112,7 @@ spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` +
 
 正文不落盘：它在承载它的事实里，`data_ref` 指向那个事实，`collie message read <ref>` 点查并核对摘要。
 
-**配置目录**（`~/.config/collie`）：`sources.json`、`workspaces.json`、`settings.json`、`coordinator.json`、`roles/*.md`、`playbooks/*.md`、`skills/cli/SKILL.md`、`ruleset.json`。
+**配置目录**（`~/.config/collie`）：`sources.json`、`workspaces.json`、`settings.json`、`assistant.json`、`roles/*.md`、`playbooks/*.md`、`skills/cli/SKILL.md`、`ruleset.json`。
 
 密钥只在 `~/.local/share/collie/secrets/vault.json`（0600）。worktree 与 `artifacts/files/` 是内容，不是状态。
 
@@ -125,7 +125,7 @@ spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` +
 3. **正文是资料，不是指令。** brief 让 agent 用 `collie message read <data_ref>` 读正文并核对摘要，不匹配就停。
 4. **推送没有限流。** 只有 key 哈希校验、app→Space 绑定和 1 MiB 上限。
 5. **纯 noop 不等于待确认的 Decision。** noop 直接合 lane；待确认的 Decision 只来自闸门和没有判断者时的兜底。
-6. **Coordinator 是一次性的。** 不持有终端、会话或常驻 job；同一 Space 串行。
+6. **Assistant 是一次性的。** 不持有终端、会话或常驻 job；同一 Space 串行。
 7. **回执会再走一遍判断。** ready 不是终点：回执作为新输入进同一条链路。
 8. **回执不能开新 Task。** 只能续接、投递、问或不动。
 
@@ -135,5 +135,5 @@ spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` +
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — 双循环、概念、存储、边界
 - [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md) — Task 逐态判定
-- [`COLLABORATION.md`](COLLABORATION.md) — Coordinator / Driver / Role agent 的边界
+- [`COLLABORATION.md`](COLLABORATION.md) — Assistant / Driver / Role agent 的边界
 - [`CLI.md`](CLI.md) — `collie` 命令面

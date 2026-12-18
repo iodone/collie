@@ -1,14 +1,14 @@
 import { selectWorktree } from "./lib/worktree-context.js";
 
-// Coordinators: an agent started from the `coordinator` template (herdr-core), at most one per
+// Assistants: an agent started from the `assistant` template (herdr-core), at most one per
 // space, in a tab of its own pinned first. Its workers are agents it started in tabs of their own:
-// its children, or terminals labelled herdr.coordinator=<its tab> (they survive its restart).
-// A coordinator tab can also have no agent yet: a chat pane (mods/collie-chat, props.role "coordinator")
-// that starts the coordinator on the person's first message. Those are recorded in shared
-// "coordinator.slots" = { [slot]: { space, tab, pane, folder } }. New spaces get one, on this
+// its children, or terminals labelled herdr.assistant=<its tab> (they survive its restart).
+// A assistant tab can also have no agent yet: a chat pane (mods/collie-chat, props.role "assistant")
+// that starts the assistant on the person's first message. Those are recorded in shared
+// "assistant.slots" = { [slot]: { space, tab, pane, folder } }. New spaces get one, on this
 // computer and on other machines alike (it runs on the space's machine), unless shared
-// "coordinator.auto" is false.
-// This mod owns Coordinator lifecycle; it is not a generated shared copy.
+// "assistant.auto" is false.
+// This mod owns Assistant lifecycle; it is not a generated shared copy.
 
 import { appHome, exec, hc, run, openOverlay, shared, setShared, home, machines, focused, readTextFile } from "herdr";
 import { isWorktreePath } from "./core/paths.js";
@@ -21,64 +21,64 @@ import { LABELS } from "./core/labels.js";
 // "vm/tb12" -> ["vm", "tb12"]; this machine's ids have no prefix.
 const split = (id) => (id?.includes("/") ? [id.split("/")[0], id.split("/").slice(1).join("/")] : ["", id]);
 
-// Collie Coordinators are identified by their explicit role; legacy Shepherdr coordinator
+// Collie Assistants are identified by their explicit role; legacy Shepherdr assistant
 // templates are not adopted into a Collie space.
-export const isCoordinator = (k) => k?.state === "live" && k.labels?.[LABELS.role] === "coordinator";
+export const isAssistant = (k) => k?.state === "live" && k.labels?.[LABELS.role] === "assistant";
 
-// The live coordinator terminal in a tab, or null. `ps`: panes(), passed in by a caller that
+// The live assistant terminal in a tab, or null. `ps`: panes(), passed in by a caller that
 // asks for many tabs (each panes() call copies every pane).
-export function coordinatorIn(tabId, all = terminals(), ps = null) {
+export function assistantIn(tabId, all = terminals(), ps = null) {
   const [machine, tab] = split(tabId);
-  const direct = all.find((k) => isCoordinator(k) && k.labels?.[LABELS.tab] === tab && split(k.address)[0] === machine);
+  const direct = all.find((k) => isAssistant(k) && k.labels?.[LABELS.tab] === tab && split(k.address)[0] === machine);
   if (direct) return direct;
   // In Chat mode the agent has no pane and no tab label: its chat pane (herdr.chat) says where it is.
   const chats = new Set((ps ?? panes()).filter((p) => p.mod === "collie-chat" && p.tab === tabId).map((p) => p.pane));
-  return chats.size ? all.find((k) => isCoordinator(k) && chats.has(chatPane(k))) ?? null : null;
+  return chats.size ? all.find((k) => isAssistant(k) && chats.has(chatPane(k))) ?? null : null;
 }
 
-// The agentless coordinator chat in a tab ({ slot, space, tab, pane, folder }), or null.
-export function slotIn(tabId, slots = shared("coordinator.slots") ?? {}, ps = null) {
+// The agentless assistant chat in a tab ({ slot, space, tab, pane, folder }), or null.
+export function slotIn(tabId, slots = shared("assistant.slots") ?? {}, ps = null) {
   for (const [slot, s] of Object.entries(slots))
     if (s.tab === tabId && (ps ??= panes()).some((p) => p.pane === s.pane && p.tab === tabId)) return { slot, ...s };
   return null;
 }
 
-// A coordinator's tab: one with a coordinator agent, or a coordinator chat waiting for its first message.
-export const isCoordinatorTab = (tabId, all = terminals(), ps = null) => {
+// A assistant's tab: one with a assistant agent, or a assistant chat waiting for its first message.
+export const isAssistantTab = (tabId, all = terminals(), ps = null) => {
   ps ??= panes();
-  return Boolean(coordinatorIn(tabId, all, ps) || slotIn(tabId, undefined, ps));
+  return Boolean(assistantIn(tabId, all, ps) || slotIn(tabId, undefined, ps));
 };
 
-// A space's coordinator tab, or null. One terminals() and panes() for all its tabs.
-export function coordinatorTab(space, all = terminals(), ps = null) {
+// A space's assistant tab, or null. One terminals() and panes() for all its tabs.
+export function assistantTab(space, all = terminals(), ps = null) {
   if (!space) return null;
   ps ??= panes();
-  const slots = shared("coordinator.slots") ?? {};
-  return space.tabs.find((t) => coordinatorIn(t.id, all, ps) || slotIn(t.id, slots, ps)) ?? null;
+  const slots = shared("assistant.slots") ?? {};
+  return space.tabs.find((t) => assistantIn(t.id, all, ps) || slotIn(t.id, slots, ps)) ?? null;
 }
 
-// Whether new spaces get a coordinator tab: on unless shared "coordinator.auto" is false (no UI;
+// Whether new spaces get a assistant tab: on unless shared "assistant.auto" is false (no UI;
 // set it by hand to turn it off).
-export const autoCoordinator = () => shared("coordinator.auto") !== false;
+export const autoAssistant = () => shared("assistant.auto") !== false;
 
-// Whose worker a terminal is: its coordinator's address, or its parent's.
+// Whose worker a terminal is: its assistant's address, or its parent's.
 export function parentOf(k, all = terminals()) {
-  const tab = k.labels?.[LABELS.coordinator];
+  const tab = k.labels?.[LABELS.assistant];
   if (tab) {
     const [machine] = split(k.address);
-    const c = coordinatorIn(machine ? `${machine}/${tab}` : tab, all);
+    const c = assistantIn(machine ? `${machine}/${tab}` : tab, all);
     if (c && c.address !== k.address) return c.address;
   }
   return k.parent ?? null;
 }
 
-// A coordinator's live workers.
+// A assistant's live workers.
 export const workersOf = (coord, all = terminals()) =>
   coord ? all.filter((k) => k.state === "live" && k.address !== coord.address && parentOf(k, all) === coord.address) : [];
 
-// The agent a tab shows: its coordinator, else its first agent terminal.
+// The agent a tab shows: its assistant, else its first agent terminal.
 export function agentIn(tabId, all = terminals()) {
-  const c = coordinatorIn(tabId, all);
+  const c = assistantIn(tabId, all);
   if (c) return c;
   const p = panes().find((p) => p.tab === tabId && p.terminal && p.program?.agent);
   return p ? all.find((k) => k.address === p.terminal && k.state === "live") ?? null : null;
@@ -100,7 +100,7 @@ function script(name, args) {
   return exec("bash", ["-c", DETACH, `${appHome()}/mods/collie-tabs/bin/${name}.sh`, ...args]);
 }
 
-// Where a space's coordinator works: its focused (else first) terminal's folder.
+// Where a space's assistant works: its focused (else first) terminal's folder.
 function folderOf(space) {
   const mine = new Set(space.tabs.map((t) => t.id));
   const p = panes().find((p) => mine.has(p.tab) && p.focused && p.cwd) ?? panes().find((p) => mine.has(p.tab) && p.cwd);
@@ -126,47 +126,47 @@ async function app(name, args) {
 // Whether a machine (null: this computer) has its layout here now: Herdr adds tabs only then.
 const machineReady = (name) => machines().find((m) => (m.name ?? null) === (name ?? null))?.layout === "ready";
 
-// A space's Coordinator already running on its machine with no chat of its own here (started from
+// A space's Assistant already running on its machine with no chat of its own here (started from
 // the web app, or its tab closed while it ran on): the new tab takes it instead of starting another.
-function runningCoordinator(space, ps = panes()) {
+function runningAssistant(space, ps = panes()) {
   const id = String(space.id).split("/").pop(), machine = space.machine ?? "";
   const shown = (k) => ps.some((p) => p.terminal === k.address || (p.mod === "collie-chat" && p.pane === chatPane(k)));
-  return terminals().find((k) => isCoordinator(k) && split(k.address)[0] === machine && !shown(k)
-    && [k.labels?.[LABELS.coordinatorSpace], k.labels?.[LABELS.space]].includes(id)) ?? null;
+  return terminals().find((k) => isAssistant(k) && split(k.address)[0] === machine && !shown(k)
+    && [k.labels?.[LABELS.assistantSpace], k.labels?.[LABELS.space]].includes(id)) ?? null;
 }
 
-// Opens a space's coordinator tab, first in the space: a chat with no agent yet, which starts
-// the coordinator on the person's first message (mods/collie-chat), on the space's machine. show: go to
+// Opens a space's assistant tab, first in the space: a chat with no agent yet, which starts
+// the assistant on the person's first message (mods/collie-chat), on the space's machine. show: go to
 // it; else the view stays. settings ({ agent, model, effort, fast, perm }, from the New space
 // dialog): what it starts with. A machine that's offline gets it once it's back (watchNewSpaces).
-export async function openCoordinator(space, show = true, settings = null) {
+export async function openAssistant(space, show = true, settings = null) {
   if (!space || isWorktreePath(space.folder)) return;
-  // One Coordinator per space: a second copy would split the chat from its workers.
-  const existing = coordinatorTab(space);
-  if (existing && coordinatorIn(existing.id)) {
+  // One Assistant per space: a second copy would split the chat from its workers.
+  const existing = assistantTab(space);
+  if (existing && assistantIn(existing.id)) {
     if (!space.active) run("space.select", { id: space.id });
     if (show) run("tab.select", { id: existing.id });
     return;
   }
   if (existing) {
-    // An agentless tab may carry legacy Coordinator props. Rebuild it so reopening from Files +
-    // uses the same Coordinator template, CLI skill injection and keep-mode launch as a new space.
+    // An agentless tab may carry legacy Assistant props. Rebuild it so reopening from Files +
+    // uses the same Assistant template, CLI skill injection and keep-mode launch as a new space.
     await app("tab.close", { id: existing.id, confirmed: true });
-    const slots = shared("coordinator.slots") ?? {};
-    setShared("coordinator.slots", Object.fromEntries(Object.entries(slots).filter(([, value]) => value.tab !== existing.id)));
+    const slots = shared("assistant.slots") ?? {};
+    setShared("assistant.slots", Object.fromEntries(Object.entries(slots).filter(([, value]) => value.tab !== existing.id)));
   }
   if (space.machine && !machineReady(space.machine)) {
-    setShared("coordinator.pending", { ...(shared("coordinator.pending") ?? {}), [space.id]: { settings, at: Date.now() } });
-    toast({ title: `${space.machine} is offline`, body: "Its Coordinator starts when it's back." });
+    setShared("assistant.pending", { ...(shared("assistant.pending") ?? {}), [space.id]: { settings, at: Date.now() } });
+    toast({ title: `${space.machine} is offline`, body: "Its Assistant starts when it's back." });
     return;
   }
   const folder = folderOf(space);
-  // Inbox has its own coordinator settings; never fall back to Shepherdr's Coordinator.
+  // Inbox has its own assistant settings; never fall back to Shepherdr's Assistant.
   if (!settings) {
-    const raw = await readTextFile(`${home()}/.config/collie/coordinator.json`).catch(() => null);
+    const raw = await readTextFile(`${home()}/.config/collie/assistant.json`).catch(() => null);
     const cfg = raw ? JSON.parse(raw) : {};
-    const everywhere = cfg.everywhere?.coordinator ?? {};
-    const local = cfg.spaces?.[space.id]?.coordinator ?? {};
+    const everywhere = cfg.everywhere?.assistant ?? {};
+    const local = cfg.spaces?.[space.id]?.assistant ?? {};
     const selected = { ...everywhere, ...local };
     settings = {
       agent: selected.cli ?? "claude",
@@ -180,31 +180,31 @@ export async function openCoordinator(space, show = true, settings = null) {
     ? { ...settings, perm: settings.perm ?? "auto" }
     : null;
   if (!settings) {
-    toast({ title: "Configure Inbox Coordinator first", body: "Open Collie settings and choose Codex or Claude.", level: "error" });
+    toast({ title: "Configure Inbox Assistant first", body: "Open Collie settings and choose Codex or Claude.", level: "error" });
     return;
   }
   const was = focused();
-  const running = runningCoordinator(space);
+  const running = runningAssistant(space);
   try {
     const out = await app("tab.new", {
       space: space.id,
-      name: "Coordinator",
+      name: "Assistant",
       mod: "collie-chat",
-      props: { role: "coordinator", template: "coordinator", space: space.id, folder, slot, settings },
+      props: { role: "assistant", template: "assistant", space: space.id, folder, slot, settings },
     });
     const pane = out.pane ?? panes().find((p) => p.tab === out.tab && p.mod === "collie-chat")?.pane ?? null;
-    setShared("coordinator.slots", { ...liveSlots(), [slot]: { space: space.id, tab: out.tab, pane, folder } });
+    setShared("assistant.slots", { ...liveSlots(), [slot]: { space: space.id, tab: out.tab, pane, folder } });
     // The chat follows the agent its slot names (mods/collie-chat adoptSlot).
     if (running && pane) await hc(["keep", running.address]).catch(() => {});
     if (running && pane) await hc(["label", running.address, `herdr.chat=${chatLabel(pane)}`, `herdr.chat.slot=${slot}`, `herdr.chat.origin=slot:${slot}`,
-      `herdr.coordinator.tab=${String(out.tab).split("/").pop()}`]).catch(() => {});
+      `herdr.assistant.tab=${String(out.tab).split("/").pop()}`]).catch(() => {});
     await app("tab.move", { id: out.tab, index: 1 });
     if (show) {
       if (!space.active) run("space.select", { id: space.id });
       run("tab.select", { id: out.tab });
     } else if (was?.pane) run("pane.focus", { pane: was.pane }); // tab.new shows the new tab: back to where the person was.
   } catch (e) {
-    toast({ title: "Coordinator didn't open", body: plainError(e), level: "error" });
+    toast({ title: "Assistant didn't open", body: plainError(e), level: "error" });
   }
 }
 
@@ -263,16 +263,16 @@ export async function recentFolders(machine = null) {
 }
 
 // Makes a space at `folder` (New space dialog), on `machine` (null: this computer), and its
-// Coordinator tab, started with `settings` on the first message (undefined: Collie settings'
-// choice, as openCoordinator reads it); settings null leaves the space without one. Lands in it.
+// Assistant tab, started with `settings` on the first message (undefined: Collie settings'
+// choice, as openAssistant reads it); settings null leaves the space without one. Lands in it.
 // `icon`: the emoji the dialog picked (null: "#"), kept in shared "collie.spaceIcons"
 // ({ [space id]: emoji }), as the sidebar's Rename keeps a space's. Resolves with the space id.
-// With a coordinator, the space has only its Coordinator tab: Herdr's first shell tab goes, while
+// With a assistant, the space has only its Assistant tab: Herdr's first shell tab goes, while
 // it is still a fresh shell nobody used.
 export async function createSpace(folder, settings, machine = null, icon = null) {
-  setShared("coordinator.creating", Date.now());
+  setShared("assistant.creating", Date.now());
   // Named from the start, as Herdr would call it (the repo's name, else the folder's) but "Home" at home:
-  // an unnamed space follows its first terminal, and with the coordinator parked in a chat that
+  // an unnamed space follows its first terminal, and with the assistant parked in a chat that
   // can be a task's worker in its worktree ("task-3-..."). A name given stays.
   const name = await placeName(folder, machine);
   const out = await app("space.new", { folder, name, ...(machine ? { machine } : {}) });
@@ -280,19 +280,19 @@ export async function createSpace(folder, settings, machine = null, icon = null)
   selectWorktree({ id: out.space, name, folder }, { path: folder, repo: name });
   const now = JSON.parse((await exec("herdr-app", ["ls"]).catch(() => ({ stdout: "" }))).stdout || "{}").spaces?.find((x) => x.id === out.space);
   if (now && !now.named) {
-    logSpace("rename", out.space, "coordinator.js createSpace (New space)", { to: name });
+    logSpace("rename", out.space, "assistant.js createSpace (New space)", { to: name });
     await app("space.rename", { id: out.space, name }).catch(() => {});
   }
   if (icon) setShared("collie.spaceIcons", { ...(shared("collie.spaceIcons") ?? {}), [out.space]: icon });
   if (settings === null) return out.space;
-  await openCoordinator({ id: out.space, tabs: [], active: true, folder }, true, settings);
+  await openAssistant({ id: out.space, tabs: [], active: true, folder }, true, settings);
   if (out.terminal && out.tab && (await freshShell(out.terminal)))
     await app("tab.close", { id: out.tab, confirmed: true }).catch(() => {});
   return out.space;
 }
 
-// A machine's home space (HERD-51): the space at its home folder, whose Coordinator also looks after
-// the machine (collie's home round). Made when missing, with its Coordinator tab, and the view
+// A machine's home space (HERD-51): the space at its home folder, whose Assistant also looks after
+// the machine (collie's home round). Made when missing, with its Assistant tab, and the view
 // goes back to where the person was: Herdr's space.new shows the new space.
 export async function makeHomeSpace(machine = null) {
   const at = await homeOf(machine);
@@ -301,13 +301,13 @@ export async function makeHomeSpace(machine = null) {
   const all = JSON.parse((await exec("herdr-app", ["ls"]).catch(() => ({ stdout: "" }))).stdout || "{}").spaces ?? [];
   const there = all.find(mine);
   if (there) {
-    if (!coordinatorTab(there)) await openCoordinator(there, false);
+    if (!assistantTab(there)) await openAssistant(there, false);
     return there.id;
   }
   const was = focused();
   const out = await app("space.new", { folder: at, ...(machine ? { machine } : {}) });
   try {
-    await openCoordinator({ id: out.space, tabs: [], active: false, folder: at }, false);
+    await openAssistant({ id: out.space, tabs: [], active: false, folder: at }, false);
     if (out.terminal && out.tab && (await freshShell(out.terminal)))
       await app("tab.close", { id: out.tab, confirmed: true }).catch(() => {});
   } finally {
@@ -351,20 +351,20 @@ async function placeName(folder, machine = null) {
   return (top || folder).split("/").filter(Boolean).pop() ?? folder;
 }
 
-// Opens a space's coordinator tab from a mod about to close: the tab bar does it (watchNewSpaces).
+// Opens a space's assistant tab from a mod about to close: the tab bar does it (watchNewSpaces).
 // show false: the view stays where it is.
-export const requestCoordinator = (space, show = true) => setShared("coordinator.openreq", { space: space.id, show, at: Date.now() });
+export const requestAssistant = (space, show = true) => setShared("assistant.openreq", { space: space.id, show, at: Date.now() });
 
 // Slot records whose chat pane is still there (judged once this computer's layout has loaded).
 function liveSlots() {
-  const slots = shared("coordinator.slots") ?? {};
+  const slots = shared("assistant.slots") ?? {};
   if (machines().find((m) => m.name == null)?.layout !== "ready") return slots;
   const have = new Set(panes().map((p) => p.pane));
   return Object.fromEntries(Object.entries(slots).filter(([, s]) => !s.pane || have.has(s.pane)));
 }
 
 // Whether a machine runs a Shepherdr window of its own (its herdr-app home has mods): that window
-// gives its own new spaces their Coordinator, so this one leaves them be. Asked once per machine.
+// gives its own new spaces their Assistant, so this one leaves them be. Asked once per machine.
 const ownWindow = new Map();
 function hasOwnWindow(machine) {
   if (!ownWindow.has(machine)) {
@@ -378,33 +378,33 @@ function hasOwnWindow(machine) {
 // again, so spaces made there while it was away are left alone.
 const wasReady = new Set();
 
-// Called from the tab bar's render: every new space gets a coordinator tab, on this computer and on
+// Called from the tab bar's render: every new space gets a assistant tab, on this computer and on
 // other machines (one with a Shepherdr window of its own sees to its own). Spaces there when this
 // first ran, made while it was off, or made on a machine while it was away, are left alone.
 export function watchNewSpaces(spaces) {
   if (machines().find((m) => m.name == null)?.layout !== "ready") return;
-  // A menu that closes at once (the + menu, a space's Start Coordinator) asks the tab bar to open a
-  // coordinator tab for it.
-  const req = shared("coordinator.openreq");
+  // A menu that closes at once (the + menu, a space's Start Assistant) asks the tab bar to open a
+  // assistant tab for it.
+  const req = shared("assistant.openreq");
   if (req) {
-    setShared("coordinator.openreq", null);
+    setShared("assistant.openreq", null);
     const space = spaces.find((s) => s.id === req.space);
-    if (space && Date.now() - req.at < 10000 && !coordinatorTab(space)) openCoordinator(space, req.show !== false);
+    if (space && Date.now() - req.at < 10000 && !assistantTab(space)) openAssistant(space, req.show !== false);
   }
-  // Asked for while its machine was offline (openCoordinator): it opens once the machine is back,
+  // Asked for while its machine was offline (openAssistant): it opens once the machine is back,
   // where the view is; a space gone since, or a wish older than a week, is dropped.
-  const pending = shared("coordinator.pending");
+  const pending = shared("assistant.pending");
   if (pending && Object.keys(pending).length) {
     const left = {};
     for (const [id, w] of Object.entries(pending)) {
       const space = spaces.find((s) => s.id === id);
       if (Date.now() - (w.at ?? 0) > 7 * 86400000) continue;
       if (!space ? !machineReady(machineOfSpace(id)) : !machineReady(space.machine)) { left[id] = w; continue; }
-      if (space && !coordinatorTab(space)) openCoordinator(space, false, w.settings ?? null);
+      if (space && !assistantTab(space)) openAssistant(space, false, w.settings ?? null);
     }
-    if (Object.keys(left).length !== Object.keys(pending).length) setShared("coordinator.pending", left);
+    if (Object.keys(left).length !== Object.keys(pending).length) setShared("assistant.pending", left);
   }
-  // Settings > Machines turned a machine's Home Coordinator on: its home space, made if missing.
+  // Settings > Machines turned a machine's Home Assistant on: its home space, made if missing.
   const home = shared("home.makereq");
   if (home) {
     setShared("home.makereq", null);
@@ -413,30 +413,30 @@ export function watchNewSpaces(spaces) {
   }
   const fresh = watchRemoteSpaces(spaces);
   const mine = spaces.filter((s) => !s.machine && !s.id.includes("/"));
-  const seen = shared("coordinator.seen");
-  if (!Array.isArray(seen)) setShared("coordinator.seen", mine.map((s) => s.id));
+  const seen = shared("assistant.seen");
+  if (!Array.isArray(seen)) setShared("assistant.seen", mine.map((s) => s.id));
   else {
     const here = mine.filter((s) => !seen.includes(s.id));
     if (here.length || seen.some((id) => !mine.some((s) => s.id === id))) {
-      setShared("coordinator.seen", mine.map((s) => s.id));
-      const slots = shared("coordinator.slots") ?? {}, kept = liveSlots();
-      if (Object.keys(kept).length !== Object.keys(slots).length) setShared("coordinator.slots", kept);
+      setShared("assistant.seen", mine.map((s) => s.id));
+      const slots = shared("assistant.slots") ?? {}, kept = liveSlots();
+      if (Object.keys(kept).length !== Object.keys(slots).length) setShared("assistant.slots", kept);
     }
     fresh.unshift(...here);
   }
   if (!fresh.length) return;
-  // A space the New space dialog is making gets its coordinator (or none) from the dialog.
-  if (!autoCoordinator() || Date.now() - (shared("coordinator.creating") ?? 0) < 15000) return;
-  // A new space's first tab appears with it: once it has one, the coordinator goes in front. The
+  // A space the New space dialog is making gets its assistant (or none) from the dialog.
+  if (!autoAssistant() || Date.now() - (shared("assistant.creating") ?? 0) < 15000) return;
+  // A new space's first tab appears with it: once it has one, the assistant goes in front. The
   // person lands in it when the new space is the one they're looking at; a space made elsewhere
   // (an agent's) leaves the view where it was.
-  for (const s of fresh) if (s.tabs.length && !coordinatorTab(s)) openCoordinator(s, s.active);
+  for (const s of fresh) if (s.tabs.length && !assistantTab(s)) openAssistant(s, s.active);
 }
 
 // Other machines' new spaces, as watchNewSpaces does this computer's: shared
-// "coordinator.seen.remote" = { [machine]: [space ids] }, noted while its layout is ready.
+// "assistant.seen.remote" = { [machine]: [space ids] }, noted while its layout is ready.
 function watchRemoteSpaces(spaces) {
-  const seen = shared("coordinator.seen.remote") ?? {};
+  const seen = shared("assistant.seen.remote") ?? {};
   let next = null, fresh = [];
   for (const m of machines()) {
     if (m.name == null) continue;
@@ -456,7 +456,7 @@ function watchRemoteSpaces(spaces) {
     (next ??= { ...seen })[m.name] = mine;
     if (!hasOwnWindow(m.name)) fresh.push(...spaces.filter((s) => add.includes(s.id)));
   }
-  if (next) setShared("coordinator.seen.remote", next);
+  if (next) setShared("assistant.seen.remote", next);
   return fresh;
 }
 
@@ -467,13 +467,13 @@ export const taskOf = (k) => k?.labels?.[LABELS.task] ?? null;
 export const switchTask = (k, agentKey) =>
   script("task", [taskOf(k), k.foreground?.cwd ?? k.cwd, parentOf(k) ?? "", ...(agentKey ? [agentKey] : [])]);
 
-// Closing a Coordinator parks it and closes the tab without ending its session. Closing a
-// space's last non-Coordinator tab enters Close Space confirmation.
+// Closing a Assistant parks it and closes the tab without ending its session. Closing a
+// space's last non-Assistant tab enters Close Space confirmation.
 export function closeTab(tabId) {
-  const c = coordinatorIn(tabId);
+  const c = assistantIn(tabId);
   if (c) {
-    // × hides the Coordinator; it does not end the session. Park first, let Herdr apply it, then remove
-    // the tab (the chat pane would otherwise keep an empty Coordinator tab behind).
+    // × hides the Assistant; it does not end the session. Park first, let Herdr apply it, then remove
+    // the tab (the chat pane would otherwise keep an empty Assistant tab behind).
     const script = `herdr-app do terminal.park --terminal ${c.address} >/dev/null 2>&1; sleep 0.8; herdr-app do tab.close --id ${tabId} >/dev/null 2>&1`;
     exec("sh", ["-c", script]).catch(() => {});
     return;
@@ -502,7 +502,7 @@ export function closeSpace(id) {
   const space = allSpaces().find((s) => s.id === id);
   openOverlay({ mod: "collie-close-space", kind: "dialog", width: 440, height: 260,
     props: { space: { id, name: space?.name ?? "Space", folder: space?.folder, machine: space?.machine ?? null } } });
-  logSpace("close", id, "coordinator.js closeSpace (asks in collie-close-space)");
+  logSpace("close", id, "assistant.js closeSpace (asks in collie-close-space)");
 }
 
 // An element's place in the window, from a mouse event on it: { x, y, width, height }.
@@ -520,4 +520,4 @@ export function besideRow(row, menu, width, right) {
   return { x: Math.max(8, x), y: Math.max(8, row.y - 5) };
 }
 
-// Ends a coordinator's tab; "stop" ends its workers first.
+// Ends a assistant's tab; "stop" ends its workers first.

@@ -4,7 +4,7 @@ import { laneKeyFor } from "./input-shape.ts";
 type Json = Record<string, any>;
 
 export interface Dispatch {
-  kind: "coordinator" | "record_only";
+  kind: "assistant" | "record_only";
   laneKey: string;
   space: string | null;
   /** The input being judged, whatever its source. */
@@ -38,7 +38,7 @@ function spaceFor(input: Json): string {
 
 /**
  * Sources connect in; Ingress dedupes and merges. It never decides:
- * every input goes to the space's coordinator. There is no rule table.
+ * every input goes to the space's assistant. There is no rule table.
  */
 export class Ingress {
   readonly #lanes = new Map<string, Lane>();
@@ -81,14 +81,14 @@ export class Ingress {
       return { status: "merged", input, dispatches: [] };
     }
 
-    // A lane that was just judged does not wake the Coordinator again for every update of the same
+    // A lane that was just judged does not wake the Assistant again for every update of the same
     // object: the updates coalesce, and one re-judgment is owed when the cooldown runs out.
     if (old?.cooldown_until && Date.parse(old.cooldown_until) > Date.parse(String(input.received_at ?? ""))) {
       this.#lanes.set(laneKey, { ...old, input, owed: true });
       return { status: "merged", input, dispatches: [] };
     }
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey, space: spaceFor(input), input };
+    const dispatch: Dispatch = { kind: "assistant", laneKey, space: spaceFor(input), input };
     this.#lanes.set(laneKey, { input, open: true, dispatch, cooldown_until: undefined, owed: false });
     return { status: "accepted", input, dispatches: [dispatch] };
   }

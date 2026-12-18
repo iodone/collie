@@ -94,13 +94,13 @@ function notifications(dir: string): string[] {
 
 function expectImmutableDecisions(service: CollieService): void {
   for (const decision of service.ledger.history("decision")) {
-    for (const field of ["state", "settled", "card", "human_boundary", "decision_ref", "receipt_ref", "coordinator_ref"]) {
+    for (const field of ["state", "settled", "card", "human_boundary", "decision_ref", "receipt_ref", "assistant_ref"]) {
       expect(decision).not.toHaveProperty(field);
     }
   }
 }
 
-describe("CoordinatorResult service cutover", () => {
+describe("AssistantResult service cutover", () => {
   test("an independent Question persists without a Decision and is the only active queue item", async () => {
     const dir = scratch();
     const service = new CollieService({
@@ -162,9 +162,9 @@ describe("CoordinatorResult service cutover", () => {
     let fail = true;
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: async () => [] },
-      decide: () => { if (fail) throw new Error("coordinator unavailable"); return noop(); },
+      decide: () => { if (fail) throw new Error("assistant unavailable"); return noop(); },
     });
-    await expect(service.process(event)).rejects.toThrow("coordinator unavailable");
+    await expect(service.process(event)).rejects.toThrow("assistant unavailable");
     expect(service.ledger.decisions.filter((item) => !askOf(item))).toEqual([]);
     expect(service.ledger.asks).toEqual([]);
     expect(notifications(dir)).toEqual([]);
@@ -198,12 +198,12 @@ describe("CoordinatorResult service cutover", () => {
     expectImmutableDecisions(service);
   });
 
-  test("headless runner unwraps its CoordinatorResult envelope", async () => {
+  test("headless runner unwraps its AssistantResult envelope", async () => {
     const dir = scratch();
     const service = new CollieService({
       stateDir: dir, ruleset, agent: { run: async () => [] },
-      coordinator: {
-        settings: { everywhere: { coordinator: { cli: "codex" } } },
+      assistant: {
+        settings: { everywhere: { assistant: { cli: "codex" } } },
         run: async () => JSON.stringify(question("Runner question")),
       },
     });
@@ -273,7 +273,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(service.ledger.receipts[0].decision_ref).not.toBe(pending.decision!.id);
   });
 
-  test("a Coordinator start runs a Task in the repository directory the Decision names, not the Space root", async () => {
+  test("a Assistant start runs a Task in the repository directory the Decision names, not the Space root", async () => {
     const dir = scratch();
     const root = join(dir, "space");
     const project = join(root, "projects", "collie");
@@ -387,7 +387,7 @@ describe("CoordinatorResult service cutover", () => {
     expectImmutableDecisions(service);
   });
 
-  test("duplicate and non-advancing ready Receipts do not close acceptance or rerun Coordinator", async () => {
+  test("duplicate and non-advancing ready Receipts do not close acceptance or rerun Assistant", async () => {
     const dir = scratch();
     const calls: string[][] = [];
     let coordinated = 0;
@@ -752,7 +752,7 @@ describe("service review regressions", () => {
     });
     const adopted = await service.inboxAdopt({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
     // The judge links the Task it was given; an adoption starts nothing.
-    expect(service.ledger.decisions[0].decided_by).toBe("coordinator");
+    expect(service.ledger.decisions[0].decided_by).toBe("assistant");
     expect(calls.some((call) => call[0] === "start")).toBe(false);
     const continued = await service.chatTurn({ space: "collie", turn_id: "turn-plain-continuation", message: "继续" });
     expect(continued.decision?.run.task_ref).toBe("EXISTING-1");
@@ -812,7 +812,7 @@ describe("service review regressions", () => {
     const options = {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
       decide: (job: Json) => {
-        if (job.message.source === "collie" && failReady) throw new Error("Coordinator failed after Receipt");
+        if (job.message.source === "collie" && failReady) throw new Error("Assistant failed after Receipt");
         if (job.message.key?.startsWith("human:turn:")) {
           return { decision: { why: "Continue existing", actions: [], run: { kind: "build", task_ref: "RECEIPT-RETRY-1" } }, request: null, message: null };
         }
@@ -822,7 +822,7 @@ describe("service review regressions", () => {
     const first = new CollieService(options);
     await first.inboxAdopt({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Existing" });
     const input = { space: "collie", turn_id: "turn-receipt-retry", message: "继续" };
-    await expect(first.chatTurn(input)).rejects.toThrow("Coordinator failed after Receipt");
+    await expect(first.chatTurn(input)).rejects.toThrow("Assistant failed after Receipt");
     expect(starts).toBe(1);
     expect(first.ledger.receipts).toHaveLength(1);
     expect(first.ledger.receipts[0].task.state_changed_at).toBe(new Date(2).toISOString());
@@ -845,14 +845,14 @@ describe("service review regressions", () => {
       decide: () => {
         attempts += 1;
         // The adopt is judged first; the first Receipt's judgment is the one that fails.
-        if (attempts === 2) throw new Error("Coordinator failed after Receipt");
+        if (attempts === 2) throw new Error("Assistant failed after Receipt");
         return noop("RECEIPT-RETRY-1");
       },
     });
     const adopted = await service.inboxAdopt({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Recover" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const receipt = receiptFor(linked);
-    await expect(service.acceptReceipt(linked.id, receipt, "/repo/collie")).rejects.toThrow("Coordinator failed after Receipt");
+    await expect(service.acceptReceipt(linked.id, receipt, "/repo/collie")).rejects.toThrow("Assistant failed after Receipt");
     const decisions = service.ledger.decisions.length;
     const recovered = await service.acceptReceipt(linked.id, { ...receipt, id: "rc_ready0000002" }, "/repo/collie");
     expect(recovered.decision.actions[0].kind).toBe("noop");
@@ -874,7 +874,7 @@ describe("service review regressions", () => {
       const replied = await service.reply({ request_id: pending.request!.id, message: "Done", turn_id: `turn-${mode}-lane` });
       expect(replied.result).not.toBeNull();
       const source = service.ledger.factOf("input", pending.request!.input_ref);
-      const sourceLane = `coordinator:${source.object.kind}:${source.object.id}`;
+      const sourceLane = `assistant:${source.object.kind}:${source.object.id}`;
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
       const next = await service.process({
@@ -1006,17 +1006,17 @@ describe("Workspace settings surface", () => {
     expect(everywhere.tasks.base).toEqual({ value: "", source: "default", own: false });
   });
 
-  test("writing refuses an empty coordinator key and an unknown layer, and clears a text override on an empty value", () => {
+  test("writing refuses an empty assistant key and an unknown layer, and clears a text override on an empty value", () => {
     const dir = scratch();
     const settingsPath = join(dir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({ spaces: { collie: { tasks: { base: "release" } } } }));
-    const coordinatorPath = join(dir, "coordinator.json");
+    const assistantPath = join(dir, "assistant.json");
     const service = new CollieService({
-      stateDir: dir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+      stateDir: dir, ruleset, settingsPath, assistant: { settingsPath: assistantPath },
     });
     expect(() => service.writeWorkspaceSetting({
-      file: "coordinator", layer: "space", space: "collie", kind: "coordinator", value: "x",
-    })).toThrow("a coordinator setting needs a key");
+      file: "assistant", layer: "space", space: "collie", kind: "assistant", value: "x",
+    })).toThrow("a assistant setting needs a key");
     expect(() => service.writeWorkspaceSetting({
       layer: "project", space: "collie", kind: "task", key: "base", value: "x",
     })).toThrow("unknown layer: project");
@@ -1158,22 +1158,22 @@ describe("the settings snapshot and queued writes", () => {
 });
 
 describe("every configuration write goes through the service", () => {
-  test("a Coordinator runner field is validated there, and clearing one deletes it", () => {
+  test("a Assistant runner field is validated there, and clearing one deletes it", () => {
     const dir = scratch();
-    const coordinatorPath = join(dir, "coordinator.json");
-    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "claude", model: "sonnet" } } }));
+    const assistantPath = join(dir, "assistant.json");
+    writeFileSync(assistantPath, JSON.stringify({ everywhere: { assistant: { cli: "claude", model: "sonnet" } } }));
     const service = new CollieService({
-      stateDir: dir, ruleset, configDir: dir, coordinator: { settingsPath: coordinatorPath },
+      stateDir: dir, ruleset, configDir: dir, assistant: { settingsPath: assistantPath },
       runtime: { run: async () => "{}" },
     });
     expect(() => service.writeWorkspaceSetting({
-      file: "coordinator", layer: "everywhere", kind: "coordinator", key: "cli", value: "pi",
+      file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "pi",
     })).toThrow("CLI must be claude or codex");
-    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "effort", value: "xhigh" });
-    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+    service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "xhigh" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant)
       .toEqual({ cli: "claude", model: "sonnet", effort: "xhigh" });
-    service.writeWorkspaceSetting({ file: "coordinator", layer: "everywhere", kind: "coordinator", key: "model", value: "" });
-    expect(JSON.parse(readFileSync(coordinatorPath, "utf8")).everywhere.coordinator)
+    service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "model", value: "" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant)
       .toEqual({ cli: "claude", effort: "xhigh" });
   });
 
@@ -1181,20 +1181,20 @@ describe("every configuration write goes through the service", () => {
 
 
 describe("the snapshot carries what the Collaboration and Ingress tabs show", () => {
-  test("roles, Coordinator and ingress, each with the layer it came from", async () => {
+  test("roles, Assistant and ingress, each with the layer it came from", async () => {
     const dir = scratch();
     const configDir = join(dir, "config");
     mkdirSync(configDir, { recursive: true });
     const settingsPath = join(configDir, "settings.json");
-    const coordinatorPath = join(configDir, "coordinator.json");
+    const assistantPath = join(configDir, "assistant.json");
     writeFileSync(settingsPath, JSON.stringify({ everywhere: { roles: { reviewer: { model: "sonnet" } } } }));
-    writeFileSync(coordinatorPath, JSON.stringify({ everywhere: { coordinator: { cli: "codex" } } }));
+    writeFileSync(assistantPath, JSON.stringify({ everywhere: { assistant: { cli: "codex" } } }));
     writeFileSync(join(configDir, "sources.json"), JSON.stringify({
       sources: { gitlab: { adapter: "gitlab", enabled: true } },
       clients: { native: { token_env: "COLLIE_TOKEN" } },
     }));
     const service = new CollieService({
-      stateDir: dir, configDir, ruleset, settingsPath, coordinator: { settingsPath: coordinatorPath },
+      stateDir: dir, configDir, ruleset, settingsPath, assistant: { settingsPath: assistantPath },
       agent: { run: async () => ({}) }, runtime: { run: async () => "{}" }, workspaces: {},
     });
     await service.refreshSettingsSnapshot();
@@ -1206,7 +1206,7 @@ describe("the snapshot carries what the Collaboration and Ingress tabs show", ()
     expect(reviewer.own).toBe(true);
     // A role nobody set is still listed, so the tab can show the adapter's default.
     expect(snapshot.collaboration.roles.driver).toEqual({ value: {}, source: "default", own: false });
-    expect(snapshot.collaboration.coordinator).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
+    expect(snapshot.collaboration.assistant).toEqual({ value: { cli: "codex" }, source: "everywhere", own: true });
     expect(snapshot.collaboration.pushed_from).toBeNull();
     expect(snapshot.ingress).toEqual({
       poll: {}, checks: { connections: {}, repos: {} }, secrets_error: null,

@@ -6,7 +6,7 @@ import { TEXT, RADIUS, H, copyable, menuRow, pageHeading, segmented, settingRow 
 import { EFFORTS, AGENTS } from "./data.js";
 
 export function roleSummary(owner, t, id) {
-    const text = id === "coordinator" ? {
+    const text = id === "assistant" ? {
       purpose: "负责看消息、判断下一步，并把要做的事交给执行的人。",
       duties: ["看外部消息或你的话", "判断是新建事情、继续已有事情，还是先问你", "把要做的事交给负责执行的人", "需要你决定时向你确认"],
       not: ["不直接写代码", "不审查、不验证", "不替你接受结果"],
@@ -58,30 +58,30 @@ export function modelControl(owner, t, role, coord) {
         })))));
 }
 
-export function coordinator(owner, t) {
-    const current = owner.coordinatorRunner.value ?? {};
-    const coord = owner.coordinatorCoord;
+export function assistant(owner, t) {
+    const current = owner.assistantRunner.value ?? {};
+    const coord = owner.assistantCoord;
     return v_flex()
-      .child(pageHeading("Coordinator", "系统固定，不能改；这里只调整它怎么运行。"))
-      .child(owner.roleSummary(t, "coordinator"))
-      .child(settingRow("工具", "运行 Coordinator 时使用的工具。",
-        segmented("coordinator-agent", AGENTS, coord?.sel.agent ?? current.cli ?? "claude", (cli, _e, cx) => {
+      .child(pageHeading("Assistant", "系统固定，不能改；这里只调整它怎么运行。"))
+      .child(owner.roleSummary(t, "assistant"))
+      .child(settingRow("工具", "运行 Assistant 时使用的工具。",
+        segmented("assistant-agent", AGENTS, coord?.sel.agent ?? current.cli ?? "claude", (cli, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, agent: cli };
           owner.modelMenu = null;
-          owner.saveCoordinator({ cli }, cx);
+          owner.saveAssistant({ cli }, cx);
         })))
       .child(settingRow("模型", "使用工具默认模型，或指定一个模型。",
-        owner.modelControl(t, "coordinator", coord)))
+        owner.modelControl(t, "assistant", coord)))
       .child(settingRow("思考强度", "每次判断时投入多少思考。",
-        segmented("coordinator-effort", EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
+        segmented("assistant-effort", EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, effort };
-          owner.saveCoordinator({ effort }, cx);
+          owner.saveAssistant({ effort }, cx);
         }, { size: "lg" })))
-      .child(settingRow("权限", "Coordinator 默认可以做什么。",
-        segmented("coordinator-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], coord?.sel.perm ?? current.perm ?? "auto",
+      .child(settingRow("权限", "Assistant 默认可以做什么。",
+        segmented("assistant-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], coord?.sel.perm ?? current.perm ?? "auto",
           (perm, _e, cx) => {
             if (coord) coord.sel = { ...coord.sel, perm };
-            owner.saveCoordinator({ perm }, cx);
+            owner.saveAssistant({ perm }, cx);
           })));
 }
 

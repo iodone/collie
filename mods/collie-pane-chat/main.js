@@ -86,14 +86,14 @@ function chatOf(terminal) {
   const c = terminals().find((x) => x.address === terminal)?.labels?.[LABEL];
   return c && chatPanes().has(c) ? c : null;
 }
-// A Coordinator tab's chat with no agent yet (mods/collie-tabs records it in shared "coordinator.slots"): it has the
+// A Assistant tab's chat with no agent yet (mods/collie-tabs records it in shared "assistant.slots"): it has the
 // switch too; Terminal starts its agent first (mods/collie-chat).
-const lazySlot = (pane) => Object.values(shared("coordinator.slots") ?? {}).find((r) => r?.pane === pane) ?? null;
+const lazySlot = (pane) => Object.values(shared("assistant.slots") ?? {}).find((r) => r?.pane === pane) ?? null;
 
 // The agent a chat pane shows.
 const agentOf = (chat) => terminals().find((x) => x.labels?.[LABEL] === chat && x.state === "live")?.address ?? null;
 
-// The Coordinator tab's two pages are Chat and Terminal.
+// The Assistant tab's two pages are Chat and Terminal.
 async function waitPane(pred, cx, ms = 1500) {
   for (const end = Date.now() + ms; Date.now() < end; await cx.sleep(50)) {
     const found = panes().find(pred);
@@ -215,7 +215,7 @@ export default class Pane extends View {
     // Still in a pane of its own (a chat opened beside it): just close the chat. With no terminal at
     // all, keep the chat: closing it would empty the tab.
     const own = live && panes().find((x) => x.terminal === terminal);
-    if (!live) { toast({ title: "No terminal yet", body: "Start the Coordinator first.", level: "info" }); return; }
+    if (!live) { toast({ title: "No terminal yet", body: "Start the Assistant first.", level: "info" }); return; }
     if (own) {
       const zoomed = panes().find((x) => x.pane === chat)?.zoomed;
       run("pane.close", { pane: chat });
@@ -274,15 +274,15 @@ export default class Pane extends View {
     const p = (entry && parked(entry.terminal)) ?? self;
     const lazy = chatMode && !entry && lazySlot(self.pane);
     const prog = ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "Shell";
-    // A Coordinator reads as its space, never its role or what it runs: the space's name, then its folder, quieter.
-    const isCoordinator = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.[LABELS.role] === "coordinator";
-    const space = isCoordinator ? spaces().find((s) => s.tabs?.some((x) => x.id === self.tab)) : null;
-    const name = isCoordinator ? spaceName(space, home()) : chatMode && p === self ? "Chat" : prog;
+    // A Assistant reads as its space, never its role or what it runs: the space's name, then its folder, quieter.
+    const isAssistant = Boolean(lazy) || terminals().find((x) => x.address === (agent ?? self.terminal))?.labels?.[LABELS.role] === "assistant";
+    const space = isAssistant ? spaces().find((s) => s.tabs?.some((x) => x.id === self.tab)) : null;
+    const name = isAssistant ? spaceName(space, home()) : chatMode && p === self ? "Chat" : prog;
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = self.pane;
-    // Chat | Terminal belongs to the Coordinator only; worker panes keep their plain header.
-    const canSwitch = isCoordinator;
+    // Chat | Terminal belongs to the Assistant only; worker panes keep their plain header.
+    const canSwitch = isAssistant;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -312,7 +312,7 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, self.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .when(!isCoordinator, (el) => el.child(chatMode && entry
+        .when(!isAssistant, (el) => el.child(chatMode && entry
           ? this.button(t, `ph-x-${pane}`, "close", null, null, () => this.closeChat(pane))
           : this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }))))
       .when(canSwitch, (el) => el.child(this.switcher(`ph-mode-${pane}`, page,

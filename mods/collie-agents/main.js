@@ -273,7 +273,7 @@ export default class Agents extends View {
     // rather than appending a second run of the same Space at the end.
     const parked = new Map(chatAgents(ps, all, ss).map((a) => [a.address, a]));
     // A Task terminal whose launcher is gone has no pane and no tree parent left:
-    // withTaskParents hangs it under its Coordinator, and only one with no Coordinator
+    // withTaskParents hangs it under its Assistant, and only one with no Assistant
     // left to hang under gets a row of its own.
     const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
     const own = new Set(ps.map((p) => p.terminal).filter(Boolean));

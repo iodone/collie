@@ -57,7 +57,7 @@
         "--folder",
         "{{folder}}",
         "--done-by",
-        "coordinator"
+        "assistant"
       ],
       "given": {
         "t1": {

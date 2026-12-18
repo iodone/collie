@@ -88,7 +88,7 @@ describe("plugins/agent/herdr", () => {
     });
 
     expect(fake.calls.map((call) => call[0])).toEqual(["add", "start", "show", "show"]);
-    expect(fake.calls.flat()).not.toContain("tell-coordinator");
+    expect(fake.calls.flat()).not.toContain("tell-assistant");
     expect(fake.calls.flat()).not.toContain("ready");
     expect(fake.calls[0]).toContain("--prompt-file");
     expect(fake.calls[0]).toContain(decision.actions[0].spawn.brief_ref);

@@ -36,7 +36,7 @@ export const TASK_STORE_DEFAULTS: Record<TaskStoreKey, unknown> = {
   finish_notes: "",
 };
 
-/** What a Space's Coordinator pushes to the person, and whether this device shows it at all. */
+/** What a Space's Assistant pushes to the person, and whether this device shows it at all. */
 export const NOTIFY_KEYS = ["level", "alerts"] as const;
 export type NotifyKey = (typeof NOTIFY_KEYS)[number];
 export const NOTIFY_DEFAULTS: Record<NotifyKey, unknown> = { level: "all", alerts: true };
@@ -157,13 +157,13 @@ export function resolveMachine(settings: Json, machine?: string | null): Resolve
   return out;
 }
 
-/** Coordinator runner: coordinator.json already merges everywhere with spaces[space]. */
-export function resolveCoordinator(coordinator: Json, space?: string | null): Resolved<Json> {
+/** Assistant runner: assistant.json already merges everywhere with spaces[space]. */
+export function resolveAssistant(assistant: Json, space?: string | null): Resolved<Json> {
   let out: Resolved<Json> = { value: {}, source: "default" };
-  const everywhere = object(object(coordinator.everywhere).coordinator);
+  const everywhere = object(object(assistant.everywhere).assistant);
   if (Object.keys(everywhere).length) out = { value: everywhere, source: "everywhere" };
   if (typeof space === "string" && space) {
-    const own = object(object(object(coordinator.spaces)[space]).coordinator);
+    const own = object(object(object(assistant.spaces)[space]).assistant);
     if (Object.keys(own).length) out = { value: { ...out.value, ...own }, source: "space" };
   }
   return out;
@@ -312,10 +312,10 @@ export function setRoleRunner(settings: Json, where: Where, role: string, patch:
   return pruneEmpty(setLayer(settings, where, layer));
 }
 
-/** The Coordinator runner's fields, checked and shaped the one way they are ever written: `cli`
+/** The Assistant runner's fields, checked and shaped the one way they are ever written: `cli`
  * is one of the two CLIs, `effort` one of the levels, `fast` is a boolean, a model that is only
  * spaces becomes the CLI's own default, and an empty value stays empty so the field is deleted. */
-export function normalizeCoordinatorRunner(patch: Json): Json {
+export function normalizeAssistantRunner(patch: Json): Json {
   const out: Json = {};
   for (const [key, item] of Object.entries(patch)) {
     if (item === null || item === undefined || item === "") {
@@ -333,37 +333,37 @@ export function normalizeCoordinatorRunner(patch: Json): Json {
   return out;
 }
 
-/** Set or clear the Coordinator runner at one layer of coordinator.json. */
-export function setCoordinatorRunner(coordinator: Json, where: Where, patch: Json): Json {
+/** Set or clear the Assistant runner at one layer of assistant.json. */
+export function setAssistantRunner(assistant: Json, where: Where, patch: Json): Json {
   if (where.layer !== "everywhere" && where.layer !== "space") {
-    throw new Error("the Coordinator runner is set Everywhere or per Space");
+    throw new Error("the Assistant runner is set Everywhere or per Space");
   }
   if (where.layer === "space" && (typeof where.space !== "string" || !where.space)) {
     throw new Error("a space layer needs a space id");
   }
-  const next = { ...coordinator };
+  const next = { ...assistant };
   if (where.layer === "everywhere") {
     const everywhere = { ...object(next.everywhere) };
-    const runner = { ...object(everywhere.coordinator) };
+    const runner = { ...object(everywhere.assistant) };
     for (const [key, value] of Object.entries(patch)) {
       if (value === null || value === undefined || value === "") delete runner[key];
       else runner[key] = value;
     }
-    if (Object.keys(runner).length) everywhere.coordinator = runner;
-    else delete everywhere.coordinator;
+    if (Object.keys(runner).length) everywhere.assistant = runner;
+    else delete everywhere.assistant;
     if (Object.keys(everywhere).length) next.everywhere = everywhere;
     else delete next.everywhere;
     return next;
   }
   const spaces = { ...object(next.spaces) };
   const own = { ...object(spaces[where.space!]) };
-  const runner = { ...object(own.coordinator) };
+  const runner = { ...object(own.assistant) };
   for (const [key, value] of Object.entries(patch)) {
     if (value === null || value === undefined || value === "") delete runner[key];
     else runner[key] = value;
   }
-  if (Object.keys(runner).length) own.coordinator = runner;
-  else delete own.coordinator;
+  if (Object.keys(runner).length) own.assistant = runner;
+  else delete own.assistant;
   if (Object.keys(own).length) spaces[where.space!] = own;
   else delete spaces[where.space!];
   if (Object.keys(spaces).length) next.spaces = spaces;

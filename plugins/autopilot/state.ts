@@ -3,7 +3,7 @@
 import {join} from "node:path";
 import {directionOf, everywhereDefault, migrate, resolve, triggerOf} from "../../kernel/autopilot.ts";
 import {bare} from "../../kernel/settings.ts";
-import type {Json} from "../../kernel/coordinator-settings.ts";
+import type {Json} from "../../kernel/assistant-settings.ts";
 import type {StoreRoot} from "../task/store.ts";
 
 /** (on, schedule words, direction) of the space's Autopilot; (false, "", "") when it can't be read. */

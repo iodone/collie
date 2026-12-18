@@ -121,7 +121,7 @@ describe("collie inbox create", () => {
     expect(await service.inboxSnapshot()).toMatchObject({ tasks: [], decisions: [], requests: [] });
   });
 
-  test("CoordinatorResult continuation reuses the Task and turn_id retry adds no facts", async () => {
+  test("AssistantResult continuation reuses the Task and turn_id retry adds no facts", async () => {
     const dir = scratch();
     const agent = fakeAgent();
     let created: Json = {};
@@ -308,7 +308,7 @@ describe("a item whose Decision names a repository", () => {
 describe("public command surfaces", () => {
   test("rejects Task subcommands this service does not answer before touching the Task store", async () => {
     const dir = scratch();
-    for (const command of ["review", "verify", "merge", "coordinators", "tell-coordinator", "tick"]) {
+    for (const command of ["review", "verify", "merge", "assistants", "tell-assistant", "tick"]) {
       const child = Bun.spawn([bun, join(root, "bin", "collie"), "task", "--root", dir, command], { stdout: "pipe", stderr: "pipe" });
       const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
       expect(code).toBe(2);
@@ -316,7 +316,7 @@ describe("public command surfaces", () => {
     }
   });
 
-  test("CoordinatorResult transport persists independent Questions without legacy Decision fields", async () => {
+  test("AssistantResult transport persists independent Questions without legacy Decision fields", async () => {
     const dir = scratch();
     const asked = { decision: null, request: { kind: "question", prompt: "Which scope?", context_ref: null,
       task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null }, message: null };

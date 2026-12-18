@@ -39,9 +39,9 @@ beforeAll(async () => {
 case "$1" in
   ls) case "$*" in
         *--label*) echo '{"terminals":[]}' ;;
-        *) echo '{"terminals":[{"address":"t1","state":"live","agent":"claude","labels":{"herdr.role":"coordinator","herdr.space":"collie","herdr.tab":"tab1"}}]}' ;;
+        *) echo '{"terminals":[{"address":"t1","state":"live","agent":"claude","labels":{"herdr.role":"assistant","herdr.space":"collie","herdr.tab":"tab1"}}]}' ;;
       esac ;;
-  get) echo '{"address":"'"$2"'","state":"live","labels":{"herdr.role":"coordinator"}}' ;;
+  get) echo '{"address":"'"$2"'","state":"live","labels":{"herdr.role":"assistant"}}' ;;
   run) echo '{"address":"t9"}' ;;
   *) : ;;
 esac

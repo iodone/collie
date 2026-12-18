@@ -4,10 +4,10 @@
 // agent's terminal is parked (running, without a pane) while this shows.
 // Props: { terminal }: the agent's address ("t7", or "vps/t7" on another machine). After a
 // restart from here the chat follows the new agent: it carries herdr.chat.origin=<props terminal>.
-// Or, a chat with no agent yet (a space's Coordinator tab, made by mods/coordinator):
-// { role: "coordinator", template, space, folder, slot }. Its first message starts the agent
+// Or, a chat with no agent yet (a space's Assistant tab, made by mods/assistant):
+// { role: "assistant", template, space, folder, slot }. Its first message starts the agent
 // (the template) parked behind this chat with that message as its task; shared
-// "coordinator.slots"[slot] = { space, tab, pane, folder } says which pane and tab it is. When
+// "assistant.slots"[slot] = { space, tab, pane, folder } says which pane and tab it is. When
 // that agent ends, the chat is empty again.
 //
 // The box takes pasted or dropped files (attach.js), suggests slash commands (slash.js)
@@ -17,7 +17,7 @@
 // Hovering a message shows its actions in a small bar over its top corner: react, reply (quote),
 // copy, and rewind (the CLI's own) or fork.
 // As Shepherdr's chat (docs/chat.md): a CLI stopped on its own first screen (trust, theme, sign
-// in) shows it as a card to answer here (screens.js; a task worker's also in its Coordinator's
+// in) shows it as a card to answer here (screens.js; a task worker's also in its Assistant's
 // chat); an agent whose resumed session is gone starts a new one by itself (lostSession());
 // /model opens the model picker instead of reaching the CLI; long replies fold with Show more;
 // a day's line (Today, Yesterday, ...) goes where a new day starts.
@@ -83,7 +83,7 @@ const TEMPLATE = 'dir="$HOME/.config/herdr-core/templates"; ';
 // Collie's own system role prompts ship with its runtime; every other template is Herdr's. A one-off
 // start is still written to Herdr's store, because that is where hc run resolves a template by name.
 const RUNTIME_TEMPLATES = 'dir="$HOME/.local/share/collie/templates"; ';
-const SYSTEM_ROLES = new Set(["coordinator", "driver"]);
+const SYSTEM_ROLES = new Set(["assistant", "driver"]);
 // Whether a machine's layout is here now (it's connected); this computer always is.
 const online = (machine) => !machine || machines().find((m) => m.name === machine)?.layout === "ready";
 const same = (a, b) => norm(a) === norm(b);
@@ -98,8 +98,8 @@ const coreName = () => {
 // When an ask was made: its id is <terminal>.<seconds>.<pid> (ask-hook.sh), taken at the end of
 // that second so it sits after what was said in it.
 const askAt = (id) => { const p = String(id).split("."); const sec = Number(p[p.length - 2]); return Number.isFinite(sec) && sec > 1e9 ? sec * 1000 + 999 : Date.now(); };
-// A space's Coordinator (its coordinator), whose alerts follow the space's Notify.
-const coordinator = (k) => k?.labels?.[LABELS.role] === "coordinator";
+// A space's Assistant (its assistant), whose alerts follow the space's Notify.
+const assistant = (k) => k?.labels?.[LABELS.role] === "assistant";
 // Why hc didn't do it: { kind, message } from its JSON error ("blocked": a dialog is open), else its words.
 // The composer's round buttons (Send and attach), and the height of its text row
 // (one line of the box).
@@ -218,7 +218,7 @@ class Chat extends View {
     const P = props();
     this.origin = P?.terminal ?? null;
     this.addr = this.origin;
-    // No agent yet (a Coordinator tab): it may have started one already (this slot's label).
+    // No agent yet (a Assistant tab): it may have started one already (this slot's label).
     this.role = P?.role ?? null;
     this.slot = P?.slot ?? null;
     // A thread: another agent's chat in a dialog ({ terminal, thread: true, title }), opened from
@@ -362,7 +362,7 @@ class Chat extends View {
       toTerminal: () => this.toTerminal(),
       chatAbout: () => this.box.focus(),
     }, cx.focus_handle());
-    // An Coordinator's chat: its tasks' workers' asks on the same cards (workerAsks()). Shown ones
+    // An Assistant's chat: its tasks' workers' asks on the same cards (workerAsks()). Shown ones
     // by id, the requests being read, those answered here (until the hook lets them go).
     this.workerCards = new AskCards({
       reply: (ask, text, cx) => this.replyWorker(ask, text, cx),
@@ -386,7 +386,7 @@ class Chat extends View {
     this.cardW = new Map();
     this.readingAsks = new Set();
     this.answeredAsks = new Set();
-    // CLI start screens (screens.js): this agent's, and in an Coordinator's chat its workers'.
+    // CLI start screens (screens.js): this agent's, and in an Assistant's chat its workers'.
     // A press on its way, and why one didn't go, by card.
     this.screens = new ScreenWatch((card) => this.screenAlert(card));
     this.screenBusy = new Set();
@@ -420,10 +420,10 @@ class Chat extends View {
       const rows = [...this.helpers(), ...this.jobs()];
       if (this.status() === "working" || rows.some((r) => Date.now() - (r.at ?? 0) < 61000) || (rows.length && ticks % 30 === 0)) cx.notify();
     });
-    // An Coordinator's chat keeps its tasks current for their news lines (newsLines()): collie's own
+    // An Assistant's chat keeps its tasks current for their news lines (newsLines()): collie's own
     // statuses, the same as the Inbox's and the news it sends.
     cx.timer.every(8000, (cx) => {
-      if (!this.coordinator() || this.tasksLoading) return;
+      if (!this.assistant() || this.tasksLoading) return;
       this.tasksLoading = true;
       cx.spawn(async (cx) => {
         const was = this.taskSig();
@@ -434,7 +434,7 @@ class Chat extends View {
     // ... and its workers' start screens and lost sessions, as their own chats would (those are
     // seldom open): only workers that look starting, or that ended at a shell after a resume.
     cx.timer.every(2500, (cx) => {
-      if (!this.coordinator() || this.workersLooking) return;
+      if (!this.assistant() || this.workersLooking) return;
       const by = this.workerTasks();
       const look = terminals().filter((k) => by.has(k.address) && (starting(k) || openCard(k.address) || this.lostCandidate(k)));
       if (!look.length) return;
@@ -460,7 +460,7 @@ class Chat extends View {
     this.loadFirst(cx, labels);
     if (this.addr || this.role) cx.spawn(async (cx) => { await this.loadDraft(cx); attach.prune(); });
     if (this.addr) cx.spawn(async (cx) => this.follow(cx));
-    // A Coordinator tab's chat that missed its agent (started, or Herdr restarted, before this
+    // A Assistant tab's chat that missed its agent (started, or Herdr restarted, before this
     // copy saw it) takes the slot's live agent as soon as one shows, instead of staying empty.
     if (this.slot && !this.thread) cx.timer.every(2000, (cx) => this.adoptSlot(cx));
     // The list drew nothing while it has rows (scrolled past its end, a height gone wrong):
@@ -660,7 +660,7 @@ class Chat extends View {
     const mine = this.myPane();
     const looking = Boolean(mine) && focused()?.pane === mine && window()?.active;
     const k = terminals().find((x) => x.address === this.addr);
-    if (coordinator(k) && !notifies(k, "need")) return;
+    if (assistant(k) && !notifies(k, "need")) return;
     if (settings()?.sounds?.enabled !== false) playSound("blocked");
     if (looking) return;
     const tab = mine && panes().find((p) => p.pane === mine)?.tab;
@@ -689,23 +689,23 @@ class Chat extends View {
     const how = howAnswered(ask, text, "in the chat");
     if (how) this.askEnded(ask, how);
     cx.notify();
-    // A task worker's ask may show in its Coordinator's chat too: that copy reads how it went.
+    // A task worker's ask may show in its Assistant's chat too: that copy reads how it went.
     cx.spawn(async () => answerAsk(this.askDir, ask.id, text, howAnswered(ask, text, this.thread || this.t?.labels?.[LABELS.task] ? "in the task's chat" : "in its chat")));
   }
 
-  // ---- a task worker's asks (an Coordinator's chat) ---------------------------------------------
-  // The person's decision (DECISIONS, Tasks: "Answer from the Coordinator's chat"): while a task's
-  // worker asks (a permission, questions, a plan), its own card shows in the Coordinator's chat
+  // ---- a task worker's asks (an Assistant's chat) ---------------------------------------------
+  // The person's decision (DECISIONS, Tasks: "Answer from the Assistant's chat"): while a task's
+  // worker asks (a permission, questions, a plan), its own card shows in the Assistant's chat
   // too, answerable there. The card sits in the timeline just under the task's needs-you line
   // (timelineCards()), headed by its task. One card per task (its oldest ask).
   // The Inbox's engine (inbox.js, run by the tab bar) keeps the hook asking for every
   // worker not on screen and lists the waiting requests: shared "inbox.asks" = [{ id, terminal }].
   // The answer goes as the worker's own chat sends it (answerAsk()); every copy then closes
-  // with a quiet line saying how. Typing in the box still goes to the Coordinator only.
+  // with a quiet line saying how. Typing in the box still goes to the Assistant only.
 
   // This space's tasks by their agents' addresses.
   workerTasks() {
-    const space = this.coordinator(), out = new Map();
+    const space = this.assistant(), out = new Map();
     if (!space || this.machine) return out;
     for (const x of this.spaceTasks ?? []) {
       if ((x.space ?? x.queue?.space) !== space || !x.ref) continue;
@@ -771,7 +771,7 @@ class Chat extends View {
       this.workerAskEnded(ask, picked ? `${how}: ${picked}` : how);
     }
     cx.notify();
-    cx.spawn(async () => answerAsk(this.askDir, ask.id, text, howAnswered(ask, text, "in the Coordinator's chat")));
+    cx.spawn(async () => answerAsk(this.askDir, ask.id, text, howAnswered(ask, text, "in the Assistant's chat")));
   }
 
   // A worker's ask closed: its quiet line here, with its task.
@@ -803,7 +803,7 @@ class Chat extends View {
   }
 
   // The cards waiting in this chat, each with its moment: this agent's own (an ask, a secret,
-  // its start screen) and, in an Coordinator's chat, its tasks' workers'. Each:
+  // its start screen) and, in an Assistant's chat, its tasks' workers'. Each:
   // { id, at, strips, owner (its AskCards, for keys), ask, question (a questions card) }.
   timelineCards() {
     const out = [];
@@ -858,11 +858,11 @@ class Chat extends View {
   // ---- start screens and lost sessions ------------------------------------------------------
 
   // A new start-screen card: the agent waits on the person, as when it asks. A task's worker
-  // alerts from its Coordinator's chat (which put the card up), named by its task.
+  // alerts from its Assistant's chat (which put the card up), named by its task.
   screenAlert(card) {
     const k = terminals().find((x) => x.address === card.addr);
     const task = this.workerTasks().get(card.addr);
-    if (card.addr === this.addr && coordinator(k) && !notifies(k, "need")) return;
+    if (card.addr === this.addr && assistant(k) && !notifies(k, "need")) return;
     if (settings()?.sounds?.enabled !== false) playSound("blocked");
     const mine = this.myPane();
     if (Boolean(mine) && focused()?.pane === mine && window()?.active) return;
@@ -871,7 +871,7 @@ class Chat extends View {
       action: tab ? { name: "tab.select", args: { id: tab } } : undefined });
   }
 
-  // A press on a start screen's choice (its card here or in the Coordinator's chat).
+  // A press on a start screen's choice (its card here or in the Assistant's chat).
   // Codex's open question (its log's ask with its questions) while it waits on its screen, as
   // an AskUserQuestion request for the question card; the same object while it stays open, so
   // the card keeps its picks.
@@ -937,7 +937,7 @@ class Chat extends View {
     if (t.state !== "live" && (t.exit_code ?? 1) === 0) return false;
     const screen = (await hc(["read", addr, "--lines", "40"]).catch(() => null))?.stdout ?? "";
     if (!LOST.test(screen.split("\n").slice(-30).join("\n"))) return false;
-    // One start for it, whichever chat saw it first (its own, its Coordinator's): shared "collie-chat.lost"
+    // One start for it, whichever chat saw it first (its own, its Assistant's): shared "collie-chat.lost"
     // = { [address]: when }.
     const lost = shared("collie-chat.lost") ?? {};
     if (Date.now() - (lost[addr] ?? 0) < 120000) return true;
@@ -954,8 +954,8 @@ class Chat extends View {
     // A task's worker: its task's id (collie names its agents hat-4-fix-login).
     const named = /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/.exec(t.name ?? "");
     const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.[LABELS.task] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
-    // An Coordinator's role is in its first message (its template): it gets that again.
-    const template = coordinator(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.local/share/collie/templates/coordinator.md`).catch(() => null) : null;
+    // An Assistant's role is in its first message (its template): it gets that again.
+    const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.local/share/collie/templates/assistant.md`).catch(() => null) : null;
     const msg = lostMessage({ ref, template });
     const mine = t.address === this.addr;
     if (mine) { this.note = { id: `note-${Date.now()}`, text: WORDS.sessionGone }; cx.notify(); }
@@ -968,7 +968,7 @@ class Chat extends View {
         const pane = this.myPane();
         if (!mine || !pane) return;
         // collie would resume the same gone session again: its task starts it anew.
-        if (t.labels?.[LABELS.task]) throw new Error("ask the Coordinator to resume its task.");
+        if (t.labels?.[LABELS.task]) throw new Error("ask the Assistant to resume its task.");
         this.swapping = true;
         const next = await agent.restart(t, { argv: [...fresh, msg], resume: true, base: fresh }, pane);
         this.follow_to(next);
@@ -1040,7 +1040,7 @@ class Chat extends View {
       cx.spawn(async (cx) => { this.cmds = await slash.commands(kind, this.machine, t.foreground?.cwd ?? t.cwd); cx.notify(); });
       cx.spawn(async (cx) => { await this.loadTasks(); cx.notify(); });
       cx.spawn(async (cx) => { await this.loadReach(); cx.notify(); });
-      if (this.coordinator()) cx.spawn(async (cx) => { await this.loadSpaceTasks(); cx.notify(); });
+      if (this.assistant()) cx.spawn(async (cx) => { await this.loadSpaceTasks(); cx.notify(); });
     }
     const f = await exec("sh", ["-c", FIND, "chat", kind, String(pid)], { on: this.machine });
     let path = f.stdout.trim().split("\n").pop() ?? "";
@@ -1212,7 +1212,7 @@ class Chat extends View {
         if (this.phase === "ended" && !this.swapping) {
           // A thread stays open on its notice; ✕ closes it.
           if (this.thread) return;
-          // A Coordinator tab's chat stays: empty again, ready to start the next one.
+          // A Assistant tab's chat stays: empty again, ready to start the next one.
           if (this.role) { this.addr = null; this.path = null; this.reset(); this.phase = "fresh"; cx.notify(); return; }
           this.closeSelf();
           return;
@@ -1318,12 +1318,12 @@ class Chat extends View {
   deliverWorkReply(msg, cx) {
     // A Reply is the Task's context plus the person's words, and it goes to the agent in this pane
     // like any other message — that is the whole point of it. The ledger fact is recorded beside
-    // it, without a judgment of its own: the Coordinator in this pane judges and commits its own
-    // result, so nothing here waits on a second Coordinator run (or trips a 30 s budget).
+    // it, without a judgment of its own: the Assistant in this pane judges and commits its own
+    // result, so nothing here waits on a second Assistant run (or trips a 30 s budget).
     const reply = msg.reply;
     const sent = this.deliver({ ...msg, reply: null }, cx);
     // Only an answer to a pending Request is a ledger fact: it is what ends the Request and closes
-    // its lane. Steering a Task is a conversation with the Coordinator, whose own committed result
+    // its lane. Steering a Task is a conversation with the Assistant, whose own committed result
     // is the record — nothing is written for it here.
     if (!reply.request_id) return sent;
     cx.spawn(async (cx) => {
@@ -1540,7 +1540,7 @@ class Chat extends View {
     cx.notify();
   }
 
-  // ---- a chat with no agent yet (Coordinator tab) --------------------------------------------
+  // ---- a chat with no agent yet (Assistant tab) --------------------------------------------
 
   // This slot's live agent, if one was started.
   slotAgent() {
@@ -1570,10 +1570,10 @@ class Chat extends View {
     cx.notify();
   }
 
-  // This chat's pane and tab, from mods/coordinator's record (shared "coordinator.slots"); else
+  // This chat's pane and tab, from mods/assistant's record (shared "assistant.slots"); else
   // the only chat pane in its tab without an agent.
   slotRec() {
-    return shared("coordinator.slots")?.[this.slot] ?? null;
+    return shared("assistant.slots")?.[this.slot] ?? null;
   }
   slotPane() {
     const rec = this.slotRec();
@@ -1588,13 +1588,13 @@ class Chat extends View {
   // message as its task; then the chat follows it as usual.
   startAgent(msg, cx, thenTerminal = false) {
     const pane = this.slotPane();
-    if (!pane) { toast({ title: "Couldn't start the Coordinator", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
+    if (!pane) { toast({ title: "Couldn't start the Assistant", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
     const rec = this.slotRec();
     const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
     const machine = space?.machine ?? null;
     const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? null;
-    // The Coordinator chat starts from the same system role prompt the service uses.
-    const template = props()?.template ?? this.role ?? "coordinator";
+    // The Assistant chat starts from the same system role prompt the service uses.
+    const template = props()?.template ?? this.role ?? "assistant";
     // No message (the header's Terminal): the template alone.
     const reply = msg?.quote ? `<hc reply-to="${excerpt(msg.quote.text, 80)}"/>\n` : "";
     // Files here go as their paths; on another machine they follow once it runs (hc put needs it).
@@ -1607,7 +1607,7 @@ class Chat extends View {
     // back (adoptSlot); nothing is lost meanwhile.
     if (machine && !online(machine)) {
       if (msg) Object.assign(p, { waiting: WORDS.offline(machine), machine, msg });
-      else toast({ title: `${machine} is offline`, body: "Its Coordinator starts when it's back." });
+      else toast({ title: `${machine} is offline`, body: "Its Assistant starts when it's back." });
       cx.notify();
       return true;
     }
@@ -1615,7 +1615,7 @@ class Chat extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       // Chosen settings (the New space dialog, props.settings): the template's words with that
-      // agent and its flags, as a one-off template (as collie coordinator restart does), written beside the
+      // agent and its flags, as a one-off template (as collie assistant restart does), written beside the
       // template on the machine it runs on. There, an agent that isn't installed leaves the
       // template's own command (what that machine's sync put there).
       // Every start goes through a one-off (SHEP-86): its command first clears a parent Claude Code
@@ -1636,7 +1636,7 @@ class Chat extends View {
         const src = (await exec("sh", ["-c", base + 'cat "$dir/$1.md"', "x", template], on).catch(() => null))?.stdout ?? "";
         const head = /^---\n([\s\S]*?)\n---\n?/.exec(src);
         const rawBody = head ? src.slice(head[0].length) : src;
-        // The CLI skill is part of the Coordinator's runtime contract. Load it here, not by
+        // The CLI skill is part of the Assistant's runtime contract. Load it here, not by
         // asking the agent to open a path from its prompt.
         const skillSrc = (await exec("sh", ["-c", 'cat "$HOME/.config/collie/skills/cli/SKILL.md"'], on).catch(() => null))?.stdout ?? "";
         const skillBody = skillSrc.replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
@@ -1661,8 +1661,8 @@ class Chat extends View {
       const args = ["run", "--bg", "--json", "--no-parent", "--keep", ...(machine ? ["--on", machine] : []), ...(folder ? ["--cwd", folder] : []),
         "--label", `herdr.chat=${pane}`, "--label", `herdr.chat.slot=${this.slot}`, "--label", `herdr.chat.origin=slot:${this.slot}`,
         "--label", `herdr.role=${this.role}`,
-        ...(space ? ["--label", `herdr.coordinator.space=${String(space.id).split("/").pop()}`] : []),
-        ...(rec?.tab ? ["--label", `herdr.coordinator.tab=${String(rec.tab).split("/").pop()}`] : []),
+        ...(space ? ["--label", `herdr.assistant.space=${String(space.id).split("/").pop()}`] : []),
+        ...(rec?.tab ? ["--label", `herdr.assistant.tab=${String(rec.tab).split("/").pop()}`] : []),
         launch, ...(task ? [task] : [])];
       const r = await hc(args).catch((e) => ({ code: 1, stderr: String(e?.message ?? e), stdout: "" }));
       if (oneOff) exec("sh", ["-c", TEMPLATE + 'rm -f "$dir/$1.md"', "x", oneOff], on);
@@ -1671,13 +1671,13 @@ class Chat extends View {
       // hc waits to hand the agent its first message and gives up while the CLI shows a screen of
       // its own (trust this folder, in a new folder on another machine): hc took too long, but the
       // agent runs. Then this chat sends the template's words and the task itself once the agent is
-      // idle past that screen (follow()), so the Coordinator never starts without its instructions.
+      // idle past that screen (follow()), so the Assistant never starts without its instructions.
       const late = (r.code !== 0 || !out.address) && this.slotAgent();
       if (late) out = { address: late, first_message: { sent: false } };
       if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = { text: [words, task].filter(Boolean).join("\n\n"), msg };
       if (r.code !== 0 && !late || !out.address) {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
-        if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Coordinator" : this.role} didn't start`, body: p.failed, level: "error" });
+        if (!msg) toast({ title: `The ${this.role === "assistant" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
         this.phase = "fresh";
         cx.notify();
         return;
@@ -1747,11 +1747,11 @@ class Chat extends View {
     });
   }
 
-  // The empty state: what to do, and what the coordinator does.
+  // The empty state: what to do, and what the assistant does.
   fresh(t) {
     const starting = this.phase === "starting";
     return v_flex().flex_1().min_h(0).items_center().justify_center().px(24).gap(6)
-      .child(div().text_size(TEXT.title).font_medium().text_color(t.foreground).child(starting ? WORDS.startingCoordinator : WORDS.emptyTitle))
+      .child(div().text_size(TEXT.title).font_medium().text_color(t.foreground).child(starting ? WORDS.startingAssistant : WORDS.emptyTitle))
       .child(div().max_w(380).text_center().text_size(TEXT.label).text_color(t.dim)
         .child(WORDS.emptyBody));
   }
@@ -1844,14 +1844,14 @@ class Chat extends View {
 
   // ---- spaces (#shop) -------------------------------------------------------------------------
 
-  // The spaces the agent's machine reaches, from its collie reach map (what tell-coordinator
+  // The spaces the agent's machine reaches, from its collie reach map (what tell-assistant
   // follows); none there yet: the spaces on its own machine.
   async loadReach() {
     const r = await exec("sh", ["-c", mentions.REACH_FILE], { on: this.machine }).catch(() => null);
     let graph = null;
     try { graph = JSON.parse(r?.stdout || "null")?.graph ?? null; } catch {}
     const here = graph ? null : (spaces() ?? []).filter((x) => (x.machine ?? null) === (this.machine ?? null))
-      .map((x) => ({ id: String(x.id).split("/").pop(), name: x.name, route: "", machine: this.machine ?? "", target: String(x.id).split("/").pop(), coordinator: false }));
+      .map((x) => ({ id: String(x.id).split("/").pop(), name: x.name, route: "", machine: this.machine ?? "", target: String(x.id).split("/").pop(), assistant: false }));
     this.reach = { from: graph?.core?.name ?? this.machine, spaces: graph ? mentions.reachable(graph) : here };
   }
 
@@ -1865,7 +1865,7 @@ class Chat extends View {
     return mentions.plain(text, ids, (m) => by.get(m.id), title);
   }
 
-  // The tasks "@" lists: this folder's, then (an Coordinator's) every folder's on its machine.
+  // The tasks "@" lists: this folder's, then (an Assistant's) every folder's on its machine.
   mentionableTasks() {
     const seen = new Set(), out = [];
     for (const x of [...(this.tasks ?? []), ...(this.spaceTasks ?? [])]) {
@@ -1910,21 +1910,21 @@ class Chat extends View {
     return this.mentioned(text).map((x) => taskTag(x, taskRef(x))).join("");
   }
 
-  // ---- task news (an Coordinator's chat) --------------------------------------------------------
+  // ---- task news (an Assistant's chat) --------------------------------------------------------
   // As other news (DECISIONS, Task news): each thing that happens to one of the space's tasks is
   // one slim line in the timeline at its moment (started, needs you, ready, done, ...), never
   // rewritten after. A worker's ask is answered on its card, just under its needs-you line.
 
-  // The space whose Coordinator this chat is (its coordinator's label), else null: a worker's
+  // The space whose Assistant this chat is (its assistant's label), else null: a worker's
   // thread or any other agent shows no task rows.
-  coordinator() {
+  assistant() {
     const l = this.t?.labels ?? {};
-    if (this.thread || (l[LABELS.role] !== "coordinator" && this.role !== "coordinator")) return null;
-    return l[LABELS.coordinatorSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
+    if (this.thread || (l[LABELS.role] !== "assistant" && this.role !== "assistant")) return null;
+    return l[LABELS.assistantSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
   }
 
   // Every folder's tasks on its machine (collie task list --all): a space's tasks can be in any
-  // folder, not only where its Coordinator runs.
+  // folder, not only where its Assistant runs.
   async loadSpaceTasks() {
     const d = await apiClient().task([...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
     if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder })));
@@ -1935,11 +1935,11 @@ class Chat extends View {
   }
 
   // The lines: { inline: news item id → its row, extra: [{ at, row }] }. Herdr's news to the
-  // Coordinator (its <herdr-news> lines, log.js) says needs you, ready, done, failed and gone quiet;
+  // Assistant (its <herdr-news> lines, log.js) says needs you, ready, done, failed and gone quiet;
   // a start is the task's `started`; a ready or done the news never said here (before this
   // session's log, or not sent) is the task's own ready_at / done_at.
   newsLines(items) {
-    const space = this.coordinator();
+    const space = this.assistant();
     const inline = new Map(), extra = [];
     if (!space) return { inline, extra };
     const sig = [space, this.spaceTasks, items, items.length, items[items.length - 1]?.id, this.start];
@@ -2427,7 +2427,7 @@ class Chat extends View {
     // first thing said after its moment.
     const news = this.newsLines(items);
     this.loadAskEnds();
-    // Start screens answered or gone (screens.js): this agent's, and an Coordinator's workers'.
+    // Start screens answered or gone (screens.js): this agent's, and an Assistant's workers'.
     const screenEnds = [[this.addr, null], ...this.workerTasks()].flatMap(([addr, x]) => (addr ? cardsOf(addr) : [])
       .filter((c) => c.state !== "open").map((c) => ({ at: c.opened,
         row: { kind: "askend", id: `se:${c.id}`, text: `${x?.ref ? `${x.ref} · ` : ""}${c.cli}'s start screen · ${c.how}` } })));
@@ -2462,10 +2462,10 @@ class Chat extends View {
       // An Autopilot wake: one quiet line, never its words (core/chat-log.js pilotLine).
       if (x.kind === "pilot") { dated(x.at); out.push({ kind: "pilot", id: x.id, text: pilotLine(x) }); continue; }
       if (x.kind !== "mark") dated(x.at);
-      // A message this agent sent another (SHEP-27): "Coordinator → SHEP-4", drawn as another agent's message is.
+      // A message this agent sent another (SHEP-27): "Assistant → SHEP-4", drawn as another agent's message is.
       if (x.kind === "sent") {
         if (x.text) out.push({ kind: "brief", id: x.id, label: `Message to ${sentTo(x, (a) => this.sender(a))}`, text: unsigned(x.text), at: x.at,
-          who: selfName({ coordinator: this.role === "coordinator" || coordinator(this.t), task: this.taskRef, kind: this.kind }), to: sentTo(x, (a) => this.sender(a)) });
+          who: selfName({ assistant: this.role === "assistant" || assistant(this.t), task: this.taskRef, kind: this.kind }), to: sentTo(x, (a) => this.sender(a)) });
         continue;
       }
       // This chat started the agent from a template with the person's words as its task: the
@@ -2625,7 +2625,7 @@ class Chat extends View {
   }
 
   // Who sent a message with hc (<hc from="t7 herd-12-fix-login">): its role or task as people
-  // know it ("Reviewer", "HERD-12", "Coordinator on vm-ssa"), never its terminal address. An
+  // know it ("Reviewer", "HERD-12", "Assistant on vm-ssa"), never its terminal address. An
   // artifact's form says its title; the person's own lines (a kept secret) are "You". A sender
   // outside any terminal (from="<machine>/ppid:123") or one gone goes by the name it signed
   // the message with (text: "From HERD-76: …"), else "Another agent".
@@ -2634,7 +2634,7 @@ class Chat extends View {
     return senderName(from, text, { find: (a) => terminals().find((x) => x.address === a), machine:this.machine, taskOf: (a) => this.workerTasks().get(a)?.ref ?? null, here: coreName(), machineName: this.names().machineName });
   }
 
-  // How another Coordinator's machine is named (core/chat-view.js fromName): the person's name for it, as the sidebar's.
+  // How another Assistant's machine is named (core/chat-view.js fromName): the person's name for it, as the sidebar's.
   names() {
     return { machineName: (m) => m || "This computer", here: this.machine ?? coreName() };
   }
@@ -2646,13 +2646,13 @@ class Chat extends View {
 
   // The empty box's words: whom it writes to.
   placeholder() {
-    if (this.role === "coordinator" || coordinator(this.t)) return "Message the Coordinator";
+    if (this.role === "assistant" || assistant(this.t)) return "Message the Assistant";
     if (this.thread && this.taskRef) return `Message Driver@${this.taskRef}`;
     return `Message ${agent.NAMES[this.kind] ?? "the agent"}`;
   }
 
   // A user message the person didn't type, in words for its quiet row, else null: the session's
-  // first message when the agent was started from a template (a coordinator), as a handoff, or
+  // first message when the agent was started from a template (a assistant), as a handoff, or
   // for a task (collie); and any message another agent sent with hc.
   brief(x, i, first = 0) {
     // core/chat-view.js: the web app's chat labels them the same way. first: where the session's
@@ -2889,8 +2889,8 @@ class Chat extends View {
           .child(div().min_w(0).truncate().text_color(t.muted).child(k.title)))), 18, 3);
       case "brief": {
         const open = this.opened.has(x.id);
-        // Agent to agent, as a group chat (SHEP-12, SHEP-27): a message another agent sent ("Coordinator on Mac mini ·
-        // Home") or this one sent another ("Coordinator → SHEP-4"). One quiet row like a news line: a speech bubble in the
+        // Agent to agent, as a group chat (SHEP-12, SHEP-27): a message another agent sent ("Assistant on Mac mini ·
+        // Home") or this one sent another ("Assistant → SHEP-4"). One quiet row like a news line: a speech bubble in the
         // accent, who (→ whom) a step stronger, its first words, its time; open, the sender's initial in place of the
         // icon and the whole message as a speech bubble from it, closed again from the same line.
         if (x.who) {
@@ -3099,7 +3099,7 @@ class Chat extends View {
     if ((this.phase === "starting" || this.phase === "finding") && this.role && this.pending.length) {
       return h_flex().id("chat-status").flex_none().w_full().max_w(COLUMN + 36).mx_auto().h(30).px(18).gap(8).items_center().text_size(12).text_color(t.muted)
         .child(svg("mods/collie-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
-        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "coordinator" ? "Coordinator" : this.role}…`));
+        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "assistant" ? "Assistant" : this.role}…`));
     }
     if (st === "working") {
       // What it is doing, in plain words, for how long, and Stop. The line has the composer box's
@@ -3650,7 +3650,7 @@ class Chat extends View {
   // they weren't looking, and a toast unless they're looking; and looking marks done as seen.
   alerts(cx) {
     const k = terminals().find((x) => x.address === this.addr);
-    // An Coordinator's chat on screen is read (unread.js): its space's row in the sidebar goes back to normal.
+    // An Assistant's chat on screen is read (unread.js): its space's row in the sidebar goes back to normal.
     if (!this.thread && unread(k) && onScreen(k)) markRead(k);
     const st = k?.status ?? null;
     const mine = this.myPane();
@@ -3664,8 +3664,8 @@ class Chat extends View {
     this.lastStatus = st;
     if (!parked || before === undefined || before === st || !mine) return;
     if (st !== "blocked" && !(st === "done" && !looking)) return;
-    // An Coordinator follows its space's Notify (notify.js): a new reply only on All, nothing on Off.
-    if (coordinator(k) && !notifies(k, st === "done" ? "message" : "need")) return;
+    // An Assistant follows its space's Notify (notify.js): a new reply only on All, nothing on Off.
+    if (assistant(k) && !notifies(k, st === "done" ? "message" : "need")) return;
     if (settings()?.sounds?.enabled !== false) playSound(st);
     if (looking) return;
     const tab = panes().find((p) => p.pane === mine)?.tab;
@@ -3742,13 +3742,13 @@ class Chat extends View {
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
     // A thread asked for: shared "collie-chat.threadreq" = { terminal,
-    // task, title, space, at }; the coordinator chat in that space opens it.
+    // task, title, space, at }; the assistant chat in that space opens it.
     const tq = shared("collie-chat.threadreq");
-    if (tq && tq.at !== this.threadReqAt && Date.now() - tq.at < 5000 && this.role === "coordinator" && mine) {
+    if (tq && tq.at !== this.threadReqAt && Date.now() - tq.at < 5000 && this.role === "assistant" && mine) {
       const tab = panes().find((p) => p.pane === mine)?.tab;
       const space = spaces().find((x) => x.tabs.some((t) => t.id === tab))?.id;
-      // A worker runs as its coordinator's hc child, with no space of its own: its parent's chat
-      // takes it; one whose parent shows no chat goes to the coordinator of the space asked.
+      // A worker runs as its assistant's hc child, with no space of its own: its parent's chat
+      // takes it; one whose parent shows no chat goes to the assistant of the space asked.
       const parent = terminals().find((k) => k.address === tq.terminal)?.parent ?? null;
       const pc = parent && terminals().find((k) => k.address === parent)?.labels?.[LABELS.chat];
       const parentChat = Boolean(pc) && panes().some((p) => p.pane === pc && p.mod === "collie-chat");
@@ -3802,7 +3802,7 @@ class Chat extends View {
     if ((this.phase === "finding" && !starting) || this.phase === "ended") return root.child(this.notice(t, this.swapping ? WORDS.restarting : WORDS.opening, null));
 
     this.sizeBox();
-    // An Coordinator's chat: its tasks' workers' asks, before the rows (their live rows say so).
+    // An Assistant's chat: its tasks' workers' asks, before the rows (their live rows say so).
     this.wasks = this.workerAsks(cx);
     // Secrets asked for: this agent's, and its workers' (shown with their asks).
     this.sasks = this.addr ? this.secretCards.items(this.addr) : [];

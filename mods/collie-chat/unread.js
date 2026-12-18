@@ -1,6 +1,6 @@
-// Unread, as Slack has it (Shepherdr's src/unread.ts): a space whose Coordinator (its coordinator)
+// Unread, as Slack has it (Shepherdr's src/unread.ts): a space whose Assistant (its assistant)
 // has something new the person hasn't seen shows its sidebar row bold and bright. Only the
-// Coordinator counts; task chats never make a row bold.
+// Assistant counts; task chats never make a row bold.
 // New: the agent's core counts its turns (`turn`, up each time it stops working: a reply, or its
 // answer to something Herdr or a task sent it). Read: the turn last seen, kept on the agent's own
 // terminal as the core label herdr.chat.read, so every Herdr client and device shows the same.
@@ -13,13 +13,13 @@ import { focused, window, shared, hc } from "herdr";
 import { terminals, panes } from "./live.js";
 import { muted } from "./notify.js";
 
-// The rules (which terminal is a space's Coordinator, the turn read, unread) are core/spaces.js, shared with
+// The rules (which terminal is a space's Assistant, the turn read, unread) are core/spaces.js, shared with
 // the service and the web app.
 export { READ } from "./core/spaces.js";
-import { READ, coordinatorOf as coordinatorIn, isUnread } from "./core/spaces.js";
+import { READ, assistantOf as assistantIn, isUnread } from "./core/spaces.js";
 import { LABELS } from "./core/labels.js";
 
-export const coordinatorOf = (space, ts = terminals()) => coordinatorIn(space, ts);
+export const assistantOf = (space, ts = terminals()) => assistantIn(space, ts);
 
 // What a mark sent already covers, until the core has it.
 const asked = new Map();
@@ -28,9 +28,9 @@ export function unread(k) {
   return isUnread(k, shared("collie-chat.seen") ?? {}, asked.get(k?.address) ?? 0);
 }
 
-// The ids of the spaces whose Coordinator has something new. A muted one (Notify: Off) never is.
+// The ids of the spaces whose Assistant has something new. A muted one (Notify: Off) never is.
 export function unreadSpaces(sp, ts = terminals()) {
-  return new Set(sp.filter((s) => !muted(s.id) && unread(coordinatorOf(s, ts))).map((s) => s.id));
+  return new Set(sp.filter((s) => !muted(s.id) && unread(assistantOf(s, ts))).map((s) => s.id));
 }
 
 export function markRead(k) {
@@ -51,7 +51,7 @@ export function onScreen(k, ps = panes()) {
   return !ps.some((x) => x.tab === p.tab && x.zoomed && x.pane !== p.pane);
 }
 
-// Every Coordinator on screen is read.
+// Every Assistant on screen is read.
 export function readShown(ts = terminals()) {
   const ps = panes();
   for (const k of ts) if (unread(k) && onScreen(k, ps)) markRead(k);

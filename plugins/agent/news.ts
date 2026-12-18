@@ -59,8 +59,8 @@ export async function newsSend(input: {
   return true;
 }
 
-/** Unread is a new turn of the Coordinator's (Collie's chat reads the label). News it answered only
- *  with <no-reply> shows nothing, so it isn't new: an Coordinator read before the news is read
+/** Unread is a new turn of the Assistant's (Collie's chat reads the label). News it answered only
+ *  with <no-reply> shows nothing, so it isn't new: an Assistant read before the news is read
  *  after it too. quiet = {address: {turn, at}}, the ones told while read; done ones leave it. */
 export async function newsRead(input: { quiet: Json; run: RuntimeRunner; home: string; now: number }): Promise<void> {
   const { quiet, run, home, now } = input;
@@ -163,7 +163,7 @@ export async function heldPass(input: {
 }
 
 /** newsPass's sent batches go here too (at most NEWSLOG_KEEP lines): the main machine's home
- *  Coordinator reads every machine's. */
+ *  Assistant reads every machine's. */
 export function logNews(db: Database, entries: Json[]): void {
   const log = readPassState(db, "newslog").entries;
   writePassState(db, "newslog", { entries: [...(Array.isArray(log) ? log : []), ...entries].slice(-NEWSLOG_KEEP) });

@@ -77,7 +77,7 @@ export type LedgerStore = {
  *  cannot change what is kept by holding on to one. */
 export class Ledger {
   #store: LedgerStore;
-  /** Where this history is kept, as a label: a coordinator job is told it, and the kernel never
+  /** Where this history is kept, as a label: a assistant job is told it, and the kernel never
    *  opens it. */
   readonly ref: string;
 

@@ -114,7 +114,7 @@ describe("the judgment pipeline", () => {
     });
   }
 
-  test("a source's own rules dismiss a Message before the Coordinator is asked", () => {
+  test("a source's own rules dismiss a Message before the Assistant is asked", () => {
     const { known, ingest } = ledgerKnown();
     const ingress = new Ingress(known);
     const labelled = message({ facts: { labels: ["skip"], author: "someone" } });
@@ -169,6 +169,6 @@ describe("the judgment pipeline", () => {
     expect(outcomes[2]).toEqual(outcomes[0]);
     expect(outcomes[0].steps).toEqual(["coordinate/judge", "lane/duplicate"]);
     // The lane names the object, never the source that delivered it.
-    expect(outcomes[0].laneKey).toBe("coordinator:mr:olap/miergo!187");
+    expect(outcomes[0].laneKey).toBe("assistant:mr:olap/miergo!187");
   });
 });

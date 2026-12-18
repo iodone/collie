@@ -12,7 +12,7 @@ export const LABELS = {
   task: "herdr.task",
   /** The Space the task runs in. */
   taskSpace: "herdr.task.space",
-  /** What the terminal is: a task's driver, one of its helpers, a coordinator. */
+  /** What the terminal is: a task's driver, one of its helpers, a assistant. */
   role: "herdr.role",
   /** The CLI an agent terminal runs. */
   agent: "herdr.agent",
@@ -20,10 +20,10 @@ export const LABELS = {
   tab: "herdr.tab",
   /** The Space a terminal belongs to. */
   space: "herdr.space",
-  /** The Coordinator tab a task's agents report to. */
-  coordinator: "herdr.coordinator",
-  coordinatorTab: "herdr.coordinator.tab",
-  coordinatorSpace: "herdr.coordinator.space",
+  /** The Assistant tab a task's agents report to. */
+  assistant: "herdr.assistant",
+  assistantTab: "herdr.assistant.tab",
+  assistantSpace: "herdr.assistant.space",
   /** The chat pane an agent is parked behind, and what that pane remembers. */
   chat: "herdr.chat",
   chatOrigin: "herdr.chat.origin",
@@ -32,7 +32,7 @@ export const LABELS = {
   /** How an agent terminal is resumed, and that a resume is pending. */
   resume: "herdr.resume",
   recovery: "herdr.recovery",
-  /** What an Coordinator was last told of the person's settings (a short hash per line), and what
+  /** What an Assistant was last told of the person's settings (a short hash per line), and what
    *  any agent was last taught of Reactions ("on" or "off"). */
   settings: "herdr.settings",
   reactions: "herdr.reactions",
@@ -51,7 +51,7 @@ export const LABELS = {
 export type LabelName = keyof typeof LABELS;
 
 /** The roles a task's terminals carry; a helper never becomes a second worker. */
-export const ROLES = ["driver", "worker", "helper", "reviewer", "verifier", "coordinator"] as const;
+export const ROLES = ["driver", "worker", "helper", "reviewer", "verifier", "assistant"] as const;
 export const HELPER_ROLES = ["reviewer", "verifier", "helper"] as const;
 
 /** A task's label value: the list's slug and the task's id. */

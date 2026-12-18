@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:collie:coordinator-result:v1",
-  "title": "CoordinatorResult",
-  "description": "Coordinator 的统一输出信封，至少包含一个非空 Decision、Request 或自然语言 message。message 只允许交互 Chat；Event 入口必须另作来源校验。",
+  "$id": "urn:collie:assistant-result:v1",
+  "title": "AssistantResult",
+  "description": "Assistant 的统一输出信封，至少包含一个非空 Decision、Request 或自然语言 message。message 只允许交互 Chat；Event 入口必须另作来源校验。",
   "type": "object",
   "additionalProperties": false,
   "required": ["decision", "request", "message"],

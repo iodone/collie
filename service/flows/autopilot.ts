@@ -1,6 +1,6 @@
-// Autopilot: a space's Coordinator woken on a schedule or by events, with the heartbeat it works
+// Autopilot: a space's Assistant woken on a schedule or by events, with the heartbeat it works
 // from. The service's tick queues a wake when its time came or an event it hears, sends the
-// waiting one to its idle Coordinator, and settles a delivered one when its turn ends.
+// waiting one to its idle Assistant, and settles a delivered one when its turn ends.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { parseEvery, ruleOf } from "../../kernel/schedule.ts";
 import { bare } from "../../kernel/settings.ts";
 import { statusWord } from "../../kernel/task-status.ts";
 import { agentRunning } from "../../plugins/herdr/agents.ts";
-import { coordinatorIn } from "../../plugins/herdr/launch.ts";
+import { assistantIn } from "../../plugins/herdr/launch.ts";
 import { newsSend } from "../../plugins/agent/news.ts";
 import { typing, type ScreenReader } from "../../plugins/agent/screen.ts";
 import { ensureHeartbeat, heartbeatPath, heartbeatWords, withState, anyOn } from "../../plugins/autopilot/state.ts";
@@ -59,7 +59,7 @@ export function waiting(input: { root: StoreRoot; space: string; record: Json })
 }
 
 /** The wake: one tagged message. The chat shows it as one quiet line, never its words, then the
- *  Coordinator's answer or "nothing new". */
+ *  Assistant's answer or "nothing new". */
 export function message(input: { root: StoreRoot; cfg: Json; space: string; record: Json; reasons: string[]; now: number; home: string }): string {
   const { record: a, space, now, home } = input;
   const path = heartbeatPath(home);
@@ -109,34 +109,34 @@ export function message(input: { root: StoreRoot; cfg: Json; space: string; reco
   return `<herdr-autopilot reason="${reason}" space="${space}">\n${body}\n</herdr-autopilot>`;
 }
 
-/** Sends the waiting wake when the space's Coordinator is live and idle. Returns what happened, or
+/** Sends the waiting wake when the space's Assistant is live and idle. Returns what happened, or
  *  null when it still waits. */
 export async function deliver(input: AutopilotOptions & { space: string; record: Json }): Promise<string | null> {
   const { record: a, space, now, run } = input;
   const pending = a.pending as Json | undefined;
   if (!pending || a.inflight) return null;
-  const to = await coordinatorIn(run, space);
+  const to = await assistantIn(run, space);
   const terminal = to ? JSON.parse(await run("hc", ["get", to, "--json"]).catch(() => "null") || "null") : null;
   if (!terminal || terminal.state !== "live" || !agentRunning(terminal)) {
     if (now - pending.at > PENDING_MAX_MS) {
       delete a.pending;
-      logWake(a, pending.reasons[0], "Missed: no Coordinator was running", now);
+      logWake(a, pending.reasons[0], "Missed: no Assistant was running", now);
       return "missed";
     }
-    pending.note = "Waiting for its Coordinator to run";
+    pending.note = "Waiting for its Assistant to run";
     return null;
   }
   const word = statusWord(terminal);
   if (word === "working" || word === "blocked") {
-    pending.note = word === "working" ? "Waiting for its Coordinator to be idle" : "Waiting: its Coordinator asks you something";
+    pending.note = word === "working" ? "Waiting for its Assistant to be idle" : "Waiting: its Assistant asks you something";
     return null;
   }
   if (await typing({ run, address: to!, terminal, now, ...(input.screen ? { screen: input.screen } : {}) })) {
-    pending.note = "Waiting: you're writing to its Coordinator";
+    pending.note = "Waiting: you're writing to its Assistant";
     return null;
   }
   if (!(await newsSend({ run, address: to!, text: message({ ...input, space, record: a, reasons: pending.reasons }), now, home: input.home, check: false, ...(input.screen ? { screen: input.screen } : {}) }))) {
-    pending.note = "Waiting: its Coordinator couldn't take it yet";
+    pending.note = "Waiting: its Assistant couldn't take it yet";
     return null;
   }
   delete a.pending;
@@ -152,7 +152,7 @@ export async function settle(input: AutopilotOptions & { record: Json }): Promis
   if (!inflight) return;
   const terminal = JSON.parse(await run("hc", ["get", inflight.to, "--json"]).catch(() => "null") || "null") ?? {};
   const gone = terminal.state !== "live" || !agentRunning(terminal);
-  // Its turn counted, or (should the count miss it) the Coordinator idle a while after the wake:
+  // Its turn counted, or (should the count miss it) the Assistant idle a while after the wake:
   // closed either way, so the header leaves "Waking" and the next wake can go.
   const st = statusWord(terminal);
   const settledSince = (st === "idle" || st === "done") && (terminal.status_ms || 0) > inflight.at;
@@ -161,7 +161,7 @@ export async function settle(input: AutopilotOptions & { record: Json }): Promis
   if (!(gone || ended || now - inflight.at > TURN_MAX_MS)) return;
   delete a.inflight;
   const saved = (a.progress?.at ?? 0) >= inflight.at;
-  const outcome = (gone ? "Coordinator stopped" : ended ? "Turn ended" : "No turn end seen")
+  const outcome = (gone ? "Assistant stopped" : ended ? "Turn ended" : "No turn end seen")
     + (saved ? ", progress saved" : ", no progress saved");
   const last = a.last_wake as Json | undefined;
   if (last && last.at && last.at >= inflight.at - 1000 && last.outcome === "Delivered") {
@@ -200,7 +200,7 @@ export async function eventsFor(input: AutopilotOptions & { space: string; recor
 }
 
 /** The round: due schedules and heard events queue a wake; a waiting wake goes to its idle
- *  Coordinator; a delivered one is settled when its turn ends. */
+ *  Assistant; a delivered one is settled when its turn ends. */
 export async function autopilotPass(input: AutopilotOptions): Promise<void> {
   const report = input.report ?? {};
   await withState({ root: input.root, now: input.now }, async (d) => {
@@ -239,7 +239,7 @@ const positional = (args: string[]): string[] => {
   return out;
 };
 
-/** The space a command is about: --everywhere (null), --space, else the caller's (an Coordinator's
+/** The space a command is about: --everywhere (null), --space, else the caller's (an Assistant's
  *  own: its pane's, or its chat's). */
 async function mySpace(input: { args: string[]; run: RuntimeRunner; me?: string }): Promise<string | null> {
   const at = input.args.indexOf("--space");
@@ -250,8 +250,8 @@ async function mySpace(input: { args: string[]; run: RuntimeRunner; me?: string 
   if (at >= 0 && input.args[at + 1]) return bare(input.args[at + 1]);
   const me = input.me ?? process.env.HC_TERMINAL_ID;
   const terminal = me ? JSON.parse(await input.run("hc", ["get", me, "--json"]).catch(() => "null") || "null") : null;
-  const space = terminal?.labels?.["herdr.space"] ?? terminal?.labels?.["herdr.coordinator.space"];
-  if (!space) throw new Error("Which space? Run this as the space's Coordinator, or pass --space <space id> (or --everywhere).");
+  const space = terminal?.labels?.["herdr.space"] ?? terminal?.labels?.["herdr.assistant.space"];
+  if (!space) throw new Error("Which space? Run this as the space's Assistant, or pass --space <space id> (or --everywhere).");
   return bare(space);
 }
 
@@ -259,13 +259,13 @@ const viewOf = (input: AutopilotOptions, d: Json, space: string, record: Json | 
   d, space, record, cfg: input.cfg, fileWords: heartbeatWords(heartbeatPath(input.home)), heartbeat: heartbeatPath(input.home),
 });
 
-/** `autopilot progress "..."`: the Coordinator saves where Autopilot is and its next step. */
+/** `autopilot progress "..."`: the Assistant saves where Autopilot is and its next step. */
 export async function progressCommand(input: AutopilotOptions & { args: string[] }): Promise<{ view: Json; text: string }> {
   const text = positional(input.args).join(" ");
   const words = text.includes("\n") ? text.trim() : text.split(/\s+/).filter(Boolean).join(" ");
   if (!words) throw new Error("Say what was done and what's next.");
   const space = await mySpace(input);
-  if (space === null) throw new Error("Progress is a space's: run this as its Coordinator, or pass --space.");
+  if (space === null) throw new Error("Progress is a space's: run this as its Assistant, or pass --space.");
   return withState({ root: input.root, now: input.now }, (d) => {
     const record = d.spaces?.[space];
     if (!record) throw new Error("This space has no Autopilot.");
@@ -281,7 +281,7 @@ export async function completeCommand(input: AutopilotOptions & { args: string[]
   const evidence = positional(input.args).join(" ").trim();
   if (!evidence) throw new Error("Give the evidence that the goal is met.");
   const space = await mySpace(input);
-  if (space === null) throw new Error("A goal is a space's: run this as its Coordinator, or pass --space.");
+  if (space === null) throw new Error("A goal is a space's: run this as its Assistant, or pass --space.");
   return withState({ root: input.root, now: input.now }, (d) => {
     const record = d.spaces?.[space];
     if (!record || !record.on) throw new Error("Autopilot isn't on in this space.");
@@ -304,7 +304,7 @@ export async function completeCommand(input: AutopilotOptions & { args: string[]
 
 /** `autopilot check "<schedule>"`: a schedule as Settings would keep it, checked without saving. */
 
-const PER_SPACE = "Autopilot is switched on per space, with the switch in its Coordinator's header: pass --space.";
+const PER_SPACE = "Autopilot is switched on per space, with the switch in its Assistant's header: pass --space.";
 
 /** A flag's value, or undefined when it is not there. */
 const flag = (args: string[], name: string): string | undefined => {
@@ -459,7 +459,7 @@ export async function switchCommand(input: AutopilotOptions & { args: string[]; 
   }
   const space = await mySpace(input);
   if (space === null && ["on", "off", "run-now"].includes(sub)) {
-    throw new Error(sub === "run-now" ? "Run now wakes one space's Coordinator: pass --space." : PER_SPACE);
+    throw new Error(sub === "run-now" ? "Run now wakes one space's Assistant: pass --space." : PER_SPACE);
   }
   let msg = "";
   const own = { ...input, cfg };
@@ -488,11 +488,11 @@ export async function switchCommand(input: AutopilotOptions & { args: string[]; 
       syncState({ d, cfg, now: input.now });
       msg = `Autopilot is on: ${triggerOf(resolve({ d, a: record, space, cfg, now: input.now }))}.`;
       if (!was) {
-        // Switched on: its first wake goes now (queued until its Coordinator is idle), not one
+        // Switched on: its first wake goes now (queued until its Assistant is idle), not one
         // interval later, so the person sees it work at once.
         queue(record!, "switched on", input.now);
         const got = await deliver({ ...own, space: space as string, record: record! });
-        msg += got === "delivered" ? " Woke its Coordinator." : ` First wake queued: ${record!.pending?.note || "it goes when its Coordinator is idle"}.`;
+        msg += got === "delivered" ? " Woke its Assistant." : ` First wake queued: ${record!.pending?.note || "it goes when its Assistant is idle"}.`;
       }
     } else if (sub === "off") {
       record!.on = false;
@@ -511,7 +511,7 @@ export async function switchCommand(input: AutopilotOptions & { args: string[]; 
       await settle({ ...own, record: record! }); // a wake whose turn has ended never holds this one back
       queue(record!, "run now", input.now);
       const got = await deliver({ ...own, space: space as string, record: record! });
-      msg = got === "delivered" ? "Woke its Coordinator." : `Queued: ${record!.pending?.note || "it goes when its Coordinator is idle"}.`;
+      msg = got === "delivered" ? "Woke its Assistant." : `Queued: ${record!.pending?.note || "it goes when its Assistant is idle"}.`;
     }
     return space === null ? everywhereOf(own, d) : viewOf(own, d, space, record);
   });

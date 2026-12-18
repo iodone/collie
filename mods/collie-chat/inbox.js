@@ -16,7 +16,7 @@ import { replyPayload } from "./core/reply-payload.js";
 import { isWorktreePath } from "./core/paths.js";
 import { ownProgress, taskDot } from "./lib/item-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
-import { coordinatorChatTarget } from "./core/spaces.js";
+import { assistantChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
@@ -238,18 +238,18 @@ function stateChip(t, work, target) {
     .text_size(11).font_medium().text_color(color).child(workLabel(work, live));
 }
 
-// The person's actions are Accept / Reply / Archive. Reply focuses Coordinator and fills a draft
+// The person's actions are Accept / Reply / Archive. Reply focuses Assistant and fills a draft
 // with the current Task, expected action and references; it never sends automatically.
-function coordinatorChat(spaceId) {
+function assistantChat(spaceId) {
   const all = spaces();
   // A Space id may carry a machine prefix in the window and none in the service's facts; both
   // name the same Space, so they are compared by their last segment.
   const bare = (id) => String(id ?? "").split("/").pop();
   const wanted = bare(spaceId);
   // Reply answers the Item's own Space. It never falls back to the focused one: that is how a
-  // Item with no Space ended up replying through another Space's Coordinator.
+  // Item with no Space ended up replying through another Space's Assistant.
   const space = wanted === "" ? null : all.find((item) => bare(item.id) === wanted) ?? null;
-  return coordinatorChatTarget(space, terminals(), panes());
+  return assistantChatTarget(space, terminals(), panes());
 }
 
 // Reply drafts use the chat pane's native fill request; no text is sent automatically.
@@ -274,26 +274,26 @@ function replyContext(work, target, receipt, message, turnId) {
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * Reply: show the Item's Space and its Coordinator, and leave the draft there, unsent.
+ * Reply: show the Item's Space and its Assistant, and leave the draft there, unsent.
  *
  * Nothing here awaits. A click's context stops answering after its first await, so a Reply that
- * waited for a pane silently stalled: the chat pane is there when the Coordinator is in Chat mode,
+ * waited for a pane silently stalled: the chat pane is there when the Assistant is in Chat mode,
  * and has to be brought back by the pane header's switch when it is in Terminal mode.
  */
-function replyToCoordinator(work, target, receipt) {
+function replyToAssistant(work, target, receipt) {
   if (!work?.space) {
-    // Without a Space there is no Coordinator to answer through, and guessing one is how a reply
+    // Without a Space there is no Assistant to answer through, and guessing one is how a reply
     // reached the wrong Space. Say what is missing instead.
     toast({
       title: "这条 Inbox 条目没有 Space",
-      body: `${work?.task_ref ?? work?.request_id ?? work?.id ?? "它"} 没有 Space 归属，Reply 找不到它的 Coordinator。`,
+      body: `${work?.task_ref ?? work?.request_id ?? work?.id ?? "它"} 没有 Space 归属，Reply 找不到它的 Assistant。`,
       level: "error",
     });
     return false;
   }
-  const chat = coordinatorChat(work.space);
+  const chat = assistantChat(work.space);
   if (!chat?.tab) {
-    toast({ title: "这个 Space 没有 Coordinator", body: `${work.space} 里没有 Coordinator 终端。`, level: "error" });
+    toast({ title: "这个 Space 没有 Assistant", body: `${work.space} 里没有 Assistant 终端。`, level: "error" });
     return false;
   }
   const owner = spaces().find((item) => item.tabs.some((tab) => tab.id === chat.tab)) ?? null;
@@ -316,37 +316,37 @@ function replyToCoordinator(work, target, receipt) {
     return true;
   }
 
-  // Terminal mode: the Coordinator's chat pane is closed and herdr.chat is cleared. The pane
+  // Terminal mode: the Assistant's chat pane is closed and herdr.chat is cleared. The pane
   // header's Chat switch puts it back; the pane only exists afterwards, so the draft waits in
   // shared state and the next refresh hands it over.
   const own = panes().find((p) => p.terminal === chat.terminal) ?? null;
   if (!own) {
-    toast({ title: "Coordinator 的终端没有 pane", body: "它的 tab 还没加载；点开那个 tab 再 Reply。", level: "error" });
+    toast({ title: "Assistant 的终端没有 pane", body: "它的 tab 还没加载；点开那个 tab 再 Reply。", level: "error" });
     return false;
   }
   run("pane.focus", { pane: own.pane });
   run("collie-pane-chat.toggle");
   setShared("collie.reply.pending", { at: Date.now(), space: work.space, text, reply });
-  toast({ title: "正在把 Coordinator 切回 Chat", body: "切好后草稿会自动填进去。", level: "info" });
+  toast({ title: "正在把 Assistant 切回 Chat", body: "切好后草稿会自动填进去。", level: "info" });
   closeActionOverlay();
   return true;
 }
 
-/** A draft that waited for the Coordinator's chat pane to come back: hand it over, or give up. */
+/** A draft that waited for the Assistant's chat pane to come back: hand it over, or give up. */
 function finishPendingReply() {
   const pending = shared("collie.reply.pending");
   if (!pending) return;
-  const chat = coordinatorChat(pending.space);
+  const chat = assistantChat(pending.space);
   if (chat?.pane) {
     run("pane.focus", { pane: chat.pane });
     setShared("collie-chat.request", { pane: chat.pane, at: Date.now(), kind: "prefill", text: pending.text, reply: pending.reply });
     setShared("collie.reply.pending", null);
-    toast({ title: "已跳到 Coordinator chat", body: "草稿已填好，回车发送。", level: "success" });
+    toast({ title: "已跳到 Assistant chat", body: "草稿已填好，回车发送。", level: "success" });
     return;
   }
   if (Date.now() - (pending.at ?? 0) > 12000) {
     setShared("collie.reply.pending", null);
-    toast({ title: "Coordinator 没有切回 Chat", body: "在它的终端 pane 上点 Chat，再点一次 Reply。", level: "error" });
+    toast({ title: "Assistant 没有切回 Chat", body: "在它的终端 pane 上点 Chat，再点一次 Reply。", level: "error" });
   }
 }
 
@@ -387,7 +387,7 @@ export default class Inbox extends View {
       // are one cheap read, and a change repaints from the projection we already hold.
       this.seenSpace = currentSpaceId();
       this.seenFilter = shared("inbox.spaceFilter") ?? this.spaceFilter;
-      // A Reply that had to wait for the Coordinator's chat pane is finished here.
+      // A Reply that had to wait for the Assistant's chat pane is finished here.
       cx.timer.every(500, () => finishPendingReply());
       cx.timer.every(250, (cx) => {
         const space = currentSpaceId();
@@ -950,7 +950,7 @@ export default class Inbox extends View {
   }
 
   openReply(work, target, receipt) {
-    replyToCoordinator(work, target, receipt);
+    replyToAssistant(work, target, receipt);
   }
 
   openAccept(work, target, receipt) {

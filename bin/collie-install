@@ -119,8 +119,8 @@ function sourceFiles(source: string): Map<string, string> {
   for (const directory of ["layouts", "mods", "lib", "core", "design"]) addTree(directory, `${APP}/${directory}`);
   for (const directory of ["kernel", "plugins", "service", "protocol", "core"]) addTree(directory, `${RUNTIME}/${directory}`);
   // The system role prompts ship with the runtime: the service reads them from there. The same two
-  // files are also what the Coordinator handoff parses, and that reads Herdr's own templates folder.
-  for (const name of ["coordinator.md", "driver.md"]) {
+  // files are also what the Assistant handoff parses, and that reads Herdr's own templates folder.
+  for (const name of ["assistant.md", "driver.md"]) {
     const path = join(source, "templates", name);
     if (isFile(path)) {
       files.set(`${RUNTIME}/templates/${name}`, path);

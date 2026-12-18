@@ -15,7 +15,7 @@ export const TASK_ROWS = [
 ];
 export const NOTIFY_ROWS = [
   ["level", "Notify",
-    "What reaches you from this space's Coordinator. Tasks always alert.", "level"],
+    "What reaches you from this space's Assistant. Tasks always alert.", "level"],
   ["alerts", "Alerts on this device",
     "Off: this device gets no alerts.", "toggle"],
 ];
@@ -27,7 +27,7 @@ export const MACHINE_ROWS = [
   ["start_disk", "Disk busy above",
     "Its home or /tmp, whichever is fuller.", "percent", 10, 100, 5],
   ["low_priority", "Workers run at low priority",
-    "Task agents start below the Coordinator and your apps, and are ended first when memory runs out.", "toggle"],
+    "Task agents start below the Assistant and your apps, and are ended first when memory runs out.", "toggle"],
   ["worker_memory", "Memory cap per worker",
     "A worker over it is slowed down, not ended. Applies to tasks started after a change.", "gb", 0, null, 1],
 ];

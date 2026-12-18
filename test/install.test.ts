@@ -113,7 +113,7 @@ describe("the installer", () => {
     for (const [relative, expected] of Object.entries(manifest.files as Record<string, string>)) {
       expect(sha256(join(root, relative))).toBe(expected);
     }
-    for (const role of ["coordinator.md", "driver.md"]) {
+    for (const role of ["assistant.md", "driver.md"]) {
       expect(isFile(join(root, ".local/share/collie/templates", role))).toBe(true);
       expect(isFile(join(root, ".config/herdr-core/templates", role))).toBe(true);
     }
@@ -121,7 +121,6 @@ describe("the installer", () => {
       expect(isFile(join(root, ".config/collie/roles", role))).toBe(true);
     }
     expect(readdirSync(join(root, ".config/collie/playbooks")).filter((name) => name.endsWith(".md")).length).toBeGreaterThan(0);
-    expect(existsSync(join(root, ".config/herdr-core/templates/assistant.md"))).toBe(false);
     expect(existsSync(join(root, ".config/herdr-core/templates/dev"))).toBe(false);
     expect(isFile(join(root, ".local/bin/collie"))).toBe(true);
     const helper = join(root, ".local/bin/collie-sync");
@@ -345,7 +344,7 @@ describe("the installer", () => {
   test("uninstall removes clean files and preserves modified ones", async () => {
     await install();
     const layout = join(root, ".config/herdr-app/layouts/collie.json");
-    const template = join(root, ".config/herdr-core/templates/coordinator.md");
+    const template = join(root, ".config/herdr-core/templates/assistant.md");
     writeFileSync(template, "local notes\n");
     await runCli(["service", "remove", "--root", root, "--dry-run"]);
     expect(existsSync(layout)).toBe(true);
@@ -353,7 +352,7 @@ describe("the installer", () => {
     expect(existsSync(layout)).toBe(false);
     expect(readFileSync(template, "utf8")).toBe("local notes\n");
     const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
-    expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/coordinator.md");
+    expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/assistant.md");
     expect(existsSync(join(root, ".local/state/collie"))).toBe(true);
   }, 30_000);
 

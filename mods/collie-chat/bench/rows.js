@@ -33,7 +33,7 @@ const chat = Object.assign(Object.create(Chat.prototype), {
   myReacts: new Map(), pills: () => [], mentioned: () => [], status: () => "idle",
   taskSig: () => "", tasks: [], row: () => element(), range: { start: 0, end: 20 }, listH: 800,
   newsLines: () => ({ inline: new Map(), extra: [] }), loadAskEnds: noop, askEnds: [],
-  workerTasks: () => new Map(), coordinator: () => null, timelineCards: () => [], note: null, t: null,
+  workerTasks: () => new Map(), assistant: () => null, timelineCards: () => [], note: null, t: null,
 });
 for (let index = 0; index < count / 2; index++) {
   for (const [type, text] of [["user", `Question ${index}`], ["assistant", `Answer ${index}: ${"streamed words ".repeat(30)}`]]) {

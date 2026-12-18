@@ -97,10 +97,10 @@ const now = (): string => new Date().toISOString();
 /**
  * One generic intake for open-ended external envelopes. Collie does not know
  * flume or any vendor schema here: it persists the envelope as data and only
- * derives the small durable Message shell. The coordinator/agent interprets it.
+ * derives the small durable Message shell. The assistant/agent interprets it.
  */
 /**
- * A caller-supplied body is read by the Coordinator and by a Task, so it may only be a file Collie
+ * A caller-supplied body is read by the Assistant and by a Task, so it may only be a file Collie
  * itself wrote: without this an app key (or a file dropped into the intake directory) could point
  * `data_ref` at any absolute path on the machine.
  */

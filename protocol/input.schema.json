@@ -120,7 +120,7 @@
     "repo": {
       "type": "object",
       "additionalProperties": false,
-      "description": "来源知道的仓库信息。Collie 不解释,只交给 Coordinator 判断 Task 该在哪个 folder 跑。",
+      "description": "来源知道的仓库信息。Collie 不解释,只交给 Assistant 判断 Task 该在哪个 folder 跑。",
       "properties": {
         "url": {
           "type": "string",

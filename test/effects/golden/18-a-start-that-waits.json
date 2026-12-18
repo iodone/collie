@@ -350,7 +350,7 @@
       "herdr.task": "$FOLDER#2"
     },
     "t9": {
-      "herdr.role": "coordinator",
+      "herdr.role": "assistant",
       "herdr.space": "alpha",
       "herdr.tab": "tab-1"
     }

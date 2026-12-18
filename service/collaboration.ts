@@ -19,7 +19,7 @@ export type CollaborationPlaybook = {
   file: string;
 };
 
-const SYSTEM_ROLES = new Set(["coordinator", "driver"]);
+const SYSTEM_ROLES = new Set(["assistant", "driver"]);
 
 const sourceTemplates = (() => {
   try { return new URL("../templates", import.meta.url).pathname; } catch { return ""; }
@@ -30,7 +30,7 @@ const sourceDefaults = (() => {
 
 function systemDir(): string {
   // The system role prompts ship with the runtime, and that is the one place they are read from.
-  if (!existsSync(join(sourceTemplates, "coordinator.md"))) {
+  if (!existsSync(join(sourceTemplates, "assistant.md"))) {
     throw new Error(`collie templates are missing at ${sourceTemplates}; reinstall collie`);
   }
   return sourceTemplates;
@@ -150,7 +150,7 @@ export class CollaborationRegistry {
     for (const [name, book] of next.playbooks) this.playbooks.set(name, book);
   }
 
-  /** What Coordinator may choose from: metadata only, never role prompts or playbook bodies. */
+  /** What Assistant may choose from: metadata only, never role prompts or playbook bodies. */
   catalog() {
     return {
       playbooks: [...this.playbooks.values()]

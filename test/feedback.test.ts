@@ -57,9 +57,9 @@ describe("the feedback command", () => {
     return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
   const worker = (slug: string) => ({ address: "t1", state: "live", name: "hat-1", foreground: { name: "claude", argv: ["claude"] }, labels: { "herdr.task": `${slug}#1`, "herdr.task.space": "alpha" } });
-  const coordinator = { address: "c1", state: "live", template: "coordinator", foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" } };
+  const assistant = { address: "c1", state: "live", template: "assistant", foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "assistant" } };
 
-  test("an agent's report goes to its Coordinator as news, once per problem", async () => {
+  test("an agent's report goes to its Assistant as news, once per problem", async () => {
     const { root, folder, dir } = sandbox();
     try {
       seedList(root, folder, {
@@ -68,15 +68,15 @@ describe("the feedback command", () => {
       })
       const mine = worker(storePath(root, folder).slug);
       const run: RuntimeRunner = async (_file, args) => {
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : args[1] === "t1" ? mine : { state: "dead" });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : args[1] === "t1" ? mine : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant] : [] });
         return "{}";
       };
       const options = { root, cfg: {}, now: NOW, run, home: dir, appHome: join(dir, "app"), me: "t1" };
       const first = await feedbackCommand({ ...options, args: [LINE, "--details", "goal: prove it; what happened: it refused"] });
       expect(first.view).toMatchObject({ sent: true, to: "c1" });
-      expect(first.text).toBe("Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.");
-      // Held for the Coordinator, as the news pass's held messages (sent by its next pass).
+      expect(first.text).toBe("Sent to your Assistant: it asks the person whether to file it. Carry on with your work.");
+      // Held for the Assistant, as the news pass's held messages (sent by its next pass).
       await Bun.sleep(50);
       const held = readPassState(root.db, "held");
       expect(held.c1).toHaveLength(1);
@@ -90,14 +90,14 @@ describe("the feedback command", () => {
       const list = await feedbackCommand({ ...options, args: ["--list"] });
       expect(list.view.problems).toHaveLength(1);
       expect(list.text).toContain("told");
-      // Only a Coordinator files; offers off in Settings: nothing sent.
-      await expect(feedbackCommand({ ...options, args: [LINE, "--file"] })).rejects.toThrow("Only a Coordinator asks the person");
+      // Only a Assistant files; offers off in Settings: nothing sent.
+      await expect(feedbackCommand({ ...options, args: [LINE, "--file"] })).rejects.toThrow("Only a Assistant asks the person");
       const off = await feedbackCommand({ ...options, cfg: { everywhere: { agents: { feedback: false } } }, args: ["Another problem"] });
       expect(off.view).toMatchObject({ sent: false, why: "off" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("a Coordinator is told to offer it once, the person can say no, and on yes it files after a duplicate search", async () => {
+  test("a Assistant is told to offer it once, the person can say no, and on yes it files after a duplicate search", async () => {
     const { root, dir } = sandbox();
     try {
       const calls: string[][] = [];
@@ -108,8 +108,8 @@ describe("the feedback command", () => {
           if (args[1] === "list") return JSON.stringify(dupes);
           return "https://github.com/o/r/issues/8\n";
         }
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : { state: "dead" });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant] : [] });
         return "{}";
       };
       const options = { root, cfg: { everywhere: { agents: { feedback_repo: "o/r" } } }, now: NOW, run, home: dir, appHome: join(dir, "app"), me: "c1" };

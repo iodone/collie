@@ -11,7 +11,7 @@ export const BACK_UNDER = 0.9; // back under: below this share of its limit, so 
 export const STUCK_AFTER_S = 30 * 60; // busy since at least this long ...
 export const STUCK_SHARE = 0.9; // ... at this share of one core all along: stuck
 export const LEFTOVER_MS = 24 * 3_600_000; // a finished task's worktree this long after it finished: left over
-export const KEEP_MS = 6 * 3_600_000; // lines nobody could be told (no live home Coordinator) this long: dropped
+export const KEEP_MS = 6 * 3_600_000; // lines nobody could be told (no live home Assistant) this long: dropped
 export const EVERY_MS = 60_000; // a round reads every home machine this often
 export const NEWSLOG_KEEP = 300;
 

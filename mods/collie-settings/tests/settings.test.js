@@ -97,21 +97,21 @@ describe("model choices", () => {
     });
   });
 
-  test("Coordinator and Role selections save to their own profiles", () => {
+  test("Assistant and Role selections save to their own profiles", () => {
     const settings = Object.create(InboxSettings.prototype);
     const saves = [];
     Object.assign(settings, {
       modelSigs: new Map(),
-      coordinatorCoord: { sel: { agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" } },
+      assistantCoord: { sel: { agent: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full" } },
       runnerCoords: new Map([["reviewer", { sel: { agent: "claude", model: "sonnet", effort: "high", fast: false, perm: "manual" } }]]),
-      saveCoordinator: (patch) => saves.push(["coordinator", patch]),
+      saveAssistant: (patch) => saves.push(["assistant", patch]),
       saveRole: (role, patch) => saves.push([role, patch]),
     });
     settings.syncModelChoices({});
     expect(saves).toEqual([
-      ["coordinator", { model: "gpt-5" }],
+      ["assistant", { model: "gpt-5" }],
       ["reviewer", { model: "sonnet" }],
     ]);
-    expect(settings.coordinatorCoord.sel).toMatchObject({ effort: "xhigh", fast: true, perm: "full" });
+    expect(settings.assistantCoord.sel).toMatchObject({ effort: "xhigh", fast: true, perm: "full" });
   });
 });

@@ -8,7 +8,7 @@ import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.
 import { loadProtocol } from "../protocol/validate.mjs";
 
 type Json = Record<string, any>;
-export interface CoordinatorResult {
+export interface AssistantResult {
   decision: Json | null;
   request: Json | null;
   message: string | null;
@@ -18,7 +18,7 @@ export interface CoordinatorResult {
 export interface CoordinateOptions {
   ledger: Ledger;
   ruleset: Json;
-  decide: (job: Json) => Promise<Partial<CoordinatorResult>> | Partial<CoordinatorResult>;
+  decide: (job: Json) => Promise<Partial<AssistantResult>> | Partial<AssistantResult>;
   now?: () => Date;
   spaceNote?: string;
   running?: Json[];
@@ -26,7 +26,7 @@ export interface CoordinateOptions {
   rolePromptRef?: string;
   policy?: string;
   origin?: "event" | "human";
-  decided_by?: "system" | "coordinator" | "human";
+  decided_by?: "system" | "assistant" | "human";
   playbook?: { name: string; version: number };
   catalog?: Json;
   ignoreBudget?: boolean;
@@ -106,7 +106,7 @@ function buildAsk(
   dispatch: Dispatch,
   at: string,
   inputRef: string | null,
-  createdBy: "coordinator" | "system",
+  createdBy: "assistant" | "system",
   proposal: Json,
 ): Json {
   if (!dispatch.space) throw new Error("an ask requires a resolved space");
@@ -145,7 +145,7 @@ function buildDecision(
   inputRef: string | null,
   proposal: Json,
   round: number,
-  decidedBy: "system" | "coordinator" | "human" = options.decided_by ?? "coordinator",
+  decidedBy: "system" | "assistant" | "human" = options.decided_by ?? "assistant",
 ): Json {
   if (!dispatch.space) throw new Error("decision requires a resolved space");
   const input = inputOf(dispatch);
@@ -211,8 +211,8 @@ export function systemQuestion(
   return ask;
 }
 
-export async function coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<CoordinatorResult> {
-  if (dispatch.kind !== "coordinator") throw new Error(`coordinate only accepts coordinator dispatches, got ${dispatch.kind}`);
+export async function coordinate(dispatch: Dispatch, options: CoordinateOptions): Promise<AssistantResult> {
+  if (dispatch.kind !== "assistant") throw new Error(`coordinate only accepts assistant dispatches, got ${dispatch.kind}`);
   if (!dispatch.space) throw new Error("coordinate requires a resolved space");
   const { ledger, ruleset, decide } = options;
   const at = (options.now ?? (() => new Date()))().toISOString();
@@ -228,13 +228,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
     const candidate = buildDecision(dispatch, { ...options, origin }, at, input.id ?? null, {
-      why: `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 coordinator`,
+      why: `全局预算 ${budget.used}/${budget.limit}，本次不唤醒 assistant`,
       actions: [{ kind: "noop", risk_tags: [] }],
       run: { kind: "build", task_ref: null },
     }, nextRound(), "system");
     const decision = applyGuard(candidate, ruleset, { authoritative: { hops: input.hops ?? 0 } }).decision;
     const result = { decision, request: null, message: null };
-    assertValid(result, "urn:collie:coordinator-result:v1");
+    assertValid(result, "urn:collie:assistant-result:v1");
     ledger.append("decision", decision);
     return result;
   }
@@ -243,7 +243,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
-  // The snapshot the Coordinator reads is capped; the spawn gate has to see every active Task, or
+  // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
   // a Task past the cap stops refusing a second one beside it.
   const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
   const active = activeAll.slice(0, RECENT_DECISIONS_MAX);
@@ -272,7 +272,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     message: projectInput(input),
     scope: { forbidden_expand: true, snapshot_bytes_max: SNAPSHOT_BYTES_MAX },
     snapshot: {
-      bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · coordinator`,
+      bytes: 0, truncated: false, space_note: options.spaceNote ?? `${dispatch.space} · assistant`,
       queue, running: options.running ?? [], recent, active, stale,
       rules_version: ruleset.version,
       policy: options.policy ?? "",
@@ -284,8 +284,8 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     },
     memory: { ledger_ref: ledger.ref, recent_decisions: recent.length },
     instruction: {
-      role_prompt_ref: options.rolePromptRef ?? resolve(new URL("../templates/coordinator.md", import.meta.url).pathname),
-      output_contract: "urn:collie:coordinator-result:v1",
+      role_prompt_ref: options.rolePromptRef ?? resolve(new URL("../templates/assistant.md", import.meta.url).pathname),
+      output_contract: "urn:collie:assistant-result:v1",
     },
   };
   if (Buffer.byteLength(JSON.stringify(job.snapshot)) > SNAPSHOT_BYTES_MAX) {
@@ -299,7 +299,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       else if (job.snapshot.active.length) job.snapshot.active.pop();
       else if (job.snapshot.stale.length) job.snapshot.stale.pop();
       else if (job.snapshot.workspace_guide?.length) {
-        // The guide is what lets the Coordinator say where a repository lives, so it is trimmed
+        // The guide is what lets the Assistant say where a repository lives, so it is trimmed
         // last: first shorten the text, then drop an entry.
         const last = job.snapshot.workspace_guide.at(-1)!;
         if (last.text.length > 200) last.text = last.text.slice(0, last.text.length - 200);
@@ -309,18 +309,18 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     }
   }
   job.snapshot.bytes = Buffer.byteLength(JSON.stringify(job.snapshot));
-  if (job.snapshot.bytes > SNAPSHOT_BYTES_MAX) throw new Error("coordinator snapshot exceeds 4KB");
+  if (job.snapshot.bytes > SNAPSHOT_BYTES_MAX) throw new Error("assistant snapshot exceeds 4KB");
   const output = await decide(structuredClone(job));
-  if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("CoordinatorResult must be an object");
+  if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("AssistantResult must be an object");
   const proposal = output.decision ?? null;
   const outputRequest = output.request ?? null;
   const naturalMessage = output.message ?? null;
   const dismissed = output.dismissed ?? null;
   if (!proposal && !outputRequest && naturalMessage === null && dismissed === null) {
-    throw new Error("CoordinatorResult requires at least one non-null field");
+    throw new Error("AssistantResult requires at least one non-null field");
   }
   if (origin !== "human" && naturalMessage !== null) throw new Error("natural message is allowed only for human origin");
-  if (naturalMessage !== null && typeof naturalMessage !== "string") throw new Error("CoordinatorResult.message must be a string or null");
+  if (naturalMessage !== null && typeof naturalMessage !== "string") throw new Error("AssistantResult.message must be a string or null");
   if (dismissed !== null) {
     // A dismissal is a verdict, not a Decision: it records nothing, spawns nothing, and the
     // service closes the lane and tells the person once.
@@ -329,19 +329,19 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     }
     if (typeof dismissed !== "object" || Array.isArray(dismissed)
       || typeof dismissed.reason !== "string" || !dismissed.reason.trim() || dismissed.reason.length > 200) {
-      throw new Error("CoordinatorResult.dismissed requires reason ≤ 200 chars");
+      throw new Error("AssistantResult.dismissed requires reason ≤ 200 chars");
     }
     const verdict = { decision: null, request: null, message: null, dismissed: { reason: dismissed.reason } };
-    assertValid(verdict, "urn:collie:coordinator-result:v1");
+    assertValid(verdict, "urn:collie:assistant-result:v1");
     return verdict;
   }
 
   let decision: Json | null = null;
   let request: Json | null = null;
   if (proposal) {
-    if (typeof proposal !== "object" || Array.isArray(proposal)) throw new Error("CoordinatorResult.decision must be an object or null");
-    if (!proposal.why || proposal.why.length > 140) throw new Error("coordinator decision requires why ≤ 140 chars");
-    if (!Array.isArray(proposal.actions)) throw new Error("coordinator decision requires actions");
+    if (typeof proposal !== "object" || Array.isArray(proposal)) throw new Error("AssistantResult.decision must be an object or null");
+    if (!proposal.why || proposal.why.length > 140) throw new Error("assistant decision requires why ≤ 140 chars");
+    if (!Array.isArray(proposal.actions)) throw new Error("assistant decision requires actions");
     const spawns = proposal.actions.filter((action: Json) => action.kind === "spawn_task");
     if (spawns.length > 1) throw new Error("a Decision allows one spawn_task action");
     const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
@@ -401,7 +401,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     if (spawns.length) {
       const step = nextHops(candidate, { max_hops: ruleset.max_hops });
       if (!step.dispatch) {
-        if (outputRequest) throw new Error("hops overflow cannot be combined with a coordinator ask");
+        if (outputRequest) throw new Error("hops overflow cannot be combined with a assistant ask");
         request = buildAsk(dispatch, at, input.id ?? null, "system", {
           kind: "question", prompt: step.reason.slice(0, 200), task_ref: null,
         });
@@ -425,17 +425,17 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       ...(priority && !priority.allowed ? { approval: { action_index: priorityIndex, prompt: priority.reason.slice(0, 200) } } : {}),
     });
     decision = guarded.decision;
-    if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a coordinator Request");
+    if (guarded.approval && outputRequest) throw new Error("guard Approval Request cannot be combined with a assistant Request");
     if (guarded.approval) request = buildAsk(dispatch, at, input.id ?? null, "system", guarded.approval);
   }
   if (outputRequest) {
-    if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("CoordinatorResult.request must be an object or null");
+    if (typeof outputRequest !== "object" || Array.isArray(outputRequest)) throw new Error("AssistantResult.request must be an object or null");
     if (outputRequest.supersedes_ref) {
       const target = ledger.asks.find((item) => item.id === outputRequest.supersedes_ref);
       if (!target) throw new Error(`unknown supersedes_ref: ${outputRequest.supersedes_ref}`);
       if (target.space !== dispatch.space) throw new Error("ask supersedes_ref must belong to the current space");
     }
-    request = buildAsk(dispatch, at, input.id ?? null, options.decided_by === "system" ? "system" : "coordinator", outputRequest);
+    request = buildAsk(dispatch, at, input.id ?? null, options.decided_by === "system" ? "system" : "assistant", outputRequest);
     assertValid(request, "urn:collie:decision:v2");
   }
   validateApproval(request, decision);

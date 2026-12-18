@@ -109,7 +109,7 @@
     "decided_by": {
       "enum": [
         "system",
-        "coordinator",
+        "assistant",
         "human"
       ],
       "description": "作出不可变判断的 actor。"
@@ -168,7 +168,7 @@
         "tags",
         "requires_approval"
       ],
-      "description": "applyGuard 重算的风险事实，不接受 Coordinator 自填为权威值。",
+      "description": "applyGuard 重算的风险事实，不接受 Assistant 自填为权威值。",
       "properties": {
         "tags": {
           "type": "array",

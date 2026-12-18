@@ -38,7 +38,7 @@ function rowChat() {
     finding: false, findBox: { value: () => "" }, pending: [], replied: [], queue: [],
     views: {}, myReacts: new Map(), pills: () => [], mentioned: () => [],
     status: () => "idle", newsLines: () => ({ inline: new Map(), extra: [] }),
-    loadAskEnds: noop, askEnds: [], workerTasks: () => new Map(), coordinator: () => null,
+    loadAskEnds: noop, askEnds: [], workerTasks: () => new Map(), assistant: () => null,
     timelineCards: () => [], note: null, t: null,
     taskSig: () => "",
   });

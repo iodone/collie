@@ -298,7 +298,7 @@ async function decisionCommand(root: string, state: string | undefined, args: st
   if (sub === "retry") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--message"] });
     const base = rootOf(flags);
-    printJson(await post(base, "/coordinator/retry", { message: required(flags, "message") }, text(flags, "state-dir") ?? state));
+    printJson(await post(base, "/assistant/retry", { message: required(flags, "message") }, text(flags, "state-dir") ?? state));
     return 0;
   }
   if (sub === "deliver") {
@@ -566,14 +566,14 @@ async function machineCommand(root: string, args: string[]): Promise<number> {
   if (sub === "sync") return sayText(args, await post(root, "/machines", { argv: ["sync", ...args.slice(1)] }));
   if (sub === "reach") {
     const rest = args.slice(1);
-    // `--coordinators` is the map's coordinators as rows; `--map` is the map itself, which no words describe.
-    if (rest.includes("--coordinators")) return sayText(args, await post(root, "/coordinators", rest.includes("--refresh") ? { refresh: true } : {}));
+    // `--assistants` is the map's assistants as rows; `--map` is the map itself, which no words describe.
+    if (rest.includes("--assistants")) return sayText(args, await post(root, "/assistants", rest.includes("--refresh") ? { refresh: true } : {}));
     return sayText(args, await post(root, "/reach", { ...(rest.includes("--refresh") ? { refresh: true } : {}), ...(rest.includes("--map") ? { map: true } : {}) }));
   }
   if (sub === "tell") {
     // What is said is every word that is not a flag: `collie machine tell shop "…" --json` must not send `--json`.
     const rest = args.slice(1);
-    return sayText(args, await post(root, "/tell-coordinator", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
+    return sayText(args, await post(root, "/tell-assistant", { target: rest[0] ?? "", text: rest.slice(1).filter((word) => !word.startsWith("--")).join(" ") }));
   }
   throw new UsageError("collie machine takes sync, reach or tell");
 }
@@ -600,7 +600,7 @@ const MOVED: Record<string, string> = {
   status: "service status", state: "service export or service restore",
   backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
-  machines: "machine sync", reach: "machine reach", assistants: "machine reach --coordinators",
+  machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
   "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
 };
 
@@ -616,7 +616,7 @@ const GONE: Record<string, string> = {
   home: "this machine's overview is `collie service status`",
   auto: "automations are configured in Settings",
   automation: "automations are configured in Settings",
-  coordinator: "a mod restarts one with `collie api POST /coordinator/restart`",
+  assistant: "a mod restarts one with `collie api POST /assistant/restart`",
 };
 
 const USAGE = `usage: collie [-h] <group> <operation> [--args…]
@@ -624,7 +624,7 @@ const USAGE = `usage: collie [-h] <group> <operation> [--args…]
 Every command is two words: a group is the thing a person deals with, an operation is what to do
 with it. Nothing follows the operation but its flags, and the one object the operation names.
 
-Collie's surface — the coordinator's and the person's commands; skills/cli/SKILL.md teaches all of it
+Collie's surface — the assistant's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
   question     answer
   decision     retry deliver

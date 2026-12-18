@@ -137,7 +137,7 @@ describe("service-owned Task commands", () => {
       runtime: {
         run: async (_file, args) => {
           if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "t1", state: "live" }] });
-          if (args[0] === "get") return JSON.stringify({ address: "t1", state: "live", labels: { "herdr.role": "coordinator" } });
+          if (args[0] === "get") return JSON.stringify({ address: "t1", state: "live", labels: { "herdr.role": "assistant" } });
           return "{}";
         },
       },
@@ -146,7 +146,7 @@ describe("service-owned Task commands", () => {
     expect(calls).toEqual([]);
   });
 
-  test("tick reaps orphans and ticks a machine whose Coordinator is live here", async () => {
+  test("tick reaps orphans and ticks a machine whose Assistant is live here", async () => {
     const calls: string[][] = [];
     const service = new CollieService({
       stateDir: scratch(), ruleset,
@@ -163,7 +163,7 @@ describe("service-owned Task commands", () => {
           if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t9", state: "live" }, { address: "t2", state: "live" }] });
           if (args[0] === "get") {
             const labels: Record<string, Record<string, string>> = {
-              "vm/t9": { "herdr.role": "coordinator" }, t2: { "herdr.task": "gone#9" },
+              "vm/t9": { "herdr.role": "assistant" }, t2: { "herdr.task": "gone#9" },
             };
             return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
           }
@@ -385,16 +385,16 @@ describe("service-owned Task commands", () => {
           if (args[0] === "server") return JSON.stringify({ ok: true });
           if (file === "herdr-app") return JSON.stringify({ layout: "collie" });
           if (file === "hc" && args[0] === "get") {
-            return JSON.stringify({ address: args[1], state: "live", cwd: "/repo", labels: { "herdr.role": "coordinator", "herdr.space": "collie", "herdr.tab": "tab1" } });
+            return JSON.stringify({ address: args[1], state: "live", cwd: "/repo", labels: { "herdr.role": "assistant", "herdr.space": "collie", "herdr.tab": "tab1" } });
           }
           if (file === "hc" && args[0] === "run") return JSON.stringify({ address: "t-new" });
           if (file === "hc" && args[0] === "read") return "";
-          return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "coordinator", "herdr.space": "collie" } }] });
+          return JSON.stringify({ terminals: [{ address: "t1", state: "live", labels: { "herdr.role": "assistant", "herdr.space": "collie" } }] });
         } },
       });
       const status = await service.status();
-      expect(status.coordinators).toEqual([{ address: "t1", state: "live", space: "collie" }]);
-      const restarted = await service.restartCoordinator({ terminal: "t-old", argv: ["claude"], resume: true });
+      expect(status.assistants).toEqual([{ address: "t1", state: "live", space: "collie" }]);
+      const restarted = await service.restartAssistant({ terminal: "t-old", argv: ["claude"], resume: true });
       expect(restarted.terminal).toBe("t-new");
       // The restart is the service's own: no Python, and the resumed argv goes in as it is.
       expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
@@ -407,7 +407,7 @@ describe("service-owned Task commands", () => {
     }
   });
 
-  test("ordinary Coordinator restart builds argv from saved model settings", async () => {
+  test("ordinary Assistant restart builds argv from saved model settings", async () => {
     const runtimeCalls: { file: string; args: string[] }[] = [];
     const home = scratch();
     const before = process.env.HOME;
@@ -417,7 +417,7 @@ describe("service-owned Task commands", () => {
     try {
       const service = new CollieService({
         stateDir: scratch(), ruleset,
-        coordinator: { settings: { everywhere: { coordinator: {
+        assistant: { settings: { everywhere: { assistant: {
           cli: "codex", model: "gpt-5", effort: "xhigh", fast: true, perm: "full",
         } } } },
         runtime: { run: async (file, args) => {
@@ -431,7 +431,7 @@ describe("service-owned Task commands", () => {
           return "{}";
         } },
       });
-      await service.restartCoordinator({ terminal: "t-old" });
+      await service.restartAssistant({ terminal: "t-old" });
       // The one-off template's command is the saved settings' argv, as a shell line.
       expect(written).toContain("codex --no-daemon -m gpt-5");
       expect(written).toContain('model_reasoning_effort="xhigh"');
@@ -512,7 +512,7 @@ describe("service-owned Task commands", () => {
           runtimeCalls.push([file, ...args]);
           // `hc ls` carries no labels, so each live terminal is read.
           if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "vm/t1", state: "live" }] });
-          if (args[0] === "get") return JSON.stringify({ address: args[1], state: "live", labels: { "herdr.role": "coordinator" } });
+          if (args[0] === "get") return JSON.stringify({ address: args[1], state: "live", labels: { "herdr.role": "assistant" } });
           return "{}";
         },
       },

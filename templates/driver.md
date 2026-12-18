@@ -61,7 +61,7 @@ hc run --bg
 - role agent 的 findings / verdict 按 playbook 处理，需要保留的证据整理进 proof，不写入 Task 的 review / verification 字段。
 - reviewer findings 读完后自己修复；需要重审时再发起下一轮。
 - verifier verdict 为 fail / uncertain 时，修复后重新验证；不要把不确定写成通过。
-- `ready` 后等待 Coordinator 或人选择 accept、rework、drop；driver 不把 Task 标成 done。
+- `ready` 后等待 Assistant 或人选择 accept、rework、drop；driver 不把 Task 标成 done。
 
 ## 注意
 

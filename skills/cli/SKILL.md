@@ -13,9 +13,9 @@ work surface is eleven groups:
 
 | group | operations | who reaches for it |
 |---|---|---|
-| `task` | add list show edit start status ready accept done rm config switch | the Coordinator creates and steers; the Driver reports and delivers |
-| `item` | create adopt show | Coordinator |
-| `decision` | commit retry deliver | Coordinator |
+| `task` | add list show edit start status ready accept done rm config switch | the Assistant creates and steers; the Driver reports and delivers |
+| `item` | create adopt show | Assistant |
+| `decision` | commit retry deliver | Assistant |
 | `question` | answer | whoever the question is for |
 | `inbox` | list | what is waiting now |
 | `receipt` | list | what was delivered, and its proof |
@@ -29,12 +29,12 @@ Answers are JSON, and `--json` is accepted everywhere without changing them. Nam
 id — Task ref, Space id, artifact id — and pass a folder only when the command cannot infer it: you
 are already standing in the Task's folder, and `collie task ready <ref>` resolves the list from the ref.
 
-## CoordinatorResult, Decision, and Request
+## AssistantResult, Decision, and Request
 
-All Coordinator output uses one envelope with at least one non-null output:
+All Assistant output uses one envelope with at least one non-null output:
 
 ```ts
-type CoordinatorResult = {
+type AssistantResult = {
   decision: Decision | null
   request: Request | null
   message: string | null
@@ -96,7 +96,7 @@ Read `snapshot.active` in the current Case. When the input belongs to an existin
   "decision": {
     "supersedes_ref": "dc_previous01",
     "why": "Continue the existing Task with the new requirement",
-    "decided_by": "coordinator",
+    "decided_by": "assistant",
     "decided_at": "2026-11-24T00:00:00Z",
     "actions": [],
     "run": { "kind": "verify", "task_ref": "COLL-42" }
@@ -118,7 +118,7 @@ collie chat turn --space <space> (--message <words> | --file <path|->) [--repodi
 - `supersedes_ref` is optional; continuation and `spawn_task` are mutually exclusive.
 - Use `spawn_task` only for a separate goal.
 - `run.kind` describes the current action: `build`, `review`, or `verify`.
-- A human Reply does not itself create a Decision. Commit a continuation only after the Coordinator judges that work should continue.
+- A human Reply does not itself create a Decision. Commit a continuation only after the Assistant judges that work should continue.
 
 ## Read what is there
 
@@ -142,7 +142,7 @@ carries. Read both instead of guessing from chat.
 | `collie task add <title> [--prompt <brief>] [--prompt-file <path>] [--space <space>]` | Create a `todo` Task. Execution options: `--agent`, `--model`, `--effort`, `--fast`, `--perm`, `--set KEY=VALUE`, `--base`, `--branch`, `--here` / `--worktree`, `--at` / `--in`, `--depends-on`, `--start-notes`, `--finish-notes`. There is no object flag: which object a Task is about is recorded by the service when a Decision spawns it (`spawn.object`, or the Message's own object) or when `collie inbox adopt` binds one. |
 | `collie task list --json [--all] [--slim] [--archived] [--folder <path>]` | List Tasks. There is no state or object filter: read `state` from the JSON and keep what is still active. |
 | `collie task show <task> --json [--evidence]` | Read one Task; `--evidence` adds what its Accept card shows. |
-| `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Coordinator controls execution options. |
+| `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Assistant controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
 | `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. The delivery is refused when this task has no proof artifact, or when the proof is a custom panel the person cannot open on their phone. The Accept card shows the commits and changed files the task produced; the anchors the brief names under `## Proof` are what the person checks them against. |
@@ -178,10 +178,10 @@ collie question answer --task <task_ref> --receipt <receipt_ref> --message "<ste
 - An answer is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
 - Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior Request or new Decision; service writes human Reply + Task `done`.
 - Task finalization never implicitly resolves or supersedes linked Requests. Only an explicit final non-`later` answer resolves a Request, or an explicit later Request supersedes it with `supersedes_ref`. Otherwise linked Requests remain pending; Settled = Task `done` AND no current pending Request.
-- Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Coordinator judgment to dispatch, continue, or deliver does.
+- Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Assistant judgment to dispatch, continue, or deliver does.
 - A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending Requests: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same Request pending again despite the retained later answer.
 - High-risk execution requires the Approval Request to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed Requests are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
-- Pending Coordinator invocations and internal failures create no Decision, Request, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable Request notifies.
+- Pending Assistant invocations and internal failures create no Decision, Request, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable Request notifies.
 
 ## Retry an authorized delivery
 
@@ -191,7 +191,7 @@ collie decision deliver --decision <decision_id>
 
 Use this only to retry the same authorized `emit_command`. The Approval Request must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final answer against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late answers to superseded or snoozed Requests are history only. Retry does not rewrite the Decision, create a Request, or advance the Task.
 
-`collie decision retry --message <message_id>` asks the Coordinator to judge a message again; it is
+`collie decision retry --message <message_id>` asks the Assistant to judge a message again; it is
 not a delivery retry.
 
 ## Publish and inspect Artifacts
@@ -214,7 +214,7 @@ collie feedback send "<one line>" --details "<goal, what was tried, what went wr
 
 An alert reaches the person at once — a toast and a sound — so it is for what truly cannot wait; a
 question waits in the chat instead. Feedback is about Collie itself, not the task's own code: it
-returns at once and the Coordinator offers the person to file it. Carry on either way, and put no
+returns at once and the Assistant offers the person to file it. Carry on either way, and put no
 secrets, private paths or whole logs in either.
 
 ## Secrets

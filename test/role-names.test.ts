@@ -15,16 +15,16 @@ describe("public role names", () => {
     expect(taskAgentName({ name: "mier-39-olap-miergo-190", labels: { "herdr.role": "reviewer" } })).toBe("Reviewer@MIER-39");
   });
 
-  test("uses Coordinator and role names in all message directions", () => {
-    const coordinator = { address: "t1", labels: { "herdr.role": "coordinator" } };
+  test("uses Assistant and role names in all message directions", () => {
+    const assistant = { address: "t1", labels: { "herdr.role": "assistant" } };
     const driver = { address: "t2", name: "driver-coll-4", labels: {} };
-    const find = (address) => [coordinator, driver].find((item) => item.address === address);
-    expect(senderName("t1", null, { find })).toBe("Coordinator");
+    const find = (address) => [assistant, driver].find((item) => item.address === address);
+    expect(senderName("t1", null, { find })).toBe("Assistant");
     expect(senderName("t2", null, { find })).toBe("Driver@COLL-4");
-    expect(selfName({ coordinator: true })).toBe("Coordinator");
+    expect(selfName({ assistant: true })).toBe("Assistant");
     expect(selfName({ task: "COLL-4" })).toBe("Driver@COLL-4");
-    expect(fromName({ coordinator: { space: "Home" } })).toBe("Coordinator · Home");
-    expect(sentTo({ how: "assistant", to: "Home" })).toBe("Coordinator · Home");
-    expect(sentTo({ how: "assistant", to: "t1" }, (address) => senderName(address, null, { find }))).toBe("Coordinator");
+    expect(fromName({ assistant: { space: "Home" } })).toBe("Assistant · Home");
+    expect(sentTo({ how: "assistant", to: "Home" })).toBe("Assistant · Home");
+    expect(sentTo({ how: "assistant", to: "t1" }, (address) => senderName(address, null, { find }))).toBe("Assistant");
   });
 });

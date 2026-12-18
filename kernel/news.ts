@@ -1,4 +1,4 @@
-// What Herdr tells a space's Coordinator about its tasks: one tagged line per change worth telling.
+// What Herdr tells a space's Assistant about its tasks: one tagged line per change worth telling.
 // Pure: the words, the event and the stall are worked out here; sending is the plugins' work.
 
 import { AGENT_NAMES } from "./task-options.ts";
@@ -7,7 +7,7 @@ import { starting } from "./task-status.ts";
 export type Json = Record<string, any>;
 
 export const NEWS_SETTLE_MS = 5000; // a line waits this long for others of the same moment
-export const NEWS_KEEP_MS = 6 * 3_600_000; // undelivered (no Coordinator to tell) this long: dropped
+export const NEWS_KEEP_MS = 6 * 3_600_000; // undelivered (no Assistant to tell) this long: dropped
 export const QUIET_MS = 20 * 60_000; // Working with nothing happening this long: stalled
 
 /** A span in minutes as people write it: <1m, 5m, 1h. */
@@ -17,7 +17,7 @@ const attr = (value: unknown): string =>
   String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const words = (value: unknown): string => String(value ?? "").split(/\s+/).filter(Boolean).join(" ");
 
-/** What the Coordinator is told when a backup took over: "Codex took over from Claude Code: …". */
+/** What the Assistant is told when a backup took over: "Codex took over from Claude Code: …". */
 export function backupNews(task: Json): string {
   const backup = task.backup ?? {};
   return `${AGENT_NAMES[backup.to] ?? backup.to} took over from ${AGENT_NAMES[backup.from] ?? backup.from}: ${backup.why}`;

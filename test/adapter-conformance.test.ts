@@ -143,7 +143,7 @@ describe("adapter conformance", () => {
         };
       });
       expect(verdicts[1]).toEqual(verdicts[0]);
-      expect(verdicts[0]).toEqual({ outcome: "coordinate/judge", lane: "coordinator:mr:olap/miergo!187" });
+      expect(verdicts[0]).toEqual({ outcome: "coordinate/judge", lane: "assistant:mr:olap/miergo!187" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

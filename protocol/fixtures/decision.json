@@ -12,7 +12,7 @@
   ],
   "input_ref": "ev_01h9z3k7m2n4p6q8",
   "why": "改动集中在 protocol，派一个 worker 补协议与不变量测试",
-  "decided_by": "coordinator",
+  "decided_by": "assistant",
   "decided_at": "2026-11-13T10:00:05Z",
   "occurrence": {
     "object_key": "mr:mr!93",

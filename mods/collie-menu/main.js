@@ -1,4 +1,4 @@
-// Collie's tab context menu, so closing a coordinator goes through closeTab's stop/keep guard
+// Collie's tab context menu, so closing a assistant goes through closeTab's stop/keep guard
 // instead of Herdr's direct tab.close. Opened by collie-tabs/main.js.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -17,12 +17,12 @@ export default class TabMenu extends View {
   render(cx) {
     const t = theme(), p = props() ?? {}, target = p.target ?? {};
     const space = spaces().find((item) => item.id === target.space) ?? spaces().find((item) => item.active);
-    // The tab bar's + while a space has no Coordinator: restore it here, beside the usual new-tab entries.
+    // The tab bar's + while a space has no Assistant: restore it here, beside the usual new-tab entries.
     if (p.mode === "new") {
       return v_flex().id("collie-new-menu").w_full().p(5).bg(t.popover).text_size(12.8)
-        .child(this.row("coordinator", "Coordinator", "mods/collie-chrome/network.svg", (cx) => {
+        .child(this.row("assistant", "Assistant", "mods/collie-chrome/network.svg", (cx) => {
           closeOverlay(p.overlay);
-          setShared("coordinator.openreq", { space: target.space, show: true, at: Date.now() });
+          setShared("assistant.openreq", { space: target.space, show: true, at: Date.now() });
           cx.notify();
         }, t))
         .child(this.row("terminal", "Terminal", "mods/collie-chrome/plus.svg", (cx) => {

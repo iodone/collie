@@ -25,7 +25,7 @@ function assertInvalid(data, target, keyword) {
 }
 
 const ids = {
-  result: "urn:collie:coordinator-result:v1",
+  result: "urn:collie:assistant-result:v1",
   decision: "urn:collie:decision:v2",
   delivery: "urn:collie:delivery:v1",
   input: "urn:collie:input:v1",
@@ -37,7 +37,7 @@ const ids = {
 
 test("八个 schema 完整装载，Card 不再是持久协议", () => {
   assert.deepEqual(docs.map((doc) => doc.name), [
-    "coordinator-result.schema.json",
+    "assistant-result.schema.json",
     "decision.schema.json",
     "delivery.schema.json",
     "input.schema.json",
@@ -52,7 +52,7 @@ test("八个 schema 完整装载，Card 不再是持久协议", () => {
 
 test("九个 fixtures 全部通过各自 schema", async () => {
   for (const [name, target] of Object.entries(ids)) {
-    assertValid(await fixture(name === "result" ? "coordinator-result" : name), target);
+    assertValid(await fixture(name === "result" ? "assistant-result" : name), target);
   }
   assertValid(await fixture("reply"), ids.input);
 });
@@ -73,9 +73,9 @@ test("schema 卫生检查拒绝空描述、占位词、未知关键字和失效�
   assert.ok(checkHygiene(unknown).problems.some((problem) => problem.includes("未知关键字")));
 
   const badRef = clone(docs);
-  badRef.find((doc) => doc.name === "coordinator-result.schema.json").schema.properties.decision.anyOf[0].$ref = "urn:missing:v1";
+  badRef.find((doc) => doc.name === "assistant-result.schema.json").schema.properties.decision.anyOf[0].$ref = "urn:missing:v1";
   assert.ok(checkHygiene(badRef).problems.some((problem) => problem.includes("$ref")));
-  const badRefData = await fixture("coordinator-result");
+  const badRefData = await fixture("assistant-result");
   assert.throws(() => createValidator(badRef).validate(badRefData, ids.result), /\$ref 无法解析/);
 
   const loaded = await loadSchemaDocs(protocolDir);
@@ -149,8 +149,8 @@ test("Decision v2 fixture 不含旧生命周期或 Card 字段", async () => {
     assert.equal(field in decision, false);
     assertInvalid({ ...clone(decision), [field]: null }, ids.decision, "additionalProperties");
   }
-  assert.equal("coordinator_ref" in decision.run, false);
-  assertInvalid({ ...clone(decision), run: { ...decision.run, coordinator_ref: null } }, ids.decision, "additionalProperties");
+  assert.equal("assistant_ref" in decision.run, false);
+  assertInvalid({ ...clone(decision), run: { ...decision.run, assistant_ref: null } }, ids.decision, "additionalProperties");
 });
 
 test("Decision v2 必须包含 occurrence、risk 和 run", async () => {
@@ -228,15 +228,15 @@ test("Approval Request 必须带规范 action_ref", async () => {
   assertInvalid({ ...clone(approval), action_ref: "COLL-42:0" }, ids.request, "pattern");
 });
 
-test("CoordinatorResult 支持独立 Question、Decision 和 Chat message", async () => {
-  const result = await fixture("coordinator-result");
+test("AssistantResult 支持独立 Question、Decision 和 Chat message", async () => {
+  const result = await fixture("assistant-result");
   assertValid(result, ids.result);
   assertValid({ decision: await fixture("decision"), request: null, message: null }, ids.result);
   assertValid({ decision: null, request: null, message: "可以，保持兼容。" }, ids.result);
   assertValid({ decision: null, request: await fixture("request"), message: "请选择。" }, ids.result);
 });
 
-test("CoordinatorResult 拒绝全空、空白 message 和未知字段", async () => {
+test("AssistantResult 拒绝全空、空白 message 和未知字段", async () => {
   assertInvalid({ decision: null, request: null, message: null }, ids.result, "anyOf");
   assertInvalid({ decision: null, request: null, message: "  \n" }, ids.result, "pattern");
   assertInvalid({ decision: null, request: null }, ids.result, "required");

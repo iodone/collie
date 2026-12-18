@@ -11,7 +11,7 @@ const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }
 import { blankPlaybookText, blankRoleText, definitionFile } from "./lib/definition-files.js";
 import { TEXT, RADIUS, H, button, copyable, copyButton, field, iconButton, menuRow, dialogFooter, link, pageHeading, sectionLabel, segmented, settingRow, toggleSwitch } from "./lib/ui.js";
 import { loadChoices } from "./lib/settings.js";
-import { roleSummary, modelControl, coordinator, runnerRows, driver } from "./pages/collaboration.js";
+import { roleSummary, modelControl, assistant, runnerRows, driver } from "./pages/collaboration.js";
 import { taskSection, notifySection, scopeHeader, spaceControl, spaceList, scopeMenu, taskBody, notifyBody, workspaceBody, provenance, stepper, machinesSection, machinesBody, machineBody, machineControl, healthBlock, incomingSection, incomingBody } from "./pages/workspace.js";
 import {appRow, spaceOfRepo, routedRepos, unmappedRepos, connectionGuide, spaceHint, connectionCard, exampleBox, scopeGroup, exampleSection, examples, pullExamples, pullPage, pushPage } from "./pages/ingress.js";
 import { definitionFiles, definitionDirectory, editorTab, deleteConfirm, definitionEditor, filePicker, definitionPage } from "./pages/definitions.js";
@@ -22,7 +22,7 @@ import { choiceFor } from "./lib/model-choice.js";
 // The one place the page names the service's settings channel.
 // The Task settings group: exactly these four keys, in this order. kind is "number" (a stepper),
 // "text" (one line) or "multiline".
-// The Notify settings group: what a Space's Coordinator pushes, and whether this device shows it.
+// The Notify settings group: what a Space's Assistant pushes, and whether this device shows it.
 // kind is "level" (a segmented control) or "toggle".
 // The Machines group: the rows the vendored adapter reads on every machine. A Space is not a
 // layer here. kind "percent" (a share, shown with %), "load" (a share of the cores, shown as a
@@ -36,9 +36,9 @@ export default class InboxSettings extends View {
     this.appKeys = {};
     this.rotateApp = null;
     this.tab = "collaboration";
-    this.section = "coordinator";
+    this.section = "assistant";
     // What the service's snapshot says about the Collaboration and Ingress tabs.
-    this.coordinatorRunner = { value: {}, source: "default", own: false };
+    this.assistantRunner = { value: {}, source: "default", own: false };
     this.roleRunners = {};
     this.ingressState = { connections: {}, sources: {}, clients: {}, poll: {} };
     this.pushedFrom = null;
@@ -57,7 +57,7 @@ export default class InboxSettings extends View {
     this.runnerRole = null;
     this.modelData = null;
     this.modelError = null;
-    this.coordinatorCoord = null;
+    this.assistantCoord = null;
     this.runnerCoords = new Map();
     this.modelSigs = new Map();
     this.policyMax = null;
@@ -135,14 +135,14 @@ export default class InboxSettings extends View {
       this.playbooks = Array.isArray(catalog.playbooks) ? catalog.playbooks : [];
     } catch {
       this.roles = [
-        { name: "coordinator", description: "判断、选择 playbook、分发 Item/Task", origin: "system" },
+        { name: "assistant", description: "判断、选择 playbook、分发 Item/Task", origin: "system" },
         { name: "driver", description: "按 playbook 编排 task", origin: "system" },
       ];
     }
     try {
       this.modelData = await loadChoices();
       this.modelError = null;
-      this.coordinatorCoord = this.makeCoord("coordinator", this.coordinatorRunner.value ?? {});
+      this.assistantCoord = this.makeCoord("assistant", this.assistantRunner.value ?? {});
       this.runnerCoords = new Map();
     } catch (error) {
       this.modelError = String(error?.message ?? error);
@@ -170,7 +170,7 @@ export default class InboxSettings extends View {
     const snapshot = await this.readSnapshot();
     const collaboration = snapshot?.collaboration ?? {};
     this.pushedFrom = collaboration.pushed_from ?? null;
-    this.coordinatorRunner = collaboration.coordinator ?? { value: {}, source: "default", own: false };
+    this.assistantRunner = collaboration.assistant ?? { value: {}, source: "default", own: false };
     this.roleRunners = collaboration.roles ?? {};
     this.ingressState = snapshot?.ingress ?? { connections: {}, sources: {}, clients: {}, poll: {} };
     // The service's own cap on standing instructions; null until a snapshot says what it is.
@@ -183,7 +183,7 @@ export default class InboxSettings extends View {
 
 
 
-  /** Queue writes for the service, which is the only writer of settings.json, coordinator.json
+  /** Queue writes for the service, which is the only writer of settings.json, assistant.json
    * and sources.json. */
   /** One file per request: nothing the page wrote can be overwritten under it, and the service
    * takes each file away once it has applied it. Returns the path to wait on. */
@@ -197,10 +197,10 @@ export default class InboxSettings extends View {
   /** The one write path: queue the payloads, then re-read once the service has taken them. */
 
 
-  saveCoordinator(patch, cx) {
+  saveAssistant(patch, cx) {
     if (this.pushedFrom) { this.error = "These settings are a copy pushed from the machine whose window sets them: change them there."; cx.notify(); return; }
     const payloads = Object.entries(patch).map(([key, value]) => ({
-      layer: "everywhere", file: "coordinator", kind: "coordinator", key, value,
+      layer: "everywhere", file: "assistant", kind: "assistant", key, value,
     }));
     this.write(payloads, cx);
   }
@@ -739,17 +739,17 @@ export default class InboxSettings extends View {
   modelControl(...args) { return modelControl(this, ...args); }
 
   syncModelChoices(cx) {
-    for (const [role, coord] of [["coordinator", this.coordinatorCoord], ...this.runnerCoords.entries()]) {
+    for (const [role, coord] of [["assistant", this.assistantCoord], ...this.runnerCoords.entries()]) {
       if (!coord) continue;
       const model = coord.sel.model;
       if (this.modelSigs.get(role) === model) continue;
       this.modelSigs.set(role, model);
-      if (role === "coordinator") this.saveCoordinator({ model: model ?? "default" }, cx);
+      if (role === "assistant") this.saveAssistant({ model: model ?? "default" }, cx);
       else this.saveRole(role, { model: model ?? "" }, cx);
     }
   }
 
-  coordinator(...args) { return coordinator(this, ...args); }
+  assistant(...args) { return assistant(this, ...args); }
 
   syncRunner(roleId) {
     this.runnerRole = roleId;
@@ -816,7 +816,7 @@ export default class InboxSettings extends View {
   diagnostics(t) {
     return v_flex()
       .child(pageHeading("Diagnostics", "Paths and service state; runtime data is not editable here."))
-      .child(settingRow("Config directory", "Coordinator, roles, ingress and workspace configuration.",
+      .child(settingRow("Config directory", "Assistant, roles, ingress and workspace configuration.",
         div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim }))))
       .child(settingRow("State directory", "Ledger, queue, ingress snapshot, pending notifications and the API address.",
         div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim }))))
@@ -835,7 +835,7 @@ export default class InboxSettings extends View {
       .cursor_pointer().hover((s) => s.bg(on ? t.raised : t.hover))
       .on_click((_e, cx) => {
         this.tab = id;
-        this.section = id === "collaboration" ? "coordinator" : id === "ingress" ? "push"
+        this.section = id === "collaboration" ? "assistant" : id === "ingress" ? "push"
           : id === "workspace" ? this.workspaceRail()[0][0] : "diagnostics";
         if (id === "workspace") this.loadWorkspace(cx);
         cx.notify();
@@ -864,7 +864,7 @@ export default class InboxSettings extends View {
     if (this.tab === "system") return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border).children([item("diagnostics", "Diagnostics")]);
     return v_flex().flex_none().w(190).h_full().p(10).gap(2).border_r(1).border_color(t.border)
       .child(div().px(8).pt(6).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("System", { size: TEXT.label, color: t.dim })))
-      .child(item("coordinator", "Coordinator"))
+      .child(item("assistant", "Assistant"))
       .child(item("driver", "Driver"))
       .child(div().h(1).mx(8).my(6).bg(t.border))
       .child(div().px(8).pt(2).pb(4).text_size(TEXT.label).font_medium().text_color(t.dim).child(copyable("User", { size: TEXT.label, color: t.dim })))
@@ -1040,7 +1040,7 @@ export default class InboxSettings extends View {
   body(t) {
     if (this.section === "roles") return this.definitionPage(t, "roles", this._cx);
     if (this.section === "playbooks") return this.definitionPage(t, "playbooks", this._cx);
-    if (this.section === "coordinator") return this.coordinator(t);
+    if (this.section === "assistant") return this.assistant(t);
     if (this.section === "driver") return this.driver(t);
     if (this.section === "push") return this.pushPage(t);
     if (this.section === "pull") return this.pullPage(t);

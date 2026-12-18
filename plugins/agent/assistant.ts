@@ -2,37 +2,37 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadProtocol } from "../../protocol/validate.mjs";
-import type { CoordinatorResult } from "../../kernel/coordinator.ts";
+import type { AssistantResult } from "../../kernel/assistant.ts";
 
 type Json = Record<string, any>;
 const protocol = await loadProtocol(resolve(new URL("../../protocol", import.meta.url).pathname));
 
-export interface CoordinatorConfig {
+export interface AssistantConfig {
   cli: "claude" | "codex";
   model?: string;
   effort?: string;
 }
 
-export interface CoordinatorRunnerInput {
+export interface AssistantRunnerInput {
   command: string;
   args: string[];
   input: string;
   timeoutMs?: number;
   cwd?: string;
 }
-export type CoordinatorRunner = (input: CoordinatorRunnerInput) => Promise<string>;
+export type AssistantRunner = (input: AssistantRunnerInput) => Promise<string>;
 
-export function coordinatorConfig(settings: Json, space: string): CoordinatorConfig {
-  const everywhere = settings.everywhere?.coordinator ?? {};
-  const local = settings.spaces?.[space]?.coordinator ?? {};
+export function assistantConfig(settings: Json, space: string): AssistantConfig {
+  const everywhere = settings.everywhere?.assistant ?? {};
+  const local = settings.spaces?.[space]?.assistant ?? {};
   const config = { ...everywhere, ...local };
   if (!["claude", "codex"].includes(config.cli)) {
-    throw new Error(`space ${space} needs coordinator.cli = claude or codex`);
+    throw new Error(`space ${space} needs assistant.cli = claude or codex`);
   }
-  return config as CoordinatorConfig;
+  return config as AssistantConfig;
 }
 
-export function coordinatorCliArgs(config: CoordinatorConfig): string[] {
+export function assistantCliArgs(config: AssistantConfig): string[] {
   const model = config.model && config.model !== "default" ? config.model : null;
   if (config.cli === "codex") {
     return [
@@ -49,7 +49,7 @@ export function coordinatorCliArgs(config: CoordinatorConfig): string[] {
     "-p", "--output-format", "json",
     // A judgment needs none of the operator's MCP servers: they add their tool descriptions to
     // every request (measured: 59.5k vs 38.1k input tokens) and cost seconds of startup before
-    // the first call. The Coordinator reads facts through `collie`, not through those servers.
+    // the first call. The Assistant reads facts through `collie`, not through those servers.
     "--strict-mcp-config",
     ...(model ? ["--model", model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
@@ -67,7 +67,7 @@ function hasCompletedResult(output: string): boolean {
   try { parseOutput(output); return true; } catch { return false; }
 }
 
-export const defaultRunner: CoordinatorRunner = ({ command, args, input, timeoutMs = 120_000, cwd }) => new Promise((resolve, reject) => {
+export const defaultRunner: AssistantRunner = ({ command, args, input, timeoutMs = 120_000, cwd }) => new Promise((resolve, reject) => {
   const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) });
   let stdout = "", stderr = "", finished = false;
   const finish = () => {
@@ -80,7 +80,7 @@ export const defaultRunner: CoordinatorRunner = ({ command, args, input, timeout
     if (!finish()) return;
     child.kill();
     const diagnostic = (stderr.trim() || stdout.trim()).slice(-500);
-    const error = new Error(`coordinator timed out after ${timeoutMs}ms${diagnostic ? `: ${diagnostic}` : ""}`);
+    const error = new Error(`assistant timed out after ${timeoutMs}ms${diagnostic ? `: ${diagnostic}` : ""}`);
     console.error(error.message);
     reject(error);
   }, timeoutMs);
@@ -97,7 +97,7 @@ export const defaultRunner: CoordinatorRunner = ({ command, args, input, timeout
   child.on("close", (code) => {
     if (!finish()) return;
     if (code === 0) resolve(stdout);
-    else reject(new Error(`coordinator exited ${code}: ${stderr.slice(0, 500)}`));
+    else reject(new Error(`assistant exited ${code}: ${stderr.slice(0, 500)}`));
   });
   child.stdin.end(input);
 });
@@ -113,12 +113,12 @@ function resultText(output: unknown): string {
       if (nested && typeof nested === "object" && typeof nested.text === "string") return nested.text;
     }
   }
-  throw new Error("coordinator output has no CoordinatorResult text");
+  throw new Error("assistant output has no AssistantResult text");
 }
 
 function parseOutput(stdout: string): { result: unknown; session: string | null } {
   const trimmed = stdout.trim();
-  if (!trimmed) throw new Error("coordinator returned no output");
+  if (!trimmed) throw new Error("assistant returned no output");
   try {
     const direct = JSON.parse(trimmed);
     const session = direct?.session_id ?? direct?.session ?? direct?.thread_id ?? null;
@@ -142,11 +142,11 @@ function parseOutput(stdout: string): { result: unknown; session: string | null 
   return { result: JSON.parse(fenced?.[1] ?? candidate), session };
 }
 
-export function validateCoordinatorResult(
+export function validateAssistantResult(
   value: unknown,
   options: { space: string; at: string },
-): CoordinatorResult {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("CoordinatorResult must be a JSON object");
+): AssistantResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AssistantResult must be a JSON object");
   const result = value as Json;
   // The envelope's spelling is normalized, not its content: a missing nullable key means null,
   // and `why` is a one-line summary the schema caps at 140 characters — the service truncates its
@@ -154,7 +154,7 @@ export function validateCoordinatorResult(
   const decision = result.decision ?? null;
   const request = result.request ?? null;
   const message = result.message ?? null;
-  // Two spellings a coordinator reaches for that the envelope does not have: a dismissal written
+  // Two spellings a assistant reaches for that the envelope does not have: a dismissal written
   // inside the Decision is the envelope's own field, and `created_at` belongs to a Request. Both
   // are moved or dropped here, so the shape the schema refuses is not a shape that fails a judgment.
   const envelope: Json = { ...result };
@@ -166,15 +166,15 @@ export function validateCoordinatorResult(
     if (typeof decisionBody.why === "string" && decisionBody.why.length > 140) decisionBody.why = decisionBody.why.slice(0, 140);
   }
   if (decision === null && request === null && message === null && !result.dismissed) {
-    throw new Error("CoordinatorResult requires at least one non-null output");
+    throw new Error("AssistantResult requires at least one non-null output");
   }
   const candidate = {
     ...envelope,
     decision: decisionBody === null ? null : {
-      id: "dc_00000000", key: "coordinator:validate", space: options.space,
+      id: "dc_00000000", key: "assistant:validate", space: options.space,
       origin: "event", input_ref: null,
-      decided_by: "coordinator", decided_at: options.at,
-      occurrence: { object_key: "none:coordinator", kind: "none", round: 1, hops: 0 },
+      decided_by: "assistant", decided_at: options.at,
+      occurrence: { object_key: "none:assistant", kind: "none", round: 1, hops: 0 },
       risk: { tags: [], requires_approval: false },
       run: { kind: "build", task_ref: null },
       ...decisionBody,
@@ -182,14 +182,14 @@ export function validateCoordinatorResult(
     request: request === null ? null : {
       request_id: "req_validation", space: options.space, origin: "event", input_ref: null,
       context_ref: null, task_ref: null, receipt_ref: null, action_ref: null, supersedes_ref: null,
-      created_at: options.at, created_by: "coordinator",
+      created_at: options.at, created_by: "assistant",
       ...request,
     },
     message,
   };
-  const validation = protocol.validate(candidate, "urn:collie:coordinator-result:v1");
+  const validation = protocol.validate(candidate, "urn:collie:assistant-result:v1");
   if (!validation.valid) {
-    throw new Error(`CoordinatorResult is invalid: ${validation.errors.map((error: Json) => `${error.path || "/"} ${error.message}`).join("; ")}`);
+    throw new Error(`AssistantResult is invalid: ${validation.errors.map((error: Json) => `${error.path || "/"} ${error.message}`).join("; ")}`);
   }
   return {
     decision: decisionBody,
@@ -199,24 +199,24 @@ export function validateCoordinatorResult(
   };
 }
 
-/** One-shot Coordinator runs still serialize decisions within each space. */
+/** One-shot Assistant runs still serialize decisions within each space. */
 const queues = new Map<string, Promise<unknown>>();
-export function enqueueCoordinatorJob<T>(space: string, task: () => Promise<T>): Promise<T> {
+export function enqueueAssistantJob<T>(space: string, task: () => Promise<T>): Promise<T> {
   const previous = queues.get(space) ?? Promise.resolve();
   const next = previous.then(task, task);
   queues.set(space, next.catch(() => {}));
   return next;
 }
 
-export async function runCoordinator(
+export async function runAssistant(
   job: Json,
-  config: CoordinatorConfig,
-  options: { run?: CoordinatorRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
-): Promise<{ result: CoordinatorResult; session: string | null }> {
-  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 CoordinatorResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
+  config: AssistantConfig,
+  options: { run?: AssistantRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
+): Promise<{ result: AssistantResult; session: string | null }> {
+  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
   const output = await (options.run ?? defaultRunner)({
     command: config.cli,
-    args: coordinatorCliArgs(config),
+    args: assistantCliArgs(config),
     input: prompt,
     timeoutMs: options.timeoutMs ?? 120_000,
     cwd: options.cwd,
@@ -224,7 +224,7 @@ export async function runCoordinator(
   const parsed = parseOutput(output);
   const at = (options.now ?? (() => new Date()))().toISOString();
   return {
-    result: validateCoordinatorResult(parsed.result, { space: job.space.primary, at }),
+    result: validateAssistantResult(parsed.result, { space: job.space.primary, at }),
     session: parsed.session,
   };
 }

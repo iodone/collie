@@ -11,8 +11,8 @@
 
 | 对象 | 持久内容 | 谁写 | 回答的问题 |
 |---|---|---|---|
-| Decision | 不可变的 why、actions、引用、作者和时间 | Coordinator | 是否投递、续接、delivery 或 noop |
-| 待确认的 Decision | 不可变的 `question / approval` 请求，含稳定 `request_id` | Coordinator、判断面闸门 | 需要人回答或授权什么 |
+| Decision | 不可变的 why、actions、引用、作者和时间 | Assistant | 是否投递、续接、delivery 或 noop |
+| 待确认的 Decision | 不可变的 `question / approval` 请求，含稳定 `request_id` | Assistant、判断面闸门 | 需要人回答或授权什么 |
 | 人的回复 | 一条 human Message，回答时携带 `request_id` | 人 | 人作出了什么答复或后续指令 |
 | Task | `todo / running / ready / done` | service、driver | 当前执行轮次到了哪里、交付了什么 |
 | Receipt / Delivery | 不可变的交付与外部动作事实 | service、driver、delivery adapter | 本轮交付或外部动作实际发生了什么 |
@@ -24,10 +24,10 @@
 
 关键规则：
 
-- 一个 Space 只有一个 Coordinator；Coordinator 不写 Task 执行事实。
-- service 管理一次性 Coordinator 调用、结果校验、Task 创建与恢复、Reply 授权和资源清理。调用过程不是新的用户态对象，也不进入 Inbox。
+- 一个 Space 只有一个 Assistant；Assistant 不写 Task 执行事实。
+- service 管理一次性 Assistant 调用、结果校验、Task 创建与恢复、Reply 授权和资源清理。调用过程不是新的用户态对象，也不进入 Inbox。
 - 正式 Decision 只在完整输出通过校验后写入。分析中、CLI 失败、schema 失败和超时不产生 Decision。
-- 所有入口共用 `CoordinatorResult { decision, request, message }`。待确认的 Decision 直接写入账本，message 只回到 chat；不得为问题或自然语言回复伪造 Decision。
+- 所有入口共用 `AssistantResult { decision, request, message }`。待确认的 Decision 直接写入账本，message 只回到 chat；不得为问题或自然语言回复伪造 Decision。
 - 一个 Task 只有一个当前 driver；driver 可以按 playbook 启动任意 role agent。
 - Driver 只把当前轮次推进到 `ready`，不写 Decision，不自行 `done`。
 - Inbox 条目、Attention、Card 和 Reply 建议不写回 Ledger 或 Task store。
@@ -38,7 +38,7 @@
 Decision.run.task_ref ─────▶ Task（零或一个）
 Request.request_id ─────▶ Reply.request_id
 Approval Request.action_ref ─────▶ Decision 中的 guarded action
-Task ready ─────▶ Receipt ─────▶ service ─────▶ Coordinator
+Task ready ─────▶ Receipt ─────▶ service ─────▶ Assistant
 ```
 
 - Decision 只表达投递、续接、delivery 或 noop，不要求绑定 Task；Question Request 可以独立存在，不属于 Decision。
@@ -53,7 +53,7 @@ Task ready ─────▶ Receipt ─────▶ service ─────
 
 ## 3. Inbox 收录与 Inbox 一级状态
 
-Inbox 只从 **Task 和待确认的 Decision** 形成活跃条目。Coordinator 分析中、内部重试、noop、调用失败和被替代的历史不形成独立条目。调用失败可以附着在来源 Message 上提供 Retry，但不伪装成 Decision 或 Inbox 条目。
+Inbox 只从 **Task 和待确认的 Decision** 形成活跃条目。Assistant 分析中、内部重试、noop、调用失败和被替代的历史不形成独立条目。调用失败可以附着在来源 Message 上提供 Retry，但不伪装成 Decision 或 Inbox 条目。
 
 orphan Task 仍是 Inbox 条目；没有 Task 的业务 Request 仍可进入 Needs you。不得用“有没有 `task_ref`”作为唯一过滤条件。
 
@@ -98,7 +98,7 @@ done + 任意 pending Request → Needs you · Decision
 running + driver 已关闭 → Interrupted，异常中断
 ```
 
-Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事实并显示 Interrupted；需要结构化选择时，由 Coordinator 或 service guard 写独立 Request。
+Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事实并显示 Interrupted；需要结构化选择时，由 Assistant 或 service guard 写独立 Request。
 
 ## 5. 统一状态与动作表
 
@@ -120,7 +120,7 @@ Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事�
 - Archive 对所有非 Settled 条目可用，Settled 后隐藏。
 - Ready 后的 Reply 如果需要继续执行，必须先 `ready → running`。
 - Interrupted 后的恢复是 `running → running`，不是 Rework。
-- 仅询问交付内容时，Coordinator 直接回答，不启动 driver。
+- 仅询问交付内容时，Assistant 直接回答，不启动 driver。
 - Card 的展开、收起和本地关闭只是 UI 状态，不改变 Inbox 条目或授权事实。
 
 ## 6. Request、Suggestion 与 Reply
@@ -175,7 +175,7 @@ Pending Request = Request 已写入
 - UI 关闭 Card 不写入 Reply，也不结案；重新打开时应能恢复同一 pending Request。
 - `turn_id` 防止一次人类输入重复提交；`request_id` 防止一个 Approval Request 的授权动作重复执行。
 
-**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令。自由文本进入 Coordinator 后，只有 Coordinator 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
+**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令。自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
 
 普通条目的回复通过原生 `collie-chat.request` 预填 Decision / Task / Receipt 上下文，不直接写 agent terminal。Accept、Archive 和高风险授权等结构化选项由 service 校验 Reply 引用后执行。
 
@@ -201,7 +201,7 @@ Driver 的 session、日志、Receipt 和 Proof 已持久化。关闭进程不�
 
 ```text
 Reply
-  → Coordinator
+  → Assistant
   → 新 Decision 引用同一 Task
   → ready → running
   → resume 原 session；session 不可用才 handoff
@@ -301,7 +301,7 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
   participant H as Human
-  participant C as Coordinator
+  participant C as Assistant
   participant S as CollieService
   participant D as Driver
   participant T as Task store
@@ -325,7 +325,7 @@ sequenceDiagram
 - Decision、Request、Reply、Receipt 和 Delivery 写入后不可变；不为它们建立生命周期。
 - Task 只有 `todo / running / ready / done`，没有 review、verify、stopped、interrupted 子状态。
 - Inbox 条目 / Attention / Card 永不反写持久状态。
-- 活跃 Inbox 条目只能来自 Task 或 pending Request；分析中或失败的 Coordinator 调用、noop 和被替代历史不得产生活跃条目。
+- 活跃 Inbox 条目只能来自 Task 或 pending Request；分析中或失败的 Assistant 调用、noop 和被替代历史不得产生活跃条目。
 - Pending Request 只能由 Request + Reply 事实推导，不能由 Card `state` 推导。
 - 一个 Task 只有一个当前 live driver；接管后被接管的 driver terminal 必须关闭。
 - ready 后 driver 是否存活不改变 Ready 语义。

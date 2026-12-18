@@ -8,7 +8,7 @@ import { taskSettings, type Json } from "./task-options.ts";
 
 export const SETTINGS_HEAD = "Settings: (from the task configuration; where the brief above says otherwise, it wins)";
 export const SET_BY: Record<string, string> = {
-  task: "set by the coordinator for this task", folder: "this folder's setting",
+  task: "set by the assistant for this task", folder: "this folder's setting",
   machine: "this machine's setting", all: "your setting everywhere",
 };
 
@@ -70,7 +70,7 @@ export function closingLine(input: {
     + `(a toast and a sound); a question waits in your chat instead.`;
   if (input.feedback) {
     text += ` A problem in Shepherdr itself, not this task's code: \`collie feedback send "<one line>" --details "<goal, what was `
-      + `tried, what went wrong, expected, suggested fix>"\` returns at once and your Coordinator offers the person to file `
+      + `tried, what went wrong, expected, suggested fix>"\` returns at once and your Assistant offers the person to file `
       + `it; carry on.`;
   }
   text += " Use the public `collie` CLI for task, alert, feedback and secret operations.";
@@ -80,7 +80,7 @@ export function closingLine(input: {
   if (argv && argv[0].split("/").at(-1) === "codex") {
     text += ` Codex's sandbox can't reach Herdr, so give those commands sandbox_permissions "require_escalated" from the first try.`;
   }
-  // No "report to your coordinator": Herdr tells the Coordinator itself.
+  // No "report to your assistant": Herdr tells the Assistant itself.
   return text;
 }
 

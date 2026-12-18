@@ -246,7 +246,7 @@ async function takeover(input: RetryOptions & { store: Store; task: Json; termin
   return null;
 }
 
-/** Provider retries for every live coordinator and task worker here. */
+/** Provider retries for every live assistant and task worker here. */
 export async function retryPass(options: RetryOptions): Promise<Json> {
   const report = options.report ?? {};
   report.retries ??= [];
@@ -254,11 +254,11 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
   const old = readPassState(options.root.db, "retries");
   const rows: Json = {};
 
-  const coordinators = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=coordinator`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
-  for (const listed of coordinators) {
+  const assistants = JSON.parse(await run("hc", ["ls", "--label", `${LABELS.role}=assistant`, "--json"]).catch(() => "{}") || "{}").terminals ?? [];
+  for (const listed of assistants) {
     if (listed.state !== "live" || String(listed.address).includes("/") || heldAsk(home, String(listed.address))) continue;
     const terminal = await detail(run, listed);
-    terminal.labels = { ...(terminal.labels ?? {}), [LABELS.role]: "coordinator" };
+    terminal.labels = { ...(terminal.labels ?? {}), [LABELS.role]: "assistant" };
     if (!agentRunning(terminal) || statusWord(terminal) === "blocked") continue;
     const pid = terminal.foreground?.pid;
     const was = old[terminal.address] ?? {};

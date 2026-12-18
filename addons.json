@@ -29,7 +29,7 @@
     "collie-secret"
   ],
   "templates": [
-    "roles/coordinator.md",
+    "roles/assistant.md",
     "roles/planner.md",
     "roles/researcher.md",
     "roles/reviewer.md",

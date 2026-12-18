@@ -25,7 +25,7 @@
     "decision_ref": {
       "type": "string",
       "pattern": "^dc_[0-9a-z]{8,32}$",
-      "description": "产生这个任务的 Decision.id。回执不自己发起判断，它只喂给 coordinator 做下一步。"
+      "description": "产生这个任务的 Decision.id。回执不自己发起判断，它只喂给 assistant 做下一步。"
     },
     "received_at": {
       "type": "string",
@@ -51,7 +51,7 @@
         "space": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-          "description": "任务所在的 space。回执回到这个 space 的 coordinator，跨 space 不自动协调。"
+          "description": "任务所在的 space。回执回到这个 space 的 assistant，跨 space 不自动协调。"
         },
         "state": {
           "const": "ready",

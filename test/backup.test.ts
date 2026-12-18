@@ -30,13 +30,13 @@ describe("a backup of every machine's spaces", () => {
     const sh: Sh = async (argv) => {
       answers.push(argv);
       return { code: 0, out: state({ spaces: [{ id: "sp0" }] }, [
-        { address: "t1", name: "hat-1", agent: "claude", template: "coordinator", cwd: "/home/me", parent: null, state: "live", status: { state: "idle" }, turn: 4 },
+        { address: "t1", name: "hat-1", agent: "claude", template: "assistant", cwd: "/home/me", parent: null, state: "live", status: { state: "idle" }, turn: 4 },
         { address: "vm/t3", name: "other", agent: "codex", state: "live" },
       ]), err: "" };
     };
     expect(await machineState(null, sh)).toEqual({
       doc: { spaces: [{ id: "sp0" }] }, version: 3,
-      terminals: [{ address: "t1", name: "hat-1", agent: "claude", template: "coordinator", cwd: "/home/me", parent: null, state: "live" }],
+      terminals: [{ address: "t1", name: "hat-1", agent: "claude", template: "assistant", cwd: "/home/me", parent: null, state: "live" }],
     });
     expect(answers[0][0]).toBe("sh");
     expect(await machineState("vm-demo", sh)).toMatchObject({ doc: { spaces: [{ id: "sp0" }] } });
@@ -50,7 +50,7 @@ describe("a backup of every machine's spaces", () => {
   test("one backup holds every connected machine's state and the sidebar's own", async () => {
     const { appHome, dir } = sandbox();
     try {
-      writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "collie.spaceIcons": { sp0: "🏠" }, "space.colors": {}, "coordinator.slots": { sp0: "t1" }, other: 1 }));
+      writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "collie.spaceIcons": { sp0: "🏠" }, "space.colors": {}, "assistant.slots": { sp0: "t1" }, other: 1 }));
       const run: RuntimeRunner = async (_file, args) => (args[0] === "machine"
         ? JSON.stringify({ machines: [{ name: "vm-demo", state: "connected" }, { name: "gone", state: "disconnected" }, { name: "tmp", state: "connected", temporary: true }] })
         : "{}");

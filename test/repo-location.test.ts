@@ -150,7 +150,7 @@ describe("repository location", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("the one-shot Coordinator runs in the Space's own folder", async () => {
+  test("the one-shot Assistant runs in the Space's own folder", async () => {
     const dir = scratch();
     const root = join(dir, "space");
     mkdirSync(root, { recursive: true });
@@ -159,8 +159,8 @@ describe("repository location", () => {
       const service = new CollieService({
         stateDir: dir, ruleset, agent: { run: async () => [] },
         workspaces: { collie: { folder: root } },
-        coordinator: {
-          settings: { everywhere: { coordinator: { cli: "codex" } } },
+        assistant: {
+          settings: { everywhere: { assistant: { cli: "codex" } } },
           run: async (input) => {
             captured = input as Json;
             return JSON.stringify({

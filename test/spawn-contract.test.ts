@@ -48,7 +48,7 @@ async function adopted(dir: string): Promise<{ service: CollieService; decisionI
 const spawned = (service: CollieService, proofRequired: string[]): void => {
   service.ledger.append("decision", {
     id: "dc_proofspawn0001", key: "gitlab:mr!93@head_sha", space: "collie", origin: "event",
-    why: "needs a test file", decided_by: "coordinator", decided_at: "2026-11-13T09:00:00Z",
+    why: "needs a test file", decided_by: "assistant", decided_at: "2026-11-13T09:00:00Z",
     occurrence: { object_key: "mr:mr!93", kind: "mr", round: 1, hops: 0 },
     actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
       title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "edit",

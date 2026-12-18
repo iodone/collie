@@ -52,9 +52,9 @@ describe("what does not belong on the work surface", () => {
         workspaces: { collie: { folder: dir } },
         runtime: { run: async () => "{}" },
         now: () => clock,
-        // The production shape: a Coordinator that answers with a dismissal and nothing else.
-        coordinator: {
-          settings: { everywhere: { coordinator: { cli: "codex" } } },
+        // The production shape: a Assistant that answers with a dismissal and nothing else.
+        assistant: {
+          settings: { everywhere: { assistant: { cli: "codex" } } },
           run: async () => JSON.stringify({ decision: null, request: null, message: null, dismissed: { reason: "不是我们的仓库" } }),
         },
       });
@@ -188,7 +188,7 @@ describe("one re-judgment per object, not one per update", () => {
       const ticked = await service.tickTasks();
       expect(ticked.rejudged).toBe(1);
       expect(asked).toBe(2);
-      expect(service.ingress.inputForLane("coordinator:mr:mr!93").revision.value).toBe("third_sha");
+      expect(service.ingress.inputForLane("assistant:mr:mr!93").revision.value).toBe("third_sha");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

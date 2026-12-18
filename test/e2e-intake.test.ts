@@ -44,7 +44,7 @@ function nativeIntake(api: string, envelope: unknown, token: string): Promise<{ 
 }
 
 describe("Collie native client e2e", () => {
-  test("collie intake event reaches /v1/ingress and returns a CoordinatorResult", async () => {
+  test("collie intake event reaches /v1/ingress and returns a AssistantResult", async () => {
     const dir = scratch();
     const service = new CollieService({
       stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },

@@ -27,7 +27,7 @@ import {
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
-import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
+import { chatPane, assistantChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { taskAgentRows, withTaskParents } from "../mods/collie-agents/core/task-agents.js";
 import { statusState, statusWord } from "../core/terminal-status.js";
@@ -268,7 +268,7 @@ type LayoutNode = {
   children?: LayoutNode[];
 };
 
-test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Coordinator 页面", () => {
+test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 页面", () => {
   const layout: unknown = JSON.parse(
     readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"),
   );
@@ -471,7 +471,7 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
   const files = [
     "mods/collie-chrome/main.js",
     "mods/collie-tabs/main.js",
-    "mods/collie-tabs/coordinator.js",
+    "mods/collie-tabs/assistant.js",
     "mods/collie-tabs/inbox-engine.js",
     "mods/collie-tabs/core/spaces.js",
     "mods/collie-pane-chat/main.js",
@@ -553,56 +553,56 @@ test("current chat labels retain their terminal machine; old prefixed labels are
   expect(tabName("Build", "Codex")).toBe("Build");
 });
 
-test("Reply targets the Item Space's Coordinator chat, not the focused agent chat", () => {
+test("Reply targets the Item Space's Assistant chat, not the focused agent chat", () => {
   const space = { id: "sp1", machine: null, tabs: [{ id: "other" }, { id: "coord" }] };
   const terms = [{ address: "t1", state: "live", labels: {
-    "herdr.role": "coordinator", "herdr.coordinator.space": "sp1",
-    "herdr.coordinator.tab": "coord", "herdr.chat": "chat-pane",
+    "herdr.role": "assistant", "herdr.assistant.space": "sp1",
+    "herdr.assistant.tab": "coord", "herdr.chat": "chat-pane",
   } }];
   const panes = [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }, { pane: "chat-pane", tab: "coord", mod: "collie-chat" }];
-  expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
-  expect(coordinatorChatTarget(space, [], panes)).toBeNull();
+  expect(assistantChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
+  expect(assistantChatTarget(space, [], panes)).toBeNull();
 
-  // A Coordinator terminal names its Space; the role label is not always set any more.
+  // A Assistant terminal names its Space; the role label is not always set any more.
   const withoutRole = [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat.slot": "coord-sp1-abc",
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat.slot": "coord-sp1-abc",
   } }];
-  expect(coordinatorChatTarget(space, withoutRole, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, withoutRole, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
 
-  // Herdr loads tabs lazily: a Coordinator whose tab nobody opened has no pane, and Reply says
+  // Herdr loads tabs lazily: a Assistant whose tab nobody opened has no pane, and Reply says
   // which tab to open instead of reporting nothing.
-  expect(coordinatorChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
+  expect(assistantChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
     .toEqual({ pane: null, tab: "coord", terminal: "t1" });
-  // A Coordinator's chat is fixed: the pane its terminal names with herdr.chat, even when the tab
+  // A Assistant's chat is fixed: the pane its terminal names with herdr.chat, even when the tab
   // holds another chat pane.
   const named = [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "my-chat",
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat": "my-chat",
   } }];
   const twoChats = [{ pane: "other-chat", tab: "coord", mod: "collie-chat" }, { pane: "my-chat", tab: "coord", mod: "collie-chat" }];
-  expect(coordinatorChatTarget(space, named, twoChats)).toEqual({ pane: "my-chat", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, named, twoChats)).toEqual({ pane: "my-chat", tab: "coord", terminal: "t1" });
   // Terminal mode: the label is cleared and the chat pane is closed, so there is nothing to find
-  // and the caller switches the Coordinator back to Chat.
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "gone-chat",
+  // and the caller switches the Assistant back to Chat.
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat": "gone-chat",
   } }], twoChats)).toEqual({ pane: "other-chat", tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord",
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord",
   } }], [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
 
-  // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Coordinator,
-  // and taking its tab is how Reply jumped to a task's tab instead of the Coordinator's.
+  // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Assistant,
+  // and taking its tab is how Reply jumped to a task's tab instead of the Assistant's.
   const taskTerminal = [{ address: "t9", state: "live", labels: {
     "herdr.space": "sp1", "herdr.tab": "task-tab", "herdr.task": "MATE-5",
   } }];
-  expect(coordinatorChatTarget(space, taskTerminal, panes)).toBeNull();
-  expect(coordinatorChatTarget(space, [...taskTerminal, ...terms], panes))
+  expect(assistantChatTarget(space, taskTerminal, panes)).toBeNull();
+  expect(assistantChatTarget(space, [...taskTerminal, ...terms], panes))
     .toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
 
-  // A terminal that names another Space is never this Space's Coordinator.
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp9", "herdr.coordinator.tab": "coord",
+  // A terminal that names another Space is never this Space's Assistant.
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp9", "herdr.assistant.tab": "coord",
   } }], panes)).toBeNull();
 });
 
@@ -626,38 +626,38 @@ describe("mods/collie-agents Task terminals that outlived their launcher", () =>
   const driver = (over: Record<string, unknown> = {}) => ({
     address: "t182", state: "live", parent: "t11x", name: "driver-coll2-1",
     status: { app: "codex", state: "working" }, program: { name: "codex" },
-    labels: { "herdr.task": "work-system-weaver-projects-collie#1", "herdr.task.space": "sp1", "herdr.coordinator": "tab1" },
+    labels: { "herdr.task": "work-system-weaver-projects-collie#1", "herdr.task.space": "sp1", "herdr.assistant": "tab1" },
     ...over,
   });
-  const coordinator = (over: Record<string, unknown> = {}) => ({
-    address: "t183", state: "live", name: "coordinator",
-    labels: { "herdr.role": "coordinator", "herdr.coordinator.tab": "tab1", "herdr.coordinator.space": "sp1" },
+  const assistant = (over: Record<string, unknown> = {}) => ({
+    address: "t183", state: "live", name: "assistant",
+    labels: { "herdr.role": "assistant", "herdr.assistant.tab": "tab1", "herdr.assistant.space": "sp1" },
     ...over,
   });
 
-  test("a Driver whose launcher is gone hangs under the Coordinator of its tab", () => {
-    const all = withTaskParents([driver(), coordinator()]);
+  test("a Driver whose launcher is gone hangs under the Assistant of its tab", () => {
+    const all = withTaskParents([driver(), assistant()]);
     expect(all.find((t) => t.address === "t182")!.parent).toBe("t183");
-    // The Coordinator is listed, so the Driver nests under it instead of getting a row.
+    // The Assistant is listed, so the Driver nests under it instead of getting a row.
     expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map())).toHaveLength(0);
     // A sidebar too narrow to draw a tree shows no subrows: then it needs a row of its own.
     expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map(), false)).toHaveLength(1);
   });
 
-  test("a live parent, a non-Task terminal and a missing Coordinator are left alone", () => {
-    expect(withTaskParents([driver({ parent: "t183" }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t183");
-    expect(withTaskParents([driver({ labels: {} }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
+  test("a live parent, a non-Task terminal and a missing Assistant are left alone", () => {
+    expect(withTaskParents([driver({ parent: "t183" }), assistant()]).find((t) => t.address === "t182")!.parent).toBe("t183");
+    expect(withTaskParents([driver({ labels: {} }), assistant()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
     expect(withTaskParents([driver()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
-    // A Coordinator that already reports to the Driver would close a loop: no re-parenting.
-    expect(withTaskParents([driver(), coordinator({ parent: "t182" })]).find((t) => t.address === "t182")!.parent).toBe("t11x");
-    // No Coordinator left to hang it under: it still gets a row of its own.
+    // A Assistant that already reports to the Driver would close a loop: no re-parenting.
+    expect(withTaskParents([driver(), assistant({ parent: "t182" })]).find((t) => t.address === "t182")!.parent).toBe("t11x");
+    // No Assistant left to hang it under: it still gets a row of its own.
     const rows = taskAgentRows(withTaskParents([driver()]), new Set(), new Set(), new Map([["sp1", "collie"]]));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ address: "t182", pane: null, space: "sp1", space_name: "collie", status: "working", pinned: false });
   });
 
   test("listed, pane-owned, parented, non-Task and dead terminals get no row", () => {
-    const all = withTaskParents([driver(), coordinator()]);
+    const all = withTaskParents([driver(), assistant()]);
     expect(taskAgentRows(all, new Set(["t182"]), new Set(), new Map())).toHaveLength(0);
     expect(taskAgentRows(all, new Set(), new Set(["t182"]), new Map())).toHaveLength(0);
     expect(taskAgentRows(withTaskParents([driver({ labels: {} })]), new Set(), new Set(), new Map())).toHaveLength(0);

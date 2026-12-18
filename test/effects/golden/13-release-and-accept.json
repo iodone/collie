@@ -22,7 +22,7 @@
         "--folder",
         "$FOLDER",
         "--done-by",
-        "coordinator",
+        "assistant",
         "--json"
       ],
       "exit": 1,

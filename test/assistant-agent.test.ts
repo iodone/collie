@@ -2,15 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { coordinatorConfig } from "../plugins/agent/coordinator.ts";
+import { assistantConfig } from "../plugins/agent/assistant.ts";
 import { CollieService } from "../service/main.ts";
-import { normalizeCoordinatorRunner } from "../service/settings.ts";
+import { normalizeAssistantRunner } from "../service/settings.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const paths: string[] = [];
 const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-host-")); paths.push(path); return path; };
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
-const rolePromptRef = resolve(new URL("../templates/coordinator.md", import.meta.url).pathname);
+const rolePromptRef = resolve(new URL("../templates/assistant.md", import.meta.url).pathname);
 
 function agent() {
   const calls: string[][] = [];
@@ -25,21 +25,21 @@ function agent() {
   } };
 }
 
-describe("Coordinator Host", () => {
+describe("Assistant Host", () => {
   test("space 覆盖 Everywhere，未配置不静默换 CLI", () => {
     const settings = {
-      everywhere: { coordinator: { cli: "codex", model: "default", effort: "high" } },
-      spaces: { alpha: { coordinator: { cli: "claude", effort: "medium" } } },
+      everywhere: { assistant: { cli: "codex", model: "default", effort: "high" } },
+      spaces: { alpha: { assistant: { cli: "claude", effort: "medium" } } },
     };
-    expect(coordinatorConfig(settings, "alpha")).toEqual({ cli: "claude", model: "default", effort: "medium" });
-    expect(() => coordinatorConfig({}, "alpha")).toThrow("needs coordinator.cli");
+    expect(assistantConfig(settings, "alpha")).toEqual({ cli: "claude", model: "default", effort: "medium" });
+    expect(() => assistantConfig({}, "alpha")).toThrow("needs assistant.cli");
   });
 
-  test("Coordinator runner 的字段只在 service 一处校验：CLI / effort", () => {
-    expect(normalizeCoordinatorRunner({ cli: "codex", model: "default", effort: "high" }))
+  test("Assistant runner 的字段只在 service 一处校验：CLI / effort", () => {
+    expect(normalizeAssistantRunner({ cli: "codex", model: "default", effort: "high" }))
       .toEqual({ cli: "codex", model: "default", effort: "high" });
-    expect(() => normalizeCoordinatorRunner({ cli: "other", model: "default", effort: "high" })).toThrow("claude or codex");
-    expect(() => normalizeCoordinatorRunner({ cli: "codex", model: "default", effort: "extreme" })).toThrow("invalid effort");
+    expect(() => normalizeAssistantRunner({ cli: "other", model: "default", effort: "high" })).toThrow("claude or codex");
+    expect(() => normalizeAssistantRunner({ cli: "codex", model: "default", effort: "extreme" })).toThrow("invalid effort");
   });
 
   test("New / Build 是 human Message，不占事件预算，并实际 spawn", async () => {
