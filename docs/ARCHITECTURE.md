@@ -136,11 +136,11 @@ flowchart TB
 
 | 架构 | 代码现状 |
 |:--|:--|
-| 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
-| 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
+| 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`inboxCreate` / `inboxAdopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
+| 入口不判断 | `inboxCreate` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
 | 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcomes` 是幂等记录；`lanes.decision_ids` 可由事实推导 |
 | 备忘一个 owner 一行 | 已落地：17 个 pass 走 `memos`；`notifications` 有自己的表；`outcomes` 是幂等记录，等判断面能说出「已执行过」之后删 |
-| 界面标签跟词汇 | 界面仍把条目标成 "Ticket" / "Work" |
+| 界面标签跟词汇 | 界面仍把条目标成 "Item" / "Work" |
 
 ---
 

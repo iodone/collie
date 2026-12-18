@@ -20,7 +20,7 @@ export const judge = (turn: (job: Json) => Json) => (job: Json): Json => {
     const build = intent.kind === "build";
     return {
       decision: {
-        why: "新建 ticket",
+        why: "新建 item",
         actions: [{
           kind: "spawn_task", risk_tags: [],
           spawn: {

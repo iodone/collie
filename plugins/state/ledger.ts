@@ -3,7 +3,7 @@
 
 import type { Database } from "bun:sqlite";
 import { identityOf, Ledger, pointsAtOf, taskRefOf, type Kind, type LedgerStore } from "../../kernel/ledger.ts";
-import { aboutOf, originOf } from "../../kernel/input-shape.ts";
+import { aboutOf, occurrenceKey, originOf } from "../../kernel/input-shape.ts";
 import { receiptOf } from "../../kernel/ledger.ts";
 
 type Json = Record<string, any>;
@@ -22,7 +22,7 @@ function indexOf(kind: Kind, payload: Json): (string | null)[] {
     text(payload.space),
     pointsAtOf(kind, payload),
     taskRefOf(kind, payload),
-    text(kind === "decision" ? payload.occurrence?.object_key : payload.merge?.object_key),
+    text(kind === "decision" ? payload.occurrence?.object_key : kind === "input" ? occurrenceKey(payload) : null),
     text(at),
     text(receiptOf(payload)?.task?.state_changed_at ?? null),
     // An input's two attributes: who said it, and what it is about.
@@ -42,7 +42,7 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
   const one = (kind: Kind, id: string): Json | null =>
     row(db.query("SELECT body FROM facts WHERE kind = ? AND id = ?").get(kind, id));
   // An external system's input is known by what it is about: source and key.
-  const eventOf = (source: string, key: string): Json | null =>
+  const inputOf = (source: string, key: string): Json | null =>
     row(db.query("SELECT body FROM facts WHERE kind = 'input' AND origin = 'event' AND source = ? AND key = ?").get(source, key));
   // What the projection asks for, from the columns the facts are indexed by: a Task's own history,
   // what answers a fact, and one type of message. Each reads the rows it needs, not a whole kind.
@@ -70,6 +70,6 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
       insert.run(kind, identity ?? null, ...indexOf(kind, payload), JSON.stringify(payload));
     }
   });
-  const store: LedgerStore = { read, one, eventOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, append: (entries) => append(entries) };
+  const store: LedgerStore = { read, one, inputOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, append: (entries) => append(entries) };
   return new Ledger(store, ref);
 }

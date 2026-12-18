@@ -113,8 +113,8 @@ describe("The one door", () => {
     const { base, server } = await serveApi(service);
     servers.push(server);
     expect((await get(base, "/health")).status).toBe(200);
-    // A local command route answers on the same door the clients use (a ticket needs a body)…
-    expect((await post(base, {}, "/ticket")).status).toBe(400);
+    // A local command route answers on the same door the clients use (a item needs a body)…
+    expect((await post(base, {}, "/inbox")).status).toBe(400);
     // …and the ingress contract is still the one route that asks for an app key.
     expect((await post(base, {}, "/v1/ingress")).status).toBe(401);
   });

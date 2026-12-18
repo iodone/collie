@@ -20,10 +20,10 @@ describe("README implementation claims", () => {
     expect(text.includes("`Merging`")).toBe(false);
   });
 
-  test("the architecture keeps its pending list, and the Ticket body stays a UI label", () => {
+  test("the architecture keeps its pending list, and the Item body stays a UI label", () => {
     // The gap between the architecture and the code is written down, not dropped.
     expect(architecture()).toContain("待落地");
-    // Ticket is a UI label now; the tabs it names are described where the UI is described.
+    // Item is a UI label now; the tabs it names are described where the UI is described.
     expect(collaboration()).toContain("Detail、Receipts、Terminal");
   });
 

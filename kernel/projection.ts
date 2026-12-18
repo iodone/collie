@@ -1,13 +1,12 @@
-// What the queue projection and the lane binding derive from the Ledger and the Ingress.
+// What the queue projection derives from the Ledger.
 // Pure: every input is passed in, so these run without a service, a clock or a filesystem.
 
-import type { Ingress } from "./ingress.ts";
 import type { Ledger } from "./ledger.ts";
 import { askOf } from "../protocol/invariants.mjs";
 
 type Json = Record<string, any>;
 
-/** Where a fact came from: its first Case's message, never rewritten by later facts. */
+/** Where a fact came from: the input it judged, never rewritten by later facts. */
 export function originInfo(ledger: Ledger, fact: Json): Json | null {
   const input = fact.input_ref ? ledger.factOf("input", fact.input_ref) : null;
   if (!input) return null;
@@ -17,7 +16,6 @@ export function originInfo(ledger: Ledger, fact: Json): Json | null {
     source: human ? "chat" : input.source ?? "event",
     title: input.title ?? null,
     received_at: input.received_at ?? null,
-    occurrences: input.merge?.occurrences ?? 1,
   };
 }
 
@@ -55,25 +53,4 @@ export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: s
       };
     }),
   };
-}
-
-/** Binds a Decision to the lane it continues: the one it supersedes, else the one its Task already has. */
-export function bindLane(input: { ingress: Ingress; ledger: Ledger; decision: Json; fallback?: string }): void {
-  const { ingress, ledger, decision, fallback } = input;
-  let laneKey = decision.supersedes_ref ? ingress.laneForDecision(decision.supersedes_ref) : null;
-  if (!laneKey && decision.run?.task_ref) {
-    for (const candidate of [...ledger.ofTask("decision", decision.run.task_ref)].reverse()) {
-      if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
-        laneKey = ingress.laneForDecision(candidate.id);
-        if (laneKey) break;
-      }
-    }
-  }
-  laneKey ??= fallback ?? null;
-  if (laneKey) {
-    try { ingress.bindDecision(laneKey, decision.id); }
-    catch (error) {
-      if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
-    }
-  }
 }

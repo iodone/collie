@@ -1,6 +1,6 @@
 // One Inbox workbench: canonical Task and Request refs, live roles, and settled history.
 // All rows come from the service's Task + pending Request projection.
-// A ticket opens on Detail, with Terminal and task-local Role / Agent views.
+// A item opens on Detail, with Terminal and task-local Role / Agent views.
 import { View, div, svg } from "gpui-kit";
 import { TextView } from "gpui-base";
 import {
@@ -9,12 +9,12 @@ import {
 } from "herdr";
 import {
   STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, workSuggestions, replySuggestion, replyAction,
-  ticketGroup, ticketRef, ticketStage, taskTitle, todoReason, originLabel, filterBySpace,
+  itemGroup, itemRef, itemStage, taskTitle, todoReason, originLabel, filterBySpace,
 } from "./lib/inbox-queue.js";
 import { projectWork } from "./core/inbox-projection.js";
 import { replyPayload } from "./core/reply-payload.js";
 import { isWorktreePath } from "./core/paths.js";
-import { ownProgress, taskDot } from "./lib/ticket-dot.js";
+import { ownProgress, taskDot } from "./lib/item-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
 import { coordinatorChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
@@ -30,8 +30,8 @@ const h = () => div().flex().flex_row();
 // failure was: refused, unreachable, malformed or timed out.
 let api = null;
 const apiClient = () => (api ??= client({ exec, bin: `${appHome()}/bin/collie` }));
-const ticket = () => shared("collie.ticket") ?? null;
-const actionTicket = () => shared("collie.action") ?? ticket() ?? {};
+const item = () => shared("collie.item") ?? null;
+const actionItem = () => shared("collie.action") ?? item() ?? {};
 function setSharedIfChanged(key, value) {
   if (JSON.stringify(shared(key)) === JSON.stringify(value)) return false;
   setShared(key, value);
@@ -54,10 +54,10 @@ function closeAcceptOverlay() {
   setShared("collie.acceptOverlay", null);
 }
 
-// The ticket page: collie's task view nodes (the same ids in layouts/collie.json).
-const STACK = "collie", LIST = "collie-list", TICKET = "collie-ticket";
-const HEAD = "collie-ticket-head", BODY = "collie-ticket-body";
-const TERM = "collie-ticket-term", DETAIL = "collie-ticket-detail", RECEIPTS = "collie-ticket-receipts";
+// The item page: collie's task view nodes (the same ids in layouts/collie.json).
+const STACK = "collie", LIST = "collie-list", ITEM = "collie-item";
+const HEAD = "collie-item-head", BODY = "collie-item-body";
+const TERM = "collie-item-term", DETAIL = "collie-item-detail", RECEIPTS = "collie-item-receipts";
 const EDGE = 12;
 const ID_FONT = "JetBrains Mono";
 const RECEIPTS_EVERY = 15000;
@@ -72,7 +72,7 @@ function find(node, id) {
 const isLive = (address) => Boolean(address) && terminals().some((k) => k.address === address && k.state === "live");
 const receiptsKeyOf = (target) => `${target?.machine ?? ""}|${target?.folder ?? ""}|${target?.ref ?? ""}`;
 
-// The % done a working ticket shows: its agent's own report first (as the agent reports), else collie's.
+// The % done a working item shows: its agent's own report first (as the agent reports), else collie's.
 function pctOf(target) {
   const own = ownProgress([target?.terminal]);
   const done = target?.progress?.done;
@@ -108,7 +108,7 @@ function agentHistoryLog(agent) {
   } catch { return null; }
 }
 
-const stageOf = (work, target) => ticketStage(work, liveRoles(target, terminals()));
+const stageOf = (work, target) => itemStage(work, liveRoles(target, terminals()));
 
 // What the Receipts view and the header read (shared "tasks.thread" / "tasks.thread.receipts").
 function threadOf(target, work) {
@@ -125,7 +125,7 @@ function threadOf(target, work) {
 
 function selectPage(child) {
   run("layout.select", { stack: "panel-body", child: STACK });
-  run("layout.select", { stack: STACK, child: TICKET });
+  run("layout.select", { stack: STACK, child: ITEM });
   if (child) run("layout.select", { stack: BODY, child });
   run("layout.show", { id: "panel" });
 }
@@ -141,7 +141,7 @@ async function pointContent(content, cx) {
   for (let i = 0; ; i++) {
     const text = await readTextFile(path);
     const tree = JSON.parse(text ?? "null"), body = find(tree, BODY);
-    if (!body) throw new Error("This layout has no ticket terminal.");
+    if (!body) throw new Error("This layout has no item terminal.");
     const node = { id: TERM, type: "block", content };
     const at = body.children.findIndex((child) => child.id === TERM);
     if (at < 0) body.children.push(node); else body.children[at] = node;
@@ -156,7 +156,7 @@ async function pointContent(content, cx) {
 }
 
 async function showTerminal(cx, agent = null, name = "Terminal") {
-  const address = agent?.address ?? ticket()?.target?.terminal ?? null;
+  const address = agent?.address ?? item()?.target?.terminal ?? null;
   const finished = agent?.state === "finished";
   if (!address || (!finished && !isLive(address))) return;
   try {
@@ -164,7 +164,7 @@ async function showTerminal(cx, agent = null, name = "Terminal") {
       ? { mod: "collie-chat", props: { terminal: address, thread: true, title: name, log: agentHistoryLog(agent) } }
       : { terminal: address };
     if (finished && !content.props.log) throw new Error("This terminal has no readable session history.");
-    setShared("collie.ticket.agent", agent?.address ?? null);
+    setShared("collie.item.agent", agent?.address ?? null);
     if (JSON.stringify(find(layout(), TERM)?.content) !== JSON.stringify(content)) await pointContent(content, cx);
     selectPage(TERM);
     if (!finished) run("pane.focus", { terminal: address });
@@ -174,14 +174,14 @@ async function showTerminal(cx, agent = null, name = "Terminal") {
 }
 
 function showDetail() {
-  setShared("collie.ticket.agent", null);
+  setShared("collie.item.agent", null);
   selectPage(DETAIL);
 }
 
-// A ticket always opens on Detail; Terminal and Role views are explicit choices.
-function openTicket(work, target, receipt, _cx, showReceipt = false) {
-  setShared("collie.ticket", { work, target, receipt, at: Date.now() });
-  setShared("collie.ticket.agent", null);
+// A item always opens on Detail; Terminal and Role views are explicit choices.
+function openItem(work, target, receipt, _cx, showReceipt = false) {
+  setShared("collie.item", { work, target, receipt, at: Date.now() });
+  setShared("collie.item.agent", null);
   setShared("tasks.thread.receipt", showReceipt ? receipt : null);
   setShared("tasks.thread", threadOf(target, work));
   if (!work.task_ref) setShared("tasks.thread.receipts", null);
@@ -231,7 +231,7 @@ function stateColor(t, stage, need = null) {
 
 function stateChip(t, work, target) {
   const live = liveRoles(target, terminals());
-  const stage = ticketStage(work, live);
+  const stage = itemStage(work, live);
   const need = attentionReason(work, live);
   const color = stateColor(t, stage, need);
   return h().flex_none().h(16).px(5).items_center().rounded(4).bg(color + "1f")
@@ -246,8 +246,8 @@ function coordinatorChat(spaceId) {
   // name the same Space, so they are compared by their last segment.
   const bare = (id) => String(id ?? "").split("/").pop();
   const wanted = bare(spaceId);
-  // Reply answers the Ticket's own Space. It never falls back to the focused one: that is how a
-  // Ticket with no Space ended up replying through another Space's Coordinator.
+  // Reply answers the Item's own Space. It never falls back to the focused one: that is how a
+  // Item with no Space ended up replying through another Space's Coordinator.
   const space = wanted === "" ? null : all.find((item) => bare(item.id) === wanted) ?? null;
   return coordinatorChatTarget(space, terminals(), panes());
 }
@@ -256,7 +256,7 @@ function coordinatorChat(spaceId) {
 function replyContext(work, target, receipt, message, turnId) {
   const live = liveRoles(target, terminals());
   const refs = [
-    work.task_ref ? `当前 Task：${ticketRef(work, target)}` : null,
+    work.task_ref ? `当前 Task：${itemRef(work, target)}` : null,
     work.request_id ? `Request：${work.request_id}` : null,
     receipt?.id ? `Receipt：${receipt.id}` : null,
     `Turn：${turnId}`,
@@ -274,7 +274,7 @@ function replyContext(work, target, receipt, message, turnId) {
 const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * Reply: show the Ticket's Space and its Coordinator, and leave the draft there, unsent.
+ * Reply: show the Item's Space and its Coordinator, and leave the draft there, unsent.
  *
  * Nothing here awaits. A click's context stops answering after its first await, so a Reply that
  * waited for a pane silently stalled: the chat pane is there when the Coordinator is in Chat mode,
@@ -285,7 +285,7 @@ function replyToCoordinator(work, target, receipt) {
     // Without a Space there is no Coordinator to answer through, and guessing one is how a reply
     // reached the wrong Space. Say what is missing instead.
     toast({
-      title: "这条 Ticket 没有 Space",
+      title: "这条 Inbox 条目没有 Space",
       body: `${work?.task_ref ?? work?.request_id ?? work?.id ?? "它"} 没有 Space 归属，Reply 找不到它的 Coordinator。`,
       level: "error",
     });
@@ -401,7 +401,7 @@ export default class Inbox extends View {
         this.refresh(cx);
       });
     } else if (this.view === "head") {
-      // The header keeps the live terminal and the shown ticket's Receipts current.
+      // The header keeps the live terminal and the shown item's Receipts current.
       this.receiptsBusy = false;
       this.receiptsKey = null;
       this.receiptsAt = 0;
@@ -426,7 +426,7 @@ export default class Inbox extends View {
         // The service hands over what is waiting and forgets it: a notification is shown once.
         const taken = await apiClient().get("/notifications");
         for (const note of taken?.notifications ?? []) {
-          toast({ title: note.title ?? "New ticket", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
+          toast({ title: note.title ?? "New item", body: note.body ?? "", level: "info", timeout: 8000, action: { name: "collie", args: {} } });
         }
       } catch { /* Nothing waiting, or the service is not answering. */ }
       finally { this.notificationsBusy = false; }
@@ -456,13 +456,13 @@ export default class Inbox extends View {
         shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
         this.clockSig = clock;
-        // The open ticket follows its Work and Task only when their data changes.
-        const open = ticket();
+        // The open item follows its Work and Task only when their data changes.
+        const open = item();
         if (open?.work?.id) {
           const work = this.works.find((item) => item.id === open.work.id);
           if (work) {
             const target = this.targets.get(work.id);
-            setSharedIfChanged("collie.ticket", { work, target, receipt: this.receipts.get(work.id), at: open.at ?? Date.now() });
+            setSharedIfChanged("collie.item", { work, target, receipt: this.receipts.get(work.id), at: open.at ?? Date.now() });
             const thread = threadOf(target, work);
             const previous = shared("tasks.thread");
             if (previous?.task === thread.task) thread.at = previous.at ?? thread.at;
@@ -493,7 +493,7 @@ export default class Inbox extends View {
       ...work, stage: stageOf(work, this.targets.get(work.id)),
     }));
     this.rows = this.rowsFor();
-    this.groups = ticketGroup(this.staged);
+    this.groups = itemGroup(this.staged);
     const waiting = this.groups.needs.length, working = this.groups.working.length;
     const queue = shared("inbox.queue");
     if (queue?.waiting !== waiting || queue?.working !== working) setShared("inbox.queue", { waiting, working, at: Date.now() });
@@ -526,7 +526,7 @@ export default class Inbox extends View {
       .on_click((e, cx) => {
         cx.stop_propagation();
         const work = this.works.find((item) => item.task_ref === receipt.task?.id);
-        if (work) openTicket(work, this.targets.get(work.id), receipt, cx, true);
+        if (work) openItem(work, this.targets.get(work.id), receipt, cx, true);
       })
       .child(v().flex_1().min_w(0).gap(4)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
@@ -549,10 +549,10 @@ export default class Inbox extends View {
           .child(div().text_size(TEXT.label).text_color(t.dim).child("Task delivery records appear here after ready.")))));
   }
 
-  // The shown ticket's durable Receipts; no terminal logs or helper output are inferred.
+  // The shown item's durable Receipts; no terminal logs or helper output are inferred.
   pollReceipts(cx) {
     if (this.view !== "head") return;
-    const current = ticket();
+    const current = item();
     const target = current?.target;
     const ref = target?.ref ?? current?.work?.task_ref;
     if (!ref) return;
@@ -564,7 +564,7 @@ export default class Inbox extends View {
         const out = await apiClient().receipts(ref).catch(() => ({}));
         const list = out.receipts ?? [];
         const value = { ref, machine: target?.machine ?? null, list };
-        const active = ticket();
+        const active = item();
         const activeRef = active?.target?.ref ?? active?.work?.task_ref;
         if (activeRef === ref && JSON.stringify(value) !== JSON.stringify(shared("tasks.thread.receipts") ?? null)) {
           setShared("tasks.thread.receipts", value);
@@ -603,7 +603,7 @@ export default class Inbox extends View {
   }
 
   actionMenuView(t) {
-    const { work, target, receipt } = actionTicket();
+    const { work, target, receipt } = actionItem();
     const suggestions = workSuggestions(work, liveRoles(target, terminals()));
     return v().id("inbox-action-menu").size_full().p(4).bg(t.popover).text_color(t.foreground)
       .children(suggestions.map((suggestion, index) => {
@@ -637,7 +637,7 @@ export default class Inbox extends View {
     const title = taskTitle(work, target);
     const origin = originLabel(work);
     const occurrences = work.origin_info?.occurrences > 1 ? ` ×${work.origin_info.occurrences}` : "";
-    const stage = ticketStage(work, live);
+    const stage = itemStage(work, live);
     const need = stage === "needs" ? attentionReason(work, live) : null;
     const pct = stage === "working" ? pctOf(target) : null;
     const left = stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
@@ -648,7 +648,7 @@ export default class Inbox extends View {
       : said ?? work.why;
     return h().id(`inbox-${work.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((e, cx) => { cx.stop_propagation(); openTicket(work, target, receipt, cx); })
+      .on_click((e, cx) => { cx.stop_propagation(); openItem(work, target, receipt, cx); })
       .child(v().w(14).flex_none().self_start().gap(2)
         .child(h().w(14).h(20).items_center().justify_center()
           .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
@@ -658,7 +658,7 @@ export default class Inbox extends View {
         .child(h().h(20).min_w(0).items_center()
           .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground).child(title)))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
-          .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(ticketRef(work, target)))
+          .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(itemRef(work, target)))
           .child(stateChip(t, work, target))
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
           .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
@@ -690,16 +690,16 @@ export default class Inbox extends View {
 
   // Render a bounded Settled history; large Markdown rows otherwise exceed the render budget.
   listBody() {
-    const ticketRow = (work) => ({ key: `ticket:${work.id}`, height: 56, work });
+    const itemRow = (work) => ({ key: `item:${work.id}`, height: 56, work });
     const settledRows = (rows) => {
       const pages = Math.max(1, Math.ceil(rows.length / 8));
       const page = Math.min(this.settledPage, pages - 1);
       const visible = rows.slice(page * 8, page * 8 + 8);
-      const out = visible.map(ticketRow);
+      const out = visible.map(itemRow);
       if (pages > 1) out.push({ key: `pages:settled:${page}`, height: 32, pagination: { page, pages } });
       return out;
     };
-    if (this.filter !== "all") return this.filter === "settled" ? settledRows(this.rows) : this.rows.map(ticketRow);
+    if (this.filter !== "all") return this.filter === "settled" ? settledRows(this.rows) : this.rows.map(itemRow);
     const body = [];
     for (const stage of ["needs", "todo", "working"]) {
       const rows = this.groups[stage] ?? [];
@@ -711,7 +711,7 @@ export default class Inbox extends View {
           this.folded = folded;
           this.saveUi();
         } } });
-      if (!shut) body.push(...rows.map(ticketRow));
+      if (!shut) body.push(...rows.map(itemRow));
     }
     const settled = this.groups.settled ?? [];
     body.push({ key: "group:settled", height: 28, group: { id: "collie-group-settled", label: STAGE_WORD.settled, count: settled.length, shut: !this.settledOpen,
@@ -793,7 +793,7 @@ export default class Inbox extends View {
         .children(body.map(draw))
         .when(!body.length, (el) => el.child(div().p(18).text_center().text_size(12)
           .text_color(this.error ? t.ansi1 : t.dim)
-          .child(this.error ?? (this.loading ? "Reading work…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
+          .child(this.error ?? (this.loading ? "Reading Inbox…" : this.filter === "needs" ? "Nothing needs you." : "Nothing here.")))))
       .when(this.error, (el) => el.child(div().px(12).py(6).text_color(t.ansi1).child(this.error)));
   }
 
@@ -811,7 +811,7 @@ export default class Inbox extends View {
 
   // What the worker says it is doing (collie task status), with the minutes it said are left, as
   // shepherdr's task header: the words give way first, so the time never gets cut off. A waiting
-  // ticket has no running report, so the pending Request or Work reason stands in the same line.
+  // item has no running report, so the pending Request or Work reason stands in the same line.
   reportLine(t, stage, target, work) {
     const p = target?.progress;
     const own = ownProgress([target?.terminal]);
@@ -833,12 +833,12 @@ export default class Inbox extends View {
       .when(Boolean(end), (el) => el.child(div().flex_none().text_color(t.dim).child(`· ${end}`)));
   }
 
-  // The ticket as shepherdr draws a task: its dot (the list's) beside the id and title; under them
+  // The item as shepherdr draws a task: its dot (the list's) beside the id and title; under them
   // what its worker is doing. No extra chips or metadata: the dot already says the stage.
   taskBlock(t, { work, target, receipt }) {
     const live = liveRoles(target, terminals());
     const title = taskTitle(work, target);
-    const stage = ticketStage(work, live);
+    const stage = itemStage(work, live);
     const need = stage === "needs" ? attentionReason(work, live) : null;
     const pct = pctOf(target);
     const report = this.reportLine(t, stage, target, work);
@@ -847,7 +847,7 @@ export default class Inbox extends View {
         .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(22).min_w(0).gap(8).items_center()
-          .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(ticketRef(work, target)))
+          .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(itemRef(work, target)))
           .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium().cursor_pointer()
             .on_click((e, cx) => { cx.stop_propagation(); copyTaskTitle(title, cx); cx.notify(); }).child(title)))
         .child(h().h(16).min_w(0).items_center()
@@ -856,7 +856,7 @@ export default class Inbox extends View {
 
   // Discover task-local roles for the detail tabs; never create or focus a global Herdr tab.
   syncAgents(cx) {
-    const target = ticket()?.target;
+    const target = item()?.target;
     if (!target?.ref || this.agentTermsBusy) return;
     this.agentTermsBusy = true;
     cx.spawn(async (cx) => {
@@ -894,12 +894,12 @@ export default class Inbox extends View {
   openProof(receipt) {
     const proof = receipt?.proof;
     if (!proof?.id) return;
-    openViewer({ id: proof.id, title: proof.title ?? proof.id, machine: ticket()?.target?.machine ?? null });
+    openViewer({ id: proof.id, title: proof.title ?? proof.id, machine: item()?.target?.machine ?? null });
   }
 
   receiptRow(t, receipt) {
     const refs = receiptProofRefs(receipt);
-    return h().id(`ticket-receipt-${receipt.id}`).w_full().min_w(0).px(12).py(10).gap(10).items_start()
+    return h().id(`item-receipt-${receipt.id}`).w_full().min_w(0).px(12).py(10).gap(10).items_start()
       .rounded(RADIUS.control).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); cx.notify(); })
       .child(v().flex_1().min_w(0).gap(5)
@@ -909,18 +909,18 @@ export default class Inbox extends View {
           .when(Boolean(refs.length), (el) => el.child(div().flex_none().text_color(t.accent).child("Proof"))))
         .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(receiptTitle(receipt)))
         .when(Boolean(receipt.details), (el) => el.child(div().min_w(0).text_size(TEXT.label).text_color(t.muted)
-          .child(selectableText(`ticket-receipt-preview-${receipt.id}`, receipt.details)))));
+          .child(selectableText(`item-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
   answerWork(option, cx, message = "") {
     if (this.actionBusy) return;
-    const current = actionTicket();
+    const current = actionItem();
     const work = current?.work, target = current?.target, receipt = current?.receipt ?? work?.receipt;
     const requestId = work?.request_id ?? null;
     const taskRef = work?.task_ref ?? target?.ref ?? receipt?.task?.id ?? null;
     const receiptRef = receipt?.id ?? null;
     if (!work || (!requestId && !taskRef)) {
-      toast({ title: "Reply failed", body: "This Work has no Request or Task reference.", level: "error" });
+      toast({ title: "Reply failed", body: "This item has no Request or Task reference.", level: "error" });
       return;
     }
     if (option === "accept" && !requestId && !receiptRef) {
@@ -961,7 +961,7 @@ export default class Inbox extends View {
   }
 
   acceptConfirmView(t, cx) {
-    const { work, target, receipt } = actionTicket();
+    const { work, target, receipt } = actionItem();
     const refs = receiptProofRefs(receipt);
     return v().id("accept-confirm").size_full().bg(t.popover).p(20).gap(14).text_color(t.foreground)
       .child(v().flex_none().gap(4)
@@ -988,27 +988,27 @@ export default class Inbox extends View {
 
   receiptDetail(t, receipt) {
     const refs = receiptProofRefs(receipt);
-    const target = ticket()?.target;
-    return v().id("ticket-receipt-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    const target = item()?.target;
+    return v().id("item-receipt-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .child(h().h(42).flex_none().px(12).items_center().border_b(1).border_color(t.border)
-        .child(action("ticket-receipt-back", "← Detail", true, (cx) => { setShared("tasks.thread.receipt", null); cx.notify(); }, t)))
+        .child(action("item-receipt-back", "← Detail", true, (cx) => { setShared("tasks.thread.receipt", null); cx.notify(); }, t)))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(16)
         .child(v().flex_none().gap(6)
-          .child(div().text_size(18).font_semibold().child(selectableText("ticket-receipt-title", receiptTitle(receipt))))
+          .child(div().text_size(18).font_semibold().child(selectableText("item-receipt-title", receiptTitle(receipt))))
           .child(h().gap(8).items_center().text_size(TEXT.label)
             .child(div().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
             .child(div().text_color(t.dim).child(this.receiptTime(receipt)))))
         .child(v().flex_none().gap(6)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Details"))
-          .child(div().text_size(13).child(selectableText("ticket-receipt-details", receipt.details ?? ""))))
+          .child(div().text_size(13).child(selectableText("item-receipt-details", receipt.details ?? ""))))
         .child(v().flex_none().gap(8)
           .child(h().items_center().gap(8)
             .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Proof"))
-            .when(Boolean(receipt.proof?.id), (el) => el.child(action("ticket-open-proof", "Open proof", true, () => this.openProof(receipt), t))))
+            .when(Boolean(receipt.proof?.id), (el) => el.child(action("item-open-proof", "Open proof", true, () => this.openProof(receipt), t))))
           .when(Boolean(receipt.proof?.title), (el) => el.child(div().text_size(13).child(receipt.proof.title)))
           .children(refs.map((ref, index) => {
             const artifact = ref.startsWith("artifact:") ? ref.slice("artifact:".length) : null;
-            return h().id(`ticket-proof-ref-${index}`).min_w(0).px(9).py(6).rounded(6).bg(t.chrome)
+            return h().id(`item-proof-ref-${index}`).min_w(0).px(9).py(6).rounded(6).bg(t.chrome)
               .text_size(TEXT.label).text_color(artifact ? t.accent : t.muted)
               .when(Boolean(artifact), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
                 .on_click((e, cx) => { cx.stop_propagation(); openViewer({ id: artifact, title: receipt.proof?.title ?? artifact, machine: target?.machine ?? null }); }))
@@ -1027,18 +1027,18 @@ export default class Inbox extends View {
 
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
-    return h().id(`ticket-detail-${id}`).w_full().min_w(0).gap(12).items_start()
+    return h().id(`item-detail-${id}`).w_full().min_w(0).gap(12).items_start()
       .child(div().w(88).flex_none().text_size(TEXT.label).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground)
-        .child(selectableText(`ticket-detail-text-${id}`, value)));
+        .child(selectableText(`item-detail-text-${id}`, value)));
   }
 
   deliveryTimeline(t) {
     const list = shared("tasks.thread.receipts")?.list;
     if (!Array.isArray(list) || !list.length) return null;
-    return v().id("ticket-delivery-history").flex_none().gap(6)
+    return v().id("item-delivery-history").flex_none().gap(6)
       .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Delivery history"))
-      .children(list.map((receipt) => h().id(`ticket-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
+      .children(list.map((receipt) => h().id(`item-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
         .rounded(RADIUS.control).px(8).py(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
         .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.muted).child(receiptLabel(receipt)))
@@ -1048,11 +1048,11 @@ export default class Inbox extends View {
   }
 
   detailView(t) {
-    const currentTicket = ticket();
-    const work = currentTicket?.work ?? {};
-    const target = currentTicket?.target ?? null;
+    const currentItem = item();
+    const work = currentItem?.work ?? {};
+    const target = currentItem?.target ?? null;
     const live = liveRoles(target, terminals());
-    const stage = ticketStage(work, live);
+    const stage = itemStage(work, live);
     const created = work.request?.created_at
       ?? (Number.isFinite(work.task?.created_at) ? new Date(work.task.created_at).toISOString() : null);
     // A timestamp in the machine's timezone: 12/08/2026, 08:33:43 PM.
@@ -1064,7 +1064,7 @@ export default class Inbox extends View {
       : null;
     const rows = [
       ["request", "Request", work.request_id],
-      ["task", "Task", work.task_ref ? ticketRef(work, target) : null],
+      ["task", "Task", work.task_ref ? itemRef(work, target) : null],
       ["status", "Status", workLabel(work, live)],
       ["description", "Description", target?.title ?? work.title ?? work.why],
       ["origin", "Origin", this.originDetail(work)],
@@ -1077,7 +1077,7 @@ export default class Inbox extends View {
       ["worktree", "Worktree", target?.worktree],
       ["created", "Created", this.receiptTime({ received_at: created })],
     ];
-    return v().id("ticket-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
+    return v().id("item-detail").size_full().min_h(0).bg(t.background).text_color(t.foreground).child(
       v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(18)
         .child(v().flex_none().gap(10).children(rows.map((row) => this.detailRow(t, ...row)).filter(Boolean)))
         .children([this.deliveryTimeline(t)].filter(Boolean))
@@ -1090,7 +1090,7 @@ export default class Inbox extends View {
     const selected = shared("tasks.thread.receipt");
     const receipt = selected ? (list.find((r) => r.id === selected.id) ?? selected) : null;
     if (receipt) return this.receiptDetail(t, receipt);
-    return v().id("ticket-receipts").size_full().min_h(0).bg(t.background).text_color(t.foreground)
+    return v().id("item-receipts").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
         .children(list.map((r) => this.receiptRow(t, r)))
         .when(!list.length, (el) => el.child(v().flex_1().items_center().justify_center().p(24).gap(6)
@@ -1099,22 +1099,22 @@ export default class Inbox extends View {
   }
 
   head(t, cx) {
-    const cur = ticket();
+    const cur = item();
     const root = v().id("collie-thread-head").size_full().min_h(0).bg(t.background).text_color(t.foreground);
     const work = cur?.work ?? null;
     if (!work) {
       return root.items_center().justify_center().px(18).text_size(TEXT.label).text_color(t.dim)
-        .child("Pick a ticket from Inbox.");
+        .child("Pick an item from Inbox.");
     }
     const target = cur?.target ?? null, receipt = cur?.receipt ?? null;
-    // A ticket just opened: load its Receipts now, even if its Task record is gone.
+    // A item just opened: load its Receipts now, even if its Task record is gone.
     const receiptRef = target?.ref ?? work.task_ref;
     if (receiptRef && this.receiptsKey !== receiptsKeyOf({ ...target, ref: receiptRef })) {
       cx.timer.after(0, (cx) => { this.pollReceipts(cx); cx.notify(); });
     }
     const live = isLive(target?.terminal);
     const helpers = taskAgents(target, this.agentTerms?.length ? this.agentTerms : terminals());
-    const selected = shared("collie.ticket.agent") ?? null;
+    const selected = shared("collie.item.agent") ?? null;
     const selectedAgent = selected ? helpers.find((agent) => agent.address === selected) : null;
     const active = find(layout(), BODY)?.active ?? DETAIL;
     const selectedEnded = selected && (!selectedAgent || (selectedAgent.state !== "finished" && !isLive(selected)));
@@ -1134,7 +1134,7 @@ export default class Inbox extends View {
         .child(segmented("collie-thread-mode", segs, shown, (pick, _e, cx) => {
           if (pick === "detail") showDetail();
           else if (pick === "receipts") {
-            setShared("collie.ticket.agent", null);
+            setShared("collie.item.agent", null);
             selectPage(RECEIPTS);
           } else if (pick === "terminal") cx.spawn(async (cx) => { await showTerminal(cx); cx.notify(); });
           else {

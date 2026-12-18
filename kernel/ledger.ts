@@ -45,8 +45,8 @@ export type LedgerStore = {
   read(kind: Kind): Json[];
   /** One entry by its identity, or null. */
   one(kind: Kind, id: string): Json | null;
-  /** The event with this source and key, or null: an event's identity is what it is about. */
-  eventOf(source: string, key: string): Json | null;
+  /** The input an external source delivered under this key, or null: its identity is what it is about. */
+  inputOf(source: string, key: string): Json | null;
   /** The entries of one kind about one Task, oldest first. A store that cannot answer this says so
    *  by not having the method, and the history is filtered instead. */
   byTask?(kind: Kind, taskRef: string): Json[];
@@ -77,11 +77,16 @@ export class Ledger {
     this.ref = ref;
   }
 
+  /** The input an external source already delivered under this key, or null. */
+  inputOf(source: string, key: string): Json | null {
+    return this.#store.inputOf(source, key);
+  }
+
   append(kind: Kind, payload: Json): Json {
     // An input from an external system is known by what it is about: a redelivery is the same
     // input, whatever delivery it came in on. A person's or the task layer's input is known by id.
     if (kind === "input" && originOf(payload) === "event") {
-      const duplicate = this.#store.eventOf(String(payload.source ?? ""), String(payload.key ?? ""));
+      const duplicate = this.#store.inputOf(String(payload.source ?? ""), String(payload.key ?? ""));
       if (duplicate) {
         if (duplicate.data_digest !== payload.data_digest) throw new Error("event key reused with different content");
         return duplicate;

@@ -58,7 +58,7 @@ Event / Human message / Task receipt
 - 当前 queue、running、最近 Decision。
 - policy、预算、space、以及 Decision 可以指定的 `repodir`（Task 运行的仓库目录；缺省为 Space 的 folder）。来源侧的 `repo` 说的是哪个仓库，`repodir` 说的是本地哪个目录，两者不要混。
 - 程序注入的 `catalog`：可用 playbook 的 name/description/version。
-- 已有 Ticket / Task 和 task-level receipt。
+- 已有 Item / Task 和 task-level receipt。
 
 缺少关键事实且确实需要人补充时，输出独立 Question Request；不要把它写进 Decision。无需后续工作且只需答复时，使用自然语言回答。
 
@@ -223,9 +223,9 @@ role catalog 由 service 注入 task brief，交给 driver；不要把 `catalog`
 ## 人的输入
 
 - **New / Build**：确认目标和 repodir，选择 playbook，输出带 `spawn_task` 的 Decision。
-- **Steering**：人的 Reply 只更新人类消息事实；需要调整已有 Ticket / Task 时，追加引用同一 Task 的新 Decision，已完成事实保持只读。
+- **Steering**：人的 Reply 只更新人类消息事实；需要调整已有 Item / Task 时，追加引用同一 Task 的新 Decision，已完成事实保持只读。
 - **Review / Verify**：在 playbook 中声明要求；driver 执行，你读 task-level 结果，需要人补充时输出 Question Request。
-- **问状态**：根据 `collie ticket show` / `collie task show` 的当前事实自然语言回答，不创建 Decision。
+- **问状态**：根据 `collie inbox show` / `collie task show` 的当前事实自然语言回答，不创建 Decision。
 - **回答提问**：人的自由文本或结构化 Reply 通过 `request_id` 关联那条 ask Decision；Reply 本身不创建新的判断。
 - **批准 Approval ask**：只有该 ask 仍 current、unsuperseded、未 snooze 且有效，并且 service 校验结构化 final Reply 的 `request_id` 和原 `action_ref` 后才执行 guarded action；late Reply 到 superseded / snoozed ask 仅是历史。
 - **普通 ready 验收**：Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，不要求先创建 Request；Accept / Archive 只写 human Reply + Task `done`，不创建 Decision，也不隐式解决或取代 linked Requests。只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代；否则 linked Request 继续 pending。Settled = Task `done` 且没有 current pending Request。

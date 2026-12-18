@@ -115,7 +115,7 @@ export function assertBodyInside(stateDir: string, input: Json): void {
 }
 
 export function intakeEvent(input: Json, stateDir: string): Json {
-  if (input.id && input.data_ref && input.data_digest && input.merge) {
+  if (input.id && input.data_ref && input.data_digest) {
     assertBodyInside(stateDir, input);
     return input;
   }

@@ -114,14 +114,6 @@ const SCHEMA: string[] = [
      at    TEXT,
      PRIMARY KEY (owner, scope)
    )`,
-  // What a turn already did, by kind and turn: a retried turn does not run twice.
-  `CREATE TABLE IF NOT EXISTS outcomes (
-     kind TEXT NOT NULL,
-     key  TEXT NOT NULL,
-     data TEXT NOT NULL,
-     at   TEXT,
-     PRIMARY KEY (kind, key)
-   )`,
 ];
 
 /** The files this database replaced, under one state directory and one task store. A machine that

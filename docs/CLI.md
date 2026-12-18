@@ -6,7 +6,7 @@
 > Agent 启动时读取的精简契约在 `~/.config/collie/skills/cli/SKILL.md`；本文是完整人工手册。
 
 `collie` is the only public runtime command surface. Task commands are answered by CollieService itself (`service/flows/task-*`); a caller never reaches a flow directly. A state-changing command fails when the service is unavailable. Every `ready` creates one durable Receipt keyed by `task_ref + ready_at`, with independent records for repeated rounds.
-service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI 包装，不给 Coordinator 或外部客户端直接使用；mod 走 `collie api`。
+service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 包装，不给 Coordinator 或外部客户端直接使用；mod 走 `collie api`。
 
 每个命令都是两个词：`collie <组> <操作> [--args…]`。组是人打交道的东西，操作是对它做什么；操作之后只有 flag（外加操作自己点名的那个对象，如 `task show <ref>`）。名字搬过家的命令会被拒绝并告诉你新名字，离开命令面的会告诉你它现在在哪，没有别名。
 
@@ -31,7 +31,7 @@ service 的命令路由（`/ticket`、`/deliver`、`/v1/collaboration`）由 CLI
 | 命令 | 用途 |
 |---|---|
 | `collie task add/list/show/edit/start/status/ready/accept/done` | 由 service 统一读取或推进四态 Task；另有 `rm` / `config` / `switch`，共十二个子命令，其余动词一律拒绝 |
-| `collie ticket create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
+| `collie inbox create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
 | `collie decision retry` / `deliver` | 重判一条消息 / 重试仍具 current valid Approval ask 与结构化 final Reply 授权的 `emit_command` |
 | `collie chat turn` | 把人说的话交给 service 判断；不提交判断 |
 | `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答一条 ask Decision |
@@ -84,12 +84,12 @@ collie role list
 
 Coordinator 在选择 playbook 前应先执行它，不要凭聊天记忆猜 playbook 名称。
 
-### 3.2 `collie ticket create`
+### 3.2 `collie inbox create`
 
 它是一个入口，不是概念：发一条 human Message（title + brief），判断面决定它变成什么。
 
 ```sh
-collie ticket create \
+collie inbox create \
   --space <space> \
   --title "修复登录回归" \
   --brief - \
@@ -121,7 +121,7 @@ stdout 是 JSON：
 ```json
 {
   "decision_id": "dc_...",
-  "ticket_ref": "COLL-42"
+  "item_ref": "COLL-42"
 }
 ```
 
@@ -215,35 +215,35 @@ collie decision deliver --decision dc_...
 
 当不可变 Decision 含 `emit_command`，service guard 为其精确 action 创建 Approval Request。只有 Approval Request 仍 current、unsuperseded、未 snooze 且有效，并收到通过 `request_id + action_ref` 校验的结构化 final Reply 后，service 才自动 delivery。失败时该命令只重试同一已授权 `emit_command`，并在重试时重新确认同一授权仍有效；不会重新解释授权、修改 Decision 或推进 Task。对 superseded 或 snoozed Request 的 late Replies 仅是历史，不能触发 delivery。merge / comment 等结果来自独立 Delivery facts，Task `done` 不隐式交付或关闭 PR。
 
-### 3.5 `collie ticket show`
+### 3.5 `collie inbox show`
 
 ```sh
-collie ticket show --decision dc_...
-collie ticket show --ticket COLL-42
+collie inbox show --decision dc_...
+collie inbox show --item COLL-42
 ```
 
-输出 Decision 的 Ticket 投影：
+输出 Decision 的 Item 投影：
 
 ```json
 {
   "decision_id": "dc_...",
   "space": "...",
-  "ticket_ref": "COLL-42",
+  "item_ref": "COLL-42",
   "task_ref": "COLL-42",
   "task_state": "running",
   "project": "collie",
   "playbook": "feature",
   "kind": "build",
-  "why": "新建 ticket：...",
+  "why": "新建 item：...",
   "decided_by": "coordinator",
   "decided_at": "2026-11-24T00:00:00Z"
 }
 ```
 
-### 3.6 `collie ticket adopt`
+### 3.6 `collie inbox adopt`
 
 ```sh
-collie ticket adopt \
+collie inbox adopt \
   --space <space> \
   --task <task-ref> \
   --folder <repo-folder> \
@@ -277,7 +277,7 @@ collie ticket adopt \
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
-Receipt 查询投影附带 `number`：按 Ledger 的全局写入顺序从 1 编号，按 Task 过滤或按时间倒序展示时都不重新编号。`received_at` 是 Receipt 的生成时间；Ticket 详情和 Receipts tab 统一展示这两个字段。
+Receipt 查询投影附带 `number`：按 Ledger 的全局写入顺序从 1 编号，按 Task 过滤或按时间倒序展示时都不重新编号。`received_at` 是 Receipt 的生成时间；Item 详情和 Receipts tab 统一展示这两个字段。
 
 ```sh
 collie task list --json
@@ -291,7 +291,7 @@ collie task ready COLL-42 \
 
 人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先创建 Request 或新 Decision。finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。Task done 但仍有 current pending Request 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Coordinator 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
-Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Ticket 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
+Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Item 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 
 ## 5. Artifact 与 Secret 边界
 

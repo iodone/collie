@@ -248,9 +248,9 @@ describe("an automation that fires on the service", () => {
       // …and the ledger says which automation's input this Task came from, so it never sets that
       // automation off again.
       const spawned = service.ledger.decisions.find((decision: Json) => decision.run?.task_ref === "FOLD-1")!;
-      expect(service.ledger.factOf("input", spawned.input_ref)).toMatchObject({
-        source: "automation", merge: { object_key: `automation:${AUTO.id}` },
-      });
+      const fired = service.ledger.factOf("input", spawned.input_ref);
+      expect(fired.source).toBe("automation");
+      expect(String(fired.key).startsWith(`automation:${AUTO.id}:`)).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -39,7 +39,7 @@ async function adopted(dir: string): Promise<{ service: CollieService; decisionI
     stateDir: dir, ruleset, agent: { run: inertAgent },
     workspaces: { collie: { folder: dir } },
   });
-  const created = await service.adoptTicket({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
+  const created = await service.inboxAdopt({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
   return { service, decisionId: created.decision_id };
 }
 

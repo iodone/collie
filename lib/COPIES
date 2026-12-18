@@ -4,7 +4,7 @@
 # ui.js: the shared UI primitives, copied into each mod that draws with them.
 collie-client.js: collie-chat collie-settings
 inbox-queue.js: collie-chat
-ticket-dot.js: collie-chat
+item-dot.js: collie-chat
 artview.js: collie-artifacts collie-chat
 definition-files.js: collie-settings
 agent.js: collie-chat collie-settings

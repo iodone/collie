@@ -132,10 +132,10 @@ describe("collie, the command line", () => {
     expect(JSON.parse(health.out)).toMatchObject({ ok: true });
   });
 
-  test("a ticket reaches the service, and its own refusal comes back", async () => {
+  test("a item reaches the service, and its own refusal comes back", async () => {
     const brief = join(base, "brief.md");
     writeFileSync(brief, "Ship the thing.\n");
-    const result = await cli(["ticket", "create", "--root", join(base, "root"), "--space", "collie",
+    const result = await cli(["inbox", "create", "--root", join(base, "root"), "--space", "collie",
       "--title", "Ship it", "--brief", brief, "--kind", "build"], folder);
     // The service is the one that decides: this scratch install has no workspace for the space.
     expect(result.code).toBe(2);

@@ -274,14 +274,14 @@ Accept / Archive
   → 已存在 Receipt 与 Proof 全部保留
 ```
 
-Ticket 固定提供 **Detail / Terminal / Receipts**：
+Item 固定提供 **Detail / Terminal / Receipts**：
 
 - Detail：Task 元信息、Inbox 条目 / Attention、等待原因、Decision / 回复 / Delivery 历史、Proof 入口。
 - Terminal：当前或最近 driver 的执行上下文，不被 role agent 抢占。
 - Receipts：该 Task 每一轮 ready 的完整交付记录。
 - 动态 Role / Agent tab 只来自仍打开的 terminal；terminal 关闭后从 tab 移除，历史从 Detail 进入。
 
-Ticket 标题和 Task ref 保持稳定。来源固定为首个 Case.message，不被后续 Receipt 或新 Decision 改写。
+Item 标题和 Task ref 保持稳定。来源固定为首个 Case.message，不被后续 Receipt 或新 Decision 改写。
 
 ## 10. 状态图与端到端流程
 

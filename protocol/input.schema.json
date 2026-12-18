@@ -13,8 +13,7 @@
     "data_ref",
     "data_digest",
     "hops",
-    "received_at",
-    "merge"
+    "received_at"
   ],
   "properties": {
     "revision": {
@@ -288,40 +287,6 @@
       "type": "string",
       "pattern": "^(ev|msg|rc)_[0-9a-z]{8,32}$",
       "description": "事件标识，ev_ 前缀加 8–32 位小写字母数字。由 Ingress 生成，写入后不变。"
-    },
-    "merge": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "lane_key",
-        "object_key",
-        "first_seen_at",
-        "occurrences"
-      ],
-      "description": "归并信息。DESIGN §2.1：lane = rule + subject；同一 lane 的多个事件只判一次。",
-      "properties": {
-        "lane_key": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200,
-          "description": "归并泳道，形如 <rule_id>:<object_key>。同一泳道内后到的事件被在跑/排队的 run 一起吃掉。"
-        },
-        "object_key": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]*:.+$",
-          "description": "对象键，形如 mr:mr!93。priority 变更计数与卡片绑定都以它为单位。"
-        },
-        "first_seen_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "该泳道首个事件的收到时刻。用于算『一件事持续了多久』，不随新事件推进。"
-        },
-        "occurrences": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "该泳道累计事件数（含自身）。4 个 commit 推同一 MR 就是 occurrences=4、判一次。"
-        }
-      }
     },
     "intent": {
       "type": "object",

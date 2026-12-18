@@ -14,7 +14,7 @@ License: MIT, Copyright (c) 2026 Elias Stravik (see `LICENSE`).
 | `markup.js` | `markup.js` |
 | `recipe-view.js` | `recipe-view.js` |
 | `core/recipe.js` | `core/recipe.js` |
-| `main.js` | `mods/task-artifacts/main.js` (the ticket's list), with the viewer's toolbar mode added |
+| `main.js` | `mods/task-artifacts/main.js` (the item's list), with the viewer's toolbar mode added |
 | `bar.js` | `mods/chat-image/artifact-bar.js` (the viewer's toolbar; the sidebar button removed) |
 | `mod.json` | `{ "place": "none" }`, as both upstream mods |
 | `artifacts.svg`, `check.svg`, `markup.svg`, `send.svg` | same |

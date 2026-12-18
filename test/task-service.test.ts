@@ -251,7 +251,7 @@ describe("service-owned Task commands", () => {
     expect(store.calls.filter((call) => call[0] === "ready")).toHaveLength(1);
     expect(service.ledger.decisions[0].run.task_ref).toBe("MIER-14");
     expect(service.ledger.receipts[0].task.state_changed_at).toBe(new Date(store.nextReadyAt).toISOString());
-    expect(service.ticketShow({ ticket: "MIER-14" }).decision_id).toBe(first.decision.id);
+    expect(service.inboxShow({ item: "MIER-14" }).decision_id).toBe(first.decision.id);
     expect(service.receiptList("MIER-14")).toHaveLength(1);
     expect(service.receiptList("MIER-14")[0].number).toBe(1);
     expect(service.receiptShow(first.receipt.id).number).toBe(1);
@@ -448,8 +448,8 @@ describe("service-owned Task commands", () => {
       ref: "TASK-1", title: "Prepare release", prompt: "Prepare", space: "collie", state: "todo", folder: "/repo/project", started_at: 1_763_664_030_000,
     });
     const service = serviceFor(store);
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-1", folder: "/repo/project", kind: "verify" });
-    expect(adopted.ticket_ref).toBe("TASK-1");
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "TASK-1", folder: "/repo/project", kind: "verify" });
+    expect(adopted.item_ref).toBe("TASK-1");
     expect(store.calls[0]).toEqual(["show", "TASK-1", "--folder", "/repo/project", "--json"]);
 
     const switched = await service.switchTask({ task: "TASK-1", argv: ["--folder", "/repo/project", "--argv", "[\"claude\"]", "--json"] });

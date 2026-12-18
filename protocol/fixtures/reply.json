@@ -11,12 +11,6 @@
   "data_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "hops": 0,
   "received_at": "2026-11-13T10:03:00Z",
-  "merge": {
-    "lane_key": "human:mr:mr!93",
-    "object_key": "mr:mr!93",
-    "first_seen_at": "2026-11-13T10:03:00Z",
-    "occurrences": 1
-  },
   "reply": {
     "request_id": "dc_ask0000000001",
     "task_ref": null,

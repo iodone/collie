@@ -1,4 +1,4 @@
-// A ticket's status mark: collie's copies of the task dots (mods/collie-chat/task/, every one in a
+// A item's status mark: collie's copies of the task dots (mods/collie-chat/task/, every one in a
 // 14px box so nothing moves when a status changes).
 //   needs    a 10px red dot (halo: a faint ring around it, as the Work header)
 //   todo     the grey ring

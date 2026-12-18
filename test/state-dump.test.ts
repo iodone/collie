@@ -32,7 +32,7 @@ function fakeAgent() {
       if (args[0] === "list") return [];
       return {
         id: 42, key: "HAT-42", ref: "HAT-42", state: "ready", started_at: 1_763_664_030_000, ready_at: Date.now(),
-        evidence: { summary: "ticket 完成", details: "- 已复核", commits: { list: [["abc1234", "ticket"]] }, proof: { id: "proof-1", title: "tests passed" } },
+        evidence: { summary: "item 完成", details: "- 已复核", commits: { list: [["abc1234", "item"]] }, proof: { id: "proof-1", title: "tests passed" } },
       };
     },
   };
@@ -45,7 +45,7 @@ describe("collie state dump", () => {
       const service = new CollieService({
         stateDir: dir, ruleset, workspaces: { collie: { folder: "/repo/collie" } }, agent: fakeAgent(),
       });
-      await service.createTicket({ space: "collie", title: "dump me", brief: "# dump me\n\n正文在事实里。", kind: "review" });
+      await service.inboxCreate({ space: "collie", title: "dump me", brief: "# dump me\n\n正文在事实里。", kind: "review" });
 
       const source = openStateDb(dir);
       const dump = dumpText(source);

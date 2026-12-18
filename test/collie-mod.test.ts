@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   STAGE_WORD,
-  ticketGroup,
-  ticketNeed,
-  ticketRef,
-  ticketStage,
+  itemGroup,
+  itemNeed,
+  itemRef,
+  itemStage,
   todoReason,
   taskTarget,
   projectWork,
@@ -53,7 +53,7 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
       decisions: [{ id: "dc_history", run: { task_ref: null }, why: "history only" }],
     });
     expect(works.map((work) => work.id)).toEqual(["COLL-1", "COLL-2", "req_standalone"]);
-    expect(works.map((work) => ticketStage(work))).toEqual(["todo", "working", "needs"]);
+    expect(works.map((work) => itemStage(work))).toEqual(["todo", "working", "needs"]);
     expect(works[2]).toMatchObject({ task: null, request_id: "req_standalone", title: "Question req_standalone" });
     expect(works.some((work) => work.id === "dc_history")).toBe(false);
   });
@@ -76,7 +76,7 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
       tasks: [makeTask("COLL-1", "done")], requests: [makeRequest("req_done", { task_ref: "COLL-1" })],
       replies: [{ received_at: "2026-11-13T12:01:00Z", reply: { task_ref: "COLL-1", option: "accept" } }],
     });
-    expect(ticketStage(work)).toBe("needs");
+    expect(itemStage(work)).toBe("needs");
     expect(attentionReason(work)).toBe("decision");
     expect(workLabel(work)).toBe("Needs you · Decision");
     expect(availableActions(work)).toEqual(["reply", "archive"]);
@@ -92,8 +92,8 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
       ],
     });
     expect(work.receipt.id).toBe("rc_new");
-    expect(ticketNeed(work)).toBe("ready");
-    expect(ticketStage(work)).toBe("needs");
+    expect(itemNeed(work)).toBe("ready");
+    expect(itemStage(work)).toBe("needs");
     expect(workLabel(work)).toBe("Needs you · Ready");
     expect(availableActions(work)).toEqual(["accept", "reply", "archive"]);
     expect(workSuggestions(work).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "archive"]);
@@ -131,14 +131,14 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
   });
 
   test("Task lifecycle and live agents implement the fixed four-stage priority", () => {
-    expect(ticketStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
-    expect(ticketStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");
-    expect(ticketStage({ id: "review", task: makeTask("COLL-1", "ready"), requests: [] }, { reviewer: true })).toBe("working");
+    expect(itemStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
+    expect(itemStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");
+    expect(itemStage({ id: "review", task: makeTask("COLL-1", "ready"), requests: [] }, { reviewer: true })).toBe("working");
     const reviewing = { id: "review", task: makeTask("COLL-1", "ready"), requests: [] };
     expect(availableActions(reviewing, { reviewer: true })).toEqual(["reply", "archive"]);
     expect(workSuggestions(reviewing, { reviewer: true }).map((suggestion) => suggestion.option)).not.toContain("accept");
-    expect(ticketStage({ id: "stopped", task: makeTask("COLL-1", "running", { status: "needs", needs: "stopped" }), requests: [] })).toBe("needs");
-    expect(ticketStage({ id: "running", task: makeTask("COLL-1", "running"), requests: [] })).toBe("working");
+    expect(itemStage({ id: "stopped", task: makeTask("COLL-1", "running", { status: "needs", needs: "stopped" }), requests: [] })).toBe("needs");
+    expect(itemStage({ id: "running", task: makeTask("COLL-1", "running"), requests: [] })).toBe("working");
     expect(Object.keys(STAGE_WORD)).toEqual(["needs", "todo", "working", "settled"]);
     expect(["todo", "running", "ready", "done"].map((state) => taskLifecycle({ state }))).toEqual(["todo", "running", "ready", "done"]);
   });
@@ -209,14 +209,14 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
         makeTask("COLL-S", "done"),
       ],
       requests: [makeRequest("req_first", { task_ref: "COLL-R" }), makeRequest("req_second", { created_at: "2026-11-13T10:02:00Z" })],
-    }).map((work) => ({ ...work, stage: ticketStage(work) }));
-    const groups = ticketGroup(works);
+    }).map((work) => ({ ...work, stage: itemStage(work) }));
+    const groups = itemGroup(works);
     expect(groups.needs.map((work) => work.id)).toEqual(["COLL-R", "req_second"]);
     expect(groups.todo.map((work) => work.id)).toEqual(["COLL-T"]);
     expect(groups.working.map((work) => work.id)).toEqual(["COLL-W-NEW", "COLL-W-OLD"]);
     expect(groups.settled.map((work) => work.id)).toEqual(["COLL-S"]);
     const tied = ["req_b", "req_a"].map((id) => ({ ...projectWork({ requests: [makeRequest(id)] })[0], stage: "needs" }));
-    expect(ticketGroup(tied).needs.map((work) => work.id)).toEqual(["req_a", "req_b"]);
+    expect(itemGroup(tied).needs.map((work) => work.id)).toEqual(["req_a", "req_b"]);
   });
 });
 
@@ -273,7 +273,7 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"),
   );
   let panel: LayoutNode | undefined;
-  let ticketBody: LayoutNode | undefined;
+  let itemBody: LayoutNode | undefined;
   const ids: string[] = [];
   const mods: string[] = [];
   const visit = (value: unknown): void => {
@@ -284,16 +284,16 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     if (node.id) ids.push(node.id);
     if (typeof node.content?.mod === "string") mods.push(node.content.mod);
     if (node.id === "panel-body") panel = node;
-    if (node.id === "collie-ticket-body") ticketBody = node;
+    if (node.id === "collie-item-body") itemBody = node;
     Object.values(node).forEach(visit);
   };
   visit(layout);
   expect(panel?.children?.map((child) => child.id)).toEqual(["files", "changes", "collie", "receipts"]);
   expect(panel?.children?.[3].content).toEqual({ mod: "collie-chat", props: { view: "receipts-panel" } });
-  expect(ticketBody?.children?.map((child) => child.id)).toEqual([
-    "collie-ticket-term",
-    "collie-ticket-detail",
-    "collie-ticket-receipts",
+  expect(itemBody?.children?.map((child) => child.id)).toEqual([
+    "collie-item-term",
+    "collie-item-detail",
+    "collie-item-receipts",
   ]);
   for (const banned of ["files", "changes", "tasks", "artifacts", "task-pr", "task-browser"]) {
     expect(mods).not.toContain(banned);
@@ -301,26 +301,26 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
   expect(new Set(ids).size).toBe(ids.length);
 });
 
-test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
+test("item 详情使用固定的 Terminal 与 Detail 布局", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"));
   const node = (value: any, id: string): any => value?.id === id ? value
     : (value?.children ?? []).map((child: any) => node(child, id)).find(Boolean) ?? null;
-  const ticket = node(layout, "collie-ticket");
-  const body = node(layout, "collie-ticket-body");
-  expect(ticket.type).toEqual("column");
-  expect(ticket.children.map((child: any) => child.id)).toEqual(["collie-ticket-head", "collie-ticket-body"]);
-  expect(ticket.children[0]).toMatchObject({
+  const item = node(layout, "collie-item");
+  const body = node(layout, "collie-item-body");
+  expect(item.type).toEqual("column");
+  expect(item.children.map((child: any) => child.id)).toEqual(["collie-item-head", "collie-item-body"]);
+  expect(item.children[0]).toMatchObject({
     type: "block", size: { px: 127 }, content: { mod: "collie-chat", props: { view: "head" } },
   });
   expect(body.type).toEqual("stack");
-  expect(body.children.map((child: any) => child.id)).toEqual(["collie-ticket-term", "collie-ticket-detail", "collie-ticket-receipts"]);
+  expect(body.children.map((child: any) => child.id)).toEqual(["collie-item-term", "collie-item-detail", "collie-item-receipts"]);
   expect(body.children[0].content).toEqual({ agent: "focused" });
   expect(body.children[1].content).toEqual({ mod: "collie-chat", props: { view: "detail" } });
   expect(body.children[2].content).toEqual({ mod: "collie-chat", props: { view: "receipts" } });
-  expect(body.active).toEqual("collie-ticket-detail");
+  expect(body.active).toEqual("collie-item-detail");
   const stack = node(layout, "collie");
   expect(stack.type).toEqual("stack");
-  expect(stack.children.map((child: any) => child.id)).toEqual(["collie-list", "collie-ticket"]);
+  expect(stack.children.map((child: any) => child.id)).toEqual(["collie-list", "collie-item"]);
   expect(stack.active).toEqual("collie-list");
 
 });
@@ -369,7 +369,7 @@ describe("the chat mod's Inbox shell: navigation targets", () => {
     });
   });
 
-  test("ticket terminal 固定 driver，不因 role agent 最后启动而漂移", () => {
+  test("item terminal 固定 driver，不因 role agent 最后启动而漂移", () => {
     const withHelpers = [{
       ...groups[0],
       tasks: [{ ...groups[0].tasks[0], live: [
@@ -425,9 +425,9 @@ describe("the chat mod's Inbox shell: navigation targets", () => {
   });
 
   test("standalone Request keeps its id; canonical Task refs are never fabricated", () => {
-    expect(ticketRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
-    expect(ticketRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");
-    expect(ticketRef({ id: "mate-2", task_ref: null }, { ref: "mate-2" })).toBe("MATE-2");
+    expect(itemRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
+    expect(itemRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");
+    expect(itemRef({ id: "mate-2", task_ref: null }, { ref: "mate-2" })).toBe("MATE-2");
   });
 
   test("Work only uses a canonical task_ref to find its Task", () => {
@@ -553,7 +553,7 @@ test("current chat labels retain their terminal machine; old prefixed labels are
   expect(tabName("Build", "Codex")).toBe("Build");
 });
 
-test("Reply targets the Ticket Space's Coordinator chat, not the focused agent chat", () => {
+test("Reply targets the Item Space's Coordinator chat, not the focused agent chat", () => {
   const space = { id: "sp1", machine: null, tabs: [{ id: "other" }, { id: "coord" }] };
   const terms = [{ address: "t1", state: "live", labels: {
     "herdr.role": "coordinator", "herdr.coordinator.space": "sp1",

@@ -250,43 +250,6 @@ async function roleCommand(root: string, state: string | undefined, args: string
   return 0;
 }
 
-async function ticketCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
-  const sub = args[0];
-  if (sub === "create") {
-    const { flags } = parseArgs(args.slice(1), {
-      value: ["--root", "--state-dir", "--space", "--repodir", "--playbook", "--title", "--brief", "--kind", "--key"],
-    });
-    const base = rootOf(flags);
-    const source = required(flags, "brief");
-    const brief = source === "-" ? await stdinText() : fileOrText(source);
-    const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
-    if (text(flags, "repodir") !== undefined) payload.repodir = text(flags, "repodir");
-    if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
-    if (text(flags, "key") !== undefined) payload.key = text(flags, "key");
-    printJson(await post(base, "/ticket", payload, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "adopt") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--task", "--folder", "--kind"] });
-    const base = rootOf(flags);
-    printJson(await post(base, "/ticket/adopt", {
-      space: required(flags, "space"), task_ref: required(flags, "task"), folder: required(flags, "folder"),
-      kind: text(flags, "kind") ?? "build",
-    }, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  if (sub === "show") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision", "--ticket"] });
-    const base = rootOf(flags);
-    const query = new URLSearchParams();
-    if (text(flags, "decision")) query.set("decision", text(flags, "decision") as string);
-    if (text(flags, "ticket")) query.set("ticket", text(flags, "ticket") as string);
-    printJson(await get(base, `/ticket/show?${query.toString()}`, text(flags, "state-dir") ?? state));
-    return 0;
-  }
-  throw new UsageError("collie ticket takes create, adopt or show");
-}
-
 async function intakeCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   if (args[0] !== "event") throw new UsageError("collie intake takes event");
   const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--file", "--space", "--token", "--token-env"] });
@@ -444,11 +407,46 @@ async function messageCommand(root: string, state: string | undefined, args: str
   return sayText(args, await get(rootOf(flags), `/message/read?ref=${encodeURIComponent(ref)}`, text(flags, "state-dir") ?? state));
 }
 
-async function inboxCommand(root: string, args: string[]): Promise<number> {
-  if (args[0] !== "list") throw new UsageError("collie inbox takes list");
-  const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
-  printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
-  return 0;
+async function inboxCommand(root: string, args: string[], state?: string): Promise<number> {
+  const sub = args[0];
+  if (sub === "list") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
+    printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
+    return 0;
+  }
+  if (sub === "create") {
+    const { flags } = parseArgs(args.slice(1), {
+      value: ["--root", "--state-dir", "--space", "--repodir", "--playbook", "--title", "--brief", "--kind", "--key"],
+    });
+    const base = rootOf(flags);
+    const source = required(flags, "brief");
+    const brief = source === "-" ? await stdinText() : fileOrText(source);
+    const payload: Record<string, unknown> = { space: required(flags, "space"), title: required(flags, "title"), brief, kind: text(flags, "kind") ?? "build" };
+    if (text(flags, "repodir") !== undefined) payload.repodir = text(flags, "repodir");
+    if (text(flags, "playbook") !== undefined) payload.playbook = text(flags, "playbook");
+    if (text(flags, "key") !== undefined) payload.key = text(flags, "key");
+    printJson(await post(base, "/inbox", payload, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "adopt") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--space", "--task", "--folder", "--kind"] });
+    const base = rootOf(flags);
+    printJson(await post(base, "/inbox/adopt", {
+      space: required(flags, "space"), task_ref: required(flags, "task"), folder: required(flags, "folder"),
+      kind: text(flags, "kind") ?? "build",
+    }, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  if (sub === "show") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--decision", "--item"] });
+    const base = rootOf(flags);
+    const query = new URLSearchParams();
+    if (text(flags, "decision")) query.set("decision", text(flags, "decision") as string);
+    if (text(flags, "item")) query.set("item", text(flags, "item") as string);
+    printJson(await get(base, `/inbox/show?${query.toString()}`, text(flags, "state-dir") ?? state));
+    return 0;
+  }
+  throw new UsageError("collie inbox takes list, create, adopt or show");
 }
 
 async function receiptCommand(root: string, args: string[]): Promise<number> {
@@ -563,12 +561,11 @@ with it. Nothing follows the operation but its flags, and the one object the ope
 
 Collie's surface — the coordinator's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
-  ticket       create adopt show
   question     answer
   decision     retry deliver
   chat         turn
   message      read
-  inbox        list
+  inbox        list create adopt show
   receipt      list
   artifact     publish list show export remove
   alert        send
@@ -636,14 +633,13 @@ async function main(argv: string[]): Promise<number> {
     }
     case "secret": return secretCommand(rest);
     case "role": return roleCommand(homedir(), undefined, rest);
-    case "ticket": return ticketCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
     case "chat": return chatCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
     case "message": return messageCommand(homedir(), undefined, rest);
-    case "inbox": return inboxCommand(homedir(), rest);
+    case "inbox": return inboxCommand(homedir(), rest, undefined);
     case "receipt": return receiptCommand(homedir(), rest);
     case "machine": return machineCommand(homedir(), rest);
     case "autopilot": return autopilotCommand(homedir(), rest);

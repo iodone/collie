@@ -329,7 +329,7 @@ describe("CoordinatorResult service cutover", () => {
       decide: judge(() => ({ decision: { why: "No further execution", actions: [{ kind: "noop", risk_tags: [] }],
         run: { kind: "build", task_ref: "TASK-7" }, supersedes_ref: supersedes }, request: null, message: null })),
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
     supersedes = adopted.decision_id;
     const result = await service.chatTurn({ space: "collie", turn_id: "turn-noop-continuation", message: "不用继续了" });
     expect(result.decision?.supersedes_ref).toBe(adopted.decision_id);
@@ -347,7 +347,7 @@ describe("CoordinatorResult service cutover", () => {
         priority: { target_task: "TASK-7", value: 1 } }], run: { kind: "build", task_ref: "TASK-7" },
         supersedes_ref: supersedes }, request: null, message: null })),
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "TASK-7", title: "Existing task" });
     supersedes = adopted.decision_id;
     const pending = await service.chatTurn({ space: "collie", turn_id: "turn-priority", message: "先做这个" });
     expect(askOf(pending.request)?.kind).toBe("approval");
@@ -369,7 +369,7 @@ describe("CoordinatorResult service cutover", () => {
         return { ref: "ADOPT-1", state: args[0] === "accept" ? "done" : "ready" };
       } },
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const receipt = receiptFor(linked);
     const ready = await service.acceptReceipt(linked.id, receipt, "/repo/collie");
@@ -383,7 +383,7 @@ describe("CoordinatorResult service cutover", () => {
     expect(calls.at(-1)).toEqual(["accept", "ADOPT-1", "--folder", "/repo/collie", "--json", "--done-by", "human"]);
     expect(service.ledger.history("decision")).toHaveLength(before);
     expect(service.ledger.asks).toEqual([]);
-    expect(service.ticketShow({ ticket: "ADOPT-1" })).toMatchObject({ task_ref: "ADOPT-1", task_state: "done" });
+    expect(service.inboxShow({ item: "ADOPT-1" })).toMatchObject({ task_ref: "ADOPT-1", task_state: "done" });
     expectImmutableDecisions(service);
   });
 
@@ -396,7 +396,7 @@ describe("CoordinatorResult service cutover", () => {
       agent: { run: async (args: string[]) => { if (args[0] !== "list") calls.push([...args]); return args[0] === "list" ? [] : { ok: true }; } },
       decide: () => { coordinated += 1; return noop("ADOPT-1"); },
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const first = receiptFor(linked);
     await service.acceptReceipt(linked.id, first, "/repo/collie");
@@ -420,7 +420,7 @@ describe("CoordinatorResult service cutover", () => {
       agent: { run: async (args: string[]) => args[0] === "list" ? [] : { ok: true } },
       decide: () => noop("ADOPT-1"),
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const first = receiptFor(linked);
     await service.acceptReceipt(linked.id, first, "/repo/collie");
@@ -477,12 +477,12 @@ describe("CoordinatorResult service cutover", () => {
         ? question("Should this become the permanent behavior?", { task_ref: "ADOPT-1", receipt_ref: "rc_ready0000001" })
         : noop("ADOPT-1"),
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "ADOPT-1", title: "Ready delivery" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     await service.acceptReceipt(linked.id, receiptFor(linked), "/repo/collie");
     const request = service.ledger.asks[0];
     await service.reply({ task_ref: "ADOPT-1", option: "archive", message: "", turn_id: "turn-archive" });
-    expect(service.ticketShow({ ticket: "ADOPT-1" }).task_state).toBe("done");
+    expect(service.inboxShow({ item: "ADOPT-1" }).task_state).toBe("done");
     expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z").map((item) => item.id)).toEqual([request.id]);
     await service.reply({ request_id: request.id, message: "Yes", turn_id: "turn-answer" });
     expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
@@ -599,7 +599,7 @@ describe("service review regressions", () => {
       return { ok: true };
     };
     const first = new CollieService({ stateDir: dir, ruleset, agent: { run } });
-    const adopted = await first.adoptTicket({ space: "collie", task_ref: "RETRY-1", title: "Retry acceptance" });
+    const adopted = await first.inboxAdopt({ space: "collie", task_ref: "RETRY-1", title: "Retry acceptance" });
     const decision = first.ledger.decisions.find((item) => item.id === adopted.decision_id)!;
     const receipt = receiptFor(decision, "rc_retryaccept1");
     await first.acceptReceipt(decision.id, receipt, "/repo");
@@ -750,7 +750,7 @@ describe("service review regressions", () => {
       stateDir: dir, ruleset, agent: { run }, workspaces: { collie: { folder: "/repo" } },
       decide: judge(() => ({ decision: { why: "Resume existing work", actions: [], run: { kind: "build", task_ref: "EXISTING-1" } }, request: null, message: null })),
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "EXISTING-1", title: "Existing", kind: "build" });
     // The judge links the Task it was given; an adoption starts nothing.
     expect(service.ledger.decisions[0].decided_by).toBe("coordinator");
     expect(calls.some((call) => call[0] === "start")).toBe(false);
@@ -820,7 +820,7 @@ describe("service review regressions", () => {
       },
     };
     const first = new CollieService(options);
-    await first.adoptTicket({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Existing" });
+    await first.inboxAdopt({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Existing" });
     const input = { space: "collie", turn_id: "turn-receipt-retry", message: "继续" };
     await expect(first.chatTurn(input)).rejects.toThrow("Coordinator failed after Receipt");
     expect(starts).toBe(1);
@@ -849,7 +849,7 @@ describe("service review regressions", () => {
         return noop("RECEIPT-RETRY-1");
       },
     });
-    const adopted = await service.adoptTicket({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Recover" });
+    const adopted = await service.inboxAdopt({ space: "collie", task_ref: "RECEIPT-RETRY-1", title: "Recover" });
     const linked = service.ledger.decisions.find((decision) => decision.id === adopted.decision_id)!;
     const receipt = receiptFor(linked);
     await expect(service.acceptReceipt(linked.id, receipt, "/repo/collie")).rejects.toThrow("Coordinator failed after Receipt");
@@ -873,10 +873,10 @@ describe("service review regressions", () => {
       const [pending] = await service.process(event);
       const replied = await service.reply({ request_id: pending.request!.id, message: "Done", turn_id: `turn-${mode}-lane` });
       expect(replied.result).not.toBeNull();
-      const sourceLane = service.ledger.factOf("input", pending.request!.input_ref)?.merge.lane_key;
+      const source = service.ledger.factOf("input", pending.request!.input_ref);
+      const sourceLane = `coordinator:${source.object.kind}:${source.object.id}`;
       const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
       expect(lane[1].open).toBe(false);
-      if (mode === "noop") expect(lane[1].decisionIds).toContain(replied.result.decision.id);
       const next = await service.process({
         ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next`,
         revision: { kind: "git", value: `${mode}-next` },

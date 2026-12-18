@@ -3,7 +3,7 @@
 // versions; "· Latest ›" when an older one shows); Mark up (markup.js draws the
 // layer over the artifact while shared "artifacts.markup" names it); close.
 // An older version is its own mod (art-<id>--v<n>, collie artifact _pull --version): stepping
-// reopens the viewer on that mod. main.js draws the ticket's list; this file draws the viewer's
+// reopens the viewer on that mod. main.js draws the item's list; this file draws the viewer's
 // bar. Colors are the theme's.
 
 import { div, svg } from "gpui-kit";

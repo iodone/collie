@@ -188,7 +188,7 @@ describe("one re-judgment per object, not one per update", () => {
       const ticked = await service.tickTasks();
       expect(ticked.rejudged).toBe(1);
       expect(asked).toBe(2);
-      expect(service.ingress.eventForLane("coordinator:mr:mr!93").revision.value).toBe("third_sha");
+      expect(service.ingress.inputForLane("coordinator:mr:mr!93").revision.value).toBe("third_sha");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

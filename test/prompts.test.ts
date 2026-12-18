@@ -18,7 +18,7 @@ describe("role prompts", () => {
     // The service runs the judge and appends what it returns; no command commits a judgment.
     expect(text).not.toContain("collie decision commit");
     expect(text).not.toContain("collie coordinator commit");
-    expect(text).not.toContain("collie ticket create");
+    expect(text).not.toContain("collie inbox create");
     expect(text).not.toContain("collie-task");
   });
 
@@ -26,12 +26,12 @@ describe("role prompts", () => {
     const text = readFileSync(new URL("../skills/cli/SKILL.md", import.meta.url), "utf8");
     expect(text).toContain("name: collie-cli");
     expect(text).toContain("collie role list");
-    expect(text).toContain("collie ticket create");
+    expect(text).toContain("collie inbox create");
     expect(text).toContain("collie chat turn");
     expect(text).not.toContain("collie decision commit");
     expect(text).not.toContain("collie coordinator commit");
     expect(text).toContain("collie task ready");
-    expect(text).not.toContain("/ticket");
+    expect(text).not.toContain("/inbox");
     expect(text).not.toContain("/decision");
     expect(text).not.toContain("/v1/ingress");
   });

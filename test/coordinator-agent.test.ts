@@ -50,11 +50,11 @@ describe("Coordinator Host", () => {
       workspaces: { "collie": { folder: "/repo/collie", cli: "codex" } },
       agent: { run: worker.run },
     });
-    const created = await service.createTicket({
+    const created = await service.inboxCreate({
       space: "collie", title: "Build request", brief: "实现 New Build", kind: "build",
     });
     expect(service.ledger.decisions[0]).toMatchObject({ origin: "human" });
-    expect(created.ticket_ref).toBe("HAT-42");
+    expect(created.item_ref).toBe("HAT-42");
     expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
   });
 });

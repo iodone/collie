@@ -31,12 +31,6 @@ export function humanInput(input: HumanInput): Json {
     ...(input.intent ? { intent: input.intent } : {}),
     hops: 0,
     received_at: input.at,
-    merge: {
-      lane_key: laneKeyFor({ kind: "none", id: input.id }),
-      object_key: objectKey({ kind: "none", id: input.id }),
-      first_seen_at: input.at,
-      occurrences: 1,
-    },
     space_candidates: [input.space],
     ...(input.repodir ? { repodir: input.repodir } : {}),
   };

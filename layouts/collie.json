@@ -152,11 +152,11 @@
                           }
                         },
                         {
-                          "id": "collie-ticket",
+                          "id": "collie-item",
                           "type": "column",
                           "children": [
                             {
-                              "id": "collie-ticket-head",
+                              "id": "collie-item-head",
                               "type": "block",
                               "content": {
                                 "mod": "collie-chat",
@@ -169,18 +169,18 @@
                               }
                             },
                             {
-                              "id": "collie-ticket-body",
+                              "id": "collie-item-body",
                               "type": "stack",
                               "children": [
                                 {
-                                  "id": "collie-ticket-term",
+                                  "id": "collie-item-term",
                                   "type": "block",
                                   "content": {
                                     "agent": "focused"
                                   }
                                 },
                                 {
-                                  "id": "collie-ticket-detail",
+                                  "id": "collie-item-detail",
                                   "type": "block",
                                   "content": {
                                     "mod": "collie-chat",
@@ -190,7 +190,7 @@
                                   }
                                 },
                                 {
-                                  "id": "collie-ticket-receipts",
+                                  "id": "collie-item-receipts",
                                   "type": "block",
                                   "content": {
                                     "mod": "collie-chat",
@@ -200,7 +200,7 @@
                                   }
                                 }
                               ],
-                              "active": "collie-ticket-detail"
+                              "active": "collie-item-detail"
                             }
                           ]
                         }

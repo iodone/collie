@@ -89,20 +89,20 @@ export function judge(input: Json, ingest: Ingest, options: JudgeOptions = {}): 
 
   const ingested = ingest(input);
   if (ingested.status === "duplicate") {
-    return { stage: "lane", verdict: "duplicate", input: ingested.event, ...(ingested.drift ? { drift: ingested.drift } : {}) };
+    return { stage: "lane", verdict: "duplicate", input: ingested.input, ...(ingested.drift ? { drift: ingested.drift } : {}) };
   }
   // A lane that is open, or cooling down, coalesces this update: the source's rules are applied to
   // the one re-judgment the lane owes, not to every update that arrived meanwhile.
-  if (ingested.status === "merged") return { stage: "lane", verdict: "merged", input: ingested.event };
+  if (ingested.status === "merged") return { stage: "lane", verdict: "merged", input: ingested.input };
   const refusal = relevanceRefusal(input, options.rules);
   if (refusal) {
     return {
       stage: "relevance",
       verdict: "dismissed",
-      input: ingested.event,
+      input: ingested.input,
       reason: refusal,
-      laneKey: ingested.event.merge.lane_key,
-      // Only a lane this Message opened is closed by the dismissal; one that was already open
+      laneKey: ingested.dispatches[0]?.laneKey ?? laneKeyFor(input.object),
+      // Only a lane this input opened is closed by the dismissal; one that was already open
       // belongs to a judgment in flight.
       opened: ingested.status === "accepted",
     };

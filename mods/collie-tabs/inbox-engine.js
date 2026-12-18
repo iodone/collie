@@ -323,7 +323,7 @@ export function toAgent(address) {
 }
 
 // A terminal with no pane (a task worker or reviewer, which has no tab by design): Herdr's
-// own peek. Collie's ticket page is not a terminal host, so there is no task-view branch.
+// own peek. Collie's item page is not a terminal host, so there is no task-view branch.
 export function peekTerminal(terminal) {
   run("terminal.peek", { terminal });
 }

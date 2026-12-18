@@ -59,8 +59,7 @@ export function laneKeyFor(object: InputObject): string {
 
 /** The key a Decision's occurrence and a lane's snapshot are counted by; one owner for both. */
 export function occurrenceKey(input: Json): string {
-  return input?.merge?.object_key
-    ?? `${input?.object?.kind ?? "none"}:${input?.object?.id ?? input?.id}`;
+  return `${input?.object?.kind ?? "none"}:${input?.object?.id ?? input?.id}`;
 }
 
 /** Two objects are the same when their kind and id are equal; nothing else about them counts. */
@@ -82,9 +81,8 @@ export function projectInput(input: Json): Json {
     title: input.title, data_ref: input.data_ref, data_digest: input.data_digest,
     ...(input.reply ? { reply: input.reply } : {}),
     hops: input.hops ?? 0, received_at: input.received_at,
-    lane_key: input.merge?.lane_key ?? `input:${input.id}`,
+    lane_key: laneKeyFor(input.object ?? { kind: "none", id: input.id }),
     object_key: occurrenceKey(input),
-    occurrences: input.merge?.occurrences ?? 1,
     ...(input.space_candidates ? { space_candidates: input.space_candidates } : {}),
     ...(input.revision ? { revision: input.revision } : {}),
     // What the person asked for, and the repository they named: the judge sees both.
@@ -158,12 +156,6 @@ export function buildInput(input: Input): Json {
     ...(input.content === undefined ? {} : { content: input.content }),
     hops: input.hops ?? 0,
     received_at: input.received_at,
-    merge: {
-      lane_key: laneKeyFor(input.object),
-      object_key: objectKey(input.object),
-      first_seen_at: input.received_at,
-      occurrences: 1,
-    },
     space_candidates: input.space_candidates,
   };
 }

@@ -94,7 +94,7 @@ export function boundTasks(
     .map((task) => task.ref);
 }
 
-/** A directory a Decision, a ticket or a Chat result names has to be an absolute path (or ~/…);
+/** A directory a Decision, a item or a Chat result names has to be an absolute path (or ~/…);
  * one owner for the shape, so every way into a Decision refuses the same things. */
 export function assertRepodir(value: unknown): string {
   if (typeof value !== "string" || !/^(\/|~\/)/.test(value)) throw new Error("invalid repodir");

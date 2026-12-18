@@ -5,11 +5,11 @@ import { Ingress, type Dispatch } from "../kernel/ingress.ts";
 import { Ledger, ledgerId } from "../kernel/ledger.ts";
 import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { receiptOf } from "../kernel/ledger.ts";
+import { pointsAtOf, receiptOf } from "../kernel/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { humanInput } from "../kernel/input.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type CoordinatorResult } from "../kernel/coordinator.ts";
-import { aboutOf, factRef, parseFactRef } from "../kernel/input-shape.ts";
+import { aboutOf, factRef, laneKeyFor, occurrenceKey, parseFactRef } from "../kernel/input-shape.ts";
 import { briefText } from "../kernel/brief.ts";
 import { argvFor } from "../core/agents.js";
 import {
@@ -33,7 +33,7 @@ import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
 import { roleProfile } from "../kernel/settings.ts";
-import { notify, readOutcome, readSettings, settingsPath, takeNotifications, writeOutcome } from "../plugins/state/files.ts";
+import { notify, readSettings, settingsPath, takeNotifications } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "../plugins/task/objects.ts";
@@ -205,8 +205,8 @@ export class CollieService {
     mkdirSync(this.configDir, { recursive: true });
     this.db = openStateDb(this.stateDir);
     this.ledger = openLedger(this.db, join(this.stateDir, "state.db"));
-    this.ingress = new Ingress();
-    // The lanes are rows and the dedupe table is the event facts: a restart continues where it was.
+    // Dedupe is the ledger's own facts; only the lanes are kept, so a restart continues where it was.
+    this.ingress = new Ingress((source, key) => this.ledger.inputOf(source, key));
     this.ingress.restore(readIngress(this.db));
     this.#seedPolicy();
     // The Settings page reads this when the window cannot run the CLI. At boot it is seeded without
@@ -355,30 +355,53 @@ export class CollieService {
     return (this.#options.now ?? (() => new Date()))().toISOString();
   }
 
-  #readOutcome(kind: "reply" | "commit" | "ticket", turnId: string): Json | null {
-    return readOutcome(this.db, kind, turnId);
-  }
-
-  #writeOutcome(kind: "reply" | "commit" | "ticket", turnId: string, outcome: Json): void {
-    writeOutcome(this.db, kind, turnId, outcome);
-  }
-
-  #bindLane(decision: Json, fallback?: string): void {
-    let laneKey = decision.supersedes_ref ? this.ingress.laneForDecision(decision.supersedes_ref) : null;
-    if (!laneKey && decision.run?.task_ref) {
-      for (const candidate of [...this.ledger.ofTask("decision", decision.run.task_ref)].reverse()) {
-        if (candidate.id !== decision.id && candidate.run?.task_ref === decision.run.task_ref) {
-          laneKey = this.ingress.laneForDecision(candidate.id);
-          if (laneKey) break;
-        }
-      }
+  /** The last Decision in the chain that starts at this one: what its judgment ended in. */
+  #chainEnd(decision: Json | null): Json | null {
+    let current = decision;
+    const seen = new Set<string>();
+    while (current && typeof current.id === "string" && !seen.has(current.id)) {
+      seen.add(current.id);
+      const next = this.ledger.decisions.findLast((item) => item.supersedes_ref === current!.id);
+      if (!next) break;
+      current = next;
     }
-    laneKey ??= fallback ?? null;
-    if (laneKey) {
-      try { this.ingress.bindDecision(laneKey, decision.id); }
-      catch (error) {
-        if (laneKey !== fallback || !(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
-      }
+    return current;
+  }
+
+  /** What a judgment ended in once its Task has reported: the Decision that judged the receipt. */
+  #settled(decision: Json | null): Json | null {
+    const bound = this.#chainEnd(decision);
+    const receipt = bound ? this.ledger.pointingAt("input", bound.id).at(-1) ?? null : null;
+    const judged = receipt ? this.ledger.pointingAt("decision", receipt.id).at(-1) ?? null : null;
+    return judged ?? bound ?? decision;
+  }
+
+  /** The lane a Decision belongs to: the lane of the input the judgment started from. A later
+   *  round continues an earlier one, and a judgment made on a receipt continues the one the
+   *  receipt reports on, so the walk goes back to the first Decision of the chain. */
+  #laneKeyOf(decision: Json): string | null {
+    let current: Json | null = decision;
+    const seen = new Set<string>();
+    while (current && typeof current.id === "string" && !seen.has(current.id)) {
+      seen.add(current.id);
+      const input = current.input_ref ? this.ledger.factOf("input", current.input_ref) : null;
+      const parent = current.supersedes_ref
+        ? this.ledger.factOf("decision", current.supersedes_ref)
+        : (input && pointsAtOf("input", input) ? this.ledger.factOf("decision", pointsAtOf("input", input)!) : null);
+      if (!parent) break;
+      current = parent;
+    }
+    const input = current?.input_ref ? this.ledger.factOf("input", current.input_ref) : null;
+    return input ? laneKeyFor(input.object ?? { kind: "none", id: input.id }) : null;
+  }
+
+  /** Close a lane the Ingress has. An input that never came through the Ingress (a item, a
+   *  Reply) names no lane, and closing one that is not there is nothing to do. */
+  #closeLane(laneKey: string | null | undefined): void {
+    if (!laneKey) return;
+    try { this.ingress.completeLane(laneKey); }
+    catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
     }
   }
 
@@ -479,7 +502,7 @@ export class CollieService {
     const origin = this.#originInfo(decision);
     const source = origin?.kind === "human" ? "Chat" : origin?.source ?? "Event";
     const title = origin?.title ?? decision.why ?? decision.run?.task_ref ?? decision.id;
-    this.#notify(decision.id, "New ticket", `${source} · ${title}`, decision.space ?? null, "task");
+    this.#notify(decision.id, "New item", `${source} · ${title}`, decision.space ?? null, "task");
   }
 
   #notifyResult(result: CoordinatorResult): void {
@@ -502,7 +525,7 @@ export class CollieService {
   #dismiss(message: Json, reason: string, laneKey: string, space: string | null, at: string, opened: boolean): void {
     const source = String(message.source ?? "event");
     if (opened) this.ingress.completeLane(laneKey, at, LANE_COOLDOWN_MS);
-    this.#notifyFyi(source, String(message.merge?.object_key ?? laneKey), "不处理这条消息", `${source} · ${reason}`, space, at);
+    this.#notifyFyi(source, occurrenceKey(message), "不处理这条消息", `${source} · ${reason}`, space, at);
   }
 
   /** The one event boundary: the pipeline judges the Message, the service records and executes. */
@@ -518,8 +541,8 @@ export class CollieService {
       this.#projectIngress();
     } else if (verdict.stage === "lane" && verdict.verdict === "duplicate") {
       if (verdict.drift) {
-        this.#notifyFyi(verdict.input.source, verdict.input.merge.object_key, "同一版本的内容变了",
-          `${verdict.input.source} · ${verdict.input.merge.object_key} 的正文与第一次投递不同；第一次的正文仍然有效`,
+        this.#notifyFyi(verdict.input.source, occurrenceKey(verdict.input), "同一版本的内容变了",
+          `${verdict.input.source} · ${occurrenceKey(verdict.input)} 的正文与第一次投递不同；第一次的正文仍然有效`,
           verdict.input.space_candidates?.[0] ?? null, at);
       }
     } else if (verdict.stage !== "lane" || verdict.verdict === "recorded") {
@@ -534,18 +557,18 @@ export class CollieService {
     return (await this.handleEvent(event)).results;
   }
 
-  ticketShow(input: { decision?: string; ticket?: string }): Json {
+  inboxShow(input: { decision?: string; item?: string }): Json {
     const decision = this.ledger.decisions.findLast((item) =>
       (input.decision && item.id === input.decision)
-      || (input.ticket && item.run?.task_ref === input.ticket));
-    if (!decision) throw new Error(`no decision for ${input.decision ?? input.ticket}`);
+      || (input.item && item.run?.task_ref === input.item));
+    if (!decision) throw new Error(`no decision for ${input.decision ?? input.item}`);
     const taskRef = decision.run?.task_ref ?? null;
     const receipt = taskRef
       ? this.ledger.ofTask("input", taskRef).map(receiptOf).filter((item): item is Json => item !== null).at(-1) ?? null
       : null;
     return {
       decision_id: decision.id, space: decision.space,
-      ticket_ref: taskRef, task_ref: taskRef,
+      item_ref: taskRef, task_ref: taskRef,
       task_state: this.#tasks.get(taskRef)?.state ?? receipt?.task?.state ?? null,
       playbook: decision.playbook?.name ?? null,
       kind: decision.run?.kind ?? "build", why: decision.why,
@@ -942,10 +965,6 @@ export class CollieService {
       title: request.title,
       data_ref: factRef("input", id), data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
       content: body, hops: 0, received_at: at,
-      merge: {
-        lane_key: `automation:${request.automation.id}`, object_key: `automation:${request.automation.id}`,
-        first_seen_at: at, occurrences: 1,
-      },
       space_candidates: [space],
       repodir: request.folder,
       intent: {
@@ -955,7 +974,7 @@ export class CollieService {
       },
     };
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
@@ -975,7 +994,7 @@ export class CollieService {
     return this.ledger.decisions.some((decision: Json) => {
       if (decision.run?.task_ref !== ref) return false;
       const input = decision.input_ref ? this.ledger.factOf("input", decision.input_ref) : null;
-      return input?.source === "automation" && input.merge?.object_key === `automation:${automation.id}`;
+      return input?.source === "automation" && String(input.key ?? "").startsWith(`automation:${automation.id}:`);
     });
   }
 
@@ -1196,7 +1215,6 @@ export class CollieService {
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
     const existing = this.ledger.decisions.findLast((item) => item.supersedes_ref === decision.id && item.run?.task_ref);
     if (existing) {
-      this.#bindLane(existing);
       return this.#recoverTaskDecision(existing);
     }
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
@@ -1269,7 +1287,6 @@ export class CollieService {
           supersedes_ref: decision.id,
           proposal: null,
         });
-        this.#bindLane(bound);
         this.#tasks.set(task.ref, { ref: task.ref, space: task.space, folder: task.folder, state: "todo" });
         this.#notifyNewTask(bound);
         await this.#options.agent?.onSpawn?.(task);
@@ -1290,14 +1307,13 @@ export class CollieService {
       // settles a dismissal here, so no path can drop it.
       try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS); } catch {}
       const message = dispatch.input ?? {};
-      this.#notifyFyi(String(message.source ?? "event"), String(message.merge?.object_key ?? dispatch.laneKey),
+      this.#notifyFyi(String(message.source ?? "event"), occurrenceKey(message),
         "不处理这条消息", `${message.source ?? "event"} · ${result.dismissed.reason}`, dispatch.space ?? null, this.#at());
       this.#projectIngress();
       return result;
     }
     if (!result.decision) return result;
     let decision = result.decision;
-    this.#bindLane(decision, dispatch.laneKey);
     if (!authorized && (result.request?.kind === "approval" || result.decision.risk?.requires_approval)) return result;
     if (decision.actions.some((action: Json) => action.kind === "spawn_task")) {
       const located = await this.#locateRepoDir(decision, dispatch);
@@ -1331,11 +1347,11 @@ export class CollieService {
   }
 
   /**
-   * Narrow ticket entry: a human (or its coordinator) names space/title/brief and the
+   * Narrow item entry: a human (or its coordinator) names space/title/brief and the
    * kernel builds the Decision itself. No second LLM round, so a human message cannot
    * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
    */
-  async createTicket(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string; key?: string }): Promise<Json> {
+  async inboxCreate(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string; key?: string }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const title = input.title;
@@ -1346,44 +1362,42 @@ export class CollieService {
     if (!["build", "review", "verify"].includes(kind)) throw new Error("kind must be build, review or verify");
     const folder = this.#repoDir(space, input.repodir);
     const playbook = this.collaboration.playbook(input.playbook ?? this.collaboration.defaultPlaybook(kind));
-    // A ticket is raised once per key: a caller that retries after a timeout gets the ticket it
+    // A item is raised once per key: a caller that retries after a timeout gets the item it
     // already raised, never a second one.
     const key = input.key;
     if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key))) throw new Error("invalid key");
     if (key) {
-      const done = this.#readOutcome("ticket", key);
-      if (done) return { ...done, deduped: true };
-      const raised = this.ledger.byKey("input", `human:ticket:${key}`)[0] ?? null;
+      const raised = this.ledger.byKey("input", `human:item:${key}`)[0] ?? null;
       if (raised) {
-        const decision = this.ledger.pointingAt("decision", raised.id).at(-1) ?? null;
-        return { decision_id: decision?.id ?? null, ticket_ref: decision?.run?.task_ref ?? null, deduped: true };
+        const decision = this.#settled(this.ledger.pointingAt("decision", raised.id).at(-1) ?? null);
+        return { decision_id: decision?.id ?? null, item_ref: decision?.run?.task_ref ?? null, deduped: true };
       }
     }
 
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const message = humanInput({
-      id, space, key: key ? `human:ticket:${key}` : `human:ticket:${id}`, title,
+      id, space, key: key ? `human:item:${key}` : `human:item:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
       intent: { kind },
       ...(input.repodir ? { repodir: folder } : {}),
     });
     this.ledger.append("input", message);
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
     const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
       origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
-      spaceNote: `新建 ticket：${title}`,
+      spaceNote: `新建 item：${title}`,
       playbook: { name: playbook.name, version: playbook.version },
       decide: judge.decide,
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
     const executed = await this.#executeResult(result, dispatch);
-    const outcome = { decision_id: executed.decision?.id ?? null, ticket_ref: executed.decision?.run?.task_ref ?? null };
-    if (key) this.#writeOutcome("ticket", key, outcome);
+    const ended = this.#settled(executed.decision);
+    const outcome = { decision_id: ended?.id ?? null, item_ref: ended?.run?.task_ref ?? null };
     return outcome;
   }
 
@@ -1407,8 +1421,6 @@ export class CollieService {
       if (String(message.content ?? "") !== words || (message.repodir ?? null) !== (input.repodir ?? null)) {
         throw new Error("turn_id reused with different words");
       }
-      const completed = this.#readOutcome("turn", turnId);
-      if (completed) return completed as CoordinatorResult;
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
@@ -1420,10 +1432,16 @@ export class CollieService {
       });
       this.ledger.append("input", message);
     }
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
     // What a judgment of this turn already left: a retried turn gets that back.
     const persistedDecision = this.ledger.pointingAt("decision", message.id)[0] ?? null;
     const persistedRequest = this.ledger.pointingAt("decision", message.id).find((item) => askOf(item)) ?? null;
+    // Already executed: the judgment this turn started has run its Task to a receipt and judged
+    // it, so a retried turn answers with that instead of running the recovery again.
+    const bound = this.#chainEnd(persistedDecision);
+    const receipt = bound ? this.ledger.pointingAt("input", bound.id).at(-1) ?? null : null;
+    const judged = receipt ? this.ledger.pointingAt("decision", receipt.id).at(-1) ?? null : null;
+    if (judged) return { decision: judged, request: persistedRequest, message: null };
     const judge = this.#judge(space);
     const result = persistedDecision || persistedRequest
       ? { decision: persistedDecision, request: persistedRequest, message: null }
@@ -1436,16 +1454,17 @@ export class CollieService {
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
       });
     const executed = await this.#executeResult(result, dispatch, false, Boolean(previous));
-    this.#writeOutcome("turn", turnId, executed);
-    return executed;
+    // A retried turn answers with what the judgment ended in, the same as the first run did.
+    const ended = this.#settled(executed.decision);
+    return ended && ended !== executed.decision ? { ...executed, decision: ended } : executed;
   }
 
   /**
    * Repair entry: a task entry exists but has no Decision (the coordinator used the task
-   * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Ticket can
+   * CLI directly). Create a Decision that links it, with no spawn action, so Inbox/Item can
    * project the existing Task without duplicating it.
    */
-  async adoptTicket(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: { kind: string; id: string } }): Promise<Json> {
+  async inboxAdopt(input: { space?: string; task_ref?: string; title?: string; brief?: string; kind?: string; folder?: string; object?: { kind: string; id: string } }): Promise<Json> {
     const space = input.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("invalid space");
     const taskRef = input.task_ref;
@@ -1459,7 +1478,7 @@ export class CollieService {
     // so the "one active Task per object" gate sees this Task from now on.
     if (input.object && input.object.kind !== "none" && input.object.id) recordObject(this.db, taskRef, input.object);
     const existing = this.ledger.ofTask("decision", taskRef).at(-1);
-    if (existing) return { decision_id: existing.id, ticket_ref: taskRef, adopted: false };
+    if (existing) return { decision_id: existing.id, item_ref: taskRef, adopted: false };
 
     const brief = typeof input.brief === "string" && input.brief.trim()
       ? input.brief.slice(0, 200_000)
@@ -1474,7 +1493,7 @@ export class CollieService {
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
-    return { decision_id: decision.decision?.id ?? null, ticket_ref: taskRef, adopted: true };
+    return { decision_id: decision.decision?.id ?? null, item_ref: taskRef, adopted: true };
   }
 
   /** The input an adoption is: a person says which Task already exists. The Decision is the judge's. */
@@ -1482,13 +1501,13 @@ export class CollieService {
     const at = (this.#options.now ?? (() => new Date()))().toISOString();
     const id = ledgerId("msg");
     const message = humanInput({
-      id, space, key: `human:ticket:adopt:${id}`, title,
+      id, space, key: `human:item:adopt:${id}`, title,
       dataRef: factRef("input", id), dataDigest: `sha256:${createHash("sha256").update(brief).digest("hex")}`, at,
       content: brief,
       intent: { kind, task_ref: taskRef },
     });
     this.ledger.append("input", message);
-    return { kind: "coordinator", laneKey: message.merge.lane_key, space, input: message };
+    return { kind: "coordinator", laneKey: laneKeyFor(message.object), space, input: message };
   }
 
   /** The one judgment path: whoever asks, the space's judge answers. No caller brings its own
@@ -1531,7 +1550,7 @@ export class CollieService {
       const build = intent.kind === "build";
       return {
         decision: {
-          why: `新建 ticket：${title}`.slice(0, 140),
+          why: `新建 item：${title}`.slice(0, 140),
           actions: [{
             kind: "spawn_task", risk_tags: [],
             spawn: {
@@ -1629,7 +1648,6 @@ export class CollieService {
         ...(this.#options.now ? { now: this.#options.now } : {}),
         ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
       });
-      if (result.decision) this.#bindLane(result.decision, dispatch.laneKey);
       const executed = await this.#executeResult(result, dispatch);
       if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
         this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);
@@ -1646,12 +1664,12 @@ export class CollieService {
     for (const lane of due) {
       // The source's own rules apply to the owed re-judgment exactly as they do to a fresh
       // Message: an object a rule refuses never becomes a Case, however it got here.
-      const refusal = relevanceRefusal(lane.event, this.#rulesFor(String(lane.event.source ?? "")));
+      const refusal = relevanceRefusal(lane.input, this.#rulesFor(String(lane.input.source ?? "")));
       if (refusal) {
-        this.#dismiss(lane.event, refusal, lane.laneKey, lane.space, this.#at(), true);
+        this.#dismiss(lane.input, refusal, lane.laneKey, lane.space, this.#at(), true);
         continue;
       }
-      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, input: lane.event };
+      const dispatch: Dispatch = { kind: "coordinator", laneKey: lane.laneKey, space: lane.space, input: lane.input };
       try {
         await this.#dispatch(dispatch);
       } catch (error) {
@@ -2473,8 +2491,6 @@ export class CollieService {
       if (!isDeepStrictEqual(message.reply, reply) || message.space_candidates?.[0] !== space) {
         throw new Error("turn_id reused with a different Reply");
       }
-      const completed = this.#readOutcome("reply", input.turn_id);
-      if (completed) return completed;
     } else {
       const at = this.#at();
       const id = ledgerId("msg");
@@ -2488,18 +2504,16 @@ export class CollieService {
         ...(linked?.repodir ? { repodir: linked.repodir } : {}),
       });
       message.reply = reply;
-      if (taskRef) {
-        message.object = { kind: "task", id: taskRef };
-        const laneId = linked?.id ?? createHash("sha256").update(taskRef).digest("hex").slice(0, 16);
-        message.merge.lane_key = `task:${laneId}`;
-        message.merge.object_key = `task:${laneId}`;
-      }
+      // A Reply about a Task is judged in that Task's lane: its object says so.
+      if (taskRef) message.object = { kind: "task", id: taskRef };
       const validation = protocol.validate(message, "urn:collie:input:v1");
       if (!validation.valid) throw new Error(`invalid human.reply: ${JSON.stringify(validation.errors)}`);
       message = this.ledger.append("input", message);
     }
     const saved = message;
     const savedIdentity = saved.id ?? saved.ref;
+    // A retried Reply has already answered its ask: what it had to do was done the first time.
+    const answered = Boolean(previous) && Boolean(request);
     const priorReplies = this.ledger.withReply("input").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
       ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at())
@@ -2508,12 +2522,16 @@ export class CollieService {
     let delivery: Json | null = null;
     if (directTaskReply && taskRef) {
       const taskDecision = linked ?? { space, run: { kind: "build", task_ref: taskRef } };
-      await this.#taskCommand(taskDecision, input.option === "accept" ? "accept" : "done", "human");
+      // Already executed: the Task this Reply settles is already settled, so the command is not
+      // run a second time.
+      const settled = await this.#showTask(taskRef, await this.#taskFolder(taskDecision)).catch(() => null);
+      if (settled?.state !== "done") {
+        await this.#taskCommand(taskDecision, input.option === "accept" ? "accept" : "done", "human");
+      }
       this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done" });
-      const laneKey = linked ? this.ingress.laneForDecision(linked.id) : null;
-      if (laneKey) this.ingress.completeLane(laneKey);
+      this.#closeLane(linked ? this.#laneKeyOf(linked) : null);
       this.#projectIngress();
-    } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending) {
+    } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending && !answered) {
       const approval = askOf(request)!;
       const decisionId = approval.action_ref!.split(":")[0];
       const decision = this.ledger.decisions.find((item) => item.id === decisionId);
@@ -2528,15 +2546,17 @@ export class CollieService {
         const source = request.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
         if (!source) throw new Error("approval source input is unavailable");
         const dispatch: Dispatch = {
-          kind: "coordinator", laneKey: source.merge?.lane_key ?? `input:${source.id}`,
+          kind: "coordinator", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }),
           space, input: source,
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (!input.record_only && input.option !== "later" && (!request || wasPending)
+    } else if (!input.record_only && input.option !== "later" && (!request || wasPending) && !answered
       && (this.#options.decide || this.#options.coordinator)) {
       const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
-      const sourceLane = request ? requestInput?.merge?.lane_key : saved.merge.lane_key;
+      const sourceLane = request
+        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : undefined)
+        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
       const dispatch: Dispatch = { kind: "coordinator", laneKey: sourceLane, space, input: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
@@ -2553,19 +2573,16 @@ export class CollieService {
       result = await this.#executeResult(coordinated, dispatch, false, Boolean(previous));
     }
     if (askOf(request)?.kind === "question" && wasPending) {
-      const sourceLane = request.input_ref ? this.ledger.factOf("input", request.input_ref)?.merge?.lane_key : undefined;
+      const sourceInput = request.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
+      const sourceLane = sourceInput ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id }) : undefined;
       const noActiveWork = !result?.request && (!result?.decision
         || (result.decision.actions.every((action: Json) => action.kind === "noop") && !result.decision.run?.task_ref));
       if (sourceLane && noActiveWork) {
-        try { this.ingress.completeLane(sourceLane); }
-        catch (error) {
-          if (!(error instanceof Error) || !error.message.includes("unknown lane")) throw error;
-        }
+        this.#closeLane(sourceLane);
         this.#projectIngress();
       }
     }
     const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
-    this.#writeOutcome("reply", input.turn_id, outcome);
     return outcome;
   }
 
@@ -2575,7 +2592,7 @@ export class CollieService {
     const space = source.space_candidates?.[0];
     if (typeof space !== "string") throw new Error("source has no resolved space");
     const dispatch: Dispatch = {
-      kind: "coordinator", laneKey: source.merge?.lane_key ?? `input:${source.id}`, space, input: source,
+      kind: "coordinator", laneKey: laneKeyFor(source.object ?? { kind: "none", id: source.id }), space, input: source,
     };
     return this.#dispatch(dispatch);
   }
@@ -2614,8 +2631,8 @@ export class CollieService {
       ...(output !== undefined ? { result: output } : {}),
     };
     const saved = this.ledger.append("delivery", fact);
-    const laneKey = this.ingress.laneForDecision(decision.id);
-    if (laneKey && !decision.run?.task_ref) this.ingress.completeLane(laneKey);
+    const laneKey = this.#laneKeyOf(decision);
+    if (!decision.run?.task_ref) this.#closeLane(laneKey);
     this.#projectIngress();
     return saved;
   }
@@ -2661,10 +2678,6 @@ export class CollieService {
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
         content: body,
         hops: decision.occurrence.hops, received_at: receipt.received_at,
-        merge: {
-          lane_key: `task:${decision.id}`, object_key: decision.occurrence.object_key,
-          first_seen_at: receipt.received_at, occurrences: 1,
-        },
         space_candidates: [decision.space],
       };
       this.ledger.append("input", message);
@@ -2683,7 +2696,7 @@ export class CollieService {
       : [];
     if (receipt.progress?.advanced === false && priorReceipts.length) return { decision, request: null, message: null };
 
-    const dispatch: Dispatch = { kind: "coordinator", laneKey: message!.merge.lane_key, space: decision.space, input: message! };
+    const dispatch: Dispatch = { kind: "coordinator", laneKey: laneKeyFor(message!.object), space: decision.space, input: message! };
     // A delivery has to be checkable by someone: by the anchors its Decision demanded, or by the
     // person, who opens the proof and reads the conclusion. A review changes nothing, so it has no
     // commit and no changed file — refusing it says "cannot be checked" about something the person

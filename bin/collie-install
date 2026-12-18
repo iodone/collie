@@ -437,7 +437,7 @@ function sameLayout(a: string, b: string): boolean {
   }
 }
 
-/** A layout's runtime terminal blocks (ticket/helper) are added by mods, not source. */
+/** A layout's runtime terminal blocks (item/helper) are added by mods, not source. */
 function withoutDynamicTerminals(value: any): any {
   if (Array.isArray(value)) return value.map(withoutDynamicTerminals);
   // The app rewrites a layout's weights as float32 when it saves: 0.8 comes back as 0.800000011920929.

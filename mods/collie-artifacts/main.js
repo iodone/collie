@@ -1,6 +1,6 @@
-// A ticket's explicitly bound artifacts, proof first (marked Proof), then newest first; each with its title
-// (without the ticket's id in front), how many versions and when. A click opens it in
-// the artifact viewer (its versions, Mark up) over the ticket, or the whole window. A child of the ticket view beside
+// A item's explicitly bound artifacts, proof first (marked Proof), then newest first; each with its title
+// (without the item's id in front), how many versions and when. A click opens it in
+// the artifact viewer (its versions, Mark up) over the item, or the whole window. A child of the item view beside
 // Terminal; the header finds them (mods/collie-chat/inbox.js pollArts, core/task-artifacts.js) into shared
 // "tasks.thread.artifacts" and counts them on its switch. None: a quiet line.
 // The same mod is the viewer's toolbar when props().artifact is set (lib/artview.js mounts it): bar.js draws it.
@@ -21,7 +21,7 @@ function ago(ms) {
   return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
 }
 
-// The shown ticket's, once the header has found them (null: not yet).
+// The shown item's, once the header has found them (null: not yet).
 function mine() {
   const a = shared("tasks.thread.artifacts"), w = shared("tasks.thread");
   return a && w && a.terminal === (w.terminal ?? null) && (w.terminal || a.ref === w.task) ? a : null;
@@ -91,7 +91,7 @@ export default class CollieArtifacts extends View {
 
   row(t, a, ref, machine, i) {
     const busy = this.opening === a.id;
-    return h_flex().id(`ticket-art-${i}`).w_full().min_w(0).px(10).py(8).gap(10).items_start().rounded(RADIUS.control).cursor_pointer()
+    return h_flex().id(`item-art-${i}`).w_full().min_w(0).px(10).py(8).gap(10).items_start().rounded(RADIUS.control).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); this.open(a, machine, cx); })
       .child(div().pt(1).flex_none().child(svg(ICON).size(14).text_color(a.proof ? t.accent : t.dim)))
@@ -136,13 +136,13 @@ export default class CollieArtifacts extends View {
       this.loadPanel(cx);
       return this.panelView(cx, t);
     }
-    const root = v_flex().id("ticket-artifacts").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13);
+    const root = v_flex().id("item-artifacts").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13);
     const w = shared("tasks.thread");
-    if (!w) return root.child(this.note(t, "No ticket open."));
+    if (!w) return root.child(this.note(t, "No item open."));
     const a = mine();
     if (!a) return root.child(this.note(t, "Looking for its artifacts…"));
-    if (!a.list.length) return root.child(this.note(t, "No artifacts yet", "Artifacts explicitly linked to this ticket show here."));
-    return root.child(v_flex().id("ticket-artifacts-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
+    if (!a.list.length) return root.child(this.note(t, "No artifacts yet", "Artifacts explicitly linked to this item show here."));
+    return root.child(v_flex().id("item-artifacts-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
       .children(a.list.map((x, i) => this.row(t, x, a.ref, a.machine, i))));
   }
 }

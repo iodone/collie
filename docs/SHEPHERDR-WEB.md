@@ -119,7 +119,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 要 web 化，需要的是 shepherdr 那套结构，而不是把 mod 搬过去：
 
 - service 侧 collie 已经有了——`service/answer-server.ts` 的 `startApiServer` 监听一个 HTTP API（`service/main.ts` 启动时调用它；端点写进 `~/.local/state/collie/api.json`），设置读写走 `GET /settings/workspace`、`POST /settings/workspace/write`。
-- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Ticket 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
+- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Item 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
 
 结论：herdr 的执行底座（herdr-core + 终端 + 机器互联）本身与界面形态无关，shepherdr 已经证明可以整套搬到 web；collie 要跟上，得先把自己的 mod UI 从窗口 API 上解耦。
 

@@ -14,18 +14,6 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(temporary, path);
 }
 
-/** What a turn's outcome was, per kind and turn: the CoordinatorResult a reply or commit left, so
- *  a turn that is retried does not run twice. */
-export function readOutcome(db: Database, kind: string, turnId: string): Json | null {
-  const row = db.query("SELECT data FROM outcomes WHERE kind = ? AND key = ?").get(kind, turnId) as { data: string } | null;
-  return row ? JSON.parse(row.data) : null;
-}
-
-export function writeOutcome(db: Database, kind: string, turnId: string, outcome: Json): void {
-  db.run("INSERT OR REPLACE INTO outcomes (kind, key, data, at) VALUES (?, ?, ?, ?)",
-    kind, turnId, JSON.stringify(outcome), new Date().toISOString());
-}
-
 /** One notification per id: the file existing is what "already told" means. */
 export function notify(db: Database, id: string, title: string, body: string, options: { replace?: boolean; extra?: Json } = {}): void {
   // One row per id, written on its own: two notifications never overwrite each other. `replace`
