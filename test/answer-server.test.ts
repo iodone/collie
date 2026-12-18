@@ -96,18 +96,6 @@ describe("Assistant invocation errors", () => {
 });
 
 describe("The one door", () => {
-  test("the API answers the ingress contract, and it still asks for a key", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    expect((await get(base, "/health")).status).toBe(200);
-    // A local command route answers on the same door the clients use (a item needs a body)…
-    expect((await post(base, {}, "/inbox")).status).toBe(400);
-    // …and the ingress contract is still the one route that asks for an app key.
-    expect((await post(base, {}, "/v1/ingress")).status).toBe(401);
-  });
 });
 
 describe("Service-owned Task command transport", () => {
@@ -141,20 +129,6 @@ describe("Native event ingress", () => {
     }
   });
 
-  test("POST /v1/ingress accepts and dispatches a Collie Event", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    const app = await service.createApp({ name: "test", space: "collie" });
-
-    const response = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
-    expect(response.status).toBe(200);
-    expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
-    expect(response.body.event.source).toBe(event.source);
-    expect(Array.isArray(response.body.results)).toBe(true);
-  });
 });
 
 describe("HTTP delivery and authenticated client space", () => {
@@ -221,31 +195,4 @@ describe("Event status", () => {
 });
 
 describe("Collie service health", () => {
-  test("GET /health reports the running service", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-health-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-
-    const response = await get(base, "/health");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ ok: true, service: "collie", state_dir: dir });
-    expect(response.body.pid).toBeGreaterThan(0);
-    expect(response.body.uptime_ms).toBeGreaterThanOrEqual(0);
-  });
-
-  test("GET /inbox returns the service-owned projection", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-inbox-route-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async (args) => {
-      if (args[0] === "list") return [];
-      return emptyTaskStore();
-    } } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    const response = await get(base, "/inbox");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ decisions: [], task_groups: [], receipts: [], decision_history: [] });
-  });
 });

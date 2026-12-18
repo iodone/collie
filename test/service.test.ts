@@ -1154,9 +1154,6 @@ describe("Notify and Machines settings", () => {
   });
 });
 
-describe("the settings snapshot and queued writes", () => {
-});
-
 describe("every configuration write goes through the service", () => {
   test("a Assistant runner field is validated there, and clearing one deletes it", () => {
     const dir = scratch();
