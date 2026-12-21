@@ -157,7 +157,8 @@ describe("public kernel AssistantResult", () => {
         why: "创建任务", actions: [spawn()], run: { kind: "build", task_ref: null },
       }),
     });
-    const continued = await coordinate(dispatchFor(7), {
+    // A continuation is a person's move: an event would start a new round instead.
+    const continued = await coordinate(dispatchFor(7, "human"), {
       ledger, ruleset, now: at,
       decide: () => envelope({
         why: "继续同一任务", actions: [{ kind: "noop", risk_tags: [] }],
@@ -168,7 +169,7 @@ describe("public kernel AssistantResult", () => {
     expect(continued.decision.supersedes_ref).toBe(first.decision.id);
     expect(continued.decision.run).toEqual({ kind: "review", task_ref: "TASK-7" });
     expect(ledger.decisions).toHaveLength(2);
-    await expect(coordinate(dispatchFor(8), {
+    await expect(coordinate(dispatchFor(8, "human"), {
       ledger, ruleset, now: at,
       decide: () => envelope({
         why: "错误重复创建", actions: [spawn()], run: { kind: "build", task_ref: "TASK-7" },
@@ -305,9 +306,25 @@ describe("public kernel AssistantResult", () => {
     expect(jobs[1].snapshot.stale).toEqual([]);
   });
 
-  test("a stale Task cannot be closed silently: the kernel asks instead", async () => {
+  test("a stale Task no longer blocks an event: the event starts a new round", async () => {
     const ledger = scratch();
     const dispatch = dispatchFor(95);
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+
+    const result = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks,
+      decide: () => envelope({ why: "复审新 commit", actions: [spawn()], run: { kind: "review", task_ref: null } }),
+    });
+
+    expect(result.request).toBeNull();
+    expect(result.decision?.actions?.[0]?.kind).toBe("spawn_task");
+    expect(ledger.asks).toHaveLength(0);
+  });
+
+  test("a person is still asked which stale Task to continue", async () => {
+    const ledger = scratch();
+    const dispatch = dispatchFor(98, "human");
     dispatch.input.revision = { kind: "git", value: "814d388a" };
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
 
@@ -327,8 +344,9 @@ describe("public kernel AssistantResult", () => {
   test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
     const ledger = scratch();
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
+    // Continuing, or asking, is what a person does about a stale Task; an event starts a round.
     const withRevision = (n: number) => {
-      const dispatch = dispatchFor(n);
+      const dispatch = dispatchFor(n, "human");
       dispatch.input.revision = { kind: "git", value: "814d388a" };
       return dispatch;
     };
@@ -425,16 +443,16 @@ describe("a spawn about an object an active Task already covers", () => {
     { ref: "SD-9", space: "alpha", state: "done", title: "别的对象" },
   ];
   const taskObjects = { "SD-2": { kind: "mr", id: "olap/sol-datum!90" } };
-  const about = (n: number, id = "olap/sol-datum!90") => {
-    const dispatch = dispatchFor(n);
+  const about = (n: number, id = "olap/sol-datum!90", origin: "event" | "human" = "event") => {
+    const dispatch = dispatchFor(n, origin);
     dispatch.input.object = { kind: "mr", id };
     return dispatch;
   };
   const review = () => envelope({ why: "复审这条 MR", actions: [spawn()], run: { kind: "review", task_ref: null } });
 
-  test("asks which Task to continue instead of spawning beside it", async () => {
+  test("a person is asked which Task to continue instead of spawning beside it", async () => {
     const ledger = scratch();
-    const result = await coordinate(about(200), {
+    const result = await coordinate(about(200, "olap/sol-datum!90", "human"), {
       ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
     });
     expect(result.decision).toBeNull();
@@ -451,9 +469,40 @@ describe("a spawn about an object an active Task already covers", () => {
     expect(result.request).toBeNull();
   });
 
+  test("an event spawns beside the Task it covers: a new round, not a duplicate", async () => {
+    const ledger = scratch();
+    const result = await coordinate(about(204), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(result.decision?.actions?.[0]?.kind).toBe("spawn_task");
+    expect(result.request).toBeNull();
+  });
+
+  test("while that Task is running the event is not dispatched at all", async () => {
+    const ledger = scratch();
+    let asked = 0;
+    const result = await coordinate(about(205), {
+      ledger, ruleset, now: at, taskObjects,
+      activeTasks: [{ ref: "SD-2", space: "alpha", state: "running", title: "评审 sol-datum!90" }],
+      decide: () => { asked += 1; return review(); },
+    });
+    expect(asked).toBe(0);
+    expect(result.decision?.decided_by).toBe("system");
+    expect(result.decision?.actions?.[0]?.kind).toBe("noop");
+    expect(result.decision?.why).toContain("SD-2");
+  });
+
+  test("an event that continues a Task is refused", async () => {
+    const ledger = scratch();
+    await expect(coordinate(about(206), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "续接复审", actions: [], run: { kind: "review", task_ref: "SD-2" } }),
+    })).rejects.toThrow("an event starts a new round");
+  });
+
   test("continuing that Task is not a duplicate", async () => {
     const ledger = scratch();
-    const result = await coordinate(about(202), {
+    const result = await coordinate(about(202, "olap/sol-datum!90", "human"), {
       ledger, ruleset, now: at, activeTasks, taskObjects,
       decide: () => envelope({ why: "续接复审", actions: [], run: { kind: "review", task_ref: "SD-2" } }),
     });

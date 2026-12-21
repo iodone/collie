@@ -48,6 +48,7 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
     task.summary = null;
     task.details = null;
     task.proof = null;
+    delete task.verdict;
     delete task.ready_turns;
     task.back = { at: now, why: options.why ?? "rework" };
     task.progress = { text: fit("Working again"), at: now, set: now, by: "herdr" };

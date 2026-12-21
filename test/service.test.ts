@@ -309,7 +309,8 @@ describe("AssistantResult service cutover", () => {
       }),
     });
 
-    await service.process(event);
+    // A person starts the Task a Decision already points at; an event would start a new round.
+    await service.chatTurn({ space: "collie", repodir: project, turn_id: "turn-start-adopted", message: "start it" });
 
     const start = calls.find((call) => call[0] === "start")!;
     expect(start[start.indexOf("--folder") + 1]).toBe(project);

@@ -42,7 +42,7 @@ type AssistantResult = {
 }
 ```
 
-The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
+The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. An event always starts a new round — `spawn_task` with an empty `run.task_ref`; continuing a Task is for a person naming it, and an event that continues one is refused. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
 
 A Decision is an immutable judgment about dispatching or continuing work, delivery, noop — or asking the person: an ask Decision carries exactly one `ask` action and is what the envelope's `request` field holds. A Decision has no lifecycle state and never contains a Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
 
@@ -146,7 +146,7 @@ carries. Read both instead of guessing from chat.
 | `collie task edit <task> [--title <title>] [--prompt <brief>]` | Edit Task fields; Assistant controls execution options. |
 | `collie task start <task>` | Start or resume the same Task, including rework. |
 | `collie task status <task> "<progress>" [--done 40] [--left 10m]` | Record progress while `running`. |
-| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>"` | Deliver the current round with summary, details, and proof. The delivery is refused when this task has no proof artifact, or when the proof is a custom panel the person cannot open on their phone. The Accept card shows the commits and changed files the task produced; the anchors the brief names under `## Proof` are what the person checks them against. |
+| `collie task ready <task> --summary "<result>" --details "<details>" --proof "<artifact>" [--verdict pass\|fail]` | Deliver the current round with summary, details, and proof. A review states its own verdict: a `fail` is closed by the service right after the receipt and waits for no one; a `pass` stays `ready`. The delivery is refused when this task has no proof artifact, or when the proof is a custom panel the person cannot open on their phone. The Accept card shows the commits and changed files the task produced; the anchors the brief names under `## Proof` are what the person checks them against. |
 | `collie task accept <task>` | Accept a ready delivery: `ready → done`. |
 | `collie task done <task>` | Finish a Task that should not continue. |
 

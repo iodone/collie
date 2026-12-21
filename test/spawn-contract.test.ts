@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { askOf } from "../protocol/invariants.mjs";
 import { scratchRoot, seedList } from "./support/store.ts";
+import { readList, storePath } from "../plugins/task/store.ts";
 
 type Json = Record<string, any>;
 
@@ -87,6 +88,29 @@ test("accepting a receipt closes the Task's agents in the store that holds it", 
     const created = await service.inboxAdopt({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
     await service.acceptReceipt(created.decision_id, receiptFor(created.decision_id, []), dir);
     expect(killed).toEqual(["t1"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a review that did not pass ends by itself; one that passed stays ready", async () => {
+  const dir = scratch();
+  try {
+    const verdictOf = async (verdict: "pass" | "fail"): Promise<{ state: string; done_by: string | null }> => {
+      const root = scratchRoot(dir);
+      // The agent already said ready; what the receipt carries is the round's own verdict.
+      seedList(root, dir, { prefix: "MIER", next: 2, tasks: [{ id: 1, title: "Review", state: "ready", created_at: 1 }] });
+      const service = new CollieService({
+        stateDir: dir, ruleset, agent: { run: inertAgent },
+        workspaces: { collie: { folder: dir } },
+        taskStore: { dir },
+        runtime: { run: async () => "{}" },
+      });
+      const created = await service.inboxAdopt({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
+      await service.acceptReceipt(created.decision_id, { ...receiptFor(created.decision_id, []), verdict }, dir);
+      const task = readList(root, storePath(root, dir).slug)?.tasks[0];
+      return { state: task.state, done_by: task.done_by ?? null };
+    };
+    expect(await verdictOf("fail")).toEqual({ state: "done", done_by: "system" });
+    expect(await verdictOf("pass")).toEqual({ state: "ready", done_by: null });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

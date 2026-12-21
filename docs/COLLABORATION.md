@@ -121,7 +121,7 @@ Event 和 human message 共用同一 AssistantResult 契约；入口只改变输
   pending asks / running / recent / active / policy / budget / space_note
 ```
 
-`active` 是 active Task、orphan Task 和 pending ask Decision 的只读列表，提供相关 decision_id、task_ref、request_id（= 那条 ask Decision 的 id）、context_ref、run.kind、目标摘要与详情引用。续接时 Assistant 输出引用同一 Task 的新 Decision，并可带 `supersedes_ref` 指向被替代的 Decision；service 追加新记录并保留 Task，不写同一 Decision 的 revision。续接与 `spawn_task` 互斥，不得重复创建 Task。
+`active` 是 active Task、orphan Task 和 pending ask Decision 的只读列表，提供相关 decision_id、task_ref、request_id（= 那条 ask Decision 的 id）、context_ref、run.kind、目标摘要与详情引用。续接时 Assistant 输出引用同一 Task 的新 Decision，并可带 `supersedes_ref` 指向被替代的 Decision；service 追加新记录并保留 Task，不写同一 Decision 的 revision。续接只发生在人明确指着某个 Task 说话时；事件一律新建一轮（round N+1），同一对象上不允许两个 running Task——上一轮还在跑时 service 自己写 noop，不派这一轮。
 
 程序从 CollaborationRegistry 读取 catalog 并注入 Case；Assistant 只能从 catalog 选择 playbook。playbook / role 的正文不进入 Assistant context；选中的 playbook 由 service 把 description、name@version 和文件绝对路径写进 task brief，正文不内联。
 
@@ -502,6 +502,7 @@ user config
 12. Assistant 只看 task-level receipt。
 13. Task facts 是唯一执行事实源。
 14. 人保留最终裁决权；高风险执行要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配原 action_ref 的结构化 final Reply。
+15. 事件一律新建一轮 Task，不续接；同一对象上不允许两个 running Task。review 的交付带 verdict：`fail` 由 service 直接收成 `done`，`pass` 留在 `ready`。
 15. 续接追加新 Decision 并复用同一 Task，不写同 ID revision。
 
 ---
