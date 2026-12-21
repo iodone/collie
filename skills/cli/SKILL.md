@@ -1,6 +1,6 @@
 ---
 name: collie-cli
-description: Operate Collie through its CLI. Use when creating, continuing, reviewing, verifying, or delivering a Task; read actual Task, Request, and Decision facts instead of guessing from chat.
+description: Operate Collie through its CLI. Use when creating, continuing, reviewing, verifying, or delivering a Task; read actual Task, Decision and Reply facts instead of guessing from chat.
 ---
 
 # Collie CLI
@@ -29,25 +29,26 @@ Answers are JSON, and `--json` is accepted everywhere without changing them. Nam
 id — Task ref, Space id, artifact id — and pass a folder only when the command cannot infer it: you
 are already standing in the Task's folder, and `collie task ready <ref>` resolves the list from the ref.
 
-## AssistantResult, Decision, and Request
+## AssistantResult, Decision, and ask
 
 All Assistant output uses one envelope with at least one non-null output:
 
 ```ts
 type AssistantResult = {
   decision: Decision | null
-  request: Request | null
+  // A Decision whose single action is an ask; its id is the request_id.
+  request: AskDecision | null
   message: string | null
 }
 ```
 
 The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
 
-A Decision is an immutable judgment only about dispatching or continuing work, delivery, or noop. It has no lifecycle state and never contains a Question, Approval Request, Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
+A Decision is an immutable judgment about dispatching or continuing work, delivery, noop — or asking the person: an ask Decision carries exactly one `ask` action and is what the envelope's `request` field holds. A Decision has no lifecycle state and never contains a Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
 
-A Question Request is an immutable human-input fact with `kind: question`, `request_id`, `prompt`, optional `context_ref`, Task / Receipt refs, and optional `supersedes_ref`; it may exist without a Task or Decision. A service guard produces an Approval Request for an exact Decision action and links it with immutable `action_ref`.
+An ask Decision's `ask` carries `kind: question | approval`, `prompt`, optional `context_ref`, Task / Receipt refs and `action_ref`; a question ask may exist without a Task. A service guard appends an approval ask Decision for an exact Decision action and links it with immutable `action_ref`.
 
-Requests never persist reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Archive and custom choices, exist only at render time and are not Decisions or an executable choice contract.
+An ask never persists reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Archive and custom choices, exist only at render time and are not Decisions or an executable choice contract.
 
 ## Read the registry
 
@@ -152,14 +153,14 @@ carries. Read both instead of guessing from chat.
 Use the canonical Task ref, such as `COLL-42`, throughout the Task, Decision, Receipt, and Proof.
 
 A `spawn_task` about an object an active Task already covers is not created: the service answers
-with a Question Request naming the candidates. Declare the object in `spawn.object` (or let the
+with a question ask Decision naming the candidates. Declare the object in `spawn.object` (or let the
 Message's own object stand) and let the service decide.
 
 Drivers record `status` and finish each round at `ready`. Every ready round adds its own Receipt; earlier rounds remain available in Receipts and the Detail delivery history.
 
 ## Answer a Question or a Task
 
-Answer a Question Request with free-form text, approve an Approval Request, or snooze a Request:
+Answer a question ask with free-form text, approve an approval ask, or snooze an ask:
 
 ```sh
 collie question answer --request-id <request_id> --message "<answer>" --turn-id <id>
@@ -167,7 +168,7 @@ collie question answer --request-id <approval_request_id> --option accept --turn
 collie question answer --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
 ```
 
-An ordinary ready Task needs no Request. Accept its Receipt, archive it, or send steering directly:
+An ordinary ready Task needs no ask. Accept its Receipt, archive it, or send steering directly:
 
 ```sh
 collie question answer --task <task_ref> --receipt <receipt_ref> --option accept --turn-id <id>
@@ -175,13 +176,13 @@ collie question answer --task <task_ref> --option archive --turn-id <id>
 collie question answer --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
 ```
 
-- An answer is an immutable human Message. Answering a Request uses its `request_id`; ordinary Task steering does not need one.
-- Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior Request or new Decision; service writes human Reply + Task `done`.
-- Task finalization never implicitly resolves or supersedes linked Requests. Only an explicit final non-`later` answer resolves a Request, or an explicit later Request supersedes it with `supersedes_ref`. Otherwise linked Requests remain pending; Settled = Task `done` AND no current pending Request.
+- An answer is an immutable human Message. Answering an ask uses its `request_id` (the ask Decision's id); ordinary Task steering does not need one.
+- Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior ask or new Decision; service writes human Reply + Task `done`.
+- Task finalization never implicitly resolves or supersedes linked asks. Only an explicit final non-`later` answer resolves an ask, or an explicit later ask Decision supersedes it with `supersedes_ref`. Otherwise linked asks remain pending; Settled = Task `done` AND no current pending ask.
 - Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Assistant judgment to dispatch, continue, or deliver does.
-- A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending Requests: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same Request pending again despite the retained later answer.
-- High-risk execution requires the Approval Request to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed Requests are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
-- Pending Assistant invocations and internal failures create no Decision, Request, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable Request notifies.
+- A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending ask Decisions: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same ask pending again despite the retained later answer.
+- High-risk execution requires the approval ask to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed asks are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
+- Pending Assistant invocations and internal failures create no Decision, ask, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable ask notifies.
 
 ## Retry an authorized delivery
 
@@ -189,7 +190,7 @@ collie question answer --task <task_ref> --receipt <receipt_ref> --message "<ste
 collie decision deliver --decision <decision_id>
 ```
 
-Use this only to retry the same authorized `emit_command`. The Approval Request must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final answer against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late answers to superseded or snoozed Requests are history only. Retry does not rewrite the Decision, create a Request, or advance the Task.
+Use this only to retry the same authorized `emit_command`. The approval ask must still be current, unsuperseded, unsnoozed, and valid, and the service must already have validated a structured final answer against its `request_id` and original `action_ref`; revalidate those facts at retry time. Late answers to superseded or snoozed asks are history only. Retry does not rewrite the Decision, create an ask, or advance the Task.
 
 `collie decision retry --message <message_id>` asks the Assistant to judge a message again; it is
 not a delivery retry.
