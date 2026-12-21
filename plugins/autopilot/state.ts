@@ -63,7 +63,7 @@ export function readState(root: StoreRoot): Json {
   return readPassState(root.db, "autopilot");
 }
 
-/** The state under its own span: corrected on read (a space's own schedule and events from version
+/** The state in its own pass row: corrected on read (a space's own schedule and events from version
  *  1 go, Everywhere's defaults fill in), written back when `write`. */
 export function withState<T>(input: { root: StoreRoot; now: number; write?: boolean }, body: (d: Json) => T | Promise<T>): Promise<T> {
   return withPassState(input.root.db, "autopilot", async (d, touch) => {

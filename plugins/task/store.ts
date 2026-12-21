@@ -10,7 +10,6 @@ import {existsSync, realpathSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {basename, join, relative} from "node:path";
 import type {Database} from "bun:sqlite";
-import {acquireSpan} from "../state/span.ts";
 import {parseRef} from "../../kernel/task-ref.ts";
 
 export type Json = Record<string, any>;
@@ -153,7 +152,10 @@ export type Store = {
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const { slug, path } = storePath(root, loc.folder);
   const existing = root.db.query("SELECT list_id, folder, slug FROM task_lists WHERE slug = ?").get(slug) as { list_id: number; folder: string; slug: string } | null;
-  const data = (readList(root, slug) ?? {}) as StoreData;
+  const raw = readList(root, slug);
+  const data = (raw ?? {}) as StoreData;
+  // What this open read, so a save can refuse to land over someone else's change.
+  const seen = write ? JSON.stringify(raw ?? null) : null;
   data.version ??= 1;
   data.folder = loc.folder;
   data.kind = loc.kind;
@@ -178,7 +180,6 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
     newPrefix = dirty = Boolean(data.tasks.length) || Boolean(existing);
   }
   const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
-  const release = acquireSpan(`the list ${slug}`, write);
   return {
     loc, slug, path, data, write, newPrefix,
     get dirty() { return dirty; },
@@ -194,9 +195,10 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       return task;
     },
     close: (commit = true) => {
-      try {
-        if (!(commit && write && dirty)) return;
-        root.db.transaction(() => {
+      if (!(commit && write && dirty)) return;
+      root.db.transaction(() => {
+        // The database makes the save whole; a read that is no longer current is refused.
+        if (JSON.stringify(readList(root, slug) ?? null) !== seen) throw new Error(`the list ${slug} changed while it was open`);
           const { automations, tasks, folder: _folder, slug: _slug, prefix, next, ...rest } = data as Json;
           const listId = (existing?.list_id
             ?? Number(root.db.query("INSERT INTO task_lists (folder, slug, prefix, next, data) VALUES (?, ?, ?, ?, ?) RETURNING list_id")
@@ -212,10 +214,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
           const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_INDEX.join(", ")}, data)
             VALUES (?, ?, ${TASK_INDEX.map(() => "?").join(", ")}, ?)`);
           for (const task of tasks) insert.run(listId, task.id, ...rowOf(task), JSON.stringify(task));
-        })();
-      } finally {
-        release();
-      }
+      })();
     },
   };
 }

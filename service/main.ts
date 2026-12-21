@@ -100,21 +100,6 @@ type Json = Record<string, any>;
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 
-/**
- * One turn at a time over the task stores. A list is held for as long as its pass runs — a list
- * with tasks stays open while every task's terminals are read — and a second flock in this process
- * would block the whole event loop, so the store refuses it. Callers take turns instead: the tick,
- * the watcher, a read and a spawn never hold one list at the same time. A path that already holds
- * the turn (a pass that asks the task command itself) runs on: it must not queue behind itself.
- */
-const inStoreTurn = new AsyncLocalStorage<true>();
-let storeTurn: Promise<unknown> = Promise.resolve();
-function withStoreTurn<T>(body: () => Promise<T>): Promise<T> {
-  if (inStoreTurn.getStore()) return body();
-  const run = storeTurn.then(() => inStoreTurn.run(true, body), () => inStoreTurn.run(true, body));
-  storeTurn = run.then(() => {}, () => {});
-  return run;
-}
 // The same FYI is told once per window, then only counted.
 const FYI_WINDOW_MS = 60 * 60 * 1000;
 // The Space folder's own guide, budgeted in bytes: a CJK guide at 1200 characters is ~3.6 KB.
@@ -361,7 +346,7 @@ export class CollieService {
     const seen = new Set<string>();
     while (current && typeof current.id === "string" && !seen.has(current.id)) {
       seen.add(current.id);
-      const next = this.ledger.decisions.findLast((item) => item.supersedes_ref === current!.id);
+      const next = this.ledger.supersededBy("decision", current!.id).at(-1);
       if (!next) break;
       current = next;
     }
@@ -573,9 +558,12 @@ export class CollieService {
   }
 
   inboxShow(input: { decision?: string; item?: string }): Json {
-    const decision = this.ledger.decisions.findLast((item) =>
-      (input.decision && item.id === input.decision)
-      || (input.item && item.run?.task_ref === input.item));
+    // One of the two names it: each is an index. Both at once is a read of the kind.
+    const decision = input.decision && input.item
+      ? this.ledger.decisions.findLast((item) => item.id === input.decision || item.run?.task_ref === input.item)
+      : input.decision ? this.ledger.factOf("decision", input.decision)
+      : input.item ? this.ledger.ofTask("decision", input.item).at(-1) ?? null
+      : null;
     if (!decision) throw new Error(`no decision for ${input.decision ?? input.item}`);
     const taskRef = decision.run?.task_ref ?? null;
     const receipt = taskRef
@@ -1006,8 +994,7 @@ export class CollieService {
   /** Whether a Task is this automation's own, so it never sets that automation off again: the
    *  ledger remembers which input a Task came from, and an automation's input says which one. */
   #ownsTask(automation: Json, ref: string): boolean {
-    return this.ledger.decisions.some((decision: Json) => {
-      if (decision.run?.task_ref !== ref) return false;
+    return this.ledger.ofTask("decision", ref).some((decision: Json) => {
       const input = decision.input_ref ? this.ledger.factOf("input", decision.input_ref) : null;
       return input?.source === "automation" && String(input.key ?? "").startsWith(`automation:${automation.id}:`);
     });
@@ -1082,7 +1069,10 @@ export class CollieService {
     const event = this.ledger.factOf("input", eventId);
     if (!event) return null;
     const key = `${event.source}:${event.key}`;
-    const decisions = this.ledger.decisions.filter((item) => item.input_ref === event.id || item.key === key);
+    // What the ledger indexes: the input a Decision continues, and the key it was decided under.
+    const decisions = [...this.ledger.pointingAt("decision", event.id), ...this.ledger.byKey("decision", key)]
+      .filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index)
+      .sort((a, b) => Date.parse(a.decided_at ?? "") - Date.parse(b.decided_at ?? ""));
     return { event, decisions };
   }
 
@@ -1151,7 +1141,7 @@ export class CollieService {
   #snapshotRunner(): TaskRunner {
     const fallback = this.#runner();
     if (!this.#options.taskStore) return fallback;
-    return async (args: string[]) => await withStoreTurn(async () => {
+    return async (args: string[]) => {
       if (args[0] === "list") {
         const settings = readSettings(settingsPath());
         const ported = await listTasks({
@@ -1175,14 +1165,14 @@ export class CollieService {
         if (ported.ok) return ported.view;
       }
       return fallback(args);
-    });
+    };
   }
 
   /** The task layer this service asks: the one a test injects, else its own. Every call takes its
    *  turn over the stores, so a projection or a pass that holds a list open is waited for. */
   #runner(): TaskRunner {
     const run = this.#options.agent?.run ?? ((args: string[]) => this.#taskCommandOnce(args));
-    return (args: string[]) => withStoreTurn(async () => await run(args));
+    return run;
   }
 
   #agentOptions(): HerdrAgentOptions {
@@ -1228,7 +1218,7 @@ export class CollieService {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
-    const existing = this.ledger.decisions.findLast((item) => item.supersedes_ref === decision.id && item.run?.task_ref);
+    const existing = this.ledger.supersededBy("decision", decision.id).findLast((item) => item.run?.task_ref);
     if (existing) {
       return this.#recoverTaskDecision(existing);
     }
@@ -1429,7 +1419,7 @@ export class CollieService {
     const asked = input.title ?? words.split("\n")[0].trim();
     const title = /^(?![\s-])[^{}\r\n]{1,80}$/.test(asked) ? asked : "human turn";
 
-    const previous = this.ledger.inputs.find((message) => message.key === turnKey);
+    const previous = this.ledger.byKey("input", turnKey).at(0);
     let message = previous;
     if (message) {
       if (message.space_candidates?.[0] !== space) throw new Error("turn_id reused with a different space");
@@ -1740,7 +1730,7 @@ export class CollieService {
 
   /** Every list, slim, as the Inbox reads them. */
   async #listAll(): Promise<Json> {
-    return await withStoreTurn(async () => await this.#listAllOnce());
+    return await this.#listAllOnce();
   }
 
   async #listAllOnce(): Promise<Json> {
@@ -1869,7 +1859,7 @@ export class CollieService {
   }
 
   async taskCommand(args: string[]): Promise<Json> {
-    return await withStoreTurn(async () => await this.#taskCommandOnce(args));
+    return await this.#taskCommandOnce(args);
   }
 
   async #taskCommandOnce(args: string[]): Promise<Json> {
@@ -2176,25 +2166,23 @@ export class CollieService {
 
   /** What a task's agents are doing, every few seconds. */
   async watchTasks(): Promise<Json> {
-    return await withStoreTurn(async () => {
 
-    if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
-    const settings = readSettings(settingsPath());
-    return await watchAgents({
-      root: storeRoot(this.#options.taskStore.dir, this.db),
-      settings,
-      run: this.#run(),
-      now: Date.now(),
-      home: process.env.HOME ?? "",
-      machine: machineOf(settings, process.env),
-      templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
-      worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
-      state: this.#watch,
-    });    });
+  if (!this.#options.taskStore) return { ended: [], recovered: [], noted: [] };
+  const settings = readSettings(settingsPath());
+  return await watchAgents({
+    root: storeRoot(this.#options.taskStore.dir, this.db),
+    settings,
+    run: this.#run(),
+    now: Date.now(),
+    home: process.env.HOME ?? "",
+    machine: machineOf(settings, process.env),
+    templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
+    worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
+    state: this.#watch,    });
   }
 
   async tickTasks(): Promise<Json> {
-    const result = await withStoreTurn(async () => await this.#tickOnce());
+    const result = await this.#tickOnce();
     // Judging a lane and spawning what it decides is not a store pass: it waits on a model and then
     // on an agent's delivery, and no turn over the stores is held while it does. One flush at a
     // time — a tick that finds one running reports the passes it just did and leaves the lanes to it.
@@ -2549,7 +2537,7 @@ export class CollieService {
     } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending && !answered) {
       const approval = askOf(request)!;
       const decisionId = approval.action_ref!.split(":")[0];
-      const decision = this.ledger.decisions.find((item) => item.id === decisionId);
+      const decision = this.ledger.factOf("decision", decisionId);
       if (!decision) throw new Error(`unknown decision: ${decisionId}`);
       const receivedError = approvalError(request, saved, decision, this.ledger.asks, priorReplies, saved.received_at);
       const currentError = approvalError(request, saved, decision, this.ledger.asks, priorReplies, this.#at());
@@ -2620,7 +2608,7 @@ export class CollieService {
     const actionIndex = indexes[0];
     const action = decision.actions[actionIndex];
     const actionRef = `${decision.id}:${actionIndex}`;
-    const recorded = this.ledger.deliveries.find((item) => item.decision_ref === decision.id && item.action_ref === actionRef);
+    const recorded = this.ledger.pointingAt("delivery", decision.id).find((item) => item.action_ref === actionRef);
     if (recorded) return recorded;
 
     const replies = this.ledger.withReply("input");
@@ -2696,10 +2684,18 @@ export class CollieService {
         space_candidates: [decision.space],
       };
       this.ledger.append("input", message);
-      if (receipt.task?.id) {
+      // The receipt is the fact; the Task's agents are closed with it. The task layer has no
+      // `release` verb to run, so this is the flow itself: it closes the terminals and changes
+      // nothing the receipt already says.
+      if (receipt.task?.id && this.#options.taskStore) {
         try {
           const releaseFolder = folder ?? await this.#taskFolder(decision);
-          await this.#runner()(["release", receipt.task.id, "--folder", releaseFolder, "--json"]);
+          await releaseTask({
+            root: storeRoot(this.#options.taskStore.dir, this.db),
+            folder: releaseFolder,
+            ref: receipt.task.id,
+            run: this.#run(),
+          });
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
         }

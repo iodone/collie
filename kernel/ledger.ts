@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { askOf, pendingAsk } from "../protocol/invariants.mjs";
-import { aboutOf, originOf } from "./input-shape.ts";
+import { aboutOf, occurrenceKey, originOf } from "./input-shape.ts";
 
 type Json = Record<string, any>;
 export type Kind = "input" | "decision" | "delivery";
@@ -39,6 +39,11 @@ export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
     : receiptOf(payload)?.task?.id ?? null,
 );
 
+/** When a fact happened, by kind: the column the database indexes it by. */
+const atOf = (kind: Kind, payload: Json): string | null => text(
+  kind === "decision" ? payload.decided_at : kind === "delivery" ? payload.delivered_at : payload.received_at,
+);
+
 /** What a history is kept in. An append is all of a batch or none of it. */
 export type LedgerStore = {
   /** Every entry of one kind, oldest first, each payload as it was written. */
@@ -69,6 +74,16 @@ export type LedgerStore = {
   superseding?(kind: Kind): string[];
   /** The entries of one kind named by `ids`, oldest first. */
   allOf?(kind: Kind, ids: string[]): Json[];
+  /** The entries of one kind that replace this fact, oldest first. */
+  supersededBy?(kind: Kind, ref: string): Json[];
+  /** The entries of one kind about this object, oldest first. */
+  ofObjectKey?(kind: Kind, objectKey: string): Json[];
+  /** The entries of one kind at or after this moment, oldest first. */
+  since?(kind: Kind, at: string): Json[];
+  /** The last `limit` entries of one kind in a Space, newest first. */
+  recentInSpace?(kind: Kind, space: string, limit: number): Json[];
+  /** How many entries of one kind there are. */
+  count?(kind: Kind): number;
   /** Append a batch. A duplicate identity throws, and the history is left as it was. */
   append(entries: { kind: Kind; payload: Json }[]): void;
 };
@@ -190,6 +205,33 @@ export class Ledger {
    *  inputs about a receipt. */
   ofAbout(kind: Kind, about: string): Json[] {
     return this.#store.ofAbout?.(kind, about) ?? this.read(kind).filter((entry) => aboutOf(entry) === about);
+  }
+
+  /** The entries of one kind that replace this fact, oldest first: the chain a supersession walks. */
+  supersededBy(kind: Kind, ref: string): Json[] {
+    return this.#store.supersededBy?.(kind, ref) ?? this.read(kind).filter((entry) => text(entry.supersedes_ref) === ref);
+  }
+
+  /** The entries of one kind about this object, oldest first. */
+  ofObjectKey(kind: Kind, objectKey: string): Json[] {
+    return this.#store.ofObjectKey?.(kind, objectKey)
+      ?? this.read(kind).filter((entry) => (kind === "decision" ? entry.occurrence?.object_key : kind === "input" ? occurrenceKey(entry) : null) === objectKey);
+  }
+
+  /** The entries of one kind at or after this moment, oldest first: what a window counts. */
+  since(kind: Kind, at: string): Json[] {
+    return this.#store.since?.(kind, at) ?? this.read(kind).filter((entry) => String(atOf(kind, entry) ?? "") >= at);
+  }
+
+  /** The last `limit` entries of one kind in a Space, newest first. */
+  recentInSpace(kind: Kind, space: string, limit: number): Json[] {
+    return this.#store.recentInSpace?.(kind, space, limit)
+      ?? this.read(kind).filter((entry) => entry.space === space).slice(-limit).reverse();
+  }
+
+  /** How many entries of one kind there are. */
+  count(kind: Kind): number {
+    return this.#store.count?.(kind) ?? this.read(kind).length;
   }
 
   /** The asks still waiting for an answer at this moment. */

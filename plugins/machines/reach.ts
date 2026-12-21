@@ -9,7 +9,7 @@ import {basename, join} from "node:path";
 import {promisify} from "node:util";
 import {nodes, type Json, type Node} from "../../kernel/reach.ts";
 import {readPassState, writePassState} from "../state/pass-state.ts";
-import {tryAcquireSpan} from "../state/span.ts";
+import {tryClaim} from "../state/claim.ts";
 import type {StoreRoot} from "../task/store.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
 
@@ -186,7 +186,7 @@ export async function reach(input: {
   let map = readMap(input.root);
   if (input.stored) return map ?? { at: 0, graph: null };
   if (input.refresh || !map || input.now - (map.at ?? 0) > (input.maxAge ?? REACH_EVERY_MS * 2)) {
-    const release = tryAcquireSpan("the reach pass's state", true);
+    const release = tryClaim(input.root.db, "the reach pass's state");
     // One check at a time: while one runs, a second reads what there is and leaves the answer to it.
     if (!release) return map ?? { at: 0, graph: null };
     try {

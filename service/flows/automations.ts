@@ -340,6 +340,8 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
 
   const store = openStore(input.root, locate(input.root, folder));
   let text = "";
+  // run-now closes this store and lets a reopened one save: what it holds is older than that.
+  let handedOver = false;
   let view: Json;
   let warning: string | null = null;
   try {
@@ -390,6 +392,8 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         } finally {
           reopened.close(reopened.dirty);
         }
+        // The reopened store saved the record; what this one still holds is older than that.
+        handedOver = true;
         text = outcome.task
           ? `${autoRef(prefix, a)} added ${outcome.task}` + (outcome.error ? `, but: ${outcome.error}` : ".")
           : `${autoRef(prefix, a)} asked the judge and no Task was created` + (outcome.error ? `: ${outcome.error}` : ".");
@@ -399,7 +403,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         throw new Error(`auto supports only add/edit/pause/resume/rm/run-now/show/list/feed, not ${sub}`);
       }
     }
-    if (sub !== "show") store.dirty = true;
+    if (sub !== "show" && !handedOver) store.dirty = true;
     // The panel shows these as stored: what sets it off, in words.
     for (const x of autos) x.trigger = triggerWords(wordsOf(x));
     warning = a.warning ?? null;
@@ -408,7 +412,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
     if (warning) view.warning = warning;
     if (sub === "rm") view.removed = true;
   } finally {
-    store.close(store.dirty && sub !== "show");
+    store.close(store.dirty && sub !== "show" && !handedOver);
   }
   return { view, text };
 }

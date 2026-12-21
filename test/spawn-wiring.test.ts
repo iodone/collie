@@ -1,7 +1,7 @@
-// A spawn on the service as a machine runs it: nothing injects an agent runner, and a projection
-// may hold a task list open while the spawn wants it. Both were ways a dispatch died before its
-// first `collie task add` — the runner was never passed to the spawn, and the spawn's own open of
-// the list was refused by the one the projection was reading.
+// A spawn on the service as a machine runs it: nothing injects an agent runner, and two writers
+// may hold one task list open at once. Both were ways a dispatch died before its first
+// `collie task add` — the runner was never passed to the spawn, and the spawn's own save landed
+// over the one the projection was writing.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -118,47 +118,24 @@ describe("a spawn on a machine's own service", () => {
     expect((settled as Error).message).not.toContain("run is not a function");
   }, 30_000);
 
-  test("takes its turn over the store while a projection holds a list open", async () => {
-    const gate = Promise.withResolvers<void>();
-    let armed = true;
-    const { service, repo, store } = machine("turn", async (file, args) => {
-      if (file === "hc" && args[0] === "ls" && armed) { armed = false; await gate.promise; }
-      return fakeHc(file, args);
-    }, () => result("human:turn:turn-turn"));
+  test("refuses a save over a read that is no longer current", async () => {
+    const { service, repo, store } = machine("cas", fakeHc, () => result("human:turn:turn-cas"));
     const root = storeRoot(store, service.db);
     const slug = storePath(root, repo).slug;
 
     await service.taskCommand(["add", "seed task", "--folder", repo, "--space", "collie", "--prompt", "do it", "--json"]);
-    // A running task is the one whose terminals a projection reads while it holds the list open.
-    const seeded = openStore(root, locate(root, repo));
-    seeded.data.tasks[0].state = "running";
-    seeded.data.tasks[0].started_at = Date.now();
-    seeded.dirty = true;
-    seeded.close(true);
-
-    const projecting = service.inboxSnapshot();
-    expect(await until(() => !armed)).toBe(true);
-    // What the turn is for: a second open in this process is refused while the list is open.
-    const refused = (() => {
-      try { openStore(root, locate(root, repo)).close(false); return null; }
-      catch (error) { return error as Error; }
-    })();
-    expect(refused?.message).toContain("already locked in this process");
-
-    let settled: unknown = null;
-    const committing = service.chatTurn({
-      space: "collie", repodir: repo, turn_id: "turn-turn", message: "spawn another",
-    }).then((value) => { settled = value; }, (error) => { settled = error; });
-    await Bun.sleep(50);
-    // The spawn waits for the projection instead of colliding with it.
-    early(settled);
-
-    gate.resolve();
-    await projecting;
-    expect(await until(() => tasksOf(root, slug).length === 2)).toBe(true);
+    // Two writers hold one list open: the first save lands, the second is refused instead of
+    // dropping it.
+    const first = openStore(root, locate(root, repo));
+    const second = openStore(root, locate(root, repo));
+    first.data.tasks[0].title = "the first writer's";
+    first.dirty = true;
+    first.close(true);
+    second.data.tasks[0].title = "the second writer's";
+    second.dirty = true;
+    expect(() => second.close(true)).toThrow(/changed while it was open/);
+    expect(tasksOf(root, slug)[0].title).toBe("the first writer's");
 
     rmSync(repo, { recursive: true, force: true });
-    await committing;
-    expect((settled as Error).message).not.toContain("already locked in this process");
-  }, 30_000);
+  });
 });

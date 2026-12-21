@@ -55,6 +55,6 @@ describe("Assistant Host", () => {
     });
     expect(service.ledger.decisions[0]).toMatchObject({ origin: "human" });
     expect(created.item_ref).toBe("HAT-42");
-    expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(worker.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
   });
 });

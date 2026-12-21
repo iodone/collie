@@ -41,7 +41,7 @@ function health(service: CollieService, startedAt: number): Json {
   return {
     ok: true, service: "collie", pid: process.pid,
     uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
-    decisions: service.ledger.decisions.length,
+    decisions: service.ledger.count("decision"),
   };
 }
 

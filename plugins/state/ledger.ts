@@ -82,6 +82,20 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
       : db.query("SELECT DISTINCT json_extract(body, '$.supersedes_ref') AS ref FROM facts WHERE kind = ? AND json_extract(body, '$.supersedes_ref') IS NOT NULL").all(kind);
     return (found as { ref: string }[]).map((row) => row.ref);
   };
+  // The same two rules as above: the supersedes index is partial on decisions, so that kind names it.
+  const supersededBy = (kind: Kind, ref: string): Json[] =>
+    kind === "decision"
+      ? rows("SELECT body FROM facts INDEXED BY facts_supersedes WHERE kind = 'decision' AND json_extract(body, '$.supersedes_ref') = ? ORDER BY seq", ref)
+      : rows("SELECT body FROM facts WHERE kind = ? AND json_extract(body, '$.supersedes_ref') = ? ORDER BY seq", kind, ref);
+  const ofObjectKey = (kind: Kind, objectKey: string): Json[] =>
+    rows("SELECT body FROM facts WHERE kind = ? AND object_key = ? ORDER BY seq", kind, objectKey);
+  const since = (kind: Kind, at: string): Json[] =>
+    rows("SELECT body FROM facts WHERE kind = ? AND at >= ? ORDER BY seq", kind, at);
+  const recentInSpace = (kind: Kind, space: string, limit: number): Json[] =>
+    (db.query("SELECT body FROM facts WHERE kind = ? AND space = ? ORDER BY seq DESC LIMIT ?").all(kind, space, limit) as { body: string }[])
+      .map((entry) => JSON.parse(entry.body)).reverse();
+  const count = (kind: Kind): number =>
+    (db.query("SELECT COUNT(*) AS n FROM facts WHERE kind = ?").get(kind) as { n: number }).n;
   const allOf = (kind: Kind, ids: string[]): Json[] =>
     rows(`SELECT body FROM facts WHERE kind = ? AND id IN (${ids.map(() => "?").join(",")}) ORDER BY seq`, kind, ...ids);
   const insert = db.query(INSERT);
@@ -93,6 +107,6 @@ export function openLedger(db: Database, ref = "state.db"): Ledger {
       insert.run(kind, identity ?? null, ...indexOf(kind, payload), JSON.stringify(payload));
     }
   });
-  const store: LedgerStore = { read, one, inputOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, taskBoundOr, asking, superseding, allOf, append: (entries) => append(entries) };
+  const store: LedgerStore = { read, one, inputOf, byTask, pointingAt, ofType, byKey, withReply, ofAbout, taskBoundOr, asking, superseding, supersededBy, ofObjectKey, since, recentInSpace, count, allOf, append: (entries) => append(entries) };
   return new Ledger(store, ref);
 }

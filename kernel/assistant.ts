@@ -46,7 +46,7 @@ const inputOf = (dispatch: Dispatch): Json => dispatch.input;
 function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
-    const decision = ledger.decisions.findLast((item) => item.space === space && item.run?.task_ref === task.ref);
+    const decision = ledger.ofTask("decision", task.ref).findLast((item) => item.space === space);
     const spawn = decision?.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
     return {
       decision_id: decision?.id ?? task.decision_id ?? null,
@@ -219,11 +219,12 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   const input = inputOf(dispatch);
   const origin = options.origin ?? (input.source === "human" ? "human" : "event");
   const objectKeyOfInput = occurrenceKey(input);
-  const nextRound = () => ledger.decisions.filter((decision) => decision.occurrence.object_key === objectKeyOfInput).length + 1;
+  const nextRound = () => ledger.ofObjectKey("decision", objectKeyOfInput).length + 1;
 
   // What the budget counts is wake-ups: every Decision and Request an earlier judgment left, one
   // per input.
-  const budget = checkBudget(ledger.decisions, at, {
+  // The window the budget counts, a second wider: the column is text, the invariant parses it.
+  const budget = checkBudget(ledger.since("decision", new Date(Date.parse(at) - (ruleset.budget.window_minutes * 60 + 1) * 1000).toISOString()), at, {
     limit: ruleset.budget.per_hour, window_minutes: ruleset.budget.window_minutes,
   });
   if (origin === "event" && !budget.allowed && !options.ignoreBudget) {
@@ -240,7 +241,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   }
 
   const candidates = input.space_candidates ?? [dispatch.space];
-  const recent = ledger.decisions.filter((decision) => decision.space === dispatch.space).slice(-RECENT_DECISIONS_MAX).reverse().map((decision) => ({
+  const recent = ledger.recentInSpace("decision", dispatch.space, RECENT_DECISIONS_MAX).map((decision) => ({
     decision_id: decision.id, object_key: decision.occurrence.object_key, why: decision.why,
   }));
   // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
@@ -392,7 +393,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       return asked;
     }
     const target = proposal.supersedes_ref
-      ? ledger.decisions.find((item) => item.id === proposal.supersedes_ref)
+      ? ledger.factOf("decision", proposal.supersedes_ref)
       : null;
     if (proposal.supersedes_ref && !target) throw new Error(`unknown supersedes_ref: ${proposal.supersedes_ref}`);
     if (target && target.space !== dispatch.space) throw new Error("supersedes_ref must belong to the current space");
@@ -413,7 +414,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       candidate.occurrence = step.decision.occurrence;
     }
     const priorityIndexes = candidate.actions.flatMap((action: Json, index: number) => action.kind === "priority" ? [index] : []);
-    const priority = priorityIndexes.length ? checkPriorityChange(ledger.decisions, candidate, at, {
+    const priority = priorityIndexes.length ? checkPriorityChange(ledger.ofObjectKey("decision", candidate.occurrence.object_key), candidate, at, {
       max_changes: ruleset.priority_changes_per_24h,
     }) : null;
     if (priority && !priority.allowed && priorityIndexes.length > 1) {

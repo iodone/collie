@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { askOf } from "../protocol/invariants.mjs";
+import { scratchRoot, seedList } from "./support/store.ts";
 
 type Json = Record<string, any>;
 
@@ -65,6 +66,29 @@ const spawned = (service: CollieService, proofRequired: string[]): void => {
     supersedes_ref: "dc_proofspawn0001",
   });
 };
+
+test("accepting a receipt closes the Task's agents in the store that holds it", async () => {
+  const dir = scratch();
+  try {
+    const killed: string[] = [];
+    seedList(scratchRoot(dir), dir, { prefix: "MIER", next: 2, tasks: [{ id: 1, title: "Review", state: "running", created_at: 1 }] });
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: inertAgent },
+      workspaces: { collie: { folder: dir } },
+      taskStore: { dir },
+      runtime: {
+        run: async (_file, args) => {
+          if (args[0] === "ls") return JSON.stringify({ terminals: [{ address: "t1", state: "live" }] });
+          if (args[0] === "kill") { killed.push(String(args[1])); return "{}"; }
+          return "{}";
+        },
+      },
+    });
+    const created = await service.inboxAdopt({ space: "collie", task_ref: "MIER-1", title: "Review", brief: "review it", kind: "review" });
+    await service.acceptReceipt(created.decision_id, receiptFor(created.decision_id, []), dir);
+    expect(killed).toEqual(["t1"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 describe("the spawn contract", () => {
   test.each([

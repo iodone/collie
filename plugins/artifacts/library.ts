@@ -14,7 +14,6 @@ import { jsonText, quoted } from "../../kernel/format.ts";
 import { recipeProblems, review } from "../../kernel/artifact-spec.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 import { readList, storeFiles, type StoreRoot } from "../task/store.ts";
-import { acquireSpan } from "../state/span.ts";
 
 export type ArtifactsHome = {
   home: string;
@@ -178,21 +177,26 @@ export function writeArtifacts(db: Database, library: string, folder: string, sl
 }
 
 /** One folder's artifacts for a read-modify-write; `body` marks the list dirty by calling `touch()`.
- *  A second writer is refused while one holds the list: the save writes what the span read. */
+ *  The save writes what this read saw: one that is no longer current is refused instead of
+ *  dropping someone else's change. */
 export async function writeLibrary<T>(
   input: { db: Database; library: string; loc: Located; home: string }, body: (library: OpenLibrary, touch: () => void) => T | Promise<T>,
 ): Promise<T> {
   const slug = input.loc.slug ?? libraryPath(input.db, input.library, input.loc.folder, input.home).slug;
-  const release = acquireSpan(`the artifact list ${input.library} ${slug}`, true);
-  try {
-    const library = readLibrary({ ...input, loc: { ...input.loc, slug } });
-    let dirty = false;
-    const result = await body(library, () => { dirty = true; });
-    if (dirty) writeArtifacts(input.db, input.library, input.loc.folder, slug, (library.data.artifacts ?? []) as Json[]);
-    return result;
-  } finally {
-    release();
+  const located = { ...input, loc: { ...input.loc, slug } };
+  const library = readLibrary(located);
+  const seen = JSON.stringify(library.data.artifacts ?? []);
+  let dirty = false;
+  const result = await body(library, () => { dirty = true; });
+  if (dirty) {
+    input.db.transaction(() => {
+      if (JSON.stringify(readLibrary(located).data.artifacts ?? []) !== seen) {
+        throw new Error(`the artifact list ${input.library} ${slug} changed while it was held`);
+      }
+      writeArtifacts(input.db, input.library, input.loc.folder, slug, (library.data.artifacts ?? []) as Json[]);
+    })();
   }
+  return result;
 }
 
 /** A kept version's kind from its files: "recipe" or "custom" (null when they're gone). */

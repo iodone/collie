@@ -109,6 +109,10 @@ const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS facts_ask ON facts(kind) WHERE kind = 'decision' AND instr(body, '"kind":"ask"') > 0`,
   // Memos: what a pass keeps between its rounds. One row per owner and scope; the pass's whole
   // state is that row's value.
+  `CREATE TABLE IF NOT EXISTS claims (
+     key TEXT PRIMARY KEY,
+     at  INTEGER NOT NULL
+   )`,
   `CREATE TABLE IF NOT EXISTS memos (
      owner TEXT NOT NULL,
      scope TEXT NOT NULL DEFAULT '',
@@ -148,5 +152,9 @@ export function openStateDb(stateDir: string): Database {
   db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA foreign_keys = ON");
   db.transaction(() => { for (const statement of SCHEMA) db.run(statement); })();
+  // A database written before a Task could name its object keeps its table: the columns are added.
+  for (const column of ["object_kind", "object_id"]) {
+    if (!db.query("SELECT 1 FROM pragma_table_info('tasks') WHERE name = ?").get(column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+  }
   return db;
 }
