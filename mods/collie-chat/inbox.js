@@ -94,11 +94,13 @@ function copyTaskTitle(title, cx) {
   toast({ title: "Task name copied", body: String(title), level: "success" });
 }
 
-// The tabs are Driver and Worker, not a list of roles: whatever role a sub-agent carries, it is a
-// worker of this Task, numbered in the order the tree lists them.
+// A tab is named by its role: Driver, Reviewer, Verifier; a sub-agent with no role of its own is a
+// Helper. Two of one role are numbered.
 const roleTabName = (agent, agents) => {
-  const base = roleName("worker", agent.task ?? taskRefFromName(agent.name));
-  return agents.length <= 1 ? base : `${base} ${agents.findIndex((item) => item.address === agent.address) + 1}`;
+  const roleOf = (item) => item.role ?? "helper";
+  const base = roleName(roleOf(agent), agent.task ?? taskRefFromName(agent.name));
+  const same = agents.filter((item) => roleOf(item) === roleOf(agent));
+  return same.length <= 1 ? base : `${base} ${same.findIndex((item) => item.address === agent.address) + 1}`;
 };
 
 function agentHistoryLog(agent) {

@@ -15,7 +15,7 @@ const terms = [driver, worker, assistant];
 test("every terminal of the Task but its driver is a worker", () => {
   const agents = taskAgents(target, terms);
   expect(agents.map((agent) => agent.address)).toEqual(["t2"]);
-  // The record keeps its own role; the tab names it a Worker.
+  // The record keeps its own role; a tab is named by it.
   expect(agents[0].role).toBeUndefined();
 });
 
@@ -24,9 +24,9 @@ test("a terminal the service reports with its parent is a worker too", () => {
   expect(taskAgents({ ...target, live }, terms)).toEqual([{ address: "t2", parent: "t1", status: "working" }]);
 });
 
-test("a sub-agent of the driver is named a worker, not a second driver", () => {
+test("a sub-agent of the driver is a Helper, never a second driver", () => {
   expect(taskAgentName(driver, terms)).toBe("Driver");
-  expect(taskAgentName(worker, terms)).toBe("Worker");
+  expect(taskAgentName(worker, terms)).toBe("Helper");
   // Without the tree the old answer stands: nothing says it is a sub-agent.
   expect(taskAgentName(worker)).toBe("Driver");
 });
