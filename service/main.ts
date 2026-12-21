@@ -99,6 +99,9 @@ type Json = Record<string, any>;
 
 // The states a Task keeps no terminals in: its work has been reported, or finalized.
 const RELEASED = new Set(["ready", "done"]);
+// How long a Reply the Inbox recorded for the pane's Assistant to judge waits before the service
+// judges it itself: long enough for that Assistant's turn, short enough that a round cannot die.
+const REPLY_SWEEP_GRACE_MS = 3 * 60 * 1000;
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -2296,7 +2299,11 @@ export class CollieService {
     await this.reconcileReadyReceipts().catch((error) => {
       console.error(`collie receipt reconcile failed: ${error instanceof Error ? error.message : error}`);
     });
-    return { ...result, ...report, reaped };
+    const swept = await this.sweepUnansweredReplies().catch((error) => {
+      console.error(`collie reply sweep failed: ${error instanceof Error ? error.message : error}`);
+      return [] as string[];
+    });
+    return { ...result, ...report, reaped, swept };
   }
 
   async reconcileReadyReceipts(): Promise<Json[]> {
@@ -2595,6 +2602,45 @@ export class CollieService {
     }
     const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
     return outcome;
+  }
+
+  /** A Reply the Inbox recorded for the pane's Assistant to judge, which nobody judged. Once it is
+   *  older than the grace the service judges it itself, so the round cannot die silently: the
+   *  fact is in the ledger, the pane printed an envelope, and nothing committed it. */
+  async sweepUnansweredReplies(): Promise<string[]> {
+    if (!(this.#options.decide || this.#options.assistant)) return [];
+    const now = (this.#options.now ?? (() => new Date()))().getTime();
+    const swept: string[] = [];
+    for (const saved of this.ledger.withReply("input")) {
+      const reply = saved.reply ?? {};
+      if (reply.option === "later") continue;
+      // Judged already: a Decision or an ask that names this Reply.
+      if (this.ledger.pointingAt("decision", saved.id).length) continue;
+      if (Date.parse(saved.received_at ?? "") > now - REPLY_SWEEP_GRACE_MS) continue;
+      const space = saved.space_candidates?.[0];
+      if (!space) continue;
+      const request = reply.request_id ? this.ledger.factOf("decision", reply.request_id) : null;
+      const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
+      const lane = request
+        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : null)
+        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
+      if (!lane) continue;
+      try {
+        const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+        const coordinated = await this.#coordinate(dispatch, {
+          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+          decide: this.#judge(space).decide,
+          origin: "human", decided_by: "assistant", policy: this.#policy(space),
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+        });
+        await this.#executeResult(coordinated, dispatch, false, false);
+        swept.push(saved.id);
+      } catch (error) {
+        console.error(`collie reply sweep failed: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    return swept;
   }
 
   async retryMessage(inputId: string): Promise<AssistantResult> {

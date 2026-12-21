@@ -698,6 +698,27 @@ describe("service review regressions", () => {
     expect(recorded.reply.message).toBe(words);
   });
 
+  test("a reply the Inbox recorded and nobody judged is judged by the service once it is old enough", async () => {
+    const dir = scratch();
+    let now = "2026-12-03T10:00:00Z";
+    const service = new CollieService({
+      stateDir: dir, ruleset, now: () => new Date(now), agent: { run: async () => [] },
+      decide: () => ({
+        decision: { why: "回复已收到，无需行动", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } },
+        request: null, message: null,
+      }),
+    });
+    await service.reply({ space: "collie", turn_id: "turn-sweep", message: "仓库在 projects/miergo", record_only: true });
+    const [saved] = service.ledger.withReply("input");
+    // Still inside the grace: the pane's Assistant may be judging it right now.
+    expect(await service.sweepUnansweredReplies()).toEqual([]);
+    now = "2026-12-03T10:04:00Z";
+    expect(await service.sweepUnansweredReplies()).toEqual([saved.id]);
+    expect(service.ledger.pointingAt("decision", saved.id)).toHaveLength(1);
+    // Judged now: the next round leaves it alone.
+    expect(await service.sweepUnansweredReplies()).toEqual([]);
+  });
+
   test("a late accept during snooze remains unauthorized after the snooze expires", async () => {
     const dir = scratch();
     const payload = join(dir, "payload.json");
