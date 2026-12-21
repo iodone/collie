@@ -92,14 +92,18 @@ describe("service-owned Task commands", () => {
     expect(store.calls.at(-1)!.filter((arg) => arg === "--json")).toHaveLength(1);
   });
 
-  test("a live terminal whose Task is gone is killed; one that still has a Task is not", async () => {
+  test("a live terminal whose Task is gone or has reported is killed; one that can still be worked is not", async () => {
     const calls: string[][] = [];
     const service = new CollieService({
       stateDir: scratch(), ruleset,
       agent: {
         run: async (args) => {
           calls.push(args);
-          if (args[0] === "list") return [{ folder: "/repo", tasks: [{ id: 1, key: "store#1", ref: "COLL-1", state: "running" }] }];
+          if (args[0] === "list") return [{ folder: "/repo", tasks: [
+            { id: 1, key: "store#1", ref: "COLL-1", state: "running" },
+            { id: 2, key: "store#2", ref: "COLL-2", state: "ready" },
+            { id: 3, key: "store#3", ref: "COLL-3", state: "done" },
+          ] }];
           return {};
         },
       },
@@ -110,11 +114,13 @@ describe("service-owned Task commands", () => {
             return JSON.stringify({ terminals: [
               { address: "t1", state: "live" }, { address: "t2", state: "live" },
               { address: "t3", state: "finished" }, { address: "vm/t4", state: "live" },
+              { address: "t5", state: "live" }, { address: "t6", state: "live" },
             ] });
           }
           if (args[0] === "get") {
             const labels: Record<string, Record<string, string>> = {
               t1: { "herdr.task": "store#1" }, t2: { "herdr.task": "gone#9" }, "vm/t4": { "herdr.task": "gone#8" },
+              t5: { "herdr.task": "store#2" }, t6: { "herdr.task": "store#3" },
             };
             return JSON.stringify({ address: args[1], state: "live", labels: labels[args[1]] ?? {} });
           }
@@ -123,8 +129,8 @@ describe("service-owned Task commands", () => {
       },
     });
 
-    expect(await service.reapOrphanTerminals()).toEqual(["t2"]);
-    expect(calls.filter((call) => call[0] === "hc" && call[1] === "kill")).toEqual([["hc", "kill", "t2"]]);
+    expect(await service.reapOrphanTerminals()).toEqual(["t2", "t5", "t6"]);
+    expect(calls.filter((call) => call[0] === "hc" && call[1] === "kill")).toEqual([["hc", "kill", "t2"], ["hc", "kill", "t5"], ["hc", "kill", "t6"]]);
     // An archived Task is hidden from the default list and still owns its terminals.
     expect(calls.filter((call) => call[0] === "list").map((call) => call.at(-1))).toEqual(["--json", "--archived"]);
   });

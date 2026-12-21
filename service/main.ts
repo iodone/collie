@@ -97,6 +97,8 @@ import {
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
 
+// The states a Task keeps no terminals in: its work has been reported, or finalized.
+const RELEASED = new Set(["ready", "done"]);
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -2114,20 +2116,25 @@ export class CollieService {
   }
 
   // A live terminal whose Task no longer exists is a leak: a store deleted outside the service,
-  // or a release that failed after the Receipt (LIFE §7 lets it only log). What owns a terminal is
-  // the service's judgment; Herdr only kills what it is told to.
+  // or a release that failed after the Receipt (LIFE §7 lets it only log). So is one on a Task
+  // that has already reported: its agents were released then, and an agent started afterwards is
+  // working on a Task that is waiting for a person. What owns a terminal is the service's
+  // judgment; Herdr only kills what it is told to.
   async reapOrphanTerminals(live?: Json[]): Promise<string[]> {
     const terminals = live ?? await this.#liveTerminals();
     // Nothing to judge: don't pay for the adapter's lists when no Task terminal is live.
     if (!terminals.some((terminal) => typeof terminal.labels?.[LABELS.task] === "string")) return [];
     const run = this.#runner();
     const runtime = this.#run();
-    const known = new Set<string>();
+    const owners = new Set<string>();
     // An archived Task is hidden from the default list and still owns its terminals.
     for (const args of [["list", "--all", "--slim", "--json"], ["list", "--all", "--slim", "--json", "--archived"]]) {
       const groups = await run(args);
       for (const group of Array.isArray(groups) ? groups : [groups]) {
-        for (const task of group?.tasks ?? []) if (typeof task?.key === "string") known.add(task.key);
+        // A Task owns its terminals while it can still be worked: ready and done own none.
+        for (const task of group?.tasks ?? []) {
+          if (typeof task?.key === "string" && !RELEASED.has(String(task.state))) owners.add(task.key);
+        }
       }
     }
     const reaped: string[] = [];
@@ -2136,7 +2143,7 @@ export class CollieService {
       // Another machine's service owns its terminals.
       if (!address || address.includes("/")) continue;
       const key = terminal.labels?.[LABELS.task];
-      if (typeof key !== "string" || known.has(key)) continue;
+      if (typeof key !== "string" || owners.has(key)) continue;
       await runtime("hc", ["kill", address]);
       reaped.push(address);
     }

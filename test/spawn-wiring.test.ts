@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { locate, openStore, readList, storePath, storeRoot, type StoreRoot } from "../plugins/task/store.ts";
 import { judge } from "./support/judge.ts";
+import { scratchRoot, seedList } from "./support/store.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
 const fixture = await Bun.file(new URL("../protocol/fixtures/decision.json", import.meta.url)).json();
@@ -91,6 +92,24 @@ function early(settled: unknown): void {
   if (settled === null) return;
   throw new Error(`the commit settled before its receipt: ${(settled as Error)?.message ?? JSON.stringify(settled)}`);
 }
+
+test("a flush writes the list and leaves the open usable", () => {
+  const dir = join(base, "flush");
+  mkdirSync(dir, { recursive: true });
+  const root = scratchRoot(dir);
+  seedList(root, dir, { prefix: "FLU", next: 2, tasks: [{ id: 1, title: "one", state: "running", created_at: 1 }] });
+  const store = openStore(root, locate(root, dir));
+  store.data.tasks[0].title = "flushed";
+  store.dirty = true;
+  store.flush();
+  // What the database shows caught up, and the open is still good for the next change: the save
+  // that follows is not over a read that is no longer current.
+  expect(readList(root, storePath(root, dir).slug)?.tasks[0].title).toBe("flushed");
+  store.data.tasks[0].title = "closed";
+  store.dirty = true;
+  store.close(true);
+  expect(readList(root, storePath(root, dir).slug)?.tasks[0].title).toBe("closed");
+});
 
 describe("a spawn on a machine's own service", () => {
   test("runs the service's own task command, with no agent runner injected", async () => {

@@ -140,14 +140,17 @@ export type Store = {
    * a failed command leaves it as it was.
    */
   close: (commit?: boolean) => void;
+  /** Writes the list when something changed, and keeps it open. */
+  flush: () => void;
 };
 
 /**
  * Opens a folder's list, and makes the corrections a list always needs: the folder's own fields,
- * the slug, the id counter and an id prefix unique in this root. Nothing is written until close().
+ * the slug, the id counter and an id prefix unique in this root. Nothing is written until close()
+ * or a flush().
  *
- * The service takes its turn over the stores, so one list is never read by one command while
- * another is saving it; the write itself is one transaction.
+ * Two commands over one list each read what there is; the write itself is one transaction, and a
+ * save over a read that is no longer current is refused.
  */
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const { slug, path } = storePath(root, loc.folder);
@@ -155,7 +158,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   const raw = readList(root, slug);
   const data = (raw ?? {}) as StoreData;
   // What this open read, so a save can refuse to land over someone else's change.
-  const seen = write ? JSON.stringify(raw ?? null) : null;
+  let seen = write ? JSON.stringify(raw ?? null) : null;
   data.version ??= 1;
   data.folder = loc.folder;
   data.kind = loc.kind;
@@ -180,6 +183,32 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
     newPrefix = dirty = Boolean(data.tasks.length) || Boolean(existing);
   }
   const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
+  /** Writes what changed and keeps the list open: the state the database shows catches up with
+   *  the flow before it starts something a reader can see. */
+  const flush = (): void => {
+    if (!(write && dirty)) return;
+    root.db.transaction(() => {
+      // The database makes the save whole; a read that is no longer current is refused.
+      if (JSON.stringify(readList(root, slug) ?? null) !== seen) throw new Error(`the list ${slug} changed while it was open`);
+      const { automations, tasks, folder: _folder, slug: _slug, prefix, next, ...rest } = data as Json;
+      const listId = (existing?.list_id
+        ?? Number(root.db.query("INSERT INTO task_lists (folder, slug, prefix, next, data) VALUES (?, ?, ?, ?, ?) RETURNING list_id")
+          .get(loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
+      root.db.run("UPDATE task_lists SET folder = ?, slug = ?, prefix = ?, next = ?, data = ? WHERE list_id = ?",
+        loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
+      // The list's automations are rows of their own, replaced whole with the list.
+      root.db.run("DELETE FROM automations WHERE list_id = ?", listId);
+      const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, data) VALUES (?, ?, ?, ?)");
+      (automations ?? []).forEach((automation: Json, position: number) =>
+        insertAutomation.run(listId, position, automation?.id ?? null, JSON.stringify(automation)));
+      root.db.run("DELETE FROM tasks WHERE list_id = ?", listId);
+      const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_INDEX.join(", ")}, data)
+        VALUES (?, ?, ${TASK_INDEX.map(() => "?").join(", ")}, ?)`);
+      for (const task of tasks) insert.run(listId, task.id, ...rowOf(task), JSON.stringify(task));
+      })();
+      seen = JSON.stringify(readList(root, slug) ?? null);
+      dirty = false;
+  };
   return {
     loc, slug, path, data, write, newPrefix,
     get dirty() { return dirty; },
@@ -194,27 +223,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       if (!task) throw new Error(`No task ${prefixNow()}-${number} in ${loc.folder}.`);
       return task;
     },
-    close: (commit = true) => {
-      if (!(commit && write && dirty)) return;
-      root.db.transaction(() => {
-        // The database makes the save whole; a read that is no longer current is refused.
-        if (JSON.stringify(readList(root, slug) ?? null) !== seen) throw new Error(`the list ${slug} changed while it was open`);
-          const { automations, tasks, folder: _folder, slug: _slug, prefix, next, ...rest } = data as Json;
-          const listId = (existing?.list_id
-            ?? Number(root.db.query("INSERT INTO task_lists (folder, slug, prefix, next, data) VALUES (?, ?, ?, ?, ?) RETURNING list_id")
-              .get(loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
-          root.db.run("UPDATE task_lists SET folder = ?, slug = ?, prefix = ?, next = ?, data = ? WHERE list_id = ?",
-            loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
-          // The list's automations are rows of their own, replaced whole with the list.
-          root.db.run("DELETE FROM automations WHERE list_id = ?", listId);
-          const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, data) VALUES (?, ?, ?, ?)");
-          (automations ?? []).forEach((automation: Json, position: number) =>
-            insertAutomation.run(listId, position, automation?.id ?? null, JSON.stringify(automation)));
-          root.db.run("DELETE FROM tasks WHERE list_id = ?", listId);
-          const insert = root.db.query(`INSERT INTO tasks (list_id, id, ${TASK_INDEX.join(", ")}, data)
-            VALUES (?, ?, ${TASK_INDEX.map(() => "?").join(", ")}, ?)`);
-          for (const task of tasks) insert.run(listId, task.id, ...rowOf(task), JSON.stringify(task));
-      })();
-    },
+    close: (commit = true) => { if (commit) flush(); },
+    flush,
   };
 }
