@@ -2068,6 +2068,7 @@ export class CollieService {
             flags: {
               summary: argValue(rest, "--summary"), details: argValue(rest, "--details"),
               proof: argValue(rest, "--proof"), agentsMd: argValue(rest, "--agents-md"),
+              verdict: argValue(rest, "--verdict"),
             },
             artifactsDir: artifactsDir(),
             ...(this.#options.now ? { now: this.#options.now().getTime() } : {}),
@@ -2705,6 +2706,23 @@ export class CollieService {
           });
         } catch (error) {
           console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
+        }
+        // A review that did not pass ends here: its verdict is the delivery, and nobody waits on a
+        // person for a round that is already answered. A pass stays ready for the person to accept.
+        if (decision.run?.kind === "review" && receipt.verdict === "fail") {
+          try {
+            await completeTask({
+              root: storeRoot(this.#options.taskStore.dir, this.db),
+              folder: folder ?? await this.#taskFolder(decision),
+              ref: receipt.task.id,
+              kind: "done",
+              doneBy: "system",
+              ...(this.#options.now ? { now: this.#options.now() } : {}),
+              run: this.#run(),
+            });
+          } catch (error) {
+            console.error(`collie review close failed: ${error instanceof Error ? error.message : error}`);
+          }
         }
       }
     }

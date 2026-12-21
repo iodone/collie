@@ -247,6 +247,29 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
   // a Task past the cap stops refusing a second one beside it.
   const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
+  // An event starts a new round. While the previous round's Task is still running this one is not
+  // dispatched at all: two agents on one object is never what an event asked for. A receipt is
+  // not an event about an object — it reports work under way and continues it.
+  const isEvent = origin === "event" && aboutOf(input) !== "receipt";
+  if (isEvent) {
+    const running = boundTasks(
+      activeAll.filter((item: Json) => item.task_state === "running")
+        .map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: "running" })),
+      input.object, options.taskObjects ?? {},
+    );
+    if (running.length) {
+      const candidate = buildDecision(dispatch, { ...options, origin }, at, input.id ?? null, {
+        why: `上一轮 ${running.join("、")} 还在跑，这一轮不派`.slice(0, 140),
+        actions: [{ kind: "noop", risk_tags: [] }],
+        run: { kind: "build", task_ref: null },
+      }, nextRound(), "system");
+      const decision = applyGuard(candidate, ruleset, { authoritative: { hops: input.hops ?? 0 } }).decision;
+      const result = { decision, request: null, message: null };
+      assertValid(result, "urn:collie:assistant-result:v1");
+      ledger.append("decision", decision);
+      return result;
+    }
+  }
   const active = activeAll.slice(0, RECENT_DECISIONS_MAX);
   // A source declares the current version of what it talks about; a Task declares what it covered.
   // Same kind and different value means the Task's conclusion is out of date.
@@ -347,6 +370,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     if (spawns.length > 1) throw new Error("a Decision allows one spawn_task action");
     const continuation = proposal.run?.task_ref != null || proposal.supersedes_ref != null;
     if (continuation && proposal.run?.task_ref == null) throw new Error("continuation requires run.task_ref");
+    if (isEvent && continuation) throw new Error("an event starts a new round; it cannot continue a Task");
     if (continuation && spawns.length) throw new Error("continuation cannot spawn_task; continue the existing Task");
     // What an input is about decides what may be done with it. A receipt reports work already
     // under way: it can be continued, delivered, answered or left, never turned into a second
@@ -357,7 +381,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
-    if (staleRefs.length && !continuesStale && !outputRequest) {
+    if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
@@ -374,7 +398,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const subject = declared && typeof declared.kind === "string" ? declared : input.object;
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
-    const bound = spawns.length && !outputRequest
+    const bound = spawns.length && !outputRequest && !isEvent
       ? boundTasks(
         activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
         subject,

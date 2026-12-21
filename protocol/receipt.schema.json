@@ -36,6 +36,10 @@
       "const": "collie task ready",
       "description": "回执来源，冻结为 collie task ready。冻结它意味着：走这个 schema 的回执只能来自那三件套，不能来自截屏、日志尾巴或最后一条消息。"
     },
+    "verdict": {
+      "enum": ["pass", "fail"],
+      "description": "这一轮自己的结论：pass 通过，fail 不通过。只在交付带结论时有（collie task ready --verdict）。review 的 fail 由 service 直接收尾，不等人。"
+    },
     "task": {
       "type": "object",
       "additionalProperties": false,

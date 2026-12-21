@@ -18,7 +18,7 @@ import { resolveFolder } from "./task-show.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 
-export type ReadyFlags = { summary?: string; details?: string; proof?: string; agentsMd?: string };
+export type ReadyFlags = { summary?: string; details?: string; proof?: string; agentsMd?: string; verdict?: string };
 export type ReadyOptions = {
   /** Herdr's window, as far as renaming a tab goes; this machine's when it is not given. */
   window?: Window;
@@ -36,6 +36,10 @@ const git = (cwd: string, ...args: string[]): { ok: boolean; out: string } => {
 
 export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
   const { flags } = options;
+  const verdict = flags.verdict ? String(flags.verdict) : null;
+  if (verdict !== null && verdict !== "pass" && verdict !== "fail") {
+    throw new Error("ready --verdict takes pass or fail");
+  }
   // Refused before anything changes.
   const said = String(flags.summary ?? "").split(/\s+/).filter(Boolean).join(" ");
   if (said.length > SUMMARY_MAX) {
@@ -84,6 +88,7 @@ export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
     task.summary = said;
     task.details = details || null;
     task.proof = proof;
+    if (verdict) task.verdict = verdict; else delete task.verdict;
     const note = String(flags.agentsMd ?? "").split(/\s+/).filter(Boolean).join(" ");
     if (note) task.agents_md = note.slice(0, 300);
     for (const key of ["attention", "retry", "back"]) delete task[key];

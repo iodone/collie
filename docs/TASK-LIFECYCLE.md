@@ -49,7 +49,7 @@ Task ready ─────▶ Receipt ─────▶ service ─────
 - 续接同一工作时写入新的不可变 Decision，引用同一个 Task；不得修改被替代的 Decision，也不得重复创建 Task。
 - 新 Decision 可用 `supersedes_ref` 指向被替代的 Decision。被替代内容只保留历史，不形成新的活跃 Inbox 条目。
 - 已 `done` 的 Task 不重新打开；后续工作由新的 Decision 建立执行关系。
-- `ready` 表示本轮交付完成，不代表结果已被接受；`done` 表示执行记录已经终结。
+- `ready` 表示本轮交付完成，不代表结果已被接受；`done` 表示执行记录已经终结。review 的交付带 verdict：`fail` 由 service 在回执之后直接收成 `done`（`done_by: system`），`pass` 留在 `ready`。
 
 ## 3. Inbox 收录与 Inbox 一级状态
 

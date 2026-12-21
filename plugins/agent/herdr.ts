@@ -175,6 +175,7 @@ export async function waitForHerdrReceipt(
       return typeof path === "string" && path ? [`file:${path}`] : [];
     });
     const refs = [...new Set([...commits, ...files])] as string[];
+    const verdict = evidence.verdict === "pass" || evidence.verdict === "fail" ? evidence.verdict : undefined;
 
     return {
       id: receiptId(),
@@ -194,6 +195,7 @@ export async function waitForHerdrReceipt(
         advanced: previousState !== "ready",
         verdict: "advanced",
       },
+      ...(verdict ? { verdict } : {}),
       summary,
       details,
       proof: {
