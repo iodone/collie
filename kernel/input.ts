@@ -18,6 +18,13 @@ export interface HumanInput {
 }
 
 /** The one envelope for a person's words: an input like any other. */
+/** The input schema's title rule: one line, no braces, not starting with whitespace or `-`. A title
+ *  is handed to `collie task add` as an argument, so a brace reads as a template and a leading dash
+ *  as an option. Text that breaks the rule is replaced by the fallback, never rejected: the words
+ *  themselves are the message. */
+export const titleOf = (asked: string, fallback: string): string =>
+  /^(?![\s-])[^{}\r\n]{1,80}$/.test(asked) ? asked : fallback;
+
 export function humanInput(input: HumanInput): Json {
   return {
     id: input.id,

@@ -686,6 +686,17 @@ describe("service review regressions", () => {
     expect(restarted.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
   });
 
+  test("a reply whose words break the title rule is still recorded", async () => {
+    const dir = scratch();
+    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] }, decide: () => question("Choose one") });
+    const committed = await service.chatTurn({ space: "collie", turn_id: "turn-title-rule-request", message: "Choose one" });
+    const words = '{\n  "path": "olap/sol-datum",\n}';
+    await service.reply({ request_id: committed.request!.id, message: words, turn_id: "turn-title-rule-answer" });
+    const [recorded] = service.ledger.inputs.filter((message) => message.reply);
+    expect(recorded.title).toBe("Reply");
+    expect(recorded.reply.message).toBe(words);
+  });
+
   test("a late accept during snooze remains unauthorized after the snooze expires", async () => {
     const dir = scratch();
     const payload = join(dir, "payload.json");

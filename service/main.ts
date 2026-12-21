@@ -7,7 +7,7 @@ import type { Database } from "bun:sqlite";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { pointsAtOf, receiptOf } from "../kernel/ledger.ts";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
-import { humanInput } from "../kernel/input.ts";
+import { humanInput, titleOf } from "../kernel/input.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type AssistantResult } from "../kernel/assistant.ts";
 import { aboutOf, factRef, laneKeyFor, occurrenceKey, parseFactRef } from "../kernel/input-shape.ts";
 import { briefText } from "../kernel/brief.ts";
@@ -1418,8 +1418,7 @@ export class CollieService {
     if (input.repodir !== undefined) assertRepodir(input.repodir);
     const turnId = input.turn_id ?? ledgerId("turn");
     const turnKey = `human:turn:${turnId}`;
-    const asked = input.title ?? words.split("\n")[0].trim();
-    const title = /^(?![\s-])[^{}\r\n]{1,80}$/.test(asked) ? asked : "human turn";
+    const title = titleOf(input.title ?? words.split("\n")[0].trim(), "human turn");
 
     const previous = this.ledger.byKey("input", turnKey).at(0);
     let message = previous;
@@ -2508,7 +2507,8 @@ export class CollieService {
       const body = JSON.stringify(reply);
       message = humanInput({
         id, space, key: `human:reply:${input.turn_id}`,
-        title: (words || input.option || "Reply").slice(0, 80),
+        // The words are the message; a title is only a one-line label the schema accepts.
+        title: titleOf((words || input.option || "Reply").split("\n")[0].replace(/\s+/g, " ").trim().slice(0, 80), "Reply"),
         dataRef, dataDigest: `sha256:${createHash("sha256").update(body).digest("hex")}`, at,
         content: body,
         ...(linked?.repodir ? { repodir: linked.repodir } : {}),
@@ -2684,7 +2684,7 @@ export class CollieService {
         // Where it came from, and the namespace a Decision's key is derived from: Collie's own task layer.
         id: receipt.id, source: "collie", key: receipt.id,
         object: { kind: "task", id: receipt.task.id },
-        title: receipt.summary, data_ref: factRef("input", receipt.id),
+        title: titleOf(String(receipt.summary ?? "").split("\n")[0].trim(), "receipt"), data_ref: factRef("input", receipt.id),
         data_digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
         content: body,
         hops: decision.occurrence.hops, received_at: receipt.received_at,
