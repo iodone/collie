@@ -193,19 +193,19 @@ collie question answer \
   --turn-id turn-129
 ```
 
-Request 是独立、不可变的人类输入请求，包含 `kind: question | approval`、稳定 `request_id`、prompt、可选 `context_ref`、Task / Receipt refs、`action_ref` 和 `supersedes_ref`。`context_ref` 指向 UI 用于推导建议的不可变来源 facts。Question Request 可以不关联 Task 或 Decision；Approval Request 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。Request 不是 Decision action，也不保存 reply options 或 Suggestions。
+问人是一条不可变的 Decision：它的 `actions` 里带一个 `kind: "ask"` 的 action，`ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`。没有独立的 Request fact——`request_id` 就是这条 Decision 的 id（`dc_…`），`supersedes_ref` 也在 Decision 上。`context_ref` 指向 UI 用于推导建议的不可变来源 facts。question ask 可以不关联 Task；approval ask 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。ask 不保存 reply options 或 Suggestions。
 
-Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task_ref`、`receipt_ref`、`option`、`message`、`snooze_until` 和幂等 `turn_id`。回答 Request 时携带匹配的 `request_id`；普通 Task steering 不需要 `request_id`。`later` 是带 `snooze_until` 的 Reply，到期后同一 Request 重新成为 pending。
+Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task_ref`、`receipt_ref`、`option`、`message`、`snooze_until` 和幂等 `turn_id`。回答一条 ask Decision 时携带匹配的 `request_id`（= 那条 Decision 的 id）；普通 Task steering 不需要 `request_id`。`later` 是带 `snooze_until` 的 Reply，到期后同一条 ask 重新成为 pending。
 
-Inbox active items 来自 Task 和 pending Requests。匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze，不是 final。Pending Request 是没有 final Reply、未被后续 Request 的 `supersedes_ref` 取代，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）的 Request。snooze 到期后同一 Request 重新 pending，即使 later Reply 仍存在。
+Inbox active items 来自 Task 和 pending ask Decisions。匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze，不是 final。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。
 
-orphan Task 和没有 Task 或 Decision 的有效 Question Request 都保持可见；Assistant 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending Request；仅 Task done 但仍有 pending Request 时不是 Settled。
+orphan Task 和没有 Task 的有效 question ask 都保持可见；Assistant 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending ask；仅 Task done 但仍有 pending ask 时不是 Settled。
 
-所有 Suggestions（包括 Accept / Reply / Archive 和 Request custom choices）都只在 render-time 根据当前 Task / Request context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。
+所有 Suggestions（包括 Accept / Reply / Archive 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。
 
-Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，无需先创建 Request。Accept / Archive 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 才回答 Request，或由显式后续 Request 的 `supersedes_ref` 取代。未如此处理的 linked Request 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
+Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，无需先问人。Accept / Archive 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。未如此处理的 linked ask 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
 
-Card 只是 Task、Request、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Inbox 条目。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed Request 的 late Replies 只保留为历史，绝不执行 guarded action。
+Card 只是 Task、ask Decision、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Inbox 条目。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不执行 guarded action。
 
 #### Retry delivery
 
@@ -213,7 +213,7 @@ Card 只是 Task、Request、Reply、Receipt、Delivery、live-agent 事实和 U
 collie decision deliver --decision dc_...
 ```
 
-当不可变 Decision 含 `emit_command`，service guard 为其精确 action 创建 Approval Request。只有 Approval Request 仍 current、unsuperseded、未 snooze 且有效，并收到通过 `request_id + action_ref` 校验的结构化 final Reply 后，service 才自动 delivery。失败时该命令只重试同一已授权 `emit_command`，并在重试时重新确认同一授权仍有效；不会重新解释授权、修改 Decision 或推进 Task。对 superseded 或 snoozed Request 的 late Replies 仅是历史，不能触发 delivery。merge / comment 等结果来自独立 Delivery facts，Task `done` 不隐式交付或关闭 PR。
+当不可变 Decision 含 `emit_command`，service guard 为其精确 action 追加一条带 approval ask 的 Decision。只有那条 ask 仍 current、unsuperseded、未 snooze 且有效，并收到通过 `request_id + action_ref` 校验的结构化 final Reply 后，service 才自动 delivery。失败时该命令只重试同一已授权 `emit_command`，并在重试时重新确认同一授权仍有效；不会重新解释授权、修改 Decision 或推进 Task。对 superseded 或 snoozed ask 的 late Replies 仅是历史，不能触发 delivery。merge / comment 等结果来自独立 Delivery facts，Task `done` 不隐式交付或关闭 PR。
 
 ### 3.5 `collie inbox show`
 
@@ -273,7 +273,7 @@ collie inbox adopt \
 
 `<task>` 可以是 canonical ref（`COLL-42`），也接受 `4`、`#4`、`hat-4` 与 `<slug>#4`（`kernel/task-ref.ts`）；Receipt / Artifact / Reply 里记录的是 canonical ref。`collie task` 将十二个子命令统一交给 service，由 service 的 flow 执行（`service/flows/task-*`）。公开命令的单一清单是 `protocol/task-commands.json`；`collie task ... --help` 在本地打印 usage，不进入 service。未传 `--folder` 时 CLI 补当前目录，保证 service 在正确的项目目录解析 Task。
 
-`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，ready 已写入但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收条目、接受 Task 或清除 活跃条目。普通 ready 验收由 Task + Receipt 直接推导，不需要 Request。
+`ready` 是每轮交付的幂等边界：service 以 `task_ref + ready_at` 防止重复 Receipt，ready 已写入但 Receipt 未提交时可重试补齐。orphan Task 在状态变更前先 adopt；`list / show` 不产生隐式状态变化。恢复扫描遇到 `progress.advanced=false` 的非推进重复 Receipt 时，只保留 Receipt 用于去重；它不得移除 ready 验收条目、接受 Task 或清除 活跃条目。普通 ready 验收由 Task + Receipt 直接推导，不需要问人。
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
@@ -289,7 +289,7 @@ collie task ready COLL-42 \
   --proof "art-login-proof-a1b2"
 ```
 
-人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先创建 Request 或新 Decision。finalization 不隐式解决或取代 linked Requests；只有显式 final non-later Reply 或显式 superseding Request 才能改变其 pending 状态。Task done 但仍有 current pending Request 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 Approval Request，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
+人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Task done 但仍有 current pending ask 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
 Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Item 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 
@@ -366,7 +366,7 @@ collie machine tell <target> "<text>"
 - 错误正文在 stderr；Assistant 应把错误原文交回，不要根据聊天记忆伪造成功。
 - 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。
 - `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 拉取，没有定时轮询：一次拉取由 `POST /source/poll` 触发（设置页的 Poll now，或 `collie api POST /source/poll`）。
-- 当前格式是不可变 Decision / Request / Reply 与四态 Task。
+- 当前格式是不可变 Decision（含 ask）/ Reply 与四态 Task。
 
 ## 9. 相关文档
 
