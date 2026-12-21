@@ -13,8 +13,14 @@ export function terminalRoleName(terminal, task = null) {
   return roleName(role, ref);
 }
 
-export function taskAgentName(terminal) {
+export function taskAgentName(terminal, all = []) {
   const role = terminal?.labels?.[LABELS.role];
+  const task = terminal?.labels?.[LABELS.task] ?? null;
+  // The Task's own terminal drives it; one launched from another of its terminals is a worker,
+  // whatever role label it carries — a sub-agent usually carries none, and read by label alone it
+  // becomes a second driver.
+  const parent = terminal?.parent ? all.find((k) => k.address === terminal.parent) : null;
+  const worker = Boolean(parent && task && parent.labels?.[LABELS.task] === task);
   const primary = !role || ["driver", "worker", "helper"].includes(role);
-  return roleName(primary ? "driver" : role, terminal?.ref ?? taskRefFromName(terminal?.name));
+  return roleName(primary ? (worker ? "worker" : "driver") : role, terminal?.ref ?? taskRefFromName(terminal?.name));
 }
