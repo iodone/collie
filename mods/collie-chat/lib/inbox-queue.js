@@ -256,21 +256,29 @@ export function taskTarget(work, groups, detail = null) {
   };
 }
 
-const driverRole = (role) => !role || role === "driver" || role === "worker";
+// A Task's terminals are its driver and the workers it launched. A terminal is a worker when it
+// hangs under another of the Task's own terminals, or when its role label says so; the driver is
+// the one the service started. Read by label alone, a sub-agent launched from the driver — it
+// usually carries no role of its own — becomes a second driver: no tab of its own, and the Driver
+// tab it does open is taken back. Open terminals get dynamic tabs; closed ones stay in Detail.
+const helperRole = (role) => Boolean(role) && role !== "driver" && role !== "worker";
 
-// Open role terminals get dynamic tabs. Closed terminals remain available through Detail history.
 export function taskAgents(target, terms = []) {
   const key = target?.key;
   const label = key ? `${key.slug}#${key.id}` : null;
+  const own = new Set(label ? terms.filter((term) => term.labels?.[LABELS.task] === label).map((term) => term.address) : []);
+  const isWorker = (address, parent, role) => address !== target?.terminal
+    && (Boolean(parent && own.has(parent)) || helperRole(role));
   const byAddress = new Map();
   for (const raw of Array.isArray(target?.live) ? target.live : []) {
-    const agent = typeof raw === "string" ? { address: raw, role: "worker" } : raw;
-    if (agent?.address) byAddress.set(agent.address, agent);
+    const agent = typeof raw === "string" ? { address: raw } : raw;
+    if (agent?.address && isWorker(agent.address, agent.parent, agent.role)) byAddress.set(agent.address, agent);
   }
   if (label) for (const term of terms) {
     if (term.state !== "live" || term.labels?.[LABELS.task] !== label || !currentTerminal(target, term)) continue;
+    if (!isWorker(term.address, term.parent, term.labels?.[LABELS.role])) continue;
     const old = byAddress.get(term.address) ?? {};
-    byAddress.set(term.address, { ...old, address: term.address, role: old.role ?? term.labels?.[LABELS.role] ?? "worker", status: old.status ?? term.status });
+    byAddress.set(term.address, { ...old, address: term.address, role: old.role ?? term.labels?.[LABELS.role], status: old.status ?? term.status });
   }
-  return [...byAddress.values()].filter((agent) => agent.address && !driverRole(agent.role));
+  return [...byAddress.values()].filter((agent) => agent.address);
 }

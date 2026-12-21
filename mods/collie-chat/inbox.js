@@ -94,9 +94,12 @@ function copyTaskTitle(title, cx) {
   toast({ title: "Task name copied", body: String(title), level: "success" });
 }
 
+// A tab is named by its role: Driver, Reviewer, Verifier; a sub-agent with no role of its own is a
+// Helper. Two of one role are numbered.
 const roleTabName = (agent, agents) => {
-  const base = roleName(agent.role ?? "driver", agent.task ?? taskRefFromName(agent.name));
-  const same = agents.filter((item) => item.role === agent.role);
+  const roleOf = (item) => item.role ?? "helper";
+  const base = roleName(roleOf(agent), agent.task ?? taskRefFromName(agent.name));
+  const same = agents.filter((item) => roleOf(item) === roleOf(agent));
   return same.length <= 1 ? base : `${base} ${same.findIndex((item) => item.address === agent.address) + 1}`;
 };
 
@@ -1115,9 +1118,10 @@ export default class Inbox extends View {
     const live = isLive(target?.terminal);
     const helpers = taskAgents(target, this.agentTerms?.length ? this.agentTerms : terminals());
     const selected = shared("collie.item.agent") ?? null;
-    const selectedAgent = selected ? helpers.find((agent) => agent.address === selected) : null;
     const active = find(layout(), BODY)?.active ?? DETAIL;
-    const selectedEnded = selected && (!selectedAgent || (selectedAgent.state !== "finished" && !isLive(selected)));
+    // Only a terminal that is really gone takes the page back; an agent the tree has not listed
+    // yet is not an ended one.
+    const selectedEnded = Boolean(selected) && !isLive(selected);
     if (active === TERM && (selectedEnded || (!selected && !live))) cx.timer.after(0, () => showDetail());
     const shown = active === RECEIPTS ? "receipts" : active === DETAIL ? "detail" : selected ? `agent:${selected}` : "terminal";
     const segs = [
