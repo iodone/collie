@@ -817,9 +817,9 @@ export default class InboxSettings extends View {
     return v_flex()
       .child(pageHeading("Diagnostics", "Paths and service state; runtime data is not editable here."))
       .child(settingRow("Config directory", "Assistant, roles, ingress and workspace configuration.",
-        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim }))))
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.config/collie", { size: TEXT.label, color: t.dim, select: true }))))
       .child(settingRow("State directory", "Ledger, queue, ingress snapshot, pending notifications and the API address.",
-        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim }))))
+        div().text_size(TEXT.label).text_color(t.dim).child(copyable("~/.local/state/collie", { size: TEXT.label, color: t.dim, select: true }))))
       .child(settingRow("Event ingress", "Native POST /v1/ingress on the service's API, whose address is in api.json; external events are read from connections, never pushed.",
         div().text_size(TEXT.label).text_color(t.dim).child(copyable("api.json", { size: TEXT.label, color: t.dim }))));
   }
@@ -1067,7 +1067,7 @@ export default class InboxSettings extends View {
       .child(div().id("collie-settings-body").size_full().overflow_y_scroll()
         .child(div().px(28).py(22)
           .child(this.body(t))
-          .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1 }))))))
+          .when(this.error, (el) => el.child(div().pt(16).text_size(TEXT.label).text_color(t.ansi1).child(copyable(this.error, { color: t.ansi1, select: true }))))))
       .child(Scrollbar.vertical("collie-settings-body").absolute().inset_0())
       .when(Boolean(this.rotateApp), (el) => el.child(this.rotateDialog(t)));
     const card = v_flex().id("collie-settings").track_focus(this.handle).w_full().h_full().max_h(900).min_h(0)

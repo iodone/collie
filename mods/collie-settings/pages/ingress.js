@@ -33,7 +33,7 @@ export function appRow(owner, t, name, app, record = null) {
           .child(owner.appKeyAction(t, name, key))
           .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(into, { color: t.dim })))
           .when(Boolean(rest), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(rest, { color: t.dim })))))
-        .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1 })))))
+        .when(Boolean(record?.last_error), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${record.last_error}`, { color: t.ansi1, select: true })))))
       .child(iconButton(`app-remove-${name}`, "mods/collie-chrome/x.svg", (cx) => owner.removeApp(name, cx)));
 }
 
@@ -155,7 +155,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       .when(Boolean(others.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`其它仓库的映射：${others.join("，")}`, { color: t.dim }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
-      .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1 }))))
+      .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1, select: true }))))
 }
 
 export function exampleBox(owner, t, id, state, text, note) {
@@ -181,7 +181,7 @@ export function scopeGroup(owner, t, prefix, list, picked, open, onToggle, onPic
           .child(div().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable("Space id", { size: TEXT.body, color: t.foreground })))
           .child(div().text_size(TEXT.label).text_color(t.dim).truncate().child(copyable(picked?.folder ?? "no Space", { color: t.dim }))))
         .child(h_flex().gap(8).items_center()
-          .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(copyable(picked?.id ?? "—", { size: TEXT.id, color: t.foreground, mono: true })))
+          .child(div().font_family("JetBrains Mono").text_size(TEXT.id).text_color(t.foreground).child(copyable(picked?.id ?? "—", { size: TEXT.id, color: t.foreground, mono: true, select: true })))
           .when(Boolean(picked), (el) => el.child(copy))));
 }
 
@@ -274,7 +274,7 @@ export function pullPage(owner, t) {
       // Why a repository was not added: already listed, no connection yet, or a refused write.
       // Without this the button looks dead.
       .when(Boolean(owner.sourceError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1)
-        .child(copyable(`error: ${owner.sourceError}`, { color: t.ansi1 }))))
+        .child(copyable(`error: ${owner.sourceError}`, { color: t.ansi1, select: true }))))
 }
 
 export function pushPage(owner, t) {
@@ -299,6 +299,6 @@ export function pushPage(owner, t) {
         .child(iconButton("ingress-add-app", "mods/collie-chrome/plus.svg", (cx) => owner.createApp(cx))))
       .when(owner.appSpaceOpen, (el) => el.child(owner.spaceList(t, "ingress-app", list, picked, false,
         (id, cx) => { owner.pushSpace = id; owner.appSpaceOpen = false; cx.notify(); })))
-      .when(Boolean(owner.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${owner.appError}`, { color: t.ansi1 }))))
+      .when(Boolean(owner.appError), (el) => el.child(div().pb(6).text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${owner.appError}`, { color: t.ansi1, select: true }))))
       .child(owner.examples(t, first, listener, spaceId));
 }

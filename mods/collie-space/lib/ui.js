@@ -28,12 +28,13 @@ export const onStatus = () => status("onStatus");
 let textSeq = 0;
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
-export function copyable(value, { size = TEXT.label, color = null, mono = false } = {}) {
+// `select: false` by default: a TextView starts a selection on mouse-down, so selectable words
+// put an edit cursor wherever a click also means something (a tab, a row, a button). Pass
+// `select: true` for words a person copies and a click does nothing else (errors, ids, paths).
+export function copyable(value, { size = TEXT.label, color = null, mono = false, select = false } = {}) {
   if (typeof value !== "string") return value;
-  // A TextView shows the edit cursor, which is wrong inside a button, a tab or a row: the
-  // element that clicks decides the cursor, and this one only has to be selectable.
   let el = TextView.html(`ui-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
-    .selectable(true).cursor_default().text_size(size);
+    .selectable(select).cursor_default().text_size(size);
   if (color) el = el.text_color(color);
   return mono ? el.font_family("JetBrains Mono") : el;
 }
@@ -187,7 +188,7 @@ export function cardHeader(title, actions = []) {
 export function dialogFooter({ onCancel, primary, cancelLabel = "Cancel", note = "", error = false }) {
   const t = theme();
   return h_flex().h(H.lg).w_full().flex_none().gap(8).items_center()
-    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(copyable(note || "", { size: TEXT.label, color: error ? red() : t.dim })))
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(error ? red() : t.dim).child(copyable(note || "", { size: TEXT.label, color: error ? red() : t.dim, select: true })))
     .child(button("dialog-cancel", cancelLabel, { kind: "secondary", size: "lg", onClick: onCancel }))
     .when(Boolean(primary), (el) => el.child(button(primary.id ?? "dialog-primary", primary.label,
       { kind: primary.kind ?? "primary", size: "lg", disabled: primary.disabled, onClick: primary.onClick })));
