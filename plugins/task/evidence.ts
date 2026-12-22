@@ -40,6 +40,7 @@ export function evidenceOf(input: {
   const main = store.loc.folder;
   const proof = task.proof || findProof(artifactsOf(input.root, main, input.artifactsDir), store.ref(task));
   const out: Json = {
+    ...(task.verdict ? { verdict: task.verdict } : {}),
     summary: task.summary ?? null,
     details: task.details ?? null,
     proof: proof ?? null,

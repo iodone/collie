@@ -25,7 +25,7 @@
     "decision_ref": {
       "type": "string",
       "pattern": "^dc_[0-9a-z]{8,32}$",
-      "description": "产生这个任务的 Decision.id。回执不自己发起判断，它只喂给 coordinator 做下一步。"
+      "description": "产生这个任务的 Decision.id。回执不自己发起判断，它只喂给 assistant 做下一步。"
     },
     "received_at": {
       "type": "string",
@@ -35,6 +35,10 @@
     "origin": {
       "const": "collie task ready",
       "description": "回执来源，冻结为 collie task ready。冻结它意味着：走这个 schema 的回执只能来自那三件套，不能来自截屏、日志尾巴或最后一条消息。"
+    },
+    "verdict": {
+      "enum": ["pass", "fail"],
+      "description": "这一轮自己的结论：pass 通过，fail 不通过。只在交付带结论时有（collie task ready --verdict）。review 的 fail 由 service 直接收尾，不等人。"
     },
     "task": {
       "type": "object",
@@ -51,7 +55,7 @@
         "space": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
-          "description": "任务所在的 space。回执回到这个 space 的 coordinator，跨 space 不自动协调。"
+          "description": "任务所在的 space。回执回到这个 space 的 assistant，跨 space 不自动协调。"
         },
         "state": {
           "const": "ready",
@@ -59,7 +63,7 @@
         },
         "previous_state": {
           "enum": ["todo", "running", "ready"],
-          "description": "上一个持久 Task 状态；working 等仅是 Work/live 投影，不进入 Task 事实。"
+          "description": "上一个持久 Task 状态；working 等仅是 live 投影，不进入 Task 事实。"
         },
         "state_changed_at": {
           "type": "string",

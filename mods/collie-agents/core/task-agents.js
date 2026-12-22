@@ -1,14 +1,14 @@
 // A Task terminal started with --outlive-parent keeps working after the terminal that
-// launched it is gone, so the Agents view has to place it: its herdr.coordinator label
-// names the Coordinator tab it was started from, and that tab's Coordinator is the agent
-// it reports to. Only when no Coordinator is left to hang it under does it get a row of
+// launched it is gone, so the Agents view has to place it: its herdr.assistant label
+// names the Assistant tab it was started from, and that tab's Assistant is the agent
+// it reports to. Only when no Assistant is left to hang it under does it get a row of
 // its own, so a live Driver never disappears from the list.
 import { statusWord } from "./terminal-status.js";
 import { LABELS } from "./labels.js";
 
 export { statusWord };
 
-// Re-parents a live Task terminal whose parent is gone onto its Coordinator, leaving every
+// Re-parents a live Task terminal whose parent is gone onto its Assistant, leaving every
 // other terminal — and every Task terminal that still has a live parent — untouched.
 export function withTaskParents(all) {
   const byAddr = new Map(all.map((t) => [t.address, t]));
@@ -16,12 +16,12 @@ export function withTaskParents(all) {
   const byTab = new Map();
   const bySpace = new Map();
   for (const t of live.values()) {
-    const tab = t.labels?.[LABELS.coordinatorTab];
+    const tab = t.labels?.[LABELS.assistantTab];
     if (tab) byTab.set(tab, t.address);
-    const space = t.labels?.[LABELS.coordinatorSpace];
-    if (space && t.labels?.[LABELS.role] === "coordinator") bySpace.set(space, t.address);
+    const space = t.labels?.[LABELS.assistantSpace];
+    if (space && t.labels?.[LABELS.role] === "assistant") bySpace.set(space, t.address);
   }
-  // A Coordinator that already reports to this terminal would close a loop the tree walk
+  // A Assistant that already reports to this terminal would close a loop the tree walk
   // could never leave, so it is never made its parent.
   const reportsTo = (from, target) => {
     const seen = new Set();
@@ -34,7 +34,7 @@ export function withTaskParents(all) {
   return all.map((t) => {
     if (t.state !== "live" || !t.labels?.[LABELS.task]) return t;
     if (t.parent && live.has(t.parent)) return t;
-    const coord = byTab.get(t.labels[LABELS.coordinator]) ?? bySpace.get(t.labels[LABELS.taskSpace]);
+    const coord = byTab.get(t.labels[LABELS.assistant]) ?? bySpace.get(t.labels[LABELS.taskSpace]);
     if (!coord || coord === t.address || coord === t.parent || reportsTo(coord, t.address)) return t;
     return { ...t, parent: coord };
   });
@@ -43,7 +43,7 @@ export function withTaskParents(all) {
 // Rows for the Task terminals that still have no listed parent after withTaskParents():
 // neither a pane agent, nor Chat-parked, nor pane-owned, nor a child of a listed agent.
 // `subrows` is false when the sidebar is too narrow to draw a tree at all: a Driver that
-// would hang under its Coordinator then needs a row of its own, or it would vanish.
+// would hang under its Assistant then needs a row of its own, or it would vanish.
 export function taskAgentRows(all, known, own, spaceNames = new Map(), subrows = true) {
   const out = [];
   for (const k of all) {

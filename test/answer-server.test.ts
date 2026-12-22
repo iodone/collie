@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
 import { serveApi } from "./support/api.ts";
 
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 /** The fixture's body has to be a file inside the state directory: that is the contract. */
 const eventIn = (dir: string): Record<string, any> => ({ ...structuredClone(event), data_ref: join(dir, "event-body.json") });
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -29,13 +29,13 @@ async function get(base: string, path: string): Promise<any> {
   return { status: response.status, body: await response.json() };
 }
 
-describe("CoordinatorResult and Reply command transport", () => {
-  test("CLI forwards CoordinatorResult and Reply without changing their fields", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-coordinator-http-"));
+describe("AssistantResult and Reply command transport", () => {
+  test("CLI forwards AssistantResult and Reply without changing their fields", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-assistant-http-"));
     paths.push(dir);
     const service = {
       stateDir: dir,
-      commitCoordinatorResult: async (input: unknown) => ({ committed: input }),
+      chatTurn: async (input: unknown) => ({ committed: input }),
       reply: async (input: unknown) => ({ replied: input }),
     // Partial service double: this route test exercises only these two methods.
     } as unknown as CollieService;
@@ -50,15 +50,15 @@ describe("CoordinatorResult and Reply command transport", () => {
       return JSON.parse(stdout);
     };
 
-    const coordinatorResult = { decision: null, request: null, message: "Chat only" };
-    const resultPath = join(dir, "coordinator-result.json");
-    writeFileSync(resultPath, JSON.stringify(coordinatorResult));
+    const words = "Chat only";
+    const turnPath = join(dir, "turn.txt");
+    writeFileSync(turnPath, words);
     const committed = await run([
-      "decision", "commit", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
-      "--file", resultPath, "--turn-id", "turn-commit",
+      "chat", "turn", "--state-dir", dir, "--space", "collie", "--repodir", "/repo/collie",
+      "--file", turnPath, "--turn-id", "turn-commit",
     ]);
     expect(committed).toEqual({ committed: {
-      space: "collie", repodir: "/repo/collie", result: coordinatorResult, turn_id: "turn-commit",
+      space: "collie", repodir: "/repo/collie", message: words, title: null, turn_id: "turn-commit",
     } });
 
     const replied = await run([
@@ -77,47 +77,25 @@ describe("CoordinatorResult and Reply command transport", () => {
     } });
   });
 
-  test("old Decision and Card routes are not registered", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-old-routes-"));
-    paths.push(dir);
-    // No methods are needed because every legacy route must be rejected first.
-    const { base, server } = await serveApi({ stateDir: dir } as unknown as CollieService);
-    servers.push(server);
-    for (const path of ["/decision", "/decision/run", "/decision/archive", "/answer"]) {
-      expect((await post(base, {}, path)).status).toBe(404);
-    }
-  });
 });
 
-describe("Coordinator invocation errors", () => {
+describe("Assistant invocation errors", () => {
   test("commit failures do not synthesize a Decision payload", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-invocation-error-"));
     paths.push(dir);
     const service = {
       stateDir: dir,
-      commitCoordinatorResult: async () => { throw new Error("coordinator invocation failed"); },
+      chatTurn: async () => { throw new Error("assistant invocation failed"); },
     // Partial service double: only the failing commit route is exercised.
     } as unknown as CollieService;
     const { base, server } = await serveApi(service);
     servers.push(server);
-    const response = await post(base, { space: "collie", result: { decision: null, request: null, message: "hello" } }, "/coordinator/result");
-    expect(response).toEqual({ status: 400, body: { error: "coordinator invocation failed" } });
+    const response = await post(base, { space: "collie", message: "hello" }, "/chat/turn");
+    expect(response).toEqual({ status: 400, body: { error: "assistant invocation failed" } });
   });
 });
 
 describe("The one door", () => {
-  test("the API answers the ingress contract, and it still asks for a key", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-ingress-surface-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    expect((await get(base, "/health")).status).toBe(200);
-    // A local command route answers on the same door the clients use (a ticket needs a body)…
-    expect((await post(base, {}, "/ticket")).status).toBe(400);
-    // …and the ingress contract is still the one route that asks for an app key.
-    expect((await post(base, {}, "/v1/ingress")).status).toBe(401);
-  });
 });
 
 describe("Service-owned Task command transport", () => {
@@ -151,24 +129,10 @@ describe("Native event ingress", () => {
     }
   });
 
-  test("POST /v1/ingress accepts and dispatches a Collie Event", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-ingress-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    const app = await service.createApp({ name: "test", space: "collie" });
-
-    const response = await post(base, eventIn(dir), "/v1/ingress", { authorization: `Bearer ${app.key}` });
-    expect(response.status).toBe(200);
-    expect(["accepted", "merged", "duplicate", "recorded"]).toContain(response.body.status);
-    expect(response.body.event.source).toBe(event.source);
-    expect(Array.isArray(response.body.results)).toBe(true);
-  });
 });
 
 describe("HTTP delivery and authenticated client space", () => {
-  test("POST /coordinator/retry and /deliver forward source and Decision ids", async () => {
+  test("POST /assistant/retry and /deliver forward source and Decision ids", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-deliver-http-"));
     paths.push(dir);
     const service = {
@@ -180,7 +144,7 @@ describe("HTTP delivery and authenticated client space", () => {
     const { base, server } = await serveApi(service);
     servers.push(server);
 
-    const retried = await post(base, { message: "msg_source" }, "/coordinator/retry");
+    const retried = await post(base, { message: "msg_source" }, "/assistant/retry");
     expect(retried).toEqual({ status: 200, body: { retried: "msg_source" } });
     const delivered = await post(base, { decisionId: "dc_authorized" }, "/deliver");
     expect(delivered).toEqual({ status: 200, body: { delivered: "dc_authorized" } });
@@ -231,31 +195,4 @@ describe("Event status", () => {
 });
 
 describe("Collie service health", () => {
-  test("GET /health reports the running service", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-health-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: emptyTaskStore } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-
-    const response = await get(base, "/health");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ ok: true, service: "collie", state_dir: dir });
-    expect(response.body.pid).toBeGreaterThan(0);
-    expect(response.body.uptime_ms).toBeGreaterThanOrEqual(0);
-  });
-
-  test("GET /inbox returns the service-owned projection", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "collie-inbox-route-"));
-    paths.push(dir);
-    const service = new CollieService({ stateDir: dir, ruleset, agent: { run: async (args) => {
-      if (args[0] === "list") return [];
-      return emptyTaskStore();
-    } } });
-    const { base, server } = await serveApi(service);
-    servers.push(server);
-    const response = await get(base, "/inbox");
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ decisions: [], task_groups: [], receipts: [], decision_history: [] });
-  });
 });

@@ -166,7 +166,7 @@ export async function syncMachine(input: {
 }
 
 /** Every connected machine (or those named), all at once: {version, machines: [...]}; what it
- *  found is kept in the machines pass's own state, under that state's span. */
+ *  found is kept in the machines pass's own state. */
 export async function sync(input: {
   root: StoreRoot; run: RuntimeRunner; now: number; home?: string; remote?: Remote;
   names?: string[]; op?: "check" | "install"; force?: boolean;

@@ -33,7 +33,7 @@ describe("playbook verify", () => {
       collaboration: new CollaborationRegistry(dir),
       workspaces: { verify: { folder: dir } },
     });
-    await service.createTicket({ space: "verify", title: "verify task", brief: "check", kind: "build" });
+    await service.inboxCreate({ space: "verify", title: "verify task", brief: "check", kind: "build" });
     expect(agent.calls[0]).not.toContain("verify=on");
     expect(agent.calls[0]).not.toContain("review=on");
   });
@@ -58,11 +58,12 @@ describe("playbook verify", () => {
       collaboration: new CollaborationRegistry(dir),
       workspaces: { verify: { folder: dir } },
     });
-    await service.createTicket({ space: "verify", title: "runner task", brief: "check", kind: "build" });
-    expect(service.ledger.events).toHaveLength(0);
-    expect(service.ledger.messages).toHaveLength(2);
-    expect(service.ledger.messages[0].source).toBe("human");
-    expect(service.ledger.messages[1].source).toBe("collie");
+    await service.inboxCreate({ space: "verify", title: "runner task", brief: "check", kind: "build" });
+    // Nothing from an external system: the item is a person's input, the ready one the task layer's.
+    expect(service.ledger.inputs.filter((input) => !["human", "collie"].includes(input.source))).toHaveLength(0);
+    expect(service.ledger.inputs).toHaveLength(2);
+    expect(service.ledger.inputs[0].source).toBe("human");
+    expect(service.ledger.inputs[1].source).toBe("collie");
     expect(agent.calls[0]).toContain("--agent");
     expect(agent.calls[0]).toContain("codex");
     expect(agent.calls[0]).toContain("--model");

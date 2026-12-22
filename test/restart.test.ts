@@ -2,14 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findLog, parseTemplate, restartCoordinator, withoutSystemPrompt } from "../plugins/herdr/restart.ts";
+import { findLog, parseTemplate, restartAssistant, withoutSystemPrompt } from "../plugins/herdr/restart.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
 // Restarting an agent in its tab: the screen is saved, the handoff names its log and its workers,
 // the new terminal starts, and the old one is ended.
 const NOW = 1_700_000_000_000;
 
-describe("a coordinator restart", () => {
+describe("a assistant restart", () => {
   const sandbox = () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-restart-"));
     const home = join(dir, "home");
@@ -22,9 +22,9 @@ describe("a coordinator restart", () => {
   test("a template's command and body, a resumed argv and a session log are read as the vendored adapter reads them", () => {
     const { dir, home } = sandbox();
     try {
-      const template = join(home, ".config", "herdr-core", "templates", "coordinator.md");
-      writeFileSync(template, "---\nname: coordinator\ndescription: x\ncommand: exec claude --model sonnet\n---\nYou are the Coordinator.\n");
-      expect(parseTemplate(template)).toEqual({ command: "exec claude --model sonnet", body: "You are the Coordinator.\n" });
+      const template = join(home, ".config", "herdr-core", "templates", "assistant.md");
+      writeFileSync(template, "---\nname: assistant\ndescription: x\ncommand: exec claude --model sonnet\n---\nYou are the Assistant.\n");
+      expect(parseTemplate(template)).toEqual({ command: "exec claude --model sonnet", body: "You are the Assistant.\n" });
       writeFileSync(template, "No front matter here.\n");
       expect(parseTemplate(template)).toEqual({ command: "", body: "No front matter here.\n" });
       expect(parseTemplate(join(dir, "missing.md"))).toBeNull();
@@ -45,14 +45,14 @@ describe("a coordinator restart", () => {
   test("the tab's screen is saved, its workers are named, the new agent starts and the old one ends", async () => {
     const { dir, home, appHome } = sandbox();
     try {
-      // No command of its own: the Coordinator template starts, with the handoff as its first words.
-      writeFileSync(join(home, ".config", "herdr-core", "templates", "coordinator.md"),
-        "---\nname: coordinator\ndescription: x\n---\nYou are the Coordinator.\n");
+      // No command of its own: the Assistant template starts, with the handoff as its first words.
+      writeFileSync(join(home, ".config", "herdr-core", "templates", "assistant.md"),
+        "---\nname: assistant\ndescription: x\n---\nYou are the Assistant.\n");
       const calls: string[][] = [];
       const old = {
         address: "t1", state: "live", cwd: "/repo", created_ms: NOW - 60_000, foreground: { pid: 7 },
         status: { app: "claude-code" },
-        labels: { "herdr.space": "alpha", "herdr.tab": "tab1", "herdr.role": "coordinator" },
+        labels: { "herdr.space": "alpha", "herdr.tab": "tab1", "herdr.role": "assistant" },
       };
       const run: RuntimeRunner = async (_file, args) => {
         calls.push(args);
@@ -64,41 +64,41 @@ describe("a coordinator restart", () => {
         if (args[0] === "run") return JSON.stringify({ address: "t9", first_message: { sent: false } });
         return "";
       };
-      const next = await restartCoordinator({
+      const next = await restartAssistant({
         terminal: "t1", argv: [], run, home, appHome, now: NOW,
       });
       expect(next).toBe("t9");
       // The screen is saved where the handoff says it is.
-      const saved = readdirSync(join(appHome, "data", "coordinator", "handoff"));
+      const saved = readdirSync(join(appHome, "data", "assistant", "handoff"));
       expect(saved).toEqual(["t1-1700000000.txt"]);
-      expect(readFileSync(join(appHome, "data", "coordinator", "handoff", saved[0]), "utf8")).toBe("the last screen");
-      // It starts on the Coordinator template with the handoff as its first words; the workers are
+      expect(readFileSync(join(appHome, "data", "assistant", "handoff", saved[0]), "utf8")).toBe("the last screen");
+      // It starts on the Assistant template with the handoff as its first words; the workers are
       // relabelled and named; a first message that didn't go out is sent; the old tab is ended.
       const started = calls.find((call) => call[0] === "run")!;
-      expect(started.at(-2)).toBe("coordinator");
-      expect(started.join(" ")).toContain("herdr.role=coordinator");
+      expect(started.at(-2)).toBe("assistant");
+      expect(started.join(" ")).toContain("herdr.role=assistant");
       expect(started.join(" ")).toContain("herdr.tab=tab1");
-      expect(calls.some((call) => call[0] === "label" && call[1] === "t2" && call[2] === "herdr.coordinator=tab1")).toBe(true);
+      expect(calls.some((call) => call[0] === "label" && call[1] === "t2" && call[2] === "herdr.assistant=tab1")).toBe(true);
       // The handoff is the template's first message: nothing is typed into the new agent.
       expect(started.at(-1)).toContain("You are taking over this tab from claude-code (t1), which was restarted.");
-      expect(started.at(-1)).toContain("Workers the previous coordinator started, still running: t2 (hat-4).");
+      expect(started.at(-1)).toContain("Workers the previous assistant started, still running: t2 (hat-4).");
       expect(calls.some((call) => call[0] === "send")).toBe(false);
       expect(calls.some((call) => call[0] === "kill" && call[1] === "t1")).toBe(true);
       expect(calls.some((call) => call[0] === "rm" && call[1] === "t1")).toBe(true);
       // The one-off template is gone again.
-      expect(readdirSync(join(home, ".config", "herdr-core", "templates"))).toEqual(["coordinator.md"]);
+      expect(readdirSync(join(home, ".config", "herdr-core", "templates"))).toEqual(["assistant.md"]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("an argv goes in as a one-off template with the system prompt for Claude, and a tab with neither space nor chat is refused", async () => {
     const { dir, home, appHome } = sandbox();
     try {
-      // No command of its own: the Coordinator template starts, with the handoff as its first words.
-      writeFileSync(join(home, ".config", "herdr-core", "templates", "coordinator.md"),
-        "---\nname: coordinator\ndescription: x\n---\nYou are the Coordinator.\n");
+      // No command of its own: the Assistant template starts, with the handoff as its first words.
+      writeFileSync(join(home, ".config", "herdr-core", "templates", "assistant.md"),
+        "---\nname: assistant\ndescription: x\n---\nYou are the Assistant.\n");
       const calls: string[][] = [];
       const old = { address: "t1", state: "live", cwd: "/repo", created_ms: NOW, status: { app: "claude-code" },
-        labels: { "herdr.space": "alpha", "herdr.tab": "tab1", "herdr.role": "coordinator", "herdr.chat": "chat1", "herdr.chat.origin": "t0" } };
+        labels: { "herdr.space": "alpha", "herdr.tab": "tab1", "herdr.role": "assistant", "herdr.chat": "chat1", "herdr.chat.origin": "t0" } };
       const run: RuntimeRunner = async (_file, args) => {
         calls.push(args);
         if (args[0] === "get") return JSON.stringify(old);
@@ -113,15 +113,15 @@ describe("a coordinator restart", () => {
         }
         return "";
       };
-      expect(await restartCoordinator({ terminal: "t1", argv: ["claude", "--model", "sonnet"], run, home, appHome, now: NOW })).toBe("t9");
+      expect(await restartAssistant({ terminal: "t1", argv: ["claude", "--model", "sonnet"], run, home, appHome, now: NOW })).toBe("t9");
       const started = calls.find((call) => call[0] === "run")!;
       expect(started.join(" ")).toContain("--keep --label herdr.chat=chat1 --label herdr.chat.origin=t0");
       // Neither a space/tab nor a chat pane: refused before anything is started.
       const bare: RuntimeRunner = async (_file, args) => (args[0] === "get" ? JSON.stringify({ address: "t1", labels: {} }) : "");
-      await expect(restartCoordinator({ terminal: "t1", argv: ["claude"], run: bare, home, appHome, now: NOW }))
+      await expect(restartAssistant({ terminal: "t1", argv: ["claude"], run: bare, home, appHome, now: NOW }))
         .rejects.toThrow("the terminal has no space/tab or chat pane");
-      await expect(restartCoordinator({ terminal: "vm/t1", argv: ["claude"], run: bare, home, appHome, now: NOW }))
-        .rejects.toThrow("local coordinator restart requires a local terminal address");
+      await expect(restartAssistant({ terminal: "vm/t1", argv: ["claude"], run: bare, home, appHome, now: NOW }))
+        .rejects.toThrow("local assistant restart requires a local terminal address");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -37,8 +37,8 @@ describe("what a backup would recreate", () => {
       mkdirSync(backup, { recursive: true });
       writeFileSync(join(backup, "this-computer.json"), JSON.stringify({ machine: null, doc: { value: {} }, terminals: [] }));
       writeFileSync(join(backup, "sidebar.json"), JSON.stringify({}));
-      // What a round saves of the database: restored with `collie state import`, never as a Space.
-      writeFileSync(join(backup, "collie-state.json"), JSON.stringify({ machine: null, tables: { facts: [] } }));
+      // What a round saves of the database: restored with `collie service restore`, never as a Space.
+      writeFileSync(join(backup, "collie-state.db"), "not a machine's document");
       expect(restorePlan(backup).machines).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

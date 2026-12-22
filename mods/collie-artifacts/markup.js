@@ -15,7 +15,7 @@ import * as A from "./artifact.js";
 
 const KEY = "artifacts.markup";
 const MOD = A.dir.slice("mods/".length);
-// The vendored CLI. Notes and screenshots go to the collie store (COLLIE_ARTIFACTS_HOME, else
+// The vendored CLI. Notes and screenshots go to the artifact library (COLLIE_ARTIFACTS_HOME, else
 // ~/.local/share/collie/artifacts), never to Shepherdr's.
 const CLI = () => `${appHome()}/bin/collie`;
 const NOTES = () => `${home()}/.local/share/collie/artifacts/notes`;

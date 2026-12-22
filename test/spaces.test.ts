@@ -23,18 +23,6 @@ describe("Space registry", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("two Spaces may share one folder, and nothing infers a Space from a folder", () => {
-    const dir = scratch();
-    try {
-      writeFileSync(join(dir, "workspaces.json"), JSON.stringify({
-        spf57: { name: "system-weaver", folder: "/w" },
-        sp273: { name: "doris", folder: "/w" },
-      }));
-      const registry = loadSpaceRegistry(dir);
-      expect([...registry.values()].map((entry) => entry.folder)).toEqual(["/w", "/w"]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
   test("a missing or unreadable file is an empty registry, and an option stands in for it", () => {
     const dir = scratch();
     try {

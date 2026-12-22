@@ -1,4 +1,4 @@
-// The standing instructions the Coordinator is told, for every combination of what is set. The
+// The standing instructions the Assistant is told, for every combination of what is set. The
 // strategy is one sentence: Collie's own, then Everywhere's, then the Space's — each replacing the
 // one before it, never appended to it, and never another Space's.
 import { afterEach, describe, expect, test } from "bun:test";
@@ -9,11 +9,11 @@ import { CollieService } from "../service/main.ts";
 import { DEFAULT_POLICY } from "../service/settings.ts";
 
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
-const event = await Bun.file(new URL("../protocol/fixtures/event.json", import.meta.url)).json();
+const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const paths: string[] = [];
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
-/** A service whose Coordinator keeps the job it was handed and refuses the Message. */
+/** A service whose Assistant keeps the job it was handed and refuses the Message. */
 function serviceWithJobs(dir = mkdtempSync(join(tmpdir(), "collie-policy-"))) {
   paths.push(dir);
   const jobs: Record<string, any>[] = [];
@@ -40,14 +40,14 @@ const CASES = [
   { name: "both are set, and the Space's own replaces Everywhere's", everywhere: EVERY, space: SPACE, expected: SPACE, source: "space" },
 ];
 
-describe("the standing instructions the Coordinator is told", () => {
+describe("the standing instructions the Assistant is told", () => {
   for (const item of CASES) {
     test(`${item.name}: the job carries exactly that`, async () => {
       const { service, jobs } = serviceWithJobs();
       if (item.everywhere !== null) await service.writeWorkspaceSetting({ layer: "everywhere", kind: "policy", value: item.everywhere });
       if (item.space !== null) await service.writeWorkspaceSetting({ layer: "space", space: "collie", kind: "policy", value: item.space });
 
-      // What the page shows for this Space, and what the Coordinator is told, are the same text.
+      // What the page shows for this Space, and what the Assistant is told, are the same text.
       expect(service.workspaceSettings({ space: "collie" }).policy).toMatchObject({
         value: item.expected, source: item.source, own: item.space !== null,
         own_text: item.space ?? "",

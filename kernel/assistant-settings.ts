@@ -24,10 +24,13 @@ export const NOTICE_END = "Nothing to answer: reply only <hc no-reply/>.";
 export function layers(d: Json, space: string | null | undefined): [string, Json][] {
   const obj = (value: unknown): Json => {
     const x = value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Json) } : {};
-    // Reactions as they were kept for the Assistant alone, where the layer has no agents'.
+    // Reactions as they were kept under the old `assistant` section, where the layer has no agents'.
     const old = x.assistant && typeof x.assistant === "object" ? x.assistant : {};
     if (typeof old.reactions === "boolean") {
       x.agents = { reactions: old.reactions, ...(x.agents && typeof x.agents === "object" ? x.agents : {}) };
+      // The legacy section held nothing but reactions: it is not a role's own settings block, and
+      // that block is now named the same, so it must not reach what a role reads.
+      if (Object.keys(old).every((key) => key === "reactions")) delete x.assistant;
     }
     return x;
   };

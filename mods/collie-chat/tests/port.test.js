@@ -70,7 +70,7 @@ describe("the ported tree is every file shepherdr's chat has, adapted, and it lo
   });
 
   test("the mods are named as Collie's, and loaded", () => {
-    for (const [dir, title] of [["collie-chat", "Coordinator"], ["collie-chat-models", "Model menu"], ["collie-chat-react", "Reactions"], ["collie-chat-image", "Image"]]) {
+    for (const [dir, title] of [["collie-chat", "Assistant"], ["collie-chat-models", "Model menu"], ["collie-chat-react", "Reactions"], ["collie-chat-image", "Image"]]) {
       const mod = JSON.parse(readFileSync(join(MODS, dir, "mod.json"), "utf8"));
       expect([dir, mod.place, mod.title]).toEqual([dir, "none", title]);
     }
@@ -78,32 +78,9 @@ describe("the ported tree is every file shepherdr's chat has, adapted, and it lo
     for (const dir of TREE.map(shown)) expect([dir, addons.mods.includes(dir)]).toEqual([dir, true]);
   });
 
-  test("no shepherdr identifier is left: mods, shared keys, CLIs and the restart script are Collie's", () => {
-    const banned = [
-      "mods/chat", "\"chat-models\"", "\"chat-react\"", "\"chat-image\"",
-      "shared(\"chat.", "setShared(\"chat.", "mod: \"chat\"", ".mod === \"chat\"",
-      "mods/coordinator/restart.sh", "herdr-task", "herdr-artifact", "herdr-agent-state",
-      "mods/workspace-chrome", "mods/tasks/", "shepherdr-settings",
-    ];
-    for (const f of js) {
-      const text = source(f);
-      for (const word of banned) expect([shown(f), word, text.includes(word)]).toEqual([shown(f), word, false]);
-    }
-  });
-
-  // The chat's task links and cards are Collie's: the Inbox's queue and ticket (mods/collie,
+  // The chat's task links and cards are Collie's: the Inbox's queue and item (mods/collie,
   // mods/collie-tabs), its own artifacts (mods/collie-artifacts). Shepherdr's Tasks panel and
   // its Accept card are not ported: the shared cores in core/ (task data, read-only) are not UI.
-  test("no Tasks panel is left in the chat's views: no panel.js, no accept card, no mods/tasks", () => {
-    const ui = js.filter((f) => !f.includes("/core/"));
-    const banned = ["accept-card", "\"./panel.js\"", "mods/tasks", "mods/task-artifacts", "PanelHost", "openTaskThread", "backToTasks", "requestWorkerTerminal", "TASKS_STACK"];
-    for (const f of ui) {
-      const text = source(f);
-      for (const word of banned) expect([shown(f), word, text.includes(word)]).toEqual([shown(f), word, false]);
-    }
-    expect(existsSync(join(ROOT, "panel.js"))).toBe(false);
-  });
-
   test("every asset a mod draws is on disk", () => {
     const missing = [];
     for (const f of js) {

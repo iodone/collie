@@ -83,7 +83,7 @@ python3 tmp/shepherdr-src/bin/shepherdr update --source "$PWD/tmp/shepherdr-src"
 
 `~/.config/herdr-app` 里的 `art-*` mods 是 **collie 的 artifacts**：collie 按 `art-<id>` 把每个 artifact 发布成一个 mod（`service/flows/artifacts.ts` 的 publish 调 `writeMod`，`mod: art-<id>`；`mods/collie-artifacts/lib/artview.js` 只按这个名字找 mod），其中就包括 COLL2-1 proof（`art-coll2-1-settings-by-spac-bbee`）。她还会：
 
-- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`——`coordinator.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie service check 会报 modified；
+- 往 `~/.config/herdr-core/templates/` 新增 `assistant.md` / `reviewer.md` / `worker.md`，并改写 `driver.md`——`assistant.md` 和 `driver.md` 都在 collie 的 `~/.config/herdr-app/installed.collie.json` 里，改完 collie service check 会报 modified；
 - 往 `~/.config/herdr-app/keys.json` 加 `ctrl-shift-o`，删 `~/.local/bin/herdr-browser`；
 - 把 analytics、session 里的 documents 和 machines 带过来。
 
@@ -95,7 +95,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 2. `python3 tmp/shepherdr-src/bin/shepherdr update --source "$PWD/tmp/shepherdr-src" --web --yes`。
 3. 重启 service：`launchctl kickstart -k gui/$(id -u)/dev.shepherdr.service`。
 4. 验证：`curl -s -H "Authorization: Bearer $(cat ~/.local/state/shepherdr/service/token)" http://127.0.0.1:7788/api/health` 看 version；`bin/collie service check` 看 collie 是否被改动。
-5. 修回被改写的部分：collie 的 `coordinator.md` / `driver.md` 用 collie 自己的源重装（`./install.sh --adopt --yes`），artifacts 重新发布。
+5. 修回被改写的部分：collie 的 `assistant.md` / `driver.md` 用 collie 自己的源重装（`./install.sh --adopt --yes`），artifacts 重新发布。
 6. 回滚：把备份原样放回去，再重启 service。
 
 ---
@@ -106,7 +106,7 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 - **shepherdr**：一个 add-on 加一个常驻 service，只留 service 和 web app；窗口里那些视图是一个「Shepherdr lives in the web app」的提示。
 - **collie**：另一个 add-on，占着 `~/.config/herdr-app`（`addons.json` 的 name 是 `collie`，`layouts/` 里只有 `collie.json`，manifest 是 `installed.collie.json`），有自己的 service（一个 HTTP API，端点在 `~/.local/state/collie/api.json`）和自己的 task / artifact 实现（都由 service 回答）。
 
-只有 shepherdr 装了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task`；collie 的 task 层在 service 里，两边没有可冲突的副本。会冲突的是 `~/.config/herdr-app` 这一块：collie 的角色提示词装在 `~/.local/share/collie/templates/`，`coordinator.md` 与 `driver.md` 同一份也写到 `~/.config/herdr-core/templates/`（Coordinator handoff 读 Herdr 的模板目录）。
+只有 shepherdr 装了一份 herdr-task：`~/.local/share/shepherdr/mods/tasks/bin/herdr_task`；collie 的 task 层在 service 里，两边没有可冲突的副本。会冲突的是 `~/.config/herdr-app` 这一块：collie 的角色提示词装在 `~/.local/share/collie/templates/`，`assistant.md` 与 `driver.md` 同一份也写到 `~/.config/herdr-core/templates/`（Assistant handoff 读 Herdr 的模板目录）。
 
 ---
 
@@ -114,12 +114,12 @@ collie 的 artifact 内容在 `~/.local/share/collie/artifacts/*.json`，mod 只
 
 **shepherdr 已经是了。** 它的界面是一个独立的 React 应用，状态走 WebSocket，执行走 herdr-core，窗口里只留一个跳转提示——这就是「web 化完成」的样子。多端打开靠 tailscale serve：tailnet 里的手机、平板、别的电脑都能开；`service/local-pages.ts` 甚至能把 agent 机器上的 `127.0.0.1:<port>` 页面也搬到 tailnet 上。这台机器没装 tailscale，所以这条路现在是断的。
 
-**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-inbox/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
+**collie 现在不是。** collie 的界面是窗口 mod：`mods/collie-chat/lib/ui.js:8` 和 `mods/collie-settings/main.js:3` 都从 `herdr` 这个窗口模块里拿 `exec`、`openOverlay`、`spaces`、`settings`、`theme`、`notify`、`writeTextFile`。这些能力只有窗口有，浏览器里没有等价物，所以 Inbox 和设置页没法直接在浏览器里打开。
 
 要 web 化，需要的是 shepherdr 那套结构，而不是把 mod 搬过去：
 
 - service 侧 collie 已经有了——`service/answer-server.ts` 的 `startApiServer` 监听一个 HTTP API（`service/main.ts` 启动时调用它；端点写进 `~/.local/state/collie/api.json`），设置读写走 `GET /settings/workspace`、`POST /settings/workspace/write`。
-- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Ticket 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
+- 缺的是 web 客户端：把 mod 里那些 `herdr` 调用换成 HTTP / WebSocket，界面用普通前端写。窗口里的终端块（Item 的 Terminal）也要有对应的 web 侧实现；shepherdr 的做法是 `/api/terminal` 加一个 terminal bridge，只对「某个 chat 点名的那条 live terminal」开放。
 
 结论：herdr 的执行底座（herdr-core + 终端 + 机器互联）本身与界面形态无关，shepherdr 已经证明可以整套搬到 web；collie 要跟上，得先把自己的 mod UI 从窗口 API 上解耦。
 

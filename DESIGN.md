@@ -30,7 +30,7 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 - 首屏三栏：Spaces / Agents；主 tab；右侧 Files / Inbox / Receipts。
 - Spaces 与 Agents 独立滚动；Agents 跟随 active Space。
 - Files 内部 Files / Changes 并列，二者共享 selectedWorktree。
-- Ticket 默认 Detail，Terminal 与 Receipts 并列；不为 role agent 再造 Ticket 内嵌页面。
+- Item 默认 Detail，Terminal 与 Receipts 并列；不为 role agent 再造 Item 内嵌页面。
 - 确认弹窗统一 `p(16)`、`gap(10)`、顶部左对齐；`flex_1` 将 Footer 固定在底部。
 - 分隔使用 1px `theme().border`，不用额外阴影模拟层级。
 
@@ -89,7 +89,7 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 | Do | 五个确认弹窗使用 dialogFooter | 检查 imports 与调用 |
 | Don't | 顶层出现独立 Changes 按钮 | 检查 collie-tabs |
 | Don't | Spaces 显示 ahead / behind | 禁止 `↑${g.ahead}` 与 upstream rev-list |
-| Don't | Ticket 回到旧的错误结构 | layout 必须为 Detail 默认且包含三个 tabs |
+| Don't | Item 回到旧的错误结构 | layout 必须为 Detail 默认且包含三个 tabs |
 | Don't | 新增硬编码状态色 | canonical UI 状态色只能来自 STATUS |
 | Don't | 共享副本被手改 | `bin/collie-sync --check` 必须全绿 |
 | Don't | 写操作等定时器才反映结果 | `test/settings-write.test.ts`：写 token 后不 sleep 立刻读快照，check 必须已在 |
@@ -100,7 +100,7 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 
 ## 10. 参考源
 
-- 当前安装 UI 的 Spaces / Agents、Files / Changes、Inbox / Ticket、弹窗截图。
+- 当前安装 UI 的 Spaces / Agents、Files / Changes、Inbox / Item、弹窗截图。
 - `lib/ui.js`、`lib/worktree-tabs.js`、`layouts/collie.json`。
 - Herdr 原生 Agents、Changes、Terminal、artifact viewer。
 - 状态色数值沿用现有 Shepherdr light / dark 语义，不新增品牌色。

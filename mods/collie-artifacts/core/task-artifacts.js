@@ -1,4 +1,4 @@
-// A ticket's artifacts come only from explicit records: artifact.task === task.ref, or the
+// A item's artifacts come only from explicit records: artifact.task === task.ref, or the
 // artifact named by Task.proof. Proof is first; every other artifact is newest first.
 
 /**

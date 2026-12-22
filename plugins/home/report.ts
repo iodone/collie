@@ -8,7 +8,7 @@ import {existsSync, readdirSync, realpathSync, statSync} from "node:fs";
 import {basename, join} from "node:path";
 import {LEFTOVER_MS, stuckRows, topRows, type Json} from "../../kernel/home.ts";
 import {sampleMachine} from "../machine/sample.ts";
-import {coordinatorIn} from "../herdr/launch.ts";
+import {assistantIn} from "../herdr/launch.ts";
 import {isTaskList, readList, storeFiles, type StoreRoot} from "../task/store.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
 
@@ -98,7 +98,7 @@ export async function localReport(input: {
   const space = (input.candidates ?? []).find(([, folder]) => folder && realpathSync(folder) === real)?.[0] ?? null;
   if (space) {
     out.space = space;
-    out.assistant = await coordinatorIn(input.run, space);
+    out.assistant = await assistantIn(input.run, space);
   }
   if (input.since !== null && input.since !== undefined) {
     const log = readPassState(input.root.db, "newslog").entries;

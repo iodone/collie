@@ -27,7 +27,7 @@ describe("generic intake", () => {
       expect(event).not.toHaveProperty("project");
       // The body is kept with the event: a redelivery of the same identity cannot overwrite what
       // the ledger recorded.
-      expect(event.data_ref).toBe(`collie:fact:event:${event.id}`);
+      expect(event.data_ref).toBe(`collie:fact:input:${event.id}`);
       // The delivery id is not part of the Message: it identifies a delivery, not an object.
       expect(JSON.parse(event.content)).not.toHaveProperty("native_id");
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -87,7 +87,7 @@ describe("generic intake", () => {
   test("an envelope cannot choose where a Task runs", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-intake-"));
     try {
-      // A directory is a local fact: it comes from repo_dirs or from the Coordinator, never from
+      // A directory is a local fact: it comes from repo_dirs or from the Assistant, never from
       // the sender. An envelope that names one is ignored rather than trusted.
       const event = intakeEvent({
         native_id: "evt-15", event: "merge_request.updated", source: "gitlab", subject: "olap/miergo!187",
@@ -123,7 +123,7 @@ describe("generic intake", () => {
     };
     try {
       expect(intakeEvent(event, dir)).toBe(event);
-      // The body is read by the Coordinator and by a Task: it may only be a file Collie wrote.
+      // The body is read by the Assistant and by a Task: it may only be a file Collie wrote.
       expect(() => intakeEvent({ ...event, data_ref: "/home/user/.ssh/id_rsa" }, dir)).toThrow("data_ref must be a file inside");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

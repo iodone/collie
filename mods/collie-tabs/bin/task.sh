@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restarts a task's agent through collie (same folder, with a handoff; no
 # tab, as every task agent now), optionally as another agent. A worker keeps its
-# coordinator as parent, so it stays nested under it.
+# assistant as parent, so it stays nested under it.
 # Usage: task.sh <task key> <folder> <parent address or ""> [agent key]
 set -u
 key=$1 folder=$2 parent=${3:-} agent=${4:-}

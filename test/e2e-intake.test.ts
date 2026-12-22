@@ -44,7 +44,7 @@ function nativeIntake(api: string, envelope: unknown, token: string): Promise<{ 
 }
 
 describe("Collie native client e2e", () => {
-  test("collie intake event reaches /v1/ingress and returns a CoordinatorResult", async () => {
+  test("collie intake event reaches /v1/ingress and returns a AssistantResult", async () => {
     const dir = scratch();
     const service = new CollieService({
       stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
@@ -69,7 +69,7 @@ describe("Collie native client e2e", () => {
     expect(response.results).toHaveLength(1);
     expect(response.results[0].decision).toMatchObject({ why: "e2e intake needs no execution" });
     expect(response.results[0].decision).not.toHaveProperty("state");
-    expect(service.ledger.events).toHaveLength(1);
+    expect(service.ledger.inputs).toHaveLength(1);
     expect(service.ledger.decisions).toHaveLength(1);
   });
 
@@ -93,7 +93,7 @@ describe("Collie native client e2e", () => {
     const service = new CollieService({
       stateDir: dir, configDir: dir, ruleset, agent: { run },
       workspaces: { "system-weaver": { folder: dir, projects: { collie: project } } },
-      decide: (job) => job.message.type === "task.ready" ? ({
+      decide: (job) => job.message.source === "collie" ? ({
         decision: { why: "ready proof awaits human acceptance", actions: [{ kind: "noop", risk_tags: [] }],
           run: { kind: "review", task_ref: "COLL-1" } }, request: null, message: null,
       }) : ({
@@ -117,7 +117,7 @@ describe("Collie native client e2e", () => {
     expect(add[add.indexOf("--folder") + 1]).toBe(project);
     expect(response.results[0].decision.run.task_ref).toBe("COLL-1");
     expect(response.results[0].decision).not.toHaveProperty("settled");
-    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show", "release"]);
+    expect(calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
     expect(service.ledger.receipts[0].task.id).toBe("COLL-1");
   });
 });

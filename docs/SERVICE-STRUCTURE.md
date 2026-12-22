@@ -11,7 +11,7 @@
 ```text
 kernel/                  # 纯域：无 IO，bun test 直接跑
   ledger.ts              # 不可变事实（append-only）
-  ingress.ts  coordinator.ts  brief.ts  message.ts
+  ingress.ts  assistant.ts  brief.ts  message.ts
   args.ts  time.ts       # CLI 参数与时间戳
   settings.ts            # 运行时 settings 解析（第三层取 folder 里那个 Space）
   settings-model.ts      # Settings 页面与派发的解析（第三层按 Space id）
@@ -22,12 +22,12 @@ kernel/                  # 纯域：无 IO，bun test 直接跑
   task-status.ts         # 状态 / Inbox 条目 / Attention 推导
 plugins/                 # 只做 IO，不做判断
   agent/herdr.ts         # herdr 终端与 Receipt 等待
-  agent/coordinator.ts   delivery/*
+  agent/assistant.ts   delivery/*
   state/files.ts         # service 自己的状态文件：ingress / queue / outcomes / notifications / policy
   runtime/runner.ts      # hc / herdr-app / git / magick / tar 的运行与 JSON 读取
   herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
   herdr/launch.ts  herdr/restart.ts  herdr/sessions.ts
-  task/worktree.ts  task/store.ts  machines/remote-install.ts  artifacts/store.ts
+  task/worktree.ts  task/store.ts  machines/remote-install.ts  artifacts/library.ts
 service/
   main.ts                # 装配 + 生命周期
   answer-server.ts       # HTTP 面：一个 API，CLI 的命令路由与 ingress 契约都在上面

@@ -1,5 +1,5 @@
-// `collie feedback send`: an agent that isn't a Coordinator reports a problem in Shepherdr and its
-// Coordinator gets one news line (held while the person writes to it); a Coordinator is told
+// `collie feedback send`: an agent that isn't a Assistant reports a problem in Shepherdr and its
+// Assistant gets one news line (held while the person writes to it); a Assistant is told
 // whether to offer it, and files it — a duplicate search first, then the issue — only on yes.
 
 
@@ -11,7 +11,7 @@ import {agentKey} from "../../kernel/task-options.ts";
 import {LABELS} from "../../kernel/labels.ts";
 import {hold} from "../../plugins/agent/news.ts";
 import {spaceOf} from "../../plugins/agent/reactions.ts";
-import {coordinatorIn, isCoordinator} from "../../plugins/herdr/launch.ts";
+import {assistantIn, isAssistant} from "../../plugins/herdr/launch.ts";
 import {duplicates, environment, FILING_MS, ghWithBody, GH, privateWords, recent, withProblems} from "../../plugins/feedback/state.ts";
 import {readList, type StoreRoot} from "../../plugins/task/store.ts";
 import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
@@ -64,7 +64,7 @@ function taskRef(root: StoreRoot, labels: Json): [string, string | null] | null 
   return [data.prefix ? `${data.prefix}-${n}` : `#${n}`, task?.title ?? null];
 }
 
-const callerSpace = (labels: Json): string | null => labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
+const callerSpace = (labels: Json): string | null => labels[LABELS.space] ?? labels[LABELS.assistantSpace] ?? labels[LABELS.taskSpace] ?? null;
 
 /** `collie feedback send "<one line>" --details "…"`: what the command answers, and its words. */
 export async function feedbackCommand(input: FeedbackOptions & { args: string[] }): Promise<{ view: Json; text: string }> {
@@ -72,7 +72,7 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
   const line = oneLine(words.join(" "));
   const { address, terminal } = await me(input);
   const labels = terminal.labels ?? {};
-  const assistant = Boolean(terminal.state) && isCoordinator(terminal);
+  const assistant = Boolean(terminal.state) && isAssistant(terminal);
   const space = callerSpace(labels) ?? spaceOf(terminal, input.cfg);
   const say = (view: Json, text: string) => ({ view, text });
 
@@ -88,8 +88,8 @@ export async function feedbackCommand(input: FeedbackOptions & { args: string[] 
     throw new Error('Say the problem in one line: collie feedback send "Ready refused my proof" --details "…"');
   }
   if ((flags.file || flags.no || flags.later) && !assistant) {
-    throw new Error("Only a Coordinator asks the person and files feedback: run collie feedback send \"<one line>\" --details \"…\" "
-      + "and your Coordinator offers it. Carry on with your work.");
+    throw new Error("Only a Assistant asks the person and files feedback: run collie feedback send \"<one line>\" --details \"…\" "
+      + "and your Assistant offers it. Carry on with your work.");
   }
   const key = String(flags.key ?? "") || keyOf(line);
   const on = feedbackOn(space, input.cfg);
@@ -146,7 +146,7 @@ async function offerOrTell(input: FeedbackOptions & {
   const state = p?.state;
   const say = (view: Json, text: string) => ({ view, text });
   if (state === "filing" && input.now - (p?.at || 0) < FILING_MS) {
-    return say({ key, sent: false, why: "filing" }, "Your Coordinator is filing this one right now: nothing to do. Carry on.");
+    return say({ key, sent: false, why: "filing" }, "Your Assistant is filing this one right now: nothing to do. Carry on.");
   }
   if (state === "declined") return say({ key, sent: false, why: "declined" }, "The person said no to this before: nothing to do. Carry on.");
   if (state === "filed") return say({ key, sent: false, why: "filed", url: p?.url }, `Already filed: ${p?.url}. Nothing to do. Carry on.`);
@@ -166,12 +166,12 @@ async function offerOrTell(input: FeedbackOptions & {
     return say({ key, offer: true }, offerWords(line, key));
   }
   if (["told", "offered", "later"].includes(state ?? "") && recent(p, input.now)) {
-    return say({ key, sent: false, why: "told" }, "Your Coordinator already has this one: nothing sent. Carry on.");
+    return say({ key, sent: false, why: "told" }, "Your Assistant already has this one: nothing sent. Carry on.");
   }
-  const to = await coordinatorIn(input.run, input.space);
+  const to = await assistantIn(input.run, input.space);
   if (!to) {
     return say({ key, sent: false, why: "no-assistant" },
-      "No Coordinator runs here to offer it: nothing sent. Say it in one line in your final message. Carry on.");
+      "No Assistant runs here to offer it: nothing sent. Say it in one line in your final message. Carry on.");
   }
   const [ref, title] = taskRef(input.root, input.labels) ?? [input.terminal.name ?? input.address ?? "Agent", null];
   const text = newsLine({ ref, title, line, details: typeof flags.details === "string" ? flags.details : null, key });
@@ -179,7 +179,7 @@ async function offerOrTell(input: FeedbackOptions & {
   // send goes out, and a report never waits on it.
   void hold(input.root.db, to, text, "news", input.now).catch(() => null);
   problems[key] = { ...entry, state: "told", by: ref };
-  return say({ key, sent: true, to }, "Sent to your Coordinator: it asks the person whether to file it. Carry on with your work.");
+  return say({ key, sent: true, to }, "Sent to your Assistant: it asks the person whether to file it. Carry on with your work.");
 }
 
 /** The person said yes: a duplicate search first, then the issue (or a comment on one). Runs

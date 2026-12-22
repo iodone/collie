@@ -145,21 +145,21 @@
                           "id": "collie-list",
                           "type": "block",
                           "content": {
-                            "mod": "collie-inbox",
+                            "mod": "collie-chat",
                             "props": {
                               "view": "queue"
                             }
                           }
                         },
                         {
-                          "id": "collie-ticket",
+                          "id": "collie-item",
                           "type": "column",
                           "children": [
                             {
-                              "id": "collie-ticket-head",
+                              "id": "collie-item-head",
                               "type": "block",
                               "content": {
-                                "mod": "collie-inbox",
+                                "mod": "collie-chat",
                                 "props": {
                                   "view": "head"
                                 }
@@ -169,38 +169,38 @@
                               }
                             },
                             {
-                              "id": "collie-ticket-body",
+                              "id": "collie-item-body",
                               "type": "stack",
                               "children": [
                                 {
-                                  "id": "collie-ticket-term",
+                                  "id": "collie-item-term",
                                   "type": "block",
                                   "content": {
                                     "agent": "focused"
                                   }
                                 },
                                 {
-                                  "id": "collie-ticket-detail",
+                                  "id": "collie-item-detail",
                                   "type": "block",
                                   "content": {
-                                    "mod": "collie-inbox",
+                                    "mod": "collie-chat",
                                     "props": {
                                       "view": "detail"
                                     }
                                   }
                                 },
                                 {
-                                  "id": "collie-ticket-receipts",
+                                  "id": "collie-item-receipts",
                                   "type": "block",
                                   "content": {
-                                    "mod": "collie-inbox",
+                                    "mod": "collie-chat",
                                     "props": {
                                       "view": "receipts"
                                     }
                                   }
                                 }
                               ],
-                              "active": "collie-ticket-detail"
+                              "active": "collie-item-detail"
                             }
                           ]
                         }
@@ -211,7 +211,7 @@
                       "id": "receipts",
                       "type": "block",
                       "content": {
-                        "mod": "collie-inbox",
+                        "mod": "collie-chat",
                         "props": {
                           "view": "receipts-panel"
                         }

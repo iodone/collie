@@ -81,11 +81,11 @@ describe("the home round", () => {
     try {
       mkdirSync(home, { recursive: true });
       const sent: string[][] = [];
-      const assistant = { address: "c1", state: "live", turn: 4, template: "coordinator", status: { state: "idle" }, foreground: { name: "claude" }, labels: { "herdr.space": "sp0", "herdr.role": "coordinator" } };
+      const assistant = { address: "c1", state: "live", turn: 4, template: "assistant", status: { state: "idle" }, foreground: { name: "claude" }, labels: { "herdr.space": "sp0", "herdr.role": "assistant" } };
       const run: RuntimeRunner = async (file, args) => {
         if (file === "herdr-app") return JSON.stringify({ spaces: [{ id: "sp0", name: "Home", folder: home, machine: null }] });
         if (args[0] === "machine") return JSON.stringify({ machines: [{ name: "vm-b", state: "connected" }] });
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant] : [] });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant] : [] });
         if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : { state: "dead" });
         if (args[0] === "exec") {
           // Another machine's facts, and its news.

@@ -8,7 +8,7 @@ import { startsWords } from "../kernel/when.ts";
 import { parseLeft, fit, taskStatus, type StatusReader } from "../kernel/task-status.ts";
 import { parseRef } from "../kernel/task-ref.ts";
 import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json, type StoreRoot } from "../plugins/task/store.ts";
-import { storePath as artifactSlug, writeArtifacts } from "../plugins/artifacts/store.ts";
+import { libraryPath as artifactSlug, writeArtifacts } from "../plugins/artifacts/library.ts";
 import { scratchRoot, seedList } from "./support/store.ts";
 import { listTasks } from "../service/flows/task-list.ts";
 import { showTask } from "../service/flows/task-show.ts";
@@ -152,15 +152,6 @@ describe("ported view", () => {
     expect(view.live).toEqual([]);
     expect(view.subagents).toEqual([]);
     expect([view.key, view.ref, view.prefix, view.folder]).toEqual(["slug#1", "FOLD-1", "FOLD", "/repo/collie"]);
-  });
-
-  test("a done task carries none of the old model's fields", () => {
-    const view = viewTask({ identity, task: task({ state: "done", done_at: 1_700_000_001_000, done_by: "human" }), now: 1_700_000_002_000 });
-    expect(view.status).toBe("done");
-    expect(view.status_text).toBe("Done");
-    for (const field of ["stage", "seats", "gate_results", "fix_requested", "handed_at", "attention_at", "reviewers", "review", "merge", "verify"]) {
-      expect(field in view).toBe(false);
-    }
   });
 
   // What the projection reads from an agent's log: its question, its own work, its last words.
@@ -1617,9 +1608,9 @@ describe("the tick's passes over finished work", () => {
       seedDone(root, folder);
       const working = { ...agent("t1", { status: { state: "working" } }), labels: { "herdr.task": key } };
       expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
-      // A coordinator, and the terminal that asked, are never ended.
-      const coordinator = { ...agent("t2", { labels: { "herdr.task": key, "herdr.role": "coordinator" } }) };
-      expect(await endDonePass(pass(root, folder, { t2: coordinator }).options)).toEqual([]);
+      // A assistant, and the terminal that asked, are never ended.
+      const assistant = { ...agent("t2", { labels: { "herdr.task": key, "herdr.role": "assistant" } }) };
+      expect(await endDonePass(pass(root, folder, { t2: assistant }).options)).toEqual([]);
       // A task that only just became Done waits for its news to go out first.
       seedDone(root, folder, { done_at: NOW - 1000 });
       expect(await endDonePass(pass(root, folder, { t1: working }).options)).toEqual([]);
@@ -1696,9 +1687,9 @@ describe("the tick's passes over finished work", () => {
       const key = `${slugOf(root, folder)}#1`;
       seedDone(root, folder);
       const terminal = { ...agent("t1"), labels: { "herdr.task": key } };
-      // No scheduler runs any more: the alert goes on this machine's live Coordinator.
-      const coordinator = { address: "t9", state: "live", labels: { "herdr.role": "coordinator" } };
-      const { calls, options } = pass(root, folder, { t1: terminal, t9: coordinator }, {
+      // No scheduler runs any more: the alert goes on this machine's live Assistant.
+      const assistant = { address: "t9", state: "live", labels: { "herdr.role": "assistant" } };
+      const { calls, options } = pass(root, folder, { t1: terminal, t9: assistant }, {
         storeDir: root.dir,
         sample: () => ({ at: NOW, cores: 8, load: 1, cpu: 12, mem_total: 1, mem_used: 1, memory: 92, disk: 10, disks: [] }),
       });

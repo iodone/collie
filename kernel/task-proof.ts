@@ -3,6 +3,16 @@
 
 export type Json = Record<string, any>;
 
+/** The anchors Collie can derive for a delivery: its commits and its changed files, nothing else.
+ *  A requirement naming anything else — a note id, a command, an artifact — can never be met, so
+ *  it is dropped rather than asked for: a review changes nothing and has no anchor to give. */
+export function derivableAnchors(required: string[]): { kept: string[]; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (const item of required) (/^(?:commit|file):/.test(item.trim()) ? kept : dropped).push(item);
+  return { kept, dropped };
+}
+
 /** The explicitly bound proof artifact, {id, title}: --proof selects it directly; otherwise the
  *  newest artifact for this canonical task ref with Proof in its title. */
 export function findProof(artifacts: Json[], ref: string, given?: string): { id: string; title: string } | null {

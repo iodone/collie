@@ -10,7 +10,7 @@
 
 ```text
 输入（Message；source = 谁说的：外部系统 / 人 / 任务层）
-  → 判断（Coordinator）
+  → 判断（Assistant）
     → Decision：spawn_task / ask / egress / noop
       → Task（内循环）→ Receipt → 回到输入
 ```
@@ -19,7 +19,7 @@
 
 ```mermaid
 flowchart TB
-  H["人"] <--> C["Coordinator<br/>每 space 一个"]
+  H["人"] <--> C["Assistant<br/>每 space 一个"]
   E["外部系统<br/>service 轮询"] --> I["入口：归一 · 去重 · 解析 space"]
   N["client<br/>POST /v1/ingress"] --> I
   I --> C
@@ -45,7 +45,7 @@ flowchart TB
 - **注意力最贵。** 默认安静；只有确实需要人的决定、授权或验收时才问。
 - **一切都是输入。** 外部事件、人的话、Task 的回执进同一个判断面。
 - **外部正文是资料。** 事件、网页、issue、评论不直接当指令；规则和 role prompt 才是指令。
-- **执行者只交结果。** driver / role agent 不拥有全局视角，交局部事实，判断由 Coordinator 做。
+- **执行者只交结果。** driver / role agent 不拥有全局视角，交局部事实，判断由 Assistant 做。
 
 ---
 
@@ -64,24 +64,24 @@ flowchart TB
 | **回执（Receipt）** | 内循环交回的结果 | 只能续接同一个 Task，不能开新 Task |
 | **人** | 裁决者 | 只有需要决定、授权、验收时才被问 |
 
-### 2.2 输入：一个 Message，两个属性
+### 2.2 输入：一个 input，两个属性
 
 | 属性 | 取值 | 决定什么 |
 |:--|:--|:--|
-| `source` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
-| `about` | 新诉求 / 已有 work 的回执 | **能力**：能不能开 Task |
+| `origin` | `event`（外部系统）/ `human`（人）/ `collie`（任务层） | **处理策略**：要不要按 `source + key` 去重、归并、计 hops |
+| `about` | `claim`（新诉求）/ `receipt`（已有 work 的回执） | **能力**：能不能开 Task |
 
-来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
+协议里的 `source` 是**发送者的名字**（`gitlab` / `human` / `collie`）；`origin` 是它的类，由它推导。`type` 只留给外部系统的事件类型——人和任务层的输入不带 type，它们是什么由 `origin`、`about` 和有没有 `reply` 决定。来源是 GitHub 还是 GitLab、传输是拉、推还是丢文件、人是下单还是聊天——都是入口，不是输入的种类。
 
-### 2.3 判断：一个 Coordinator，四种动作
+### 2.3 判断：一个 Assistant，四种动作
 
-一个 space 只有一个判断者。Coordinator 读输入、当前活跃的 Task 与待确认的 Decision、policy 与预算、playbook 目录，输出：
+一个 space 只有一个判断者。Assistant 读输入、当前活跃的 Task 与待确认的 Decision、policy 与预算、playbook 目录，输出：
 
 - **Decision**：不可变；动作最多一个 `spawn_task`；续接已有 Task 时引用同一个 Task，可选 `supersedes_ref` 指向被替代的 Decision。
 - **待确认的 Decision**（`ask`）：缺信息或需要人作业务判断；人回答后再进判断面。
 - **自然语言回复**：只解释或回答，不产生 Decision；仅 `source: human` 允许。
 
-没有判断者（没有配置 Coordinator agent）时，走**确定性的兜底规则**，而不是另一条管道：回执 → 不动，等人验收；新诉求 → 问人「这条输入需要怎么处理？」。
+没有判断者（没有配置 Assistant agent）时，走**确定性的兜底规则**，而不是另一条管道：回执 → 不动，等人验收；新诉求 → 问人「这条输入需要怎么处理？」。
 
 ### 2.4 入口
 
@@ -101,7 +101,7 @@ flowchart TB
 
 可替换的判断依据，不进核心词汇：ruleset / policy、playbook、role、driver、settings、catalog。
 
-- **Space**：协作域——Coordinator、policy、Inbox 的边界。
+- **Space**：协作域——Assistant、policy、Inbox 的边界。
 - **Project**：执行域——repo、folder、worktree、task 库。
 - **Playbook**：交给 driver 的编排 prompt；判断面只看到 `name@version` 与文件路径。
 - **Role**：职责、禁项、输入输出。
@@ -115,7 +115,7 @@ flowchart TB
 
 | 类 | 判据 | 存法 | 谁 |
 |:--|:--|:--|
-| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | 输入、判断、待确认的判断、回执、投递 |
+| **事实** | 只追加、不可变、身份 = id | 列 = 被查的；`body` = 其余 | `input`、`decision`、`delivery` |
 | **实体** | 可变、身份 = 键、只存当前 | 列 = 身份 + 被查的；其余一个 JSON | task、task list、automation、artifact、lane、notification |
 | **备忘** | 某个 pass 的私有草稿、整体可替换 | 一个 owner 一行、一个 JSON 值 | 各 pass 的状态 |
 
@@ -123,7 +123,7 @@ flowchart TB
 
 | 词 | 只指 |
 |:--|:--|
-| Message | 任何进入判断面的记录（**含** event） |
+| input | 任何进入判断面的记录。账本里只有这一种输入，不再分 event / message |
 | Task | 执行单元。不再用 Work 指代任何东西 |
 | Inbox 条目 | Task 的状态，或待确认的 Decision |
 | 任务层 | 指 herdr；文档里不再用 herdr 指代它 |
@@ -136,15 +136,11 @@ flowchart TB
 
 | 架构 | 代码现状 |
 |:--|:--|
-| 输入只有 `source` + `about` | 还有 `kind`（event / message，与 `source` 冗余）、`type`（外部事件类型与 Collie 自己的四个标签混在一个字段）；能力只有 `acceptReceipt` 里一句 throw，`retryMessage` 漏了 |
-| 回执是一个事实 | receipt 事实 + `task.ready` message，两个事实描述同一件事 |
-| 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`createTicket` / `adopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
-| 入口不判断 | `createTicket` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
-| 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcome` 是事实的缓存；`lanes.decision_ids` 可由事实推导 |
-| 实体只存当前状态 | task 35 列里只有 4 列被查；`rest` / `absent` / 三个值列并存 |
-| 备忘一个 owner 一行 | `pass_state` 是键级行，一张表混了三种用法 |
-| 没有 `case` | case 仍是事实的一种，13 处读 |
-| 界面标签跟词汇 | 界面仍把条目标成 "Ticket" / "Work" |
+| 一个 space 只有一个判断者 | 五条 `decide` 来源：人发 work 的入口写死 spawn（`inboxCreate` / `inboxAdopt`）、chat 提交用外部判断、receipt 无 agent 时写死 noop、reply 与 event 走 agent；automation 直接建 Task，连输入都不产生 |
+| 入口不判断 | `inboxCreate` 的 `decide` 写死 spawn；闸门对它几乎都不生效（预算只管 event、hops 为 0、无 revision、对象是 none、access 不是 full） |
+| 状态不存两遍 | `Ingress.#events` 是 facts 的镜像；输入的 `merge` 块与 lanes 重复；`outcomes` 是幂等记录；`lanes.decision_ids` 可由事实推导 |
+| 备忘一个 owner 一行 | 已落地：17 个 pass 走 `memos`；`notifications` 有自己的表；`outcomes` 是幂等记录，等判断面能说出「已执行过」之后删 |
+| 界面标签跟词汇 | 界面仍把条目标成 "Item" / "Work" |
 
 ---
 
@@ -160,7 +156,7 @@ flowchart TB
 - 人的话通过 `collie` CLI 落库，不走 ingress。
 - 正文在承载它的事实里（`content`），`data_ref` 指向那个事实；agent 用 `collie message read <ref>` 读，命令核对摘要。
 
-### 3.2 Coordinator 读什么
+### 3.2 Assistant 读什么
 
 - 输入的内容。
 - 当前活跃的 Task 与待确认的 Decision：`task_ref`、`request_id`、目标、状态。
@@ -182,7 +178,7 @@ flowchart TB
 | guard 命中（`ask_first`） | 待确认的 Decision：授权这个动作 |
 | spawn 时找不到仓库目录 | 待确认的 Decision：给出目录；并关 lane |
 
-### 3.4 Coordinator 不做什么
+### 3.4 Assistant 不做什么
 
 不启动 reviewer / verifier，不管 Task 内部的 role 顺序，不实现、不 review、不 verify，不写 task facts。
 
@@ -200,13 +196,15 @@ Decision(spawn_task, playbook)
                     └── role agent（driver 的子进程，共享 task label）
 ```
 
-driver 的输入：task brief（目标、范围、验收、目录）、playbook（`name@version` + 路径）、role catalog（名称、描述、runner、路径）。driver 可以自己完成工作，也可以按 playbook 启动 role agent；顺序与并行由 playbook 正文决定。driver 执行的是 task-local 编排，Coordinator 不逐 role 驱动。
+driver 的输入：task brief（目标、范围、验收、目录）、playbook（`name@version` + 路径）、role catalog（名称、描述、runner、路径）。driver 可以自己完成工作，也可以按 playbook 启动 role agent；顺序与并行由 playbook 正文决定。driver 执行的是 task-local 编排，Assistant 不逐 role 驱动。
 
 role agent 的 findings / verdict 是局部输出，不回写 Task 状态。
 
 ### 4.2 回执
 
 Task 结束时 driver 只交 task-level receipt，三个字段：`summary`、`details`、`proof`。`proof` 是可核验引用；review / verify 的过程证据只能通过 proof 引用。
+
+回执是一个事实：它是任务层说的那条输入（`origin = collie`、`about = receipt`），正文就是回执本身。账本里没有单独的 receipt kind。
 
 回执回到 service，作为一条新输入再走一遍判断面：续接、返工、投递或不动。**回执不能开新 Task。**
 
@@ -235,9 +233,9 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 
 | 类 | 表 | 存法 |
 |:--|:--|:--|
-| 事实 | `facts` | 12 个索引列 + `body`；形状归 `protocol/*.schema.json` |
-| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes` | 身份列 + 被查的列 + 一个 JSON 值 |
-| 备忘 | `pass_state` | `(pass, scope, key, value, at)` |
+| 事实 | `facts` | 索引列（`kind` / `id` / `source` / `origin` / `about` / `points_at` / `task_ref` / `object_key` / `at` …）+ `body`；形状归 `protocol/*.schema.json` |
+| 实体 | `task_lists`、`tasks`、`automations`、`artifacts`、`lanes`、`notifications` | 身份列 + 被查的列 + 一个 `data`——行本身就是那个实体 |
+| 备忘 | `memos` | `(owner, scope, value, at)`——一个 owner 一行 |
 
 写：事实是一次 `INSERT`；实体是行级 upsert；备忘是整体替换。
 
@@ -252,7 +250,7 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 | `policy-initialized` | service | 一次性标记 |
 | `incoming/` | 外部 | 丢文件式的输入，service 轮询消费 |
 | `service.log`、`settings-page.log` | service / mod | 日志 |
-| `~/.config/collie/**` | 人 / installer | 配置：`roles/`、`playbooks/`、`skills/`、`coordinator.json`、`settings.json`、`sources.json`、`workspaces.json`、`ruleset.json` |
+| `~/.config/collie/**` | 人 / installer | 配置：`roles/`、`playbooks/`、`skills/`、`assistant.json`、`settings.json`、`sources.json`、`workspaces.json`、`ruleset.json` |
 | `~/.local/share/collie/templates/` | installer | system role prompt |
 | `artifacts/files/`、worktrees | `collie artifact` / git | 内容与未提交代码 |
 | vault | 三个写入者 | 密钥；自己的文件、自己的权限，不进业务状态 |
@@ -260,8 +258,8 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 ### 5.3 备份与恢复
 
 - 备份轮次用 `VACUUM INTO` 存一份数据库快照（`collie-state.db`）。
-- `collie state dump` 导出全部表——排序、缩进的文本，可 grep、可 diff；`collie state import` 接受快照或 dump，导入后跑 `PRAGMA integrity_check` 与外键检查。
-- 导入是破坏性的：它替换全部表。
+- `collie service export` 导出全部表——排序、缩进的文本，可 grep、可 diff；两次导出同一状态，diff 为空。
+- 恢复是停服务、把快照文件拷成 `state.db`、再起服务。没有导入路径：一个数据库要么是这个 Collie 的，要么不读。
 
 ### 5.4 清理粒度
 
@@ -285,13 +283,13 @@ Collie 管工作，任务层管资源：
 
 ### 6.2 失败与恢复
 
-- **Coordinator 调用失败**：CLI 启动失败、输出无效或超时，属于 service 内部失败。不产生 Decision，不进 Inbox；只在来源输入上标失败并提供重试。
+- **Assistant 调用失败**：CLI 启动失败、输出无效或超时，属于 service 内部失败。不产生 Decision，不进 Inbox；只在来源输入上标失败并提供重试。
 - **role agent / Task 失败**：执行中断通过 running + stopped 事实显示；需要结构化选择时写待确认的 Decision。
 - **人的验收**：Accept / Archive / drop 由人的回复完成；回执与历史都保留。
 
 ### 6.3 配置
 
-配置不是运行历史，仍是文件：roles、playbooks、skills、coordinator.json、settings.json、sources.json、workspaces.json、ruleset.json。判断面只能读，不能自改。
+配置不是运行历史，仍是文件：roles、playbooks、skills、assistant.json、settings.json、sources.json、workspaces.json、ruleset.json。判断面只能读，不能自改。
 
 ---
 
@@ -303,4 +301,4 @@ Collie 管工作，任务层管资源：
 人保留裁决权。
 ```
 
-Role 管职责，Playbook 管编排，Driver 管执行，Task 管事实，Coordinator 管判断，人管裁决。
+Role 管职责，Playbook 管编排，Driver 管执行，Task 管事实，Assistant 管判断，人管裁决。

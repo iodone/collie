@@ -104,14 +104,14 @@ export function searchTerms(line: string, privateWords: string[], home: string):
 const attr = (value: unknown): string =>
   String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-/** The one news line an agent's report goes to its Coordinator as. */
+/** The one news line an agent's report goes to its Assistant as. */
 export function newsLine(input: { ref: string; title: string | null; line: string; details: string | null; key: string }): string {
   const more = oneLine(input.details, 900);
   const text = `${input.ref} feedback: ${input.line}` + (more ? ` · ${more}` : "") + ` (${oneLine(input.title || "Shepherdr", 80)})`;
   return `<herdr-news task="${attr(input.ref)}" event="feedback" key="${input.key}">${text.replaceAll("<", "‹").replaceAll(">", "›")}</herdr-news>`;
 }
 
-/** What a Coordinator is told when it may offer a problem. */
+/** What a Assistant is told when it may offer a problem. */
 export const offerWords = (line: string, key: string): string =>
   `Offer it once, when you're between things (never mid-work, never while the person is in the middle of `
   + `something urgent): ask with your question tool "Leave feedback for Shepherdr about ${line}?" with Yes, No and `

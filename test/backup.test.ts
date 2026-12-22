@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { dumpState, openStateDb } from "../plugins/state/db.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
-import { importDatabase } from "../plugins/state/migrate.ts";
+import { Database } from "bun:sqlite";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backupNow, backupPass, backups, machineState, SIDEBAR_KEYS, SNAPSHOT, THIS, TERMINAL_KEYS } from "../plugins/backups/state.ts";
@@ -30,13 +30,13 @@ describe("a backup of every machine's spaces", () => {
     const sh: Sh = async (argv) => {
       answers.push(argv);
       return { code: 0, out: state({ spaces: [{ id: "sp0" }] }, [
-        { address: "t1", name: "hat-1", agent: "claude", template: "coordinator", cwd: "/home/me", parent: null, state: "live", status: { state: "idle" }, turn: 4 },
+        { address: "t1", name: "hat-1", agent: "claude", template: "assistant", cwd: "/home/me", parent: null, state: "live", status: { state: "idle" }, turn: 4 },
         { address: "vm/t3", name: "other", agent: "codex", state: "live" },
       ]), err: "" };
     };
     expect(await machineState(null, sh)).toEqual({
       doc: { spaces: [{ id: "sp0" }] }, version: 3,
-      terminals: [{ address: "t1", name: "hat-1", agent: "claude", template: "coordinator", cwd: "/home/me", parent: null, state: "live" }],
+      terminals: [{ address: "t1", name: "hat-1", agent: "claude", template: "assistant", cwd: "/home/me", parent: null, state: "live" }],
     });
     expect(answers[0][0]).toBe("sh");
     expect(await machineState("vm-demo", sh)).toMatchObject({ doc: { spaces: [{ id: "sp0" }] } });
@@ -50,7 +50,7 @@ describe("a backup of every machine's spaces", () => {
   test("one backup holds every connected machine's state and the sidebar's own", async () => {
     const { appHome, dir } = sandbox();
     try {
-      writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "collie.spaceIcons": { sp0: "🏠" }, "space.colors": {}, "coordinator.slots": { sp0: "t1" }, other: 1 }));
+      writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "collie.spaceIcons": { sp0: "🏠" }, "space.colors": {}, "assistant.slots": { sp0: "t1" }, other: 1 }));
       const run: RuntimeRunner = async (_file, args) => (args[0] === "machine"
         ? JSON.stringify({ machines: [{ name: "vm-demo", state: "connected" }, { name: "gone", state: "disconnected" }, { name: "tmp", state: "connected", temporary: true }] })
         : "{}");
@@ -69,7 +69,7 @@ describe("a backup of every machine's spaces", () => {
     const { appHome, dir } = sandbox();
     try {
       const db = openStateDb(join(dir, "state"));
-      openLedger(db, join(dir, "ledger.json")).append("message", { id: "msg_1", source: "collie", key: "rc_1" });
+      openLedger(db, join(dir, "ledger.json")).append("input", { id: "msg_1", source: "collie", key: "rc_1" });
       writePassState(db, "news", { outbox: [] });
       const made = await backupPass({
         appHome, now: NOW, notReal: null, db,
@@ -77,17 +77,17 @@ describe("a backup of every machine's spaces", () => {
         sh: async () => ({ code: 0, out: state({ spaces: [] }, []), err: "" }),
       });
 
-      const other = openStateDb(join(dir, "other"));
-      expect(importDatabase(other, join(made!, SNAPSHOT))).toBe(2);
+      // A restore is the file itself: stopped, the snapshot is copied over `state.db`.
+      const restored = join(dir, "restored.db");
+      copyFileSync(join(made!, SNAPSHOT), restored);
+      const other = new Database(restored, { readonly: true });
       // The round's own record is written after its snapshot: the one row the live database has
       // and the snapshot does not.
       const live = dumpState(db);
-      live.pass_state = live.pass_state.filter((row) => row.pass !== "backups");
+      live.memos = live.memos.filter((row) => row.owner !== "backups");
       expect(dumpState(other)).toEqual(live);
       expect(other.query("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
-      // A file that is not a snapshot, and one that is not there at all, are refused.
-      expect(() => importDatabase(other, join(made!, "sidebar.json"))).toThrow("is not a state snapshot");
-      expect(() => importDatabase(other, join(dir, "nowhere.db"))).toThrow("no state snapshot at");
+      other.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

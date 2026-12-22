@@ -2,7 +2,7 @@
 // message box, and restarting it with other choices. The log says what it really runs on
 // (log.js `meta`); its arguments and settings fill in what the log doesn't say.
 // Restarting reuses Herdr's own ways: `collie task switch` for a task's agent, else the
-// coordinator through `collie coordinator restart`. The same agent resumes its conversation; another gets a handoff.
+// assistant through `collie assistant restart`. The same agent resumes its conversation; another gets a handoff.
 // Either way the new agent starts parked behind this chat (core label herdr.chat).
 // Shared: the source is lib/agent.js; bin/sync-shared copies it into each mod in lib/COPIES.
 // Edit lib/agent.js, never a mod's copy, then run bin/sync-shared.
@@ -44,8 +44,8 @@ export async function restart(t, built, pane) {
     await exec("herdr-app", ["do", "terminal.park", "--terminal", out.terminal]);
     return out.terminal;
   }
-  // No coordinator command on the surface: the door every mod reads through restarts one.
-  const r = await exec(`${appHome()}/bin/collie`, ["api", "POST", "/coordinator/restart", "--body", JSON.stringify({
+  // No assistant command on the surface: the door every mod reads through restarts one.
+  const r = await exec(`${appHome()}/bin/collie`, ["api", "POST", "/assistant/restart", "--body", JSON.stringify({
     terminal: t.address, argv: built.argv, ...(pane ? { chat: pane } : {}), ...(built.resume ? { resume: true } : {}),
   })]);
   let out = {};

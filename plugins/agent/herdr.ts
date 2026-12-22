@@ -111,7 +111,8 @@ export async function spawnHerdrTask(
   const args = [
     "add", spawn.title, "--folder", folder, "--space", space, "--json",
     ...(briefWords === null ? ["--prompt-file", spawn.brief_ref] : ["--prompt", briefWords]),
-    "--worktree",
+    // A Task runs in a worktree unless the request that spawned it asked for this directory.
+    ...(rule.to?.worktree === false ? ["--here"] : ["--worktree"]),
   ];
   if (rule.to.playbook) args.push("--set", `playbook=${rule.to.playbook.name}@${rule.to.playbook.version}`);
   if (spawn.base === "branch") args.push("--base", text(spawn.branch, "spawn.branch"));
@@ -126,7 +127,8 @@ export async function spawnHerdrTask(
   const ref = taskRef(added);
   const task = { ref, folder, space, previousState: "todo" };
   await options.onSpawn?.(task);
-  await run(["start", ref, "--folder", folder, "--space", space, "--json"]);
+  await run(["start", ref, "--folder", folder, "--space", space, "--json",
+    ...(typeof rule.launch?.parent === "string" && rule.launch.parent ? ["--parent", rule.launch.parent] : [])]);
   return task;
 }
 
@@ -173,6 +175,7 @@ export async function waitForHerdrReceipt(
       return typeof path === "string" && path ? [`file:${path}`] : [];
     });
     const refs = [...new Set([...commits, ...files])] as string[];
+    const verdict = evidence.verdict === "pass" || evidence.verdict === "fail" ? evidence.verdict : undefined;
 
     return {
       id: receiptId(),
@@ -192,6 +195,7 @@ export async function waitForHerdrReceipt(
         advanced: previousState !== "ready",
         verdict: "advanced",
       },
+      ...(verdict ? { verdict } : {}),
       summary,
       details,
       proof: {

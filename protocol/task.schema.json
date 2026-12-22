@@ -78,8 +78,8 @@
       "description": "accept/drop 终结时刻，epoch 毫秒；未终结为 null。"
     },
     "done_by": {
-      "enum": ["coordinator", "human", null],
-      "description": "终结 actor；运行中只有 null，done 时必须是 coordinator 或 human。"
+      "enum": ["assistant", "human", null],
+      "description": "终结 actor；运行中只有 null，done 时必须是 assistant 或 human。"
     },
     "space": {
       "type": "string",
@@ -111,7 +111,7 @@
       "items": {
         "type": "object",
         "additionalProperties": true,
-        "description": "task store 保存的 agent/session 记录；live 状态由 Work 读取时投影。"
+        "description": "task store 保存的 agent/session 记录；live 状态由 Inbox 读取时投影。"
       },
       "description": "属于这个 task 的 agent/session 记录，不是 helper Task。"
     },
@@ -189,7 +189,7 @@
         "required": ["done_at", "done_by"],
         "properties": {
           "done_at": { "type": "integer" },
-          "done_by": { "enum": ["coordinator", "human"] }
+          "done_by": { "enum": ["assistant", "human"] }
         }
       }
     }

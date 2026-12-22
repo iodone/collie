@@ -1,6 +1,6 @@
 // News: what changed in a space's tasks, told to its Assistant.
 //
-// Herdr itself tells a space's Assistant (its coordinator) when one of its tasks needs the person
+// Herdr itself tells a space's Assistant (its assistant) when one of its tasks needs the person
 // (with the reason), is Ready, is Done, failed, or went quiet: one tagged line each, and the lines
 // of one moment as one message. Workers don't report. The status is the one people see. Each
 // task's last told status is kept in .news.json, so a change is told once, also across restarts.
@@ -18,7 +18,7 @@ import {settingsPass} from "../../plugins/agent/assistant-settings.ts";
 import {activity, heldPass, logNews, newsRead, newsSend} from "../../plugins/agent/news.ts";
 import {reactionsPass} from "../../plugins/agent/reactions.ts";
 import type {ScreenReader} from "../../plugins/agent/screen.ts";
-import {coordinatorIn} from "../../plugins/herdr/launch.ts";
+import {assistantIn} from "../../plugins/herdr/launch.ts";
 import type {RuntimeRunner} from "../../plugins/runtime/runner.ts";
 import {locate, openStore, readList, storeFiles, type Json, type StoreRoot} from "../../plugins/task/store.ts";
 import {liveProjection} from "./task-list.ts";
@@ -152,7 +152,7 @@ export async function newsPass(options: NewsOptions): Promise<Json> {
   for (const space of [...new Set(outbox.map((item) => item.space))]) {
     const batch = outbox.filter((item) => item.space === space);
     if (now - Math.min(...batch.map((item) => item.at)) < NEWS_SETTLE_MS) continue;
-    const to = await coordinatorIn(run, space);
+    const to = await assistantIn(run, space);
     const terminal = to ? JSON.parse(await run("hc", ["get", to, "--json"]).catch(() => "null") || "null") : null;
     if (to && await newsSend({
       run, address: to, text: batch.map((item) => item.text).join("\n"), now, home,

@@ -48,6 +48,7 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
     task.summary = null;
     task.details = null;
     task.proof = null;
+    delete task.verdict;
     delete task.ready_turns;
     task.back = { at: now, why: options.why ?? "rework" };
     task.progress = { text: fit("Working again"), at: now, set: now, by: "herdr" };
@@ -66,6 +67,9 @@ export async function startAgain(options: AgainOptions): Promise<AgainResult> {
     instructions: roleInstructions(options.templates), browserLine: options.browserLine ?? "",
   });
 
+  // The database has to say "running" before the terminal exists: a reader that finds this Task's
+  // agent on a ready Task closes it.
+  store.flush();
   const parent = await parentFor(run, options.parent ?? prev?.parent, options.space);
   let agent: AgentRecord;
   try {

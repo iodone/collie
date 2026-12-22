@@ -1,4 +1,4 @@
-// Convert one saved Coordinator/Role profile to the shared chat model-menu selection.
+// Convert one saved Assistant/Role profile to the shared chat model-menu selection.
 export function choiceFor(profile, data) {
   const requested = profile?.cli ?? profile?.agent ?? "claude";
   const agent = data.menus[requested] ? requested : data.defaults.agent;

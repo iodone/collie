@@ -26,7 +26,7 @@ export class CollieError extends Error {
  * env: { exec, bin, readTimeoutMs, writeTimeoutMs }. `exec` is Herdr's bridge — `exec(command,
  * args, options)` resolving `{ code, stdout, stderr }` and rejecting when it cannot start the
  * program — and `bin` is the installed `collie`. A read gets the bridge's own 30 s budget; a write
- * that may run a Coordinator gets more, because cutting it short cannot be undone.
+ * that may run a Assistant gets more, because cutting it short cannot be undone.
  */
 export function client(env = {}) {
   const { exec, bin } = env;

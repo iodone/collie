@@ -23,9 +23,9 @@
       "given": {
         "t9": {
           "state": "live",
-          "template": "coordinator",
+          "template": "assistant",
           "labels": {
-            "herdr.role": "coordinator",
+            "herdr.role": "assistant",
             "herdr.space": "alpha",
             "herdr.tab": "tab-1"
           }
@@ -42,9 +42,9 @@
       "given": {
         "t9": {
           "state": "live",
-          "template": "coordinator",
+          "template": "assistant",
           "labels": {
-            "herdr.role": "coordinator",
+            "herdr.role": "assistant",
             "herdr.space": "alpha",
             "herdr.tab": "tab-1"
           }

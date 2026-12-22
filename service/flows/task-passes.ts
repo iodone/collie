@@ -60,7 +60,7 @@ async function endDone(input: PassOptions & { store: Store; task: Json; report: 
   const live: Json[] = [];
   for (const agent of agents) {
     const terminal = await detail(input.run, agent);
-    if (terminal.address === input.me || terminal.labels?.[LABELS.role] === "coordinator") continue;
+    if (terminal.address === input.me || terminal.labels?.[LABELS.role] === "assistant") continue;
     live.push(terminal);
   }
   if (live.length === 0) {
@@ -162,7 +162,7 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
       const listed = JSON.parse(await options.run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
       for (const terminal of listed) {
         if (terminal.state !== "live" || !["working", "blocked"].includes(String(statusWord(terminal)))) continue;
-        const key = JSON.parse(await options.run("hc", ["get", String(terminal.address), "--json"]) || "{}").labels?.[LABELS.task];
+        const key = JSON.parse(await options.run("hc", ["get", String(terminal.address), "--json"]).catch(() => "{}") || "{}").labels?.[LABELS.task];
         if (key) busy.add(String(key));
       }
     }
@@ -196,7 +196,7 @@ export async function archivePass(options: PassOptions & { report?: PassReport }
 export async function stopSchedulerPass(options: { run: RuntimeRunner; report?: PassReport }): Promise<boolean> {
   let scheduler: Json = {};
   try {
-    scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]) || "{}");
+    scheduler = JSON.parse(await options.run("hc", ["get", SCHEDULER, "--json"]).catch(() => "{}") || "{}");
   } catch {
     return false;
   }
@@ -211,7 +211,7 @@ export async function stopSchedulerPass(options: { run: RuntimeRunner; report?: 
 }
 
 /** The terminals an alert can be put on now that no scheduler runs: this machine's live
- *  Coordinators, the surfaces the person is working at. */
+ *  Assistants, the surfaces the person is working at. */
 async function alertCarriers(run: RuntimeRunner): Promise<string[]> {
   let terminals: Json[] = [];
   try {
@@ -224,8 +224,8 @@ async function alertCarriers(run: RuntimeRunner): Promise<string[]> {
     const address = String(terminal.address ?? "");
     if (!address || address.includes("/") || terminal.state !== "live") continue;
     try {
-      const labels = JSON.parse(await run("hc", ["get", address, "--json"]) || "{}").labels ?? {};
-      if (labels[LABELS.role] === "coordinator") out.push(address);
+      const labels = JSON.parse(await run("hc", ["get", address, "--json"]).catch(() => "{}") || "{}").labels ?? {};
+      if (labels[LABELS.role] === "assistant") out.push(address);
     } catch { /* it ended meanwhile */ }
   }
   return out;
@@ -251,7 +251,7 @@ export async function memoryGuard(options: PassOptions & { storeDir: string; rep
   const terminals = JSON.parse(await options.run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
   const agents = terminals.filter((terminal: Json) => !String(terminal.address).includes("/")
     && terminal.agent && !["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh"].includes(String(terminal.agent))).length;
-  // No scheduler runs any more: the alert goes on this machine's live Coordinators, which every
+  // No scheduler runs any more: the alert goes on this machine's live Assistants, which every
   // Herdr client shows at once (the label `collie alert` sets on its own terminal).
   const carriers = await alertCarriers(options.run);
   if (!carriers.length) return;

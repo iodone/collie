@@ -15,7 +15,7 @@ export const TASK_ROWS = [
 ];
 export const NOTIFY_ROWS = [
   ["level", "Notify",
-    "What reaches you from this space's Coordinator. Tasks always alert.", "level"],
+    "What reaches you from this space's Assistant. Tasks always alert.", "level"],
   ["alerts", "Alerts on this device",
     "Off: this device gets no alerts.", "toggle"],
 ];

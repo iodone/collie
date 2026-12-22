@@ -331,7 +331,7 @@
     [
       "ls",
       "--label",
-      "herdr.role=coordinator",
+      "herdr.role=assistant",
       "--json"
     ],
     [

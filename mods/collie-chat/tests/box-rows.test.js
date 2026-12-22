@@ -9,6 +9,8 @@ mock.module("herdr", () => ({
   appHome: () => "/app", readTextFile: async () => null, writeTextFile: async () => {},
   nextCommand: async () => null, openOverlay: noop, knownAgents: () => [], machines: () => [],
   agents: () => [], panes: () => [], terminals: () => [], spaces: () => [],
+  // The Inbox shell main.js also loads asks for these.
+  closeOverlay: noop, layout: () => ({}), checking: () => false,
 }));
 const element = () => {
   const value = { id(value) { this.name = value; return this; }, child(child) { this.kid = child; return this; } };

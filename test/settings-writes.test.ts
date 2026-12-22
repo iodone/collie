@@ -14,7 +14,7 @@ const REPO = resolve(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "collie-settings-writes-"));
 const configDir = join(base, "config");
 const settingsFile = join(configDir, "settings.json");
-const coordinatorFile = join(configDir, "coordinator.json");
+const assistantFile = join(configDir, "assistant.json");
 let apiUrl = "";
 let server: Server;
 
@@ -22,7 +22,7 @@ beforeAll(async () => {
   const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
   const service = new CollieService({
     stateDir: join(base, "state"), configDir, ruleset, workspaces: { sp1: { folder: "/srv/shop" } },
-    coordinator: { settingsPath: coordinatorFile },
+    assistant: { settingsPath: assistantFile },
   });
   writeFileSync(settingsFile, `${JSON.stringify({ here: "local", spaces: { sp1: { folder: "/srv/shop" } } }, null, 2)}\n`);
   ({ base: apiUrl, server } = await serveApi(service));
@@ -82,10 +82,10 @@ describe("one setting at one layer", () => {
     expect(settings().machines.local.machine).toEqual({ start_memory: 70 });
   });
 
-  test("the Coordinator's own file, and the ingress file, are written by their own owners", async () => {
-    const coordinator = await write({ layer: "everywhere", file: "coordinator", key: "model", value: "gpt-5-codex" });
-    expect(coordinator.status).toBe(200);
-    expect(JSON.parse(readFileSync(coordinatorFile, "utf8")).everywhere.coordinator).toMatchObject({ model: "gpt-5-codex" });
+  test("the Assistant's own file, and the ingress file, are written by their own owners", async () => {
+    const assistant = await write({ layer: "everywhere", file: "assistant", key: "model", value: "gpt-5-codex" });
+    expect(assistant.status).toBe(200);
+    expect(JSON.parse(readFileSync(assistantFile, "utf8")).everywhere.assistant).toMatchObject({ model: "gpt-5-codex" });
 
     const ingress = await write({ kind: "ingress", source: "collie", value: { connection: "github", repos: ["iodone/collie"] } });
     expect(ingress.status).toBe(200);
@@ -98,7 +98,7 @@ describe("one setting at one layer", () => {
     expect((await write({ layer: "everywhere", kind: "task", key: "nonsense", value: 1 })).json.error).toBe("unknown task setting: nonsense");
     expect((await write({ layer: "everywhere", kind: "task", key: "base", value: "x", machine: "vm-2" })).json.error)
       .toBe("vm-2 is another machine: its settings are changed where its window is.");
-    expect((await write({ layer: "everywhere", file: "coordinator", kind: "task", value: "x" })).json.error).toBe("a coordinator setting needs a key");
+    expect((await write({ layer: "everywhere", file: "assistant", kind: "task", value: "x" })).json.error).toBe("a assistant setting needs a key");
 
     // A copy pushed from the machine whose window sets it is changed there, not here.
     writeFileSync(settingsFile, `${JSON.stringify({ here: "local", pushed_from: "vm-2" }, null, 2)}\n`);
@@ -119,10 +119,10 @@ describe("the snapshot the page falls back to", () => {
     // A Space that sets nothing still has values in force.
     expect(snapshot.workspace.sp1.tasks.max_running).toEqual({ value: 4, source: "everywhere", own: false });
     expect(snapshot.machines.scope).toBe("everywhere");
-    // The Coordinator's own file was written above; the role runners are the catalog's.
+    // The Assistant's own file was written above; the role runners are the catalog's.
     expect(snapshot.collaboration.pushed_from).toBeNull();
-    expect(snapshot.collaboration.coordinator).toMatchObject({ own: true, source: "everywhere", value: { model: "gpt-5-codex" } });
-    expect(Object.keys(snapshot.collaboration.roles).sort()).toEqual(["coordinator", "driver", "reviewer", "verifier"]);
+    expect(snapshot.collaboration.assistant).toMatchObject({ own: true, source: "everywhere", value: { model: "gpt-5-codex" } });
+    expect(Object.keys(snapshot.collaboration.roles).sort()).toEqual(["assistant", "driver", "reviewer", "verifier"]);
     expect(snapshot.collaboration.roles.driver).toEqual({ own: false, source: "default", value: {} });
     expect(snapshot.ingress.sources.collie).toMatchObject({ connection: "github" });
     expect(snapshot.last_write).toMatchObject({ ok: true, keys: ["max_running"] });

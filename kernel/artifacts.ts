@@ -1,6 +1,6 @@
-// What an artifact is, as words and numbers: the store's slug, a record as the outside sees it, a
+// What an artifact is, as words and numbers: the library's slug, a record as the outside sees it, a
 // version as it is asked for, the shape of what a mod folder may hold, and the files an installed
-// mod carries. Pure; the store is IO.
+// mod carries. Pure; the library is IO.
 
 import { fieldText, jsonText } from "./format.ts";
 
@@ -9,7 +9,7 @@ export type Json = Record<string, any>;
 /** A custom artifact's picture, as the window last showed it (kept beside that version's files). */
 export const PICTURE = ".window.png";
 
-/** A kept version's folder in the store: the last KEEP of an artifact's versions stay. */
+/** A kept version's folder in the artifact library: the last KEEP of an artifact's versions stay. */
 export const KEEP = 20;
 export const MAX_FILES = 200;
 export const MAX_BYTES = 4 * 1024 * 1024;
@@ -155,7 +155,7 @@ export function noteBody(input: {
 
 export class ArtifactError extends Error {}
 
-/** A folder's slug in Collie's store. */
+/** A folder's slug in Collie's artifact library. */
 export function slugOf(folder: string, home: string): string {
   const under = folder === home || folder.startsWith(`${home}/`);
   const rel = under ? relativeTo(folder, home) : folder;
@@ -172,7 +172,7 @@ const relativeTo = (folder: string, home: string): string => {
 const trimSlashes = (path: string): string => path.replace(/^\/+/, "").replace(/\/+$/, "");
 
 /** The record as version v shows it (v null: the latest). `kept` says whether that version's files
- *  are still in the store: an older version that has been pruned can't be looked at. */
+ *  are still in the artifact library: an older version that has been pruned can't be looked at. */
 export function asVersion(art: Json, v: number | null | undefined, kept: (id: string, version: number) => boolean): Json {
   if (!v || v === art.version) return { ...art, latest: art.version };
   const listed = (art.versions ?? []).some((entry: Json) => entry.v === v);

@@ -53,10 +53,10 @@ describe("the mod client's door", () => {
     const health = await collie("api", "GET", "/health");
     expect(health.code).toBe(0);
     expect(JSON.parse(health.out)).toMatchObject({ ok: true, service: "collie" });
-    const ticket = await collie("api", "GET", "/ticket/show?decision=nope");
+    const item = await collie("api", "GET", "/inbox/show?decision=nope");
     // The service's own refusal, as the client reads it: `error: …` on stderr, a non-zero exit.
-    expect(ticket.code).not.toBe(0);
-    expect(ticket.err.startsWith("error: ")).toBe(true);
+    expect(item.code).not.toBe(0);
+    expect(item.err.startsWith("error: ")).toBe(true);
   });
 
   test("api POST sends its body, and a refusal is the service's words", async () => {

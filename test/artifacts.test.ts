@@ -1,4 +1,4 @@
-// `collie artifact`: every command the service answers, against a sandbox store. The answers in
+// `collie artifact`: every command the service answers, against a sandbox artifact library. The answers in
 // test/goldens/artifacts.json are what these same steps leave in this same sandbox, recorded once;
 // the flow has to print the same words. The mod's own CLI test
 // (mods/collie-artifacts/tests/artifact-cli.test.sh) covers the service end to end.

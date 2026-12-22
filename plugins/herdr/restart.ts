@@ -1,4 +1,4 @@
-// Restart an agent in its tab; a Coordinator stays parked behind its chat. The tab's last screen
+// Restart an agent in its tab; a Assistant stays parked behind its chat. The tab's last screen
 // is saved, its session log is named in the handoff, the workers it started are told to report
 // to the new agent, and the old terminal is ended. IO only.
 
@@ -82,13 +82,13 @@ export function findLog(input: { app: string; pid: string; created: number; cwd:
 }
 
 /** Restart an agent in its tab; the new terminal's address. */
-export async function restartCoordinator(input: {
+export async function restartAssistant(input: {
   terminal: string; argv: string[]; chat?: string | null; resume?: boolean;
   run: RuntimeRunner; home: string; appHome: string; now: number;
 }): Promise<string> {
   const { run, home, now } = input;
   const old = input.terminal;
-  if (old.includes("/")) throw new Error("local coordinator restart requires a local terminal address");
+  if (old.includes("/")) throw new Error("local assistant restart requires a local terminal address");
   let argv = input.argv;
   if (!Array.isArray(argv) || !argv.every((value) => typeof value === "string")) throw new Error("--argv must be a JSON array of strings");
   if (input.resume) argv = withoutSystemPrompt(argv);
@@ -115,7 +115,7 @@ export async function restartCoordinator(input: {
   const info = await hcJson(["get", old, "--json"]);
   const labels = info.labels ?? {};
   const space = labels[LABELS.space] ?? "";
-  const tab = labels[LABELS.tab] ?? labels[LABELS.coordinatorTab] ?? "";
+  const tab = labels[LABELS.tab] ?? labels[LABELS.assistantTab] ?? "";
   const role = labels[LABELS.role] ?? "";
   const chat = input.chat || labels[LABELS.chat] || "";
   if (!((space && tab) || chat)) throw new Error("the terminal has no space/tab or chat pane");
@@ -124,7 +124,7 @@ export async function restartCoordinator(input: {
   const pid = String(info.foreground?.pid ?? "");
   const created = Number(info.created_ms ?? 0);
 
-  const handoffDir = join(input.appHome, "data", "coordinator", "handoff");
+  const handoffDir = join(input.appHome, "data", "assistant", "handoff");
   mkdirSync(handoffDir, { recursive: true });
   const screen = join(handoffDir, `${old}-${Math.floor(now / 1000)}.txt`);
   writeFileSync(screen, await quietly(["read", old, "--lines", "400"]), "utf8");
@@ -134,39 +134,39 @@ export async function restartCoordinator(input: {
   if (log) handoff += ` Its session log is ${log}: read the recent part to pick up where it left off.`;
   handoff += ` Its last screen is saved in ${screen}.`;
 
-  if (role === "coordinator") {
+  if (role === "assistant") {
     const workers = new Set<string>();
     for (const term of (await hcJson(["ls", "--json"])).terminals ?? []) {
       if (term.parent === old) workers.add(term.address);
     }
-    for (const term of (await hcJson(["ls", "--json", "--label", `${LABELS.coordinator}=${tab}`])).terminals ?? []) {
+    for (const term of (await hcJson(["ls", "--json", "--label", `${LABELS.assistant}=${tab}`])).terminals ?? []) {
       if (term.address !== old) workers.add(term.address);
     }
     const mine = [...workers].filter(Boolean).sort();
     if (mine.length > 0) {
       const listed: string[] = [];
       for (const worker of mine) {
-        await quietly(["label", worker, `${LABELS.coordinator}=${tab}`]);
+        await quietly(["label", worker, `${LABELS.assistant}=${tab}`]);
         const item = await hcJson(["get", worker, "--json"]);
         listed.push(` ${worker} (${item.name || item.labels?.where || ""})`);
       }
-      handoff += ` Workers the previous coordinator started, still running:${listed.join("")}`
+      handoff += ` Workers the previous assistant started, still running:${listed.join("")}`
         + `. They report to ${old}: watch each with hc wait <t> and tell each to report to you from now on.`;
     }
   }
 
   let newLabels = ["--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`];
-  if (role === "coordinator") newLabels = [...newLabels, "--label", `${LABELS.role}=coordinator`];
+  if (role === "assistant") newLabels = [...newLabels, "--label", `${LABELS.role}=assistant`];
   if (chat) {
     const origin = labels[LABELS.chatOrigin] || old;
     newLabels = ["--keep", "--label", `${LABELS.chat}=${chat}`, "--label", `${LABELS.chatOrigin}=${origin}`];
-    for (const key of [LABELS.chatSlot, LABELS.coordinatorSpace, LABELS.coordinatorTab]) {
+    for (const key of [LABELS.chatSlot, LABELS.assistantSpace, LABELS.assistantTab]) {
       if (labels[key]) newLabels = [...newLabels, "--label", `${key}=${labels[key]}`];
     }
-    if (role === "coordinator") newLabels = [...newLabels, "--label", `${LABELS.role}=coordinator`];
+    if (role === "assistant") newLabels = [...newLabels, "--label", `${LABELS.role}=assistant`];
   }
 
-  const parsed = parseTemplate(join(home, ".config", "herdr-core", "templates", "coordinator.md")) ?? { command: "", body: "" };
+  const parsed = parseTemplate(join(home, ".config", "herdr-core", "templates", "assistant.md")) ?? { command: "", body: "" };
   const ownCommand = parsed.command;
   const body = parsed.body.trim();
   const cwdArgs = cwd ? ["--cwd", cwd] : [];
@@ -178,11 +178,11 @@ export async function restartCoordinator(input: {
     const out = JSON.parse(await hc(["run", "--bg", "--json", "--no-parent", ...cwdArgs, ...newLabels,
       "--label", `${LABELS.agent}=${key}`, "--", "sh", "-c", `${CLEAN_ENV} exec "$@"`, "herdr-clean", ...argv]) || "{}");
     next = out.address;
-  } else if (argv.length === 0 && role === "coordinator" && !ownCommand) {
-    const out = JSON.parse(await hc(["run", "--bg", "--json", "--no-parent", ...cwdArgs, ...newLabels, "coordinator", handoff]) || "{}");
+  } else if (argv.length === 0 && role === "assistant" && !ownCommand) {
+    const out = JSON.parse(await hc(["run", "--bg", "--json", "--no-parent", ...cwdArgs, ...newLabels, "assistant", handoff]) || "{}");
     next = out.address;
   } else {
-    if (argv.length === 0 && !(role === "coordinator" && ownCommand)) throw new Error("nothing to restart: pass --argv");
+    if (argv.length === 0 && !(role === "assistant" && ownCommand)) throw new Error("nothing to restart: pass --argv");
     let line: string;
     let key: string;
     if (ownCommand && argv.length === 0) {
@@ -194,7 +194,7 @@ export async function restartCoordinator(input: {
       if (key === "codex" && !argv.includes("--no-daemon")) line += " --no-daemon";
     }
     let msg = handoff;
-    if (role === "coordinator" && body) {
+    if (role === "assistant" && body) {
       const isClaude = line.split(/\s+/)[0].split("/").at(-1) === "claude";
       if (isClaude && !line.includes("--append-system-prompt") && !line.includes("--system-prompt")) {
         if (!line.includes("--permission-mode")) line += " --permission-mode auto";

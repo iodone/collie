@@ -9,7 +9,7 @@ export interface ReplyInput {
   message: string;
   turn_id: string;
   snooze_until?: string;
-  /** Record the fact only: the Coordinator that already has the words judges and commits. */
+  /** Record the fact only: the Assistant that already has the words judges and commits. */
   record_only?: boolean;
 }
 

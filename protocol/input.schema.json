@@ -1,0 +1,496 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:collie:input:v1",
+  "title": "Collie Input",
+  "description": "进入判断面的一条记录。source 标明谁说的（外部系统 / 人 / 任务层），正文在 content，data_ref 指向本事实。正文只按引用取，不内联进 brief。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "source",
+    "key",
+    "object",
+    "data_ref",
+    "data_digest",
+    "hops",
+    "received_at"
+  ],
+  "properties": {
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ],
+      "description": "来源声明的『被处理对象的当前版本』。Collie 只比对、不解释：kind 相同的两个 revision 才比较 value，kind 不同或任一缺失就不比。没有版本概念的来源（聊天、定时）不带这个字段。",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "description": "版本语义的种类，由来源自己命名；git 表示提交 sha。Task 侧只声明 git（adapter 的 start sha）。"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "当前版本标识。"
+        },
+        "ref": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "可选的分支 / 引用名，便于人读。"
+        }
+      }
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^(ev|msg|rc)_[0-9a-z]{8,32}$",
+      "description": "Message 的不可变标识。"
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "source 内唯一的去重键，例如 mr!93@head_sha、issue#12@opened。同一 (source, key) 重投即丢弃。"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "maxLength": 80,
+      "description": "事件类型，点分小写，如 merge_request.updated、pipeline.failed、cron.tick。它是路由表 when.types 唯一匹配依据，属于 domain 的事件词汇（DESIGN §6）。"
+    },
+    "hops": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "委派深度，来源不可设置（DESIGN §3.1）。上限 8 不写进 maximum，因为 DESIGN §7.3 要求 >8 的事件『只记录』——拒收会丢证据；熔断由 invariants.checkHops 判定并返回 record_only。"
+    },
+    "lane_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "消息归并泳道。"
+    },
+    "object_key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*:.+$",
+      "description": "消息绑定的稳定对象键。"
+    },
+    "occurrences": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "该泳道累计消息数。"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "description": "事件来源，对应一道可替换的缝（DESIGN §1.2）。source 决定 key 的去重命名空间；外部来源不必枚举。"
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^(?![\\s-])[^{}\\r\\n]*$",
+      "description": "可选的一行标题。DESIGN §3.1 的 isTitle：纯文本、不含 {}、不以空白或 - 开头——它会被当命令行参数传给 `collie task add`，以 - 开头会被当 option，含 {id} 会被当模板。"
+    },
+    "data_ref": {
+      "type": "string",
+      "pattern": "^(/[^\\s]+|collie:fact:[a-z]+:[^\\s]+)$",
+      "description": "正文文件的绝对路径（落盘后由 worker 自己读）。禁止内联正文、禁止 http(s) 链接：外部文字只能作资料，不能进入提示词。"
+    },
+    "content": {
+      "type": "string",
+      "description": "正文本身，与本事实一起不可变地记录；data_ref 指向本事实，data_digest 是它的摘要。绝不内联进 brief：正文只按引用取。"
+    },
+    "data_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "data_ref 内容的 sha256，用于证明事件不可变：同一 id 的正文若被改写，digest 对不上即视为篡改。"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Ingress 收到的时刻（RFC3339，带时区）。归并与顺序以它为唯一时间依据。"
+    },
+    "repodir": {
+      "type": "string",
+      "pattern": "^(/|~/).+",
+      "maxLength": 500,
+      "description": "Task 运行的仓库目录（绝对路径）；缺省为 Space 的 folder；必须是 git repo（adapter 校验）。"
+    },
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "来源知道的仓库信息。Collie 不解释,只交给 Assistant 判断 Task 该在哪个 folder 跑。",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "clone URL,来源知道才带。"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "来源侧的仓库路径,例如 group/project。"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "仓库名。"
+        }
+      }
+    },
+    "space_candidates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+      },
+      "uniqueItems": true,
+      "maxItems": 8,
+      "description": "[开放问题 #5] 候选 space 列表。M0 只冻结形状：Ingress 命中 folder→space 表算出的所有候选，供归属解算使用；谁写 primary、何时记住答案尚未拍板，见 protocol/README.md。"
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "description": "消息绑定的业务对象。",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "对象种类，不被开发场景枚举锁死。"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "来源系统内的对象标识。"
+        },
+        "url": {
+          "type": "string",
+          "description": "可选的对象链接。"
+        }
+      }
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 40,
+      "description": "对象在来源侧的状态；null = 这个来源不知道。"
+    },
+    "author": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200,
+      "description": "作者标识；null = 这个来源不知道。"
+    },
+    "labels": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "description": "标签；来源没有标签概念时为空数组。"
+    },
+    "draft": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "是否草稿；null = 这个来源不知道。"
+    },
+    "assignees": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "maxLength": 200
+      },
+      "description": "指派人；null = 来源没有报告（不知道），确认为空时为 []。"
+    },
+    "reviewers": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "maxLength": 200
+      },
+      "description": "评审人；null = 来源没有报告（不知道），确认为空时为 []。"
+    },
+    "milestone": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200,
+      "description": "里程碑；null = 这个来源不知道。"
+    },
+    "merge_status": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 40,
+      "description": "合并状态；null = 这个来源不知道。"
+    },
+    "change": {
+      "description": "这一次变了什么。\"unknown\" = 来源知道但没说；对象形式给 action 与变更过的字段。",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "fields"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "fields": {
+              "type": "array",
+              "maxItems": 40,
+              "items": {
+                "type": "string",
+                "maxLength": 40
+              }
+            }
+          }
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "reply": {
+      "$ref": "#/$defs/reply",
+      "description": "人类 Reply 的结构化引用与正文；仅 human.reply 可携带。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(ev|msg|rc)_[0-9a-z]{8,32}$",
+      "description": "事件标识，ev_ 前缀加 8–32 位小写字母数字。由 Ingress 生成，写入后不变。"
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "人在这条输入里要求的 Task 动作。入口只记录它；做不做、怎么做由判断面给。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "build",
+            "review",
+            "verify"
+          ],
+          "description": "要求的 Task 动作。"
+        },
+        "task_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "要接入的已有 Task；给了它就不再新建。"
+        },
+        "mode": {
+          "enum": [
+            "here",
+            "worktree"
+          ],
+          "description": "Task 在哪跑：当前目录还是 worktree。"
+        },
+        "agent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "启动 Task 的 agent CLI；缺省用 Space 的 driver。"
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Task 的 agent 挂在哪个终端下。"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "enum": [
+              "human",
+              "collie"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "type"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "not": {
+              "enum": [
+                "human",
+                "collie"
+              ]
+            }
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "required": [
+          "type"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "reply"
+        ]
+      },
+      "then": {
+        "properties": {
+          "source": {
+            "const": "human"
+          },
+          "reply": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "task_ref",
+        "receipt_ref",
+        "option",
+        "message",
+        "turn_id",
+        "snooze_until"
+      ],
+      "description": "不可变人类回复；request_id 可空以支持普通 steering，later 必须绑定 Request 和到期时刻。",
+      "properties": {
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^dc_[0-9a-z]{8,32}$",
+          "description": "这条回复回答的 ask Decision 的 id。"
+        },
+        "task_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "可选 canonical Task ref。"
+        },
+        "receipt_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "可选 Receipt 引用。"
+        },
+        "option": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "可选结构化选项；accept 才可授权 Approval，later 仅表示 snooze。"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 20000,
+          "description": "自由文本回复；纯结构化 accept 可为空字符串。"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "一次人类输入的幂等标识。"
+        },
+        "snooze_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "later 的到期时刻；非 later 通常为 null。"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "option"
+            ],
+            "properties": {
+              "option": {
+                "const": "later"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "request_id",
+              "snooze_until"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string",
+                "pattern": "^dc_[0-9a-z]{8,32}$"
+              },
+              "snooze_until": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -12,7 +12,7 @@ import {bare} from "../../kernel/settings.ts";
 import {settingsPath} from "../state/files.ts";
 import {readPassState, writePassState} from "../state/pass-state.ts";
 import type {StoreRoot} from "../task/store.ts";
-import {isCoordinator} from "../herdr/launch.ts";
+import {isAssistant} from "../herdr/launch.ts";
 import {newsSend} from "./news.ts";
 import type {ScreenReader} from "./screen.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
@@ -24,7 +24,7 @@ const EVERY_MS = 60_000; // looked at again this often, and at once when the set
  *  whose folder holds its folder (a plain agent tab), else null (Everywhere's). */
 export function spaceOf(terminal: Json | null | undefined, d: Json): string | null {
   const labels = terminal?.labels ?? {};
-  for (const key of [LABELS.space, LABELS.coordinatorSpace, LABELS.taskSpace]) {
+  for (const key of [LABELS.space, LABELS.assistantSpace, LABELS.taskSpace]) {
     if (labels[key]) return String(labels[key]);
   }
   if (!terminal?.cwd) return null;
@@ -81,7 +81,7 @@ export async function reactionsPass(input: {
   if (!looked({ db: input.root.db, now: input.now, settings: settingsPath() })) return;
   for (const address of await agents(input.run)) {
     const terminal = JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null") ?? {};
-    if (terminal.state !== "live" || isCoordinator(terminal)) continue;
+    if (terminal.state !== "live" || isAssistant(terminal)) continue;
     const labels = terminal.labels ?? {};
     const space = spaceOf(terminal, input.d);
     const want = reactionsOn(space, input.d) ? "on" : "off";

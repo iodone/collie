@@ -26,9 +26,9 @@ check("Changes is not a top-level button", !read("mods/collie-tabs/main.js").inc
 const spaces = read("mods/collie-spaces/main.js");
 check("Spaces omit ahead/behind", !spaces.includes("g.ahead") && !spaces.includes("g.behind") && !spaces.includes("HEAD...@{upstream}"));
 const layout = JSON.parse(read("layouts/collie.json"));
-const ticket = find(layout, "collie-ticket-body");
-check("Ticket defaults to Detail", ticket?.active === "collie-ticket-detail");
-check("Ticket has Detail, Terminal, Receipts", JSON.stringify(ticket?.children?.map((child) => child.id).sort()) === JSON.stringify(["collie-ticket-detail", "collie-ticket-receipts", "collie-ticket-term"]));
+const item = find(layout, "collie-item-body");
+check("Item defaults to Detail", item?.active === "collie-item-detail");
+check("Item has Detail, Terminal, Receipts", JSON.stringify(item?.children?.map((child) => child.id).sort()) === JSON.stringify(["collie-item-detail", "collie-item-receipts", "collie-item-term"]));
 check("direction has five decisions", ["THESIS", "OWN-WORLD", "STORY", "FIRST VIEWPORT", "FORM", "FINISH"].every((name) => read("design/direction.md").includes(`**${name}**`)));
 const design = read("DESIGN.md");
 check("DESIGN has twelve chapters", Array.from({ length: 13 }, (_, index) => `## ${index}.`).every((heading) => design.includes(heading)));

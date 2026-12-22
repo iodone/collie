@@ -10,7 +10,7 @@ export const DEFAULTS: Json = {
   automations: { enabled: true },
   driver: {},
   worker: {},
-  coordinator: {},
+  assistant: {},
   backup: {},
   agents: { reactions: true, feedback: true, feedback_repo: "iodone/collie" },
 };

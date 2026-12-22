@@ -2,31 +2,31 @@
 # A mod can only import files in its own folder, so each needs its own copy.
 # core/<file>: the shared core (core/ beside lib/), copied to mods/<mod>/core/<file>.
 # ui.js: the shared UI primitives, copied into each mod that draws with them.
-collie-client.js: collie-inbox collie-chat collie-settings
-inbox-queue.js: collie-inbox collie-chat
-ticket-dot.js: collie-inbox
-artview.js: collie-inbox collie-artifacts
+collie-client.js: collie-chat collie-settings
+inbox-queue.js: collie-chat
+item-dot.js: collie-chat
+artview.js: collie-artifacts collie-chat
 definition-files.js: collie-settings
 agent.js: collie-chat collie-settings
 model-discovery.js: collie-chat collie-settings
 settings.js: collie-chat collie-settings
 core/agents.js: collie-chat collie-settings collie-chat-models
 core/settings.js: collie-chat collie-settings
-ui.js: collie-inbox collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-chat collie-chat-image
-design/tokens.js: collie-inbox collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-files collie-changes collie-chat collie-chat-image
-core/task-artifacts.js: collie-inbox collie-artifacts
-core/task-receipts.js: collie-inbox
-core/inbox-projection.js: collie-inbox collie-chat
+ui.js: collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-chat collie-chat-image
+design/tokens.js: collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-files collie-changes collie-chat collie-chat-image
+core/task-artifacts.js: collie-artifacts collie-chat
+core/task-receipts.js: collie-chat
+core/inbox-projection.js: collie-chat
 core/attention.js: collie-tabs
 core/worktrees.js: collie-spaces collie-close-space
-core/paths.js: collie-tabs collie-spaces collie-inbox collie-settings
+core/paths.js: collie-tabs collie-spaces collie-settings collie-chat
 core/chat-request.js: collie-chat
-core/decision-reply.js: collie-chat collie-inbox
-core/spaces.js: collie-inbox collie-tabs
-core/role-names.js: collie-chat collie-tabs collie-inbox collie-agents
-terminal-tab.js: collie-chat collie-pane-chat collie-inbox
+core/decision-reply.js: collie-chat
+core/spaces.js: collie-tabs collie-chat
+core/role-names.js: collie-chat collie-tabs collie-agents
+terminal-tab.js: collie-chat collie-pane-chat
 worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs collie-changes collie-space-menu
 core/worktree-context.js: collie-spaces collie-worktree collie-files collie-new-menu collie-menu collie-tabs collie-changes collie-space-menu
 worktree-tabs.js: collie-files collie-changes
 core/terminal-status.js: collie-agents collie-chat collie-pane-chat
-core/labels.js: collie-agents collie-artifacts collie-chat collie-chat-image collie-chrome collie-close-space collie-inbox collie-pane-chat collie-settings collie-space collie-tabs collie-worktree
+core/labels.js: collie-agents collie-artifacts collie-chat collie-chat-image collie-chrome collie-close-space collie-pane-chat collie-settings collie-space collie-tabs collie-worktree

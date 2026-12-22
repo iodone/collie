@@ -26,7 +26,7 @@ describe("collaboration registry", () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-registry-"));
     try {
       const registry = new CollaborationRegistry(dir);
-      expect(registry.roles.get("coordinator")?.origin).toBe("system");
+      expect(registry.roles.get("assistant")?.origin).toBe("system");
       expect(registry.roles.get("driver")?.origin).toBe("system");
       expect(registry.roles.get("verifier")?.origin).toBe("defaults");
       expect(readFileSync(registry.playbook("feature").file, "utf8")).toContain("reviewer");
@@ -87,7 +87,7 @@ describe("collaboration registry", () => {
       writeFileSync(join(dir, "roles", "legacy.md"), role("current"));
       const registry = new CollaborationRegistry(dir);
       expect(registry.roles.get("current")).not.toHaveProperty("version");
-      expect(registry.roles.get("coordinator")?.command).toBe("claude");
+      expect(registry.roles.get("assistant")?.command).toBe("claude");
       expect(registry.playbook("feature")).not.toHaveProperty("verify");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

@@ -1,4 +1,4 @@
-// The coordinator's settings as compact rows (agent and model, reasoning, fast, permissions),
+// The assistant's settings as compact rows (agent and model, reasoning, fast, permissions),
 // with the same choices and values as the chat's model menu (mods/collie-chat-models). Used by the
 // New space dialog (mods/newspace) and Settings (mods/collie-settings), with agent.js.
 // Shared: the source is lib/settings.js; bin/sync-shared copies it into each mod in lib/COPIES.
@@ -9,7 +9,7 @@
 //                                                    chat's composer has, opening the model menu
 //   settingsRows(theme(), coord, { disabled }, cx)  or the same as rows (render with the render cx)
 //   await saveLastUsed(coord.sel)                    on Create: next time starts from it
-// The lazy Coordinator chat gets the choice as props.settings and starts its agent with it.
+// The lazy Assistant chat gets the choice as props.settings and starts its agent with it.
 // A row's dropdown opens mods/collie-chat-models in pick mode; its answer comes back through shared
 // "newspace.pick" = { key, field, value, at }, which the rows apply on the next render.
 
@@ -23,7 +23,7 @@ import { modelLabel, choicesFrom } from "../core/settings.js";
 
 const ROW = 31, LABEL = 110;
 const LEVEL = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", none: "None" };
-const LAST = () => `${appHome()}/data/coordinator-last.json`;
+const LAST = () => `${appHome()}/data/assistant-last.json`;
 
 // What the agents on this machine (or `machine`) offer: { menus, icons, installed, permDefault,
 // defaults } (defaults: the CLI's own, for a first time).
@@ -37,7 +37,7 @@ export async function loadChoices(machine = null) {
   return { menus, icons, installed, permDefault, defaults };
 }
 
-// The last choice made (data/coordinator-last.json) when it still fits what is offered, else
+// The last choice made (data/assistant-last.json) when it still fits what is offered, else
 // the defaults.
 export async function lastUsed(data) {
   let s = null;
@@ -72,7 +72,7 @@ function choose(coord, agentKey, id) {
   coord.sel = next;
 }
 
-// The rows. `coord` = { sel, data }; disabled: dimmed and inert (no coordinator).
+// The rows. `coord` = { sel, data }; disabled: dimmed and inert (no assistant).
 export function settingsRows(t, coord, opts = {}, cx = null) {
   const { sel, data } = coord;
   if (!sel || !data) return v_flex().h(ROW).justify_center().px(9).text_size(12.8).text_color(t.dim).child("Loading agents…");

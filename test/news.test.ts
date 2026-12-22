@@ -82,14 +82,14 @@ describe("the news pass", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     return { root: scratchRoot(dir), folder: join(dir, "folder"), dir };
   };
-  const coordinator = {
-    address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },
-    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator", "herdr.chat.read": "7" },
+  const assistant = {
+    address: "c1", state: "live", turn: 7, template: "assistant", status: { state: "idle" },
+    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "assistant", "herdr.chat.read": "7" },
   };
   const hc = (calls: string[][]): RuntimeRunner => async (_file, args) => {
     calls.push(args);
-    if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") || args.length === 1 ? [coordinator] : [] });
-    if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator : { state: "dead" });
+    if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") || args.length === 1 ? [assistant] : [] });
+    if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant : { state: "dead" });
     return "";
   };
   const seed = (root: Json, folder: string, tasks: Json[]): void => {
@@ -106,7 +106,7 @@ describe("the news pass", () => {
       // Its Assistant was told its settings already: the settings pass has nothing to add.
       const settings = {};
       const told = digest(rows({ space: "alpha", d: settings, auto: autopilotOf({ root, space: "alpha", cfg: settings, now: NOW }) }));
-      coordinator.labels = { ...coordinator.labels, [LABEL]: told };
+      assistant.labels = { ...assistant.labels, [LABEL]: told };
       const options = { root, run, home: dir, settings, screen: async () => "" };
       const ready = { id: 1, title: "Ship it", prompt: "", mode: "here", state: "ready", space: "alpha", created_at: 1, started_at: 1, agents: [], depends_on: [] };
       // A task with no space is nobody's news.

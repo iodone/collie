@@ -89,9 +89,9 @@ describe("the autopilot pass", () => {
     mkdirSync(join(dir, "tasks"), { recursive: true });
     return { root: scratchRoot(dir), dir, home: join(dir, "home") };
   };
-  const coordinator = (turn: number): Json => ({
-    address: "c1", state: "live", turn, template: "coordinator", status: { state: "idle" }, status_ms: NOW + 1,
-    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" },
+  const assistant = (turn: number): Json => ({
+    address: "c1", state: "live", turn, template: "assistant", status: { state: "idle" }, status_ms: NOW + 1,
+    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "assistant" },
   });
 
   test("a due schedule wakes its idle Assistant, and the wake is settled when its turn ends", async () => {
@@ -101,8 +101,8 @@ describe("the autopilot pass", () => {
       const sent: string[][] = [];
       let turn = 1;
       const run: RuntimeRunner = async (_file, args) => {
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [coordinator(turn)] : [] });
-        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? coordinator(turn) : { state: "dead" });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant(turn)] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "c1" ? assistant(turn) : { state: "dead" });
         sent.push(args);
         return "";
       };

@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const LABEL = LABELS.resume;
-const ASSISTANT_TEMPLATES = ["coordinator"];
+const ASSISTANT_TEMPLATES = ["assistant"];
 /** Claude Code: "No conversation found with session ID: …". Codex: "ERROR: No saved session found…". */
 const LOST = /\bno (?:saved )?(?:conversation|session|rollout)\b.*\bfound\b|\b(?:conversation|session)\b.*\bnot found\b/i;
 const FRESH = "Your earlier session is gone, so this is a new one that remembers none of it. Check what is already here "
@@ -124,7 +124,7 @@ const writeRecord = async (run: RuntimeRunner, terminal: Json, record: Json): Pr
 
 /** An Assistant or a task's agent (its worker or reviewer): what comes back. */
 const watched = (terminal: Json): boolean =>
-  terminal.labels?.[LABELS.role] === "coordinator" || ASSISTANT_TEMPLATES.includes(String(terminal.template)) || Boolean(terminal.labels?.[LABELS.task]);
+  terminal.labels?.[LABELS.role] === "assistant" || ASSISTANT_TEMPLATES.includes(String(terminal.template)) || Boolean(terminal.labels?.[LABELS.task]);
 
 /** A task agent's task id from its old title-based or new role-based name. */
 export function taskRef(terminal: Json): string | null {
@@ -187,7 +187,7 @@ function taskRecord(terminal: Json, task: Json | null, machine: { entry: string;
 }
 
 /** (command, text) of a herdr-core template on this machine. */
-function templateOf(home: string, name = "coordinator"): [string | null, string | null] {
+function templateOf(home: string, name = "assistant"): [string | null, string | null] {
   let text: string;
   try { text = readFileSync(join(home, ".config", "herdr-core", "templates", `${name}.md`), "utf8"); } catch { return [null, null]; }
   const head = /^---\n([\s\S]*?)\n---/.exec(text);
@@ -215,7 +215,7 @@ async function plan(input: {
 }): Promise<["running" | "resume" | "fresh", string[] | null, boolean] | null> {
   const { terminal, now } = input;
   const labels = terminal.labels ?? {};
-  const assistant = labels[LABELS.role] === "coordinator" || ASSISTANT_TEMPLATES.includes(String(terminal.template));
+  const assistant = labels[LABELS.role] === "assistant" || ASSISTANT_TEMPLATES.includes(String(terminal.template));
   // A task's agent only while its task is at work: a finished task's stays a shell.
   const task = labels[LABELS.task] ? taskOf(input.root, terminal) : null;
   if (labels[LABELS.task] && !["running", "ready"].includes(String(task?.state))) return null;
@@ -238,7 +238,7 @@ async function plan(input: {
     return ["resume", resumeArgv(String(record.kind), record.argv, String(record.session), record.working ? CUT : null), !record.shell];
   }
   // Its session is gone: a new one, with the handover (and an Assistant's role, its template's words).
-  let [command, template] = assistant ? templateOf(input.home, "coordinator") : [null, null];
+  let [command, template] = assistant ? templateOf(input.home, "assistant") : [null, null];
   if (assistant && !template) [command, template] = templateOf(input.home);
   const argv = record?.argv ?? (command ? command.split(/\s+/).filter(Boolean) : null);
   if (!argv) return null;

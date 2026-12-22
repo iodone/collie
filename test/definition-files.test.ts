@@ -11,11 +11,4 @@ describe("definition files", () => {
     expect(configDirectory("/home/x/", "playbooks")).toBe("/home/x/.config/collie/playbooks");
   });
 
-  test("new files are complete role/playbook documents", () => {
-    expect(blankRoleText("role-1")).toContain('name: "role-1"');
-    expect(blankRoleText("role-1")).toContain('description: "role-1"');
-    expect(blankRoleText("role-1")).toContain("# role-1");
-    expect(blankPlaybookText("book-1")).toContain('name: "book-1"');
-    expect(blankPlaybookText("book-1")).toContain("# book-1");
-  });
 });

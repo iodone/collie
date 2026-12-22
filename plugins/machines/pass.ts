@@ -8,7 +8,7 @@ import {homedir} from "node:os";
 import {syncDue, type Json} from "../../kernel/machines.ts";
 import type {StoreRoot} from "../task/store.ts";
 import {readPassState, withPassState} from "../state/pass-state.ts";
-import {tryAcquireSpan} from "../state/span.ts";
+import {tryClaim} from "../state/claim.ts";
 import {connectedMachines, sync, versionHere, type Remote} from "./sync.ts";
 import {probe, REACH_EVERY_MS, type Sh} from "./reach.ts";
 import type {RuntimeRunner} from "../runtime/runner.ts";
@@ -38,7 +38,7 @@ export async function syncRound(input: MachinesPass): Promise<string[]> {
   });
   if (!due.length) return [];
   if (input.report) input.report.synced = [...(input.report.synced ?? []), ...due];
-  const release = tryAcquireSpan("a machines sync", true); // one sync at a time
+  const release = tryClaim(input.root.db, "a machines sync"); // one sync at a time
   if (!release) return due;
   void sync({ root: input.root, home, run: input.run, now: input.now, names: due, ...(input.remote ? { remote: input.remote } : {}) })
     .catch(() => null)
@@ -51,7 +51,7 @@ export function machinesPass(input: MachinesPass): boolean {
   void syncRound(input).catch(() => null);
   const at = readPassState(input.root.db, "reach").at ?? 0;
   if (input.now - at < REACH_EVERY_MS) return false;
-  const release = tryAcquireSpan("the reach pass's state", true); // one check at a time
+  const release = tryClaim(input.root.db, "the reach pass's state"); // one check at a time
   if (!release) return false;
   void probe({ root: input.root, run: input.run, now: input.now, ...(input.home ? { home: input.home } : {}), ...(input.sh ? { sh: input.sh } : {}) })
     .catch(() => null)

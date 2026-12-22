@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, readTextFile, writeTextFile } from "herdr";
-import { taskAgentName } from "./core/role-names.js";
+import { publicRole, taskAgentName } from "./core/role-names.js";
 import { statusWord } from "./core/terminal-status.js";
 import { taskAgentRows, withTaskParents } from "./core/task-agents.js";
 import { LABELS } from "./core/labels.js";
@@ -243,7 +243,9 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.[LABELS.task] ? taskAgentName(k) : k.name || k.template || k.program?.name || k.address))
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.labels?.[LABELS.task] ? taskAgentName(k, terminals())
+        : k.labels?.[LABELS.role] === "assistant" ? publicRole("assistant")
+        : k.name || k.template || k.program?.name || k.address))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -273,7 +275,7 @@ export default class Agents extends View {
     // rather than appending a second run of the same Space at the end.
     const parked = new Map(chatAgents(ps, all, ss).map((a) => [a.address, a]));
     // A Task terminal whose launcher is gone has no pane and no tree parent left:
-    // withTaskParents hangs it under its Coordinator, and only one with no Coordinator
+    // withTaskParents hangs it under its Assistant, and only one with no Assistant
     // left to hang under gets a row of its own.
     const known = new Set([...list.map((a) => a.address), ...parked.keys()]);
     const own = new Set(ps.map((p) => p.terminal).filter(Boolean));
@@ -349,7 +351,7 @@ export default class Agents extends View {
       const many = tabCounts.get(a.tab) > 1;
       const lead = many || parked.has(a.address) ? a : leads.get(a.tab);
       const terminal = terminalsByAddress.get(a.address);
-      const taskLabel = terminal?.labels?.[LABELS.task] ? taskAgentName(terminal) : null;
+      const taskLabel = terminal?.labels?.[LABELS.task] ? taskAgentName(terminal, all) : null;
       return [a.address, taskLabel ?? (tab ? title(many ? { ...tab, named: false } : tab, lead) : (a.title || a.program?.name || ""))];
     }));
     const label = (a) => labels.get(a.address);

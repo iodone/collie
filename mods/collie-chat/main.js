@@ -4,10 +4,10 @@
 // agent's terminal is parked (running, without a pane) while this shows.
 // Props: { terminal }: the agent's address ("t7", or "vps/t7" on another machine). After a
 // restart from here the chat follows the new agent: it carries herdr.chat.origin=<props terminal>.
-// Or, a chat with no agent yet (a space's Coordinator tab, made by mods/coordinator):
-// { role: "coordinator", template, space, folder, slot }. Its first message starts the agent
+// Or, a chat with no agent yet (a space's Assistant tab, made by mods/assistant):
+// { role: "assistant", template, space, folder, slot }. Its first message starts the agent
 // (the template) parked behind this chat with that message as its task; shared
-// "coordinator.slots"[slot] = { space, tab, pane, folder } says which pane and tab it is. When
+// "assistant.slots"[slot] = { space, tab, pane, folder } says which pane and tab it is. When
 // that agent ends, the chat is empty again.
 //
 // The box takes pasted or dropped files (attach.js), suggests slash commands (slash.js)
@@ -61,6 +61,7 @@ import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { dayLabel, dayOf } from "./days.js";
 import { LABELS } from "./core/labels.js";
+import Inbox from "./inbox.js";
 
 // One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
@@ -82,7 +83,7 @@ const TEMPLATE = 'dir="$HOME/.config/herdr-core/templates"; ';
 // Collie's own system role prompts ship with its runtime; every other template is Herdr's. A one-off
 // start is still written to Herdr's store, because that is where hc run resolves a template by name.
 const RUNTIME_TEMPLATES = 'dir="$HOME/.local/share/collie/templates"; ';
-const SYSTEM_ROLES = new Set(["coordinator", "driver"]);
+const SYSTEM_ROLES = new Set(["assistant", "driver"]);
 // Whether a machine's layout is here now (it's connected); this computer always is.
 const online = (machine) => !machine || machines().find((m) => m.name === machine)?.layout === "ready";
 const same = (a, b) => norm(a) === norm(b);
@@ -97,8 +98,8 @@ const coreName = () => {
 // When an ask was made: its id is <terminal>.<seconds>.<pid> (ask-hook.sh), taken at the end of
 // that second so it sits after what was said in it.
 const askAt = (id) => { const p = String(id).split("."); const sec = Number(p[p.length - 2]); return Number.isFinite(sec) && sec > 1e9 ? sec * 1000 + 999 : Date.now(); };
-// A space's Assistant (its coordinator), whose alerts follow the space's Notify.
-const assistant = (k) => k?.labels?.[LABELS.role] === "coordinator";
+// A space's Assistant (its assistant), whose alerts follow the space's Notify.
+const assistant = (k) => k?.labels?.[LABELS.role] === "assistant";
 // Why hc didn't do it: { kind, message } from its JSON error ("blocked": a dialog is open), else its words.
 // The composer's round buttons (Send and attach), and the height of its text row
 // (one line of the box).
@@ -172,7 +173,7 @@ const safe = (s) => String(s).replace(/[^\w.-]/g, "_");
 // panes still there; and the one showing a worker.
 const threads = () => Object.fromEntries(Object.entries(shared("collie-chat.threads") ?? {}).filter(([p]) => panes().some((x) => x.pane === p && x.mod === "collie-chat")));
 const threadOf = (terminal) => Object.entries(threads()).find(([, v]) => v?.terminal === terminal)?.[0] ?? null;
-// A task, its worker, or the task list: Collie's Inbox (its queue and ticket view), never a
+// A task, its worker, or the task list: Collie's Inbox (its queue and item view), never a
 // Tasks panel: the panel's chat drill-in went with Shepherdr.
 const openInbox = () => {
   run("layout.select", { stack: "panel-body", child: "collie" });
@@ -212,12 +213,12 @@ function parts(text) {
 
 let bound = false;
 
-export default class Chat extends View {
+class Chat extends View {
   init(_props, cx) {
     const P = props();
     this.origin = P?.terminal ?? null;
     this.addr = this.origin;
-    // No agent yet (a Coordinator tab): it may have started one already (this slot's label).
+    // No agent yet (a Assistant tab): it may have started one already (this slot's label).
     this.role = P?.role ?? null;
     this.slot = P?.slot ?? null;
     // A thread: another agent's chat in a dialog ({ terminal, thread: true, title }), opened from
@@ -459,7 +460,7 @@ export default class Chat extends View {
     this.loadFirst(cx, labels);
     if (this.addr || this.role) cx.spawn(async (cx) => { await this.loadDraft(cx); attach.prune(); });
     if (this.addr) cx.spawn(async (cx) => this.follow(cx));
-    // A Coordinator tab's chat that missed its agent (started, or Herdr restarted, before this
+    // A Assistant tab's chat that missed its agent (started, or Herdr restarted, before this
     // copy saw it) takes the slot's live agent as soon as one shows, instead of staying empty.
     if (this.slot && !this.thread) cx.timer.every(2000, (cx) => this.adoptSlot(cx));
     // The list drew nothing while it has rows (scrolled past its end, a height gone wrong):
@@ -816,7 +817,7 @@ export default class Chat extends View {
     if (own) out.push({ id: `card:${own.id}`, at: own.opened, strips: screenStrips(own, { who: this.cli(),
       busy: this.screenBusy.has(own.id), error: this.screenErr.get(own.id),
       press: (i, cx) => this.pressScreen(own, i, cx), toTerminal: () => this.toTerminal() }) });
-    // A worker's: headed by its task, with the Inbox (its ticket) a quiet link at the right.
+    // A worker's: headed by its task, with the Inbox (its item) a quiet link at the right.
     const open = (id) => [linkCtl(`wask-open-${id}`, "Open chat", () => openInbox())];
     for (const a of this.wasks ?? []) {
       if (a.secret) {
@@ -954,7 +955,7 @@ export default class Chat extends View {
     const named = /^([a-z][a-z0-9]*)-(\d+)(?:-|$)/.exec(t.name ?? "");
     const ref = this.workerTasks().get(t.address)?.ref ?? (t.labels?.[LABELS.task] && named ? `${named[1].toUpperCase()}-${named[2]}` : null);
     // An Assistant's role is in its first message (its template): it gets that again.
-    const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.local/share/collie/templates/coordinator.md`).catch(() => null) : null;
+    const template = assistant(t) && !t.address.includes("/") ? await readTextFile(`${home()}/.local/share/collie/templates/assistant.md`).catch(() => null) : null;
     const msg = lostMessage({ ref, template });
     const mine = t.address === this.addr;
     if (mine) { this.note = { id: `note-${Date.now()}`, text: WORDS.sessionGone }; cx.notify(); }
@@ -967,7 +968,7 @@ export default class Chat extends View {
         const pane = this.myPane();
         if (!mine || !pane) return;
         // collie would resume the same gone session again: its task starts it anew.
-        if (t.labels?.[LABELS.task]) throw new Error("ask the Coordinator to resume its task.");
+        if (t.labels?.[LABELS.task]) throw new Error("ask the Assistant to resume its task.");
         this.swapping = true;
         const next = await agent.restart(t, { argv: [...fresh, msg], resume: true, base: fresh }, pane);
         this.follow_to(next);
@@ -1211,7 +1212,7 @@ export default class Chat extends View {
         if (this.phase === "ended" && !this.swapping) {
           // A thread stays open on its notice; ✕ closes it.
           if (this.thread) return;
-          // A Coordinator tab's chat stays: empty again, ready to start the next one.
+          // A Assistant tab's chat stays: empty again, ready to start the next one.
           if (this.role) { this.addr = null; this.path = null; this.reset(); this.phase = "fresh"; cx.notify(); return; }
           this.closeSelf();
           return;
@@ -1265,7 +1266,7 @@ export default class Chat extends View {
     if (!text && !this.files.length) return;
     const reply = this.workReply;
     if (reply && this.files.length) {
-      toast({ title: "Reply not sent", body: "Work replies accept text only; send attachments in an ordinary chat message.", level: "error" });
+      toast({ title: "Reply not sent", body: "Item replies accept text only; send attachments in an ordinary chat message.", level: "error" });
       return;
     }
     this.workReply = null;
@@ -1317,12 +1318,12 @@ export default class Chat extends View {
   deliverWorkReply(msg, cx) {
     // A Reply is the Task's context plus the person's words, and it goes to the agent in this pane
     // like any other message — that is the whole point of it. The ledger fact is recorded beside
-    // it, without a judgment of its own: the Coordinator in this pane judges and commits its own
-    // result, so nothing here waits on a second Coordinator run (or trips a 30 s budget).
+    // it, without a judgment of its own: the Assistant in this pane judges and commits its own
+    // result, so nothing here waits on a second Assistant run (or trips a 30 s budget).
     const reply = msg.reply;
     const sent = this.deliver({ ...msg, reply: null }, cx);
     // Only an answer to a pending Request is a ledger fact: it is what ends the Request and closes
-    // its lane. Steering a Task is a conversation with the Coordinator, whose own committed result
+    // its lane. Steering a Task is a conversation with the Assistant, whose own committed result
     // is the record — nothing is written for it here.
     if (!reply.request_id) return sent;
     cx.spawn(async (cx) => {
@@ -1539,7 +1540,7 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  // ---- a chat with no agent yet (Coordinator tab) --------------------------------------------
+  // ---- a chat with no agent yet (Assistant tab) --------------------------------------------
 
   // This slot's live agent, if one was started.
   slotAgent() {
@@ -1569,10 +1570,10 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  // This chat's pane and tab, from mods/coordinator's record (shared "coordinator.slots"); else
+  // This chat's pane and tab, from mods/assistant's record (shared "assistant.slots"); else
   // the only chat pane in its tab without an agent.
   slotRec() {
-    return shared("coordinator.slots")?.[this.slot] ?? null;
+    return shared("assistant.slots")?.[this.slot] ?? null;
   }
   slotPane() {
     const rec = this.slotRec();
@@ -1587,13 +1588,13 @@ export default class Chat extends View {
   // message as its task; then the chat follows it as usual.
   startAgent(msg, cx, thenTerminal = false) {
     const pane = this.slotPane();
-    if (!pane) { toast({ title: "Couldn't start the Coordinator", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
+    if (!pane) { toast({ title: "Couldn't start the Assistant", body: "This chat hasn't found its pane. Try again in a moment.", level: "error" }); return false; }
     const rec = this.slotRec();
     const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
     const machine = space?.machine ?? null;
     const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? null;
-    // The Coordinator chat starts from the same system role prompt the service uses.
-    const template = props()?.template ?? this.role ?? "coordinator";
+    // The Assistant chat starts from the same system role prompt the service uses.
+    const template = props()?.template ?? this.role ?? "assistant";
     // No message (the header's Terminal): the template alone.
     const reply = msg?.quote ? `<hc reply-to="${excerpt(msg.quote.text, 80)}"/>\n` : "";
     // Files here go as their paths; on another machine they follow once it runs (hc put needs it).
@@ -1606,7 +1607,7 @@ export default class Chat extends View {
     // back (adoptSlot); nothing is lost meanwhile.
     if (machine && !online(machine)) {
       if (msg) Object.assign(p, { waiting: WORDS.offline(machine), machine, msg });
-      else toast({ title: `${machine} is offline`, body: "Its Coordinator starts when it's back." });
+      else toast({ title: `${machine} is offline`, body: "Its Assistant starts when it's back." });
       cx.notify();
       return true;
     }
@@ -1614,7 +1615,7 @@ export default class Chat extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       // Chosen settings (the New space dialog, props.settings): the template's words with that
-      // agent and its flags, as a one-off template (as collie coordinator restart does), written beside the
+      // agent and its flags, as a one-off template (as collie assistant restart does), written beside the
       // template on the machine it runs on. There, an agent that isn't installed leaves the
       // template's own command (what that machine's sync put there).
       // Every start goes through a one-off (SHEP-86): its command first clears a parent Claude Code
@@ -1635,7 +1636,7 @@ export default class Chat extends View {
         const src = (await exec("sh", ["-c", base + 'cat "$dir/$1.md"', "x", template], on).catch(() => null))?.stdout ?? "";
         const head = /^---\n([\s\S]*?)\n---\n?/.exec(src);
         const rawBody = head ? src.slice(head[0].length) : src;
-        // The CLI skill is part of the Coordinator's runtime contract. Load it here, not by
+        // The CLI skill is part of the Assistant's runtime contract. Load it here, not by
         // asking the agent to open a path from its prompt.
         const skillSrc = (await exec("sh", ["-c", 'cat "$HOME/.config/collie/skills/cli/SKILL.md"'], on).catch(() => null))?.stdout ?? "";
         const skillBody = skillSrc.replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
@@ -1660,8 +1661,8 @@ export default class Chat extends View {
       const args = ["run", "--bg", "--json", "--no-parent", "--keep", ...(machine ? ["--on", machine] : []), ...(folder ? ["--cwd", folder] : []),
         "--label", `herdr.chat=${pane}`, "--label", `herdr.chat.slot=${this.slot}`, "--label", `herdr.chat.origin=slot:${this.slot}`,
         "--label", `herdr.role=${this.role}`,
-        ...(space ? ["--label", `herdr.coordinator.space=${String(space.id).split("/").pop()}`] : []),
-        ...(rec?.tab ? ["--label", `herdr.coordinator.tab=${String(rec.tab).split("/").pop()}`] : []),
+        ...(space ? ["--label", `herdr.assistant.space=${String(space.id).split("/").pop()}`] : []),
+        ...(rec?.tab ? ["--label", `herdr.assistant.tab=${String(rec.tab).split("/").pop()}`] : []),
         launch, ...(task ? [task] : [])];
       const r = await hc(args).catch((e) => ({ code: 1, stderr: String(e?.message ?? e), stdout: "" }));
       if (oneOff) exec("sh", ["-c", TEMPLATE + 'rm -f "$dir/$1.md"', "x", oneOff], on);
@@ -1676,7 +1677,7 @@ export default class Chat extends View {
       if (out.address && out.first_message?.sent === false && (words || task)) this.firstSend = { text: [words, task].filter(Boolean).join("\n\n"), msg };
       if (r.code !== 0 && !late || !out.address) {
         p.failed = (r.stderr || r.stdout || "It didn't start.").trim();
-        if (!msg) toast({ title: `The ${this.role === "coordinator" ? "Coordinator" : this.role} didn't start`, body: p.failed, level: "error" });
+        if (!msg) toast({ title: `The ${this.role === "assistant" ? "Assistant" : this.role} didn't start`, body: p.failed, level: "error" });
         this.phase = "fresh";
         cx.notify();
         return;
@@ -1914,12 +1915,12 @@ export default class Chat extends View {
   // one slim line in the timeline at its moment (started, needs you, ready, done, ...), never
   // rewritten after. A worker's ask is answered on its card, just under its needs-you line.
 
-  // The space whose Assistant this chat is (its coordinator's label), else null: a worker's
+  // The space whose Assistant this chat is (its assistant's label), else null: a worker's
   // thread or any other agent shows no task rows.
   assistant() {
     const l = this.t?.labels ?? {};
-    if (this.thread || (l[LABELS.role] !== "coordinator" && this.role !== "coordinator")) return null;
-    return l[LABELS.coordinatorSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
+    if (this.thread || (l[LABELS.role] !== "assistant" && this.role !== "assistant")) return null;
+    return l[LABELS.assistantSpace] ?? l[LABELS.space] ?? this.slotRec()?.space ?? null;
   }
 
   // Every folder's tasks on its machine (collie task list --all): a space's tasks can be in any
@@ -1947,9 +1948,9 @@ export default class Chat extends View {
     for (const x of this.spaceTasks ?? []) if ((x.space ?? x.queue?.space) === space && x.ref && !tasks.has(x.ref)) tasks.set(x.ref, x);
     const all = [];
     for (const [ref, x] of tasks) {
-      if (Number.isFinite(x.started_at)) all.push({ id: `ticket:${ref}:started:${x.started_at}`, at: x.started_at, ref, event: "started", text: "", made: true });
-      if (Number.isFinite(x.ready_at)) all.push({ id: `ticket:${ref}:ready:${x.ready_at}`, at: x.ready_at, ref, event: "ready", text: "", made: true });
-      if (Number.isFinite(x.done_at)) all.push({ id: `ticket:${ref}:done:${x.done_at}`, at: x.done_at, ref, event: "done", text: "", made: true });
+      if (Number.isFinite(x.started_at)) all.push({ id: `item:${ref}:started:${x.started_at}`, at: x.started_at, ref, event: "started", text: "", made: true });
+      if (Number.isFinite(x.ready_at)) all.push({ id: `item:${ref}:ready:${x.ready_at}`, at: x.ready_at, ref, event: "ready", text: "", made: true });
+      if (Number.isFinite(x.done_at)) all.push({ id: `item:${ref}:done:${x.done_at}`, at: x.done_at, ref, event: "done", text: "", made: true });
     }
     all.sort((a, b) => a.at - b.at);
     const order = [], ordered = new Set();
@@ -1967,7 +1968,7 @@ export default class Chat extends View {
 
   // A news line's words: core/chat-view.js newsWords(), as the web app's chat has them.
 
-  // A task chip, or a news line: Collie's Inbox (its ticket view), where its task and worker are.
+  // A task chip, or a news line: Collie's Inbox (its item view), where its task and worker are.
   // k: the task itself, when known (ids repeat across folders).
   openTask(_id, _k = null) {
     openInbox();
@@ -2301,7 +2302,7 @@ export default class Chat extends View {
   // A task's chat: collie task switch starts its worker again on the pick, in the same session
   // when the CLI stays the same (else with a handover), and ends the old one. Only collie
   // starts it, so it never gets a pane, a tab or herdr.chat (the parked sweep would end it);
-  // and the Inbox's ticket follows the new worker, as after Resume.
+  // and the Inbox's item follows the new worker, as after Resume.
   switchTask(pick, cx) {
     if (this.restarting || !this.addr) return;
     this.restarting = true;
@@ -2334,7 +2335,7 @@ export default class Chat extends View {
   }
 
   // A finished or stopped task's Resume: collie task resume starts its agent again on its session
-  // (a handoff when that's gone); the Inbox's ticket then follows the new agent.
+  // (a handoff when that's gone); the Inbox's item then follows the new agent.
   resumeTask(cx) {
     const k = this.taskKey;
     if (!k || this.resuming) return;
@@ -2464,7 +2465,7 @@ export default class Chat extends View {
       // A message this agent sent another (SHEP-27): "Assistant → SHEP-4", drawn as another agent's message is.
       if (x.kind === "sent") {
         if (x.text) out.push({ kind: "brief", id: x.id, label: `Message to ${sentTo(x, (a) => this.sender(a))}`, text: unsigned(x.text), at: x.at,
-          who: selfName({ assistant: this.role === "coordinator" || assistant(this.t), task: this.taskRef, kind: this.kind }), to: sentTo(x, (a) => this.sender(a)) });
+          who: selfName({ assistant: this.role === "assistant" || assistant(this.t), task: this.taskRef, kind: this.kind }), to: sentTo(x, (a) => this.sender(a)) });
         continue;
       }
       // This chat started the agent from a template with the person's words as its task: the
@@ -2645,13 +2646,13 @@ export default class Chat extends View {
 
   // The empty box's words: whom it writes to.
   placeholder() {
-    if (this.role === "coordinator" || assistant(this.t)) return "Message the Coordinator";
+    if (this.role === "assistant" || assistant(this.t)) return "Message the Assistant";
     if (this.thread && this.taskRef) return `Message Driver@${this.taskRef}`;
     return `Message ${agent.NAMES[this.kind] ?? "the agent"}`;
   }
 
   // A user message the person didn't type, in words for its quiet row, else null: the session's
-  // first message when the agent was started from a template (a coordinator), as a handoff, or
+  // first message when the agent was started from a template (a assistant), as a handoff, or
   // for a task (collie); and any message another agent sent with hc.
   brief(x, i, first = 0) {
     // core/chat-view.js: the web app's chat labels them the same way. first: where the session's
@@ -3098,7 +3099,7 @@ export default class Chat extends View {
     if ((this.phase === "starting" || this.phase === "finding") && this.role && this.pending.length) {
       return h_flex().id("chat-status").flex_none().w_full().max_w(COLUMN + 36).mx_auto().h(30).px(18).gap(8).items_center().text_size(12).text_color(t.muted)
         .child(svg("mods/collie-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
-        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "coordinator" ? "Coordinator" : this.role}…`));
+        .child(div().flex_1().min_w(0).truncate().child(`Starting the ${this.role === "assistant" ? "Assistant" : this.role}…`));
     }
     if (st === "working") {
       // What it is doing, in plain words, for how long, and Stop. The line has the composer box's
@@ -3741,13 +3742,13 @@ export default class Chat extends View {
     }
     // The emoji row's pick (mods/collie-chat-react): shared "collie-chat.reactreq" = { pane, at, target, text, emoji }.
     // A thread asked for: shared "collie-chat.threadreq" = { terminal,
-    // task, title, space, at }; the coordinator chat in that space opens it.
+    // task, title, space, at }; the assistant chat in that space opens it.
     const tq = shared("collie-chat.threadreq");
-    if (tq && tq.at !== this.threadReqAt && Date.now() - tq.at < 5000 && this.role === "coordinator" && mine) {
+    if (tq && tq.at !== this.threadReqAt && Date.now() - tq.at < 5000 && this.role === "assistant" && mine) {
       const tab = panes().find((p) => p.pane === mine)?.tab;
       const space = spaces().find((x) => x.tabs.some((t) => t.id === tab))?.id;
-      // A worker runs as its coordinator's hc child, with no space of its own: its parent's chat
-      // takes it; one whose parent shows no chat goes to the coordinator of the space asked.
+      // A worker runs as its assistant's hc child, with no space of its own: its parent's chat
+      // takes it; one whose parent shows no chat goes to the assistant of the space asked.
       const parent = terminals().find((k) => k.address === tq.terminal)?.parent ?? null;
       const pc = parent && terminals().find((k) => k.address === parent)?.labels?.[LABELS.chat];
       const parentChat = Boolean(pc) && panes().some((p) => p.pane === pc && p.mod === "collie-chat");
@@ -3969,5 +3970,19 @@ export default class Chat extends View {
           this.frameNotify.schedule(cx, this);
         })
         .child(this.row(rows[i], t, "m-")))));
+  }
+}
+
+/** One mod, two shells: the Inbox workbench (a layout block with props.view) and the chat itself.
+ *  The chat is this class; an Inbox block is answered by the Inbox view it holds. */
+export default class Collie extends Chat {
+  init(_props, cx) {
+    if (!(_props?.view ?? props()?.view)) return super.init(_props, cx);
+    this.inbox = new Inbox();
+    return this.inbox.init(_props, cx);
+  }
+
+  render(cx) {
+    return this.inbox ? this.inbox.render(cx) : super.render(cx);
   }
 }

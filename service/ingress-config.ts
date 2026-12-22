@@ -13,7 +13,7 @@ export type ConnectionConfig = {
   enabled?: boolean;
 };
 
-/** What a source wants and what it refuses; a hit never reaches the Coordinator. */
+/** What a source wants and what it refuses; a hit never reaches the Assistant. */
 export type SourceRules = {
   labels?: string[];
   authors?: string[];

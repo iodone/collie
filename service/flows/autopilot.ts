@@ -13,7 +13,7 @@ import { parseEvery, ruleOf } from "../../kernel/schedule.ts";
 import { bare } from "../../kernel/settings.ts";
 import { statusWord } from "../../kernel/task-status.ts";
 import { agentRunning } from "../../plugins/herdr/agents.ts";
-import { coordinatorIn } from "../../plugins/herdr/launch.ts";
+import { assistantIn } from "../../plugins/herdr/launch.ts";
 import { newsSend } from "../../plugins/agent/news.ts";
 import { typing, type ScreenReader } from "../../plugins/agent/screen.ts";
 import { ensureHeartbeat, heartbeatPath, heartbeatWords, withState, anyOn } from "../../plugins/autopilot/state.ts";
@@ -115,7 +115,7 @@ export async function deliver(input: AutopilotOptions & { space: string; record:
   const { record: a, space, now, run } = input;
   const pending = a.pending as Json | undefined;
   if (!pending || a.inflight) return null;
-  const to = await coordinatorIn(run, space);
+  const to = await assistantIn(run, space);
   const terminal = to ? JSON.parse(await run("hc", ["get", to, "--json"]).catch(() => "null") || "null") : null;
   if (!terminal || terminal.state !== "live" || !agentRunning(terminal)) {
     if (now - pending.at > PENDING_MAX_MS) {
@@ -250,7 +250,7 @@ async function mySpace(input: { args: string[]; run: RuntimeRunner; me?: string 
   if (at >= 0 && input.args[at + 1]) return bare(input.args[at + 1]);
   const me = input.me ?? process.env.HC_TERMINAL_ID;
   const terminal = me ? JSON.parse(await input.run("hc", ["get", me, "--json"]).catch(() => "null") || "null") : null;
-  const space = terminal?.labels?.["herdr.space"] ?? terminal?.labels?.["herdr.coordinator.space"];
+  const space = terminal?.labels?.["herdr.space"] ?? terminal?.labels?.["herdr.assistant.space"];
   if (!space) throw new Error("Which space? Run this as the space's Assistant, or pass --space <space id> (or --everywhere).");
   return bare(space);
 }

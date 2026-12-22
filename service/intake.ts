@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, resolve, sep } from "node:path";
-import { buildMessage, factRef, messageId, messageKey, type MessageObject } from "../kernel/message-shape.ts";
+import { buildInput, factRef, inputId, inputKey, type InputObject } from "../kernel/input-shape.ts";
 
 type Json = Record<string, any>;
 
@@ -54,7 +54,7 @@ function factsOf(input: Json): Json {
 }
 
 /** What the envelope says the message is about. A source that names no object says `none`. */
-function objectOf(input: Json): MessageObject {
+function objectOf(input: Json): InputObject {
   const value = input.object;
   if (value !== undefined && value !== null) {
     if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid object");
@@ -97,10 +97,10 @@ const now = (): string => new Date().toISOString();
 /**
  * One generic intake for open-ended external envelopes. Collie does not know
  * flume or any vendor schema here: it persists the envelope as data and only
- * derives the small durable Message shell. The coordinator/agent interprets it.
+ * derives the small durable Message shell. The assistant/agent interprets it.
  */
 /**
- * A caller-supplied body is read by the Coordinator and by a Task, so it may only be a file Collie
+ * A caller-supplied body is read by the Assistant and by a Task, so it may only be a file Collie
  * itself wrote: without this an app key (or a file dropped into the intake directory) could point
  * `data_ref` at any absolute path on the machine.
  */
@@ -115,7 +115,7 @@ export function assertBodyInside(stateDir: string, input: Json): void {
 }
 
 export function intakeEvent(input: Json, stateDir: string): Json {
-  if (input.id && input.data_ref && input.data_digest && input.merge) {
+  if (input.id && input.data_ref && input.data_digest) {
     assertBodyInside(stateDir, input);
     return input;
   }
@@ -144,13 +144,13 @@ export function intakeEvent(input: Json, stateDir: string): Json {
   const revision = revisionOf(input.revision);
   if (!revision) throw new Error("intake requires revision {kind, value}: identity is the object plus its version");
 
-  const id = messageId(source, messageKey(object, revision));
+  const id = inputId(source, inputKey(object, revision));
   const digest = hash(body);
   // The body is kept with the event it belongs to: a later delivery of the same identity cannot
   // overwrite what the ledger recorded, and every data_ref keeps matching its own data_digest.
-  const dataRef = factRef("event", id);
+  const dataRef = factRef("input", id);
   const received = now();
-  return buildMessage({
+  return buildInput({
     source, type, object, revision,
     title: `${type} ${object.id}`.slice(0, 200),
     ...(repoOf(input) ? { repo: repoOf(input) } : {}),

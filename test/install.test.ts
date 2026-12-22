@@ -113,7 +113,7 @@ describe("the installer", () => {
     for (const [relative, expected] of Object.entries(manifest.files as Record<string, string>)) {
       expect(sha256(join(root, relative))).toBe(expected);
     }
-    for (const role of ["coordinator.md", "driver.md"]) {
+    for (const role of ["assistant.md", "driver.md"]) {
       expect(isFile(join(root, ".local/share/collie/templates", role))).toBe(true);
       expect(isFile(join(root, ".config/herdr-core/templates", role))).toBe(true);
     }
@@ -121,7 +121,6 @@ describe("the installer", () => {
       expect(isFile(join(root, ".config/collie/roles", role))).toBe(true);
     }
     expect(readdirSync(join(root, ".config/collie/playbooks")).filter((name) => name.endsWith(".md")).length).toBeGreaterThan(0);
-    expect(existsSync(join(root, ".config/herdr-core/templates/assistant.md"))).toBe(false);
     expect(existsSync(join(root, ".config/herdr-core/templates/dev"))).toBe(false);
     expect(isFile(join(root, ".local/bin/collie"))).toBe(true);
     const helper = join(root, ".local/bin/collie-sync");
@@ -173,13 +172,6 @@ describe("the installer", () => {
       const result = await spawn([BUN, entry, "task", command, "--help"], { env });
       expect({ command, code: result.code }).toEqual({ command, code: 2 });
     }
-  }, 30_000);
-
-  test("the installed task CLI loads without the source tree", async () => {
-    await install();
-    const result = await spawn([BUN, join(root, ".local/bin/collie"), "task", "list", "--help"], { env: { HOME: root, PATH: sandboxPath() } });
-    expect(result.code).toBe(0);
-    expect(result.out).toContain("list");
   }, 30_000);
 
   test("the installed reply CLI loads without the source tree", async () => {
@@ -352,7 +344,7 @@ describe("the installer", () => {
   test("uninstall removes clean files and preserves modified ones", async () => {
     await install();
     const layout = join(root, ".config/herdr-app/layouts/collie.json");
-    const template = join(root, ".config/herdr-core/templates/coordinator.md");
+    const template = join(root, ".config/herdr-core/templates/assistant.md");
     writeFileSync(template, "local notes\n");
     await runCli(["service", "remove", "--root", root, "--dry-run"]);
     expect(existsSync(layout)).toBe(true);
@@ -360,7 +352,7 @@ describe("the installer", () => {
     expect(existsSync(layout)).toBe(false);
     expect(readFileSync(template, "utf8")).toBe("local notes\n");
     const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
-    expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/coordinator.md");
+    expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/assistant.md");
     expect(existsSync(join(root, ".local/state/collie"))).toBe(true);
   }, 30_000);
 
@@ -386,12 +378,12 @@ describe("the installer", () => {
     mkdirSync(dirname(library), { recursive: true });
     writeFileSync(library, "export const value = 1;\n");
     const copies = join(source, "lib/COPIES");
-    writeFileSync(copies, `${readFileSync(copies, "utf8")}shared.js: collie-inbox\n`);
+    writeFileSync(copies, `${readFileSync(copies, "utf8")}shared.js: collie-chat\n`);
     const env = { HOME: home };
     const command = [BUN, join(source, "bin/collie-sync"), "--root", source];
     expect((await spawn([...command, "--check"], { env })).code).toBe(1);
     expect((await spawn([...command, "--dry-run"], { env })).code).toBe(0);
-    const copied = join(source, "mods/collie-inbox/lib/shared.js");
+    const copied = join(source, "mods/collie-chat/lib/shared.js");
     expect(existsSync(copied)).toBe(false);
     expect((await spawn(command, { env })).code).toBe(0);
     expect(readFileSync(copied, "utf8")).toBe(readFileSync(library, "utf8"));

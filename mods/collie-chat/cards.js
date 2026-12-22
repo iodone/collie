@@ -14,9 +14,9 @@ import { InputState } from "gpui-base";
 import { allow, deny, answer, answers, chatAbout, dismiss, release } from "./core/asks.js";
 import { workSuggestions } from "./lib/inbox-queue.js";
 
-// Suggestions are generated from current Work facts and rendered as choices. No Card state is read.
+// Suggestions are generated from current Task facts and rendered as choices. No Card state is read.
 export function decisionStrips(work, reply) {
-  const out = [headStrip({ who: "Coordinator", asks: false }),
+  const out = [headStrip({ who: "Assistant", asks: false }),
     { key: "question", kind: "title", text: work.request?.prompt ?? work.why ?? "Decision needed" }];
   workSuggestions(work).forEach((choice, i) => out.push({
     key: `choice-${i}`, kind: "option", gap: i ? 2 : 8, num: i + 1,

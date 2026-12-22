@@ -1,8 +1,8 @@
 // What needs the person, from every space and machine: Collie Inbox's "Needs you"
-// (mods/collie-inbox). Items are derived each time and never stored:
+// (mods/collie-chat/inbox.js). Items are derived each time and never stored:
 //   ask      a Claude agent asks through the chat's PermissionRequest hook
 //   blocked  a live agent is waiting for the person
-//   provider a coordinator's model provider kept cutting it off
+//   provider a assistant's model provider kept cutting it off
 // Ready Tasks stay in shared "inbox.tasks" for the green counts. Blocked agents come
 // from live terminal state; Task todo, running, and done states produce no tab alert.
 //
@@ -13,7 +13,7 @@
 // its terminal meanwhile; Codex waits on the hook and is released when its terminal
 // comes on screen.
 //
-// This engine lives in the always-loaded tab bar; the Inbox UI is mods/collie-inbox.
+// This engine lives in the always-loaded tab bar; the Inbox UI is the chat mod's Inbox shell.
 // Pure helpers are shared through core/needs.js and core/spaces.js.
 
 import { REASONS, reqReason, reportReason } from "./core/needs.js";
@@ -69,7 +69,7 @@ export function startInbox(cx) {
   // Agents' alerts (collie alert): labels, so no program to run; a look each second.
   cx.timer.every(1000, () => agentAlerts());
   cx.timer.every(20000, (cx) => cx.spawn(async () => { await readTasks().catch(() => {}); }));
-  // A thread asked for (shared "collie-chat.threadreq") that no coordinator chat took within 1.5 s
+  // A thread asked for (shared "collie-chat.threadreq") that no assistant chat took within 1.5 s
   // (none open in that space, or it shows its terminal): go to the worker itself instead.
   let fellBack = null;
   cx.timer.every(500, () => {
@@ -196,12 +196,12 @@ async function readTasksNow() {
   await readRetries();
 }
 
-// Assistants (coordinators) here that their provider kept cutting off (what collie's retry pass
+// Assistants (assistants) here that their provider kept cutting off (what collie's retry pass
 // remembers): an item each, and once a toast.
 const told = new Set();
 async function readRetries() {
   const rows = (await json(CLI(), ["retries"])) ?? {};
-  const over = Object.values(rows).filter((r) => r?.role === "coordinator" && r.over && r.reason && !r.stale
+  const over = Object.values(rows).filter((r) => r?.role === "assistant" && r.over && r.reason && !r.stale
     && terminals().some((k) => k.address === r.address && k.state === "live"))
     .map((r) => ({ terminal: r.address, why: r.reason, cut: r.cut, at: r.at ?? 0 }));
   for (const r of over) if (!told.has(`${r.terminal}:${r.cut}`)) {
@@ -247,26 +247,26 @@ export const count = () => items().length;
 
 // The tab an item is in, for the red counts on tabs and spaces: its agent's (where its chat
 // shows it, else its pane), or its task's. Task agents have no tab (collie runs them with no
-// pane, as hc children of the space's coordinator): theirs is their parent's, else their space's
-// coordinator's (labels herdr.task.space, or a task's space).
+// pane, as hc children of the space's assistant): theirs is their parent's, else their space's
+// assistant's (labels herdr.task.space, or a task's space).
 export function tabOf(item, depth = 0) {
   const up = (address) => (address && depth < 3 ? tabOf({ terminal: address }, depth + 1) : null);
-  if (!item.terminal) return item.tab ?? up(coordinatorOf(item.space)?.address);
+  if (!item.terminal) return item.tab ?? up(assistantOf(item.space)?.address);
   const pane = chatOf(item.terminal) ?? panes().find((p) => p.terminal === item.terminal)?.pane;
   const k = terminals().find((x) => x.address === item.terminal);
   const m = String(item.terminal).includes("/") ? item.terminal.split("/")[0] : null;
   const space = k?.labels?.[LABELS.taskSpace];
   return (pane && panes().find((p) => p.pane === pane)?.tab) || k?.labels?.[LABELS.tab]
-    || up(k?.parent) || up(space && coordinatorOf(m ? `${m}/${space}` : space)?.address) || null;
+    || up(k?.parent) || up(space && assistantOf(m ? `${m}/${space}` : space)?.address) || null;
 }
 
-// A space's live coordinator ("vm/sp3": on that machine), or null.
-function coordinatorOf(space) {
+// A space's live assistant ("vm/sp3": on that machine), or null.
+function assistantOf(space) {
   if (!space) return null;
   const s = String(space), m = s.includes("/") ? s.split("/")[0] : null, id = m ? s.slice(m.length + 1) : s;
-  return terminals().find((k) => k.state === "live" && k.labels?.[LABELS.role] === "coordinator"
+  return terminals().find((k) => k.state === "live" && k.labels?.[LABELS.role] === "assistant"
     && (k.address.includes("/") ? k.address.split("/")[0] : null) === m
-    && [k.labels?.[LABELS.space], k.labels?.[LABELS.coordinatorSpace]].includes(id)) ?? null;
+    && [k.labels?.[LABELS.space], k.labels?.[LABELS.assistantSpace]].includes(id)) ?? null;
 }
 
 // tab id -> how many items are in it.
@@ -323,7 +323,7 @@ export function toAgent(address) {
 }
 
 // A terminal with no pane (a task worker or reviewer, which has no tab by design): Herdr's
-// own peek. Collie's ticket page is not a terminal host, so there is no task-view branch.
+// own peek. Collie's item page is not a terminal host, so there is no task-view branch.
 export function peekTerminal(terminal) {
   run("terminal.peek", { terminal });
 }

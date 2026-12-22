@@ -11,11 +11,11 @@ export async function callerLabels(run: RuntimeRunner): Promise<Record<string, s
   return (terminal?.labels ?? {}) as Record<string, string>;
 }
 
-/** The caller's own space from its labels (a pane's, a coordinator's behind a chat, a task
+/** The caller's own space from its labels (a pane's, a assistant's behind a chat, a task
  *  agent's), or null. */
 export async function callerSpace(run: RuntimeRunner): Promise<string | null> {
   const labels = await callerLabels(run);
-  return labels[LABELS.space] ?? labels[LABELS.coordinatorSpace] ?? labels[LABELS.taskSpace] ?? null;
+  return labels[LABELS.space] ?? labels[LABELS.assistantSpace] ?? labels[LABELS.taskSpace] ?? null;
 }
 
 /** The space a command with none of its own works in: the caller's, else the app's current one.

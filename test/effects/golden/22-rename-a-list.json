@@ -19,11 +19,11 @@
             "feedback_repo": "iodone/collie",
             "reactions": true
           },
+          "assistant": {},
           "automations": {
             "enabled": true
           },
           "backup": {},
-          "coordinator": {},
           "driver": {},
           "tasks": {
             "archive_after": 7,
@@ -65,11 +65,11 @@
             "feedback_repo": "iodone/collie",
             "reactions": true
           },
+          "assistant": {},
           "automations": {
             "enabled": true
           },
           "backup": {},
-          "coordinator": {},
           "driver": {},
           "tasks": {
             "archive_after": 7,

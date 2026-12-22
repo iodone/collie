@@ -129,8 +129,8 @@ describe("the settings and reactions passes", () => {
     return { root: scratchRoot(dir), dir };
   };
   const assistant = (over: Json = {}): Json => ({
-    address: "c1", state: "live", turn: 7, template: "coordinator", status: { state: "idle" },
-    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "coordinator" }, ...over,
+    address: "c1", state: "live", turn: 7, template: "assistant", status: { state: "idle" },
+    foreground: { name: "claude" }, labels: { "herdr.space": "alpha", "herdr.role": "assistant" }, ...over,
   });
   const worker = (over: Json = {}): Json => ({
     address: "t1", state: "live", turn: 3, status: { state: "idle" }, foreground: { name: "claude" },
@@ -171,7 +171,7 @@ describe("the settings and reactions passes", () => {
       const rs = rows({ space: "alpha", d, auto: [false, "Every hour", ""] });
       const run: RuntimeRunner = async (_file, args) => {
         calls.push(args);
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant()] : [] });
         if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
         return "";
       };
@@ -187,7 +187,7 @@ describe("the settings and reactions passes", () => {
       const sent: string[][] = [];
       const run2: RuntimeRunner = async (_file, args) => {
         sent.push(args);
-        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=coordinator") ? [assistant()] : [] });
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.role=assistant") ? [assistant()] : [] });
         if (args[0] === "get") return JSON.stringify(assistant({ labels: { ...assistant().labels, [LABEL]: digest(rs) } }));
         return "";
       };

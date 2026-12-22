@@ -8,7 +8,7 @@ import { block, digest, LABEL, notice, NOTICE_END, parseLabel, rows, type Json, 
 import { LABELS } from "../../kernel/labels.ts";
 import { GUIDE, LABEL as REACTIONS_LABEL, OFF, reactionsOn } from "../../kernel/reactions.ts";
 import { autopilotOf } from "../autopilot/state.ts";
-import { coordinators, isCoordinator } from "../herdr/launch.ts";
+import { assistants, isAssistant } from "../herdr/launch.ts";
 import { settingsPath } from "../state/files.ts";
 import { readPassState, writePassState } from "../state/pass-state.ts";
 import type { StoreRoot } from "../task/store.ts";
@@ -31,7 +31,7 @@ export async function sessionNote(input: {
   if (!input.terminal) return "";
   const terminal = JSON.parse(await input.run("hc", ["get", input.terminal, "--json"]).catch(() => "null") || "null");
   if (!terminal) return "";
-  if (!isCoordinator(terminal)) return agentNote({ terminal: input.terminal, agent: terminal, d: input.d, run: input.run });
+  if (!isAssistant(terminal)) return agentNote({ terminal: input.terminal, agent: terminal, d: input.d, run: input.run });
   const rs = settingsRows({ root: input.root, space: spaceOf(terminal, input.d), d: input.d, now: input.now });
   const on = rs.find((row) => row.key === "reactions")!.value === "on";
   await input.run("hc", ["label", input.terminal, `${LABEL}=${digest(rs)}`]).catch(() => null);
@@ -52,9 +52,9 @@ export async function settingsPass(input: {
   if (state.mtime === mtime && input.now - (state.at || 0) < EVERY_MS) return;
   writePassState(input.root.db, "assistant-settings", { mtime, at: input.now });
 
-  for (const address of await coordinators(input.run)) {
+  for (const address of await assistants(input.run)) {
     const terminal = JSON.parse(await input.run("hc", ["get", address, "--json"]).catch(() => "null") || "null") ?? {};
-    if (terminal.state !== "live" || !isCoordinator(terminal)) continue;
+    if (terminal.state !== "live" || !isAssistant(terminal)) continue;
     const labels = terminal.labels ?? {};
     const rs = settingsRows({ root: input.root, space: spaceOf(terminal, input.d), d: input.d, now: input.now });
     const had = parseLabel(labels[LABEL]);

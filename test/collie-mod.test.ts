@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   STAGE_WORD,
-  ticketGroup,
-  ticketNeed,
-  ticketRef,
-  ticketStage,
+  itemGroup,
+  itemNeed,
+  itemRef,
+  itemStage,
   todoReason,
   taskTarget,
   projectWork,
@@ -27,7 +27,7 @@ import {
 } from "../lib/inbox-queue.js";
 import { taskArtifacts } from "../core/task-artifacts.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "../core/task-receipts.js";
-import { chatPane, coordinatorChatTarget } from "../core/spaces.js";
+import { chatPane, assistantChatTarget } from "../core/spaces.js";
 import { tabName } from "../mods/collie-tabs/core/menus.js";
 import { taskAgentRows, withTaskParents } from "../mods/collie-agents/core/task-agents.js";
 import { statusState, statusWord } from "../core/terminal-status.js";
@@ -45,7 +45,7 @@ const makeRequest = (id: string, extra: Record<string, any> = {}) => ({
   task_ref: null, receipt_ref: null, action_ref: null, created_at: "2026-11-13T10:01:00Z", ...extra,
 });
 
-describe("mods/collie-inbox pure Work projection", () => {
+describe("the chat mod's Inbox shell: pure Work projection", () => {
   test("Active Work comes only from Tasks and pending Requests, including orphans and standalone Questions", () => {
     const works = projectWork({
       tasks: [makeTask("COLL-1", "todo"), makeTask("COLL-2", "running")],
@@ -53,7 +53,7 @@ describe("mods/collie-inbox pure Work projection", () => {
       decisions: [{ id: "dc_history", run: { task_ref: null }, why: "history only" }],
     });
     expect(works.map((work) => work.id)).toEqual(["COLL-1", "COLL-2", "req_standalone"]);
-    expect(works.map((work) => ticketStage(work))).toEqual(["todo", "working", "needs"]);
+    expect(works.map((work) => itemStage(work))).toEqual(["todo", "working", "needs"]);
     expect(works[2]).toMatchObject({ task: null, request_id: "req_standalone", title: "Question req_standalone" });
     expect(works.some((work) => work.id === "dc_history")).toBe(false);
   });
@@ -76,7 +76,7 @@ describe("mods/collie-inbox pure Work projection", () => {
       tasks: [makeTask("COLL-1", "done")], requests: [makeRequest("req_done", { task_ref: "COLL-1" })],
       replies: [{ received_at: "2026-11-13T12:01:00Z", reply: { task_ref: "COLL-1", option: "accept" } }],
     });
-    expect(ticketStage(work)).toBe("needs");
+    expect(itemStage(work)).toBe("needs");
     expect(attentionReason(work)).toBe("decision");
     expect(workLabel(work)).toBe("Needs you · Decision");
     expect(availableActions(work)).toEqual(["reply", "archive"]);
@@ -92,8 +92,8 @@ describe("mods/collie-inbox pure Work projection", () => {
       ],
     });
     expect(work.receipt.id).toBe("rc_new");
-    expect(ticketNeed(work)).toBe("ready");
-    expect(ticketStage(work)).toBe("needs");
+    expect(itemNeed(work)).toBe("ready");
+    expect(itemStage(work)).toBe("needs");
     expect(workLabel(work)).toBe("Needs you · Ready");
     expect(availableActions(work)).toEqual(["accept", "reply", "archive"]);
     expect(workSuggestions(work).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "archive"]);
@@ -131,14 +131,14 @@ describe("mods/collie-inbox pure Work projection", () => {
   });
 
   test("Task lifecycle and live agents implement the fixed four-stage priority", () => {
-    expect(ticketStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
-    expect(ticketStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");
-    expect(ticketStage({ id: "review", task: makeTask("COLL-1", "ready"), requests: [] }, { reviewer: true })).toBe("working");
+    expect(itemStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
+    expect(itemStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");
+    expect(itemStage({ id: "review", task: makeTask("COLL-1", "ready"), requests: [] }, { reviewer: true })).toBe("working");
     const reviewing = { id: "review", task: makeTask("COLL-1", "ready"), requests: [] };
     expect(availableActions(reviewing, { reviewer: true })).toEqual(["reply", "archive"]);
     expect(workSuggestions(reviewing, { reviewer: true }).map((suggestion) => suggestion.option)).not.toContain("accept");
-    expect(ticketStage({ id: "stopped", task: makeTask("COLL-1", "running", { status: "needs", needs: "stopped" }), requests: [] })).toBe("needs");
-    expect(ticketStage({ id: "running", task: makeTask("COLL-1", "running"), requests: [] })).toBe("working");
+    expect(itemStage({ id: "stopped", task: makeTask("COLL-1", "running", { status: "needs", needs: "stopped" }), requests: [] })).toBe("needs");
+    expect(itemStage({ id: "running", task: makeTask("COLL-1", "running"), requests: [] })).toBe("working");
     expect(Object.keys(STAGE_WORD)).toEqual(["needs", "todo", "working", "settled"]);
     expect(["todo", "running", "ready", "done"].map((state) => taskLifecycle({ state }))).toEqual(["todo", "running", "ready", "done"]);
   });
@@ -209,14 +209,14 @@ describe("mods/collie-inbox pure Work projection", () => {
         makeTask("COLL-S", "done"),
       ],
       requests: [makeRequest("req_first", { task_ref: "COLL-R" }), makeRequest("req_second", { created_at: "2026-11-13T10:02:00Z" })],
-    }).map((work) => ({ ...work, stage: ticketStage(work) }));
-    const groups = ticketGroup(works);
+    }).map((work) => ({ ...work, stage: itemStage(work) }));
+    const groups = itemGroup(works);
     expect(groups.needs.map((work) => work.id)).toEqual(["COLL-R", "req_second"]);
     expect(groups.todo.map((work) => work.id)).toEqual(["COLL-T"]);
     expect(groups.working.map((work) => work.id)).toEqual(["COLL-W-NEW", "COLL-W-OLD"]);
     expect(groups.settled.map((work) => work.id)).toEqual(["COLL-S"]);
     const tied = ["req_b", "req_a"].map((id) => ({ ...projectWork({ requests: [makeRequest(id)] })[0], stage: "needs" }));
-    expect(ticketGroup(tied).needs.map((work) => work.id)).toEqual(["req_a", "req_b"]);
+    expect(itemGroup(tied).needs.map((work) => work.id)).toEqual(["req_a", "req_b"]);
   });
 });
 
@@ -273,7 +273,7 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"),
   );
   let panel: LayoutNode | undefined;
-  let ticketBody: LayoutNode | undefined;
+  let itemBody: LayoutNode | undefined;
   const ids: string[] = [];
   const mods: string[] = [];
   const visit = (value: unknown): void => {
@@ -284,16 +284,16 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
     if (node.id) ids.push(node.id);
     if (typeof node.content?.mod === "string") mods.push(node.content.mod);
     if (node.id === "panel-body") panel = node;
-    if (node.id === "collie-ticket-body") ticketBody = node;
+    if (node.id === "collie-item-body") itemBody = node;
     Object.values(node).forEach(visit);
   };
   visit(layout);
   expect(panel?.children?.map((child) => child.id)).toEqual(["files", "changes", "collie", "receipts"]);
-  expect(panel?.children?.[3].content).toEqual({ mod: "collie-inbox", props: { view: "receipts-panel" } });
-  expect(ticketBody?.children?.map((child) => child.id)).toEqual([
-    "collie-ticket-term",
-    "collie-ticket-detail",
-    "collie-ticket-receipts",
+  expect(panel?.children?.[3].content).toEqual({ mod: "collie-chat", props: { view: "receipts-panel" } });
+  expect(itemBody?.children?.map((child) => child.id)).toEqual([
+    "collie-item-term",
+    "collie-item-detail",
+    "collie-item-receipts",
   ]);
   for (const banned of ["files", "changes", "tasks", "artifacts", "task-pr", "task-browser"]) {
     expect(mods).not.toContain(banned);
@@ -301,31 +301,31 @@ test("layout 只保留 collie 自有页面，不再挂 shep 的 Tasks/Assistant 
   expect(new Set(ids).size).toBe(ids.length);
 });
 
-test("ticket 详情使用固定的 Terminal 与 Detail 布局", () => {
+test("item 详情使用固定的 Terminal 与 Detail 布局", () => {
   const layout = JSON.parse(readFileSync(new URL("../layouts/collie.json", import.meta.url), "utf8"));
   const node = (value: any, id: string): any => value?.id === id ? value
     : (value?.children ?? []).map((child: any) => node(child, id)).find(Boolean) ?? null;
-  const ticket = node(layout, "collie-ticket");
-  const body = node(layout, "collie-ticket-body");
-  expect(ticket.type).toEqual("column");
-  expect(ticket.children.map((child: any) => child.id)).toEqual(["collie-ticket-head", "collie-ticket-body"]);
-  expect(ticket.children[0]).toMatchObject({
-    type: "block", size: { px: 127 }, content: { mod: "collie-inbox", props: { view: "head" } },
+  const item = node(layout, "collie-item");
+  const body = node(layout, "collie-item-body");
+  expect(item.type).toEqual("column");
+  expect(item.children.map((child: any) => child.id)).toEqual(["collie-item-head", "collie-item-body"]);
+  expect(item.children[0]).toMatchObject({
+    type: "block", size: { px: 127 }, content: { mod: "collie-chat", props: { view: "head" } },
   });
   expect(body.type).toEqual("stack");
-  expect(body.children.map((child: any) => child.id)).toEqual(["collie-ticket-term", "collie-ticket-detail", "collie-ticket-receipts"]);
+  expect(body.children.map((child: any) => child.id)).toEqual(["collie-item-term", "collie-item-detail", "collie-item-receipts"]);
   expect(body.children[0].content).toEqual({ agent: "focused" });
-  expect(body.children[1].content).toEqual({ mod: "collie-inbox", props: { view: "detail" } });
-  expect(body.children[2].content).toEqual({ mod: "collie-inbox", props: { view: "receipts" } });
-  expect(body.active).toEqual("collie-ticket-detail");
+  expect(body.children[1].content).toEqual({ mod: "collie-chat", props: { view: "detail" } });
+  expect(body.children[2].content).toEqual({ mod: "collie-chat", props: { view: "receipts" } });
+  expect(body.active).toEqual("collie-item-detail");
   const stack = node(layout, "collie");
   expect(stack.type).toEqual("stack");
-  expect(stack.children.map((child: any) => child.id)).toEqual(["collie-list", "collie-ticket"]);
+  expect(stack.children.map((child: any) => child.id)).toEqual(["collie-list", "collie-item"]);
   expect(stack.active).toEqual("collie-list");
 
 });
 
-describe("mods/collie-inbox navigation targets", () => {
+describe("the chat mod's Inbox shell: navigation targets", () => {
   const receipt = { id: "rc_hat42", task: { id: "HAT-42", space: "collie" } };
   const work = projectWork({
     tasks: [{ ...makeTask("HAT-42", "running"), title: "Implement inbox" }], receipts: [receipt],
@@ -369,7 +369,7 @@ describe("mods/collie-inbox navigation targets", () => {
     });
   });
 
-  test("ticket terminal 固定 driver，不因 role agent 最后启动而漂移", () => {
+  test("item terminal 固定 driver，不因 role agent 最后启动而漂移", () => {
     const withHelpers = [{
       ...groups[0],
       tasks: [{ ...groups[0].tasks[0], live: [
@@ -425,9 +425,9 @@ describe("mods/collie-inbox navigation targets", () => {
   });
 
   test("standalone Request keeps its id; canonical Task refs are never fabricated", () => {
-    expect(ticketRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
-    expect(ticketRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");
-    expect(ticketRef({ id: "mate-2", task_ref: null }, { ref: "mate-2" })).toBe("MATE-2");
+    expect(itemRef({ id: "req_standalone", task_ref: null }, null)).toBe("req_standalone");
+    expect(itemRef({ id: "mier-12", task_ref: "mier-12" }, null)).toBe("MIER-12");
+    expect(itemRef({ id: "mate-2", task_ref: null }, { ref: "mate-2" })).toBe("MATE-2");
   });
 
   test("Work only uses a canonical task_ref to find its Task", () => {
@@ -471,7 +471,7 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
   const files = [
     "mods/collie-chrome/main.js",
     "mods/collie-tabs/main.js",
-    "mods/collie-tabs/coordinator.js",
+    "mods/collie-tabs/assistant.js",
     "mods/collie-tabs/inbox-engine.js",
     "mods/collie-tabs/core/spaces.js",
     "mods/collie-pane-chat/main.js",
@@ -479,11 +479,11 @@ describe("chrome / tabs / settings / toasts 自包含（#8）", () => {
     "mods/collie-artifacts/main.js",
     "mods/collie-artifacts/bar.js",
     "lib/artview.js",
-    "mods/collie-inbox/lib/artview.js",
+    "mods/collie-chat/lib/artview.js",
     "mods/collie-artifacts/lib/artview.js",
     "mods/collie-artifacts/lib/ui.js",
     "lib/ui.js",
-    "mods/collie-inbox/lib/ui.js",
+    "mods/collie-chat/lib/ui.js",
     "mods/collie-tabs/lib/ui.js",
     "mods/collie-chrome/lib/ui.js",
     "mods/collie-settings/lib/ui.js",
@@ -553,56 +553,56 @@ test("current chat labels retain their terminal machine; old prefixed labels are
   expect(tabName("Build", "Codex")).toBe("Build");
 });
 
-test("Reply targets the Ticket Space's Coordinator chat, not the focused agent chat", () => {
+test("Reply targets the Item Space's Assistant chat, not the focused agent chat", () => {
   const space = { id: "sp1", machine: null, tabs: [{ id: "other" }, { id: "coord" }] };
   const terms = [{ address: "t1", state: "live", labels: {
-    "herdr.role": "coordinator", "herdr.coordinator.space": "sp1",
-    "herdr.coordinator.tab": "coord", "herdr.chat": "chat-pane",
+    "herdr.role": "assistant", "herdr.assistant.space": "sp1",
+    "herdr.assistant.tab": "coord", "herdr.chat": "chat-pane",
   } }];
   const panes = [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }, { pane: "chat-pane", tab: "coord", mod: "collie-chat" }];
-  expect(coordinatorChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
-  expect(coordinatorChatTarget(space, [], panes)).toBeNull();
+  expect(assistantChatTarget(space, terms, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget({ ...space, id: "other" }, terms, panes)).toBeNull();
+  expect(assistantChatTarget(space, [], panes)).toBeNull();
 
-  // A Coordinator terminal names its Space; the role label is not always set any more.
+  // A Assistant terminal names its Space; the role label is not always set any more.
   const withoutRole = [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat.slot": "coord-sp1-abc",
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat.slot": "coord-sp1-abc",
   } }];
-  expect(coordinatorChatTarget(space, withoutRole, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, withoutRole, panes)).toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
 
-  // Herdr loads tabs lazily: a Coordinator whose tab nobody opened has no pane, and Reply says
+  // Herdr loads tabs lazily: a Assistant whose tab nobody opened has no pane, and Reply says
   // which tab to open instead of reporting nothing.
-  expect(coordinatorChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
+  expect(assistantChatTarget(space, withoutRole, [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, withoutRole, [{ pane: "agent-chat", tab: "other", mod: "collie-chat" }]))
     .toEqual({ pane: null, tab: "coord", terminal: "t1" });
-  // A Coordinator's chat is fixed: the pane its terminal names with herdr.chat, even when the tab
+  // A Assistant's chat is fixed: the pane its terminal names with herdr.chat, even when the tab
   // holds another chat pane.
   const named = [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "my-chat",
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat": "my-chat",
   } }];
   const twoChats = [{ pane: "other-chat", tab: "coord", mod: "collie-chat" }, { pane: "my-chat", tab: "coord", mod: "collie-chat" }];
-  expect(coordinatorChatTarget(space, named, twoChats)).toEqual({ pane: "my-chat", tab: "coord", terminal: "t1" });
+  expect(assistantChatTarget(space, named, twoChats)).toEqual({ pane: "my-chat", tab: "coord", terminal: "t1" });
   // Terminal mode: the label is cleared and the chat pane is closed, so there is nothing to find
-  // and the caller switches the Coordinator back to Chat.
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord", "herdr.chat": "gone-chat",
+  // and the caller switches the Assistant back to Chat.
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord", "herdr.chat": "gone-chat",
   } }], twoChats)).toEqual({ pane: "other-chat", tab: "coord", terminal: "t1" });
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp1", "herdr.coordinator.tab": "coord",
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp1", "herdr.assistant.tab": "coord",
   } }], [])).toEqual({ pane: null, tab: "coord", terminal: "t1" });
 
-  // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Coordinator,
-  // and taking its tab is how Reply jumped to a task's tab instead of the Coordinator's.
+  // A task terminal in the same Space carries herdr.space and herdr.tab: it is not a Assistant,
+  // and taking its tab is how Reply jumped to a task's tab instead of the Assistant's.
   const taskTerminal = [{ address: "t9", state: "live", labels: {
     "herdr.space": "sp1", "herdr.tab": "task-tab", "herdr.task": "MATE-5",
   } }];
-  expect(coordinatorChatTarget(space, taskTerminal, panes)).toBeNull();
-  expect(coordinatorChatTarget(space, [...taskTerminal, ...terms], panes))
+  expect(assistantChatTarget(space, taskTerminal, panes)).toBeNull();
+  expect(assistantChatTarget(space, [...taskTerminal, ...terms], panes))
     .toEqual({ pane: "chat-pane", tab: "coord", terminal: "t1" });
 
-  // A terminal that names another Space is never this Space's Coordinator.
-  expect(coordinatorChatTarget(space, [{ address: "t1", state: "live", labels: {
-    "herdr.coordinator.space": "sp9", "herdr.coordinator.tab": "coord",
+  // A terminal that names another Space is never this Space's Assistant.
+  expect(assistantChatTarget(space, [{ address: "t1", state: "live", labels: {
+    "herdr.assistant.space": "sp9", "herdr.assistant.tab": "coord",
   } }], panes)).toBeNull();
 });
 
@@ -626,38 +626,38 @@ describe("mods/collie-agents Task terminals that outlived their launcher", () =>
   const driver = (over: Record<string, unknown> = {}) => ({
     address: "t182", state: "live", parent: "t11x", name: "driver-coll2-1",
     status: { app: "codex", state: "working" }, program: { name: "codex" },
-    labels: { "herdr.task": "work-system-weaver-projects-collie#1", "herdr.task.space": "sp1", "herdr.coordinator": "tab1" },
+    labels: { "herdr.task": "work-system-weaver-projects-collie#1", "herdr.task.space": "sp1", "herdr.assistant": "tab1" },
     ...over,
   });
-  const coordinator = (over: Record<string, unknown> = {}) => ({
-    address: "t183", state: "live", name: "coordinator",
-    labels: { "herdr.role": "coordinator", "herdr.coordinator.tab": "tab1", "herdr.coordinator.space": "sp1" },
+  const assistant = (over: Record<string, unknown> = {}) => ({
+    address: "t183", state: "live", name: "assistant",
+    labels: { "herdr.role": "assistant", "herdr.assistant.tab": "tab1", "herdr.assistant.space": "sp1" },
     ...over,
   });
 
-  test("a Driver whose launcher is gone hangs under the Coordinator of its tab", () => {
-    const all = withTaskParents([driver(), coordinator()]);
+  test("a Driver whose launcher is gone hangs under the Assistant of its tab", () => {
+    const all = withTaskParents([driver(), assistant()]);
     expect(all.find((t) => t.address === "t182")!.parent).toBe("t183");
-    // The Coordinator is listed, so the Driver nests under it instead of getting a row.
+    // The Assistant is listed, so the Driver nests under it instead of getting a row.
     expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map())).toHaveLength(0);
     // A sidebar too narrow to draw a tree shows no subrows: then it needs a row of its own.
     expect(taskAgentRows(all, new Set(["t183"]), new Set(), new Map(), false)).toHaveLength(1);
   });
 
-  test("a live parent, a non-Task terminal and a missing Coordinator are left alone", () => {
-    expect(withTaskParents([driver({ parent: "t183" }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t183");
-    expect(withTaskParents([driver({ labels: {} }), coordinator()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
+  test("a live parent, a non-Task terminal and a missing Assistant are left alone", () => {
+    expect(withTaskParents([driver({ parent: "t183" }), assistant()]).find((t) => t.address === "t182")!.parent).toBe("t183");
+    expect(withTaskParents([driver({ labels: {} }), assistant()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
     expect(withTaskParents([driver()]).find((t) => t.address === "t182")!.parent).toBe("t11x");
-    // A Coordinator that already reports to the Driver would close a loop: no re-parenting.
-    expect(withTaskParents([driver(), coordinator({ parent: "t182" })]).find((t) => t.address === "t182")!.parent).toBe("t11x");
-    // No Coordinator left to hang it under: it still gets a row of its own.
+    // A Assistant that already reports to the Driver would close a loop: no re-parenting.
+    expect(withTaskParents([driver(), assistant({ parent: "t182" })]).find((t) => t.address === "t182")!.parent).toBe("t11x");
+    // No Assistant left to hang it under: it still gets a row of its own.
     const rows = taskAgentRows(withTaskParents([driver()]), new Set(), new Set(), new Map([["sp1", "collie"]]));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ address: "t182", pane: null, space: "sp1", space_name: "collie", status: "working", pinned: false });
   });
 
   test("listed, pane-owned, parented, non-Task and dead terminals get no row", () => {
-    const all = withTaskParents([driver(), coordinator()]);
+    const all = withTaskParents([driver(), assistant()]);
     expect(taskAgentRows(all, new Set(["t182"]), new Set(), new Map())).toHaveLength(0);
     expect(taskAgentRows(all, new Set(), new Set(["t182"]), new Map())).toHaveLength(0);
     expect(taskAgentRows(withTaskParents([driver({ labels: {} })]), new Set(), new Set(), new Map())).toHaveLength(0);

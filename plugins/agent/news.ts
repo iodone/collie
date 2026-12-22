@@ -87,7 +87,7 @@ export async function newsRead(input: { quiet: Json; run: RuntimeRunner; home: s
   }
 }
 
-/** The held messages under their own span (the scheduler and an agent's command may both write it). */
+/** The held messages in the pass's own state (the scheduler and an agent's command may both write it). */
 export function heldMessages<T>(db: Database, body: (held: Json) => T | Promise<T>): Promise<T> {
   return withPassState(db, "held", async (held, touch) => {
     const out = await body(held);
