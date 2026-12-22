@@ -7,6 +7,8 @@ description: Operate Collie through its CLI. Use when creating, continuing, revi
 
 Use `collie` to judge, create, continue, and deliver Tasks. Read current facts from the command output.
 
+The rest of this file is the contract, in sections: read the ones you need in full, not just this top — `grep -n '^## '` on this file lists them.
+
 Every command is two words: `collie <group> <operation> [--args…]`. The group is the thing you deal
 with, the operation is what you do with it, and nothing follows the operation but its flags. The
 work surface is eleven groups:
