@@ -102,6 +102,10 @@ const RELEASED = new Set(["ready", "done"]);
 // How long a Reply the Inbox recorded for the pane's Assistant to judge waits before the service
 // judges it itself: long enough for that Assistant's turn, short enough that a round cannot die.
 const REPLY_SWEEP_GRACE_MS = 3 * 60 * 1000;
+// A sweep that failed waits before it tries the same Reply again: a minute, then doubling, capped
+// at a quarter of an hour. A judge that answers wrongly would otherwise be asked on every tick.
+const REPLY_SWEEP_BACKOFF_MS = 60 * 1000;
+const REPLY_SWEEP_BACKOFF_MAX_MS = 15 * 60 * 1000;
 // One lane is silent for this long after a judgment that produced nothing to do.
 const LANE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -2604,9 +2608,15 @@ export class CollieService {
     return outcome;
   }
 
+  /** Replies a sweep is judging right now, and when a failed one may be tried again. */
+  #sweeping = new Set<string>();
+  #sweepBackoff = new Map<string, { failures: number; nextAt: number }>();
+
   /** A Reply the Inbox recorded for the pane's Assistant to judge, which nobody judged. Once it is
    *  older than the grace the service judges it itself, so the round cannot die silently: the
-   *  fact is in the ledger, the pane printed an envelope, and nothing committed it. */
+   *  fact is in the ledger, the pane printed an envelope, and nothing committed it. The judgment
+   *  runs in the background — a judge that takes minutes must not hold the tick — and a Reply is
+   *  never judged twice at once; one that failed waits, longer each time, before the next try. */
   async sweepUnansweredReplies(): Promise<string[]> {
     if (!(this.#options.decide || this.#options.assistant)) return [];
     const now = (this.#options.now ?? (() => new Date()))().getTime();
@@ -2617,6 +2627,8 @@ export class CollieService {
       // Judged already: a Decision or an ask that names this Reply.
       if (this.ledger.pointingAt("decision", saved.id).length) continue;
       if (Date.parse(saved.received_at ?? "") > now - REPLY_SWEEP_GRACE_MS) continue;
+      if (this.#sweeping.has(saved.id)) continue;
+      if ((this.#sweepBackoff.get(saved.id)?.nextAt ?? 0) > now) continue;
       const space = saved.space_candidates?.[0];
       if (!space) continue;
       const request = reply.request_id ? this.ledger.factOf("decision", reply.request_id) : null;
@@ -2625,20 +2637,30 @@ export class CollieService {
         ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : null)
         : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       if (!lane) continue;
-      try {
-        const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
-        const coordinated = await this.#coordinate(dispatch, {
-          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-          decide: this.#judge(space).decide,
-          origin: "human", decided_by: "assistant", policy: this.#policy(space),
-          ...(this.#options.now ? { now: this.#options.now } : {}),
-          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-        });
-        await this.#executeResult(coordinated, dispatch, false, false);
-        swept.push(saved.id);
-      } catch (error) {
-        console.error(`collie reply sweep failed: ${error instanceof Error ? error.message : error}`);
-      }
+      const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+      this.#sweeping.add(saved.id);
+      swept.push(saved.id);
+      void (async () => {
+        try {
+          const coordinated = await this.#coordinate(dispatch, {
+            ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
+            decide: this.#judge(space).decide,
+            origin: "human", decided_by: "assistant", policy: this.#policy(space),
+            ...(this.#options.now ? { now: this.#options.now } : {}),
+            ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+          });
+          await this.#executeResult(coordinated, dispatch, false, false);
+          this.#sweepBackoff.delete(saved.id);
+        } catch (error) {
+          const failures = (this.#sweepBackoff.get(saved.id)?.failures ?? 0) + 1;
+          const wait = Math.min(REPLY_SWEEP_BACKOFF_MS * 2 ** (failures - 1), REPLY_SWEEP_BACKOFF_MAX_MS);
+          const at = (this.#options.now ?? (() => new Date()))().getTime();
+          this.#sweepBackoff.set(saved.id, { failures, nextAt: at + wait });
+          console.error(`collie reply sweep failed (try ${failures}): ${error instanceof Error ? error.message : error}`);
+        } finally {
+          this.#sweeping.delete(saved.id);
+        }
+      })();
     }
     return swept;
   }

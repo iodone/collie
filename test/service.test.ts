@@ -714,9 +714,43 @@ describe("service review regressions", () => {
     expect(await service.sweepUnansweredReplies()).toEqual([]);
     now = "2026-12-03T10:04:00Z";
     expect(await service.sweepUnansweredReplies()).toEqual([saved.id]);
+    // The judgment runs in the background; it names the Reply once it lands.
+    await Bun.sleep(50);
     expect(service.ledger.pointingAt("decision", saved.id)).toHaveLength(1);
     // Judged now: the next round leaves it alone.
     expect(await service.sweepUnansweredReplies()).toEqual([]);
+  });
+
+  test("a sweep judges a Reply once at a time, and backs off after a failure", async () => {
+    const dir = scratch();
+    let now = "2026-12-03T10:00:00Z";
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset, now: () => new Date(now), agent: { run: async () => [] },
+      decide: async () => {
+        calls += 1;
+        if (calls === 1) { await gate.promise; throw new Error("judge said nothing"); }
+        return {
+          decision: { why: "回复已收到，无需行动", actions: [{ kind: "noop", risk_tags: [] }], run: { kind: "build", task_ref: null } },
+          request: null, message: null,
+        };
+      },
+    });
+    await service.reply({ space: "collie", turn_id: "turn-backoff", message: "补充一句", record_only: true });
+    const [saved] = service.ledger.withReply("input");
+    now = "2026-12-03T10:04:00Z";
+    expect(await service.sweepUnansweredReplies()).toEqual([saved.id]);
+    // The first judge is still running: a second sweep must not start another one beside it.
+    expect(await service.sweepUnansweredReplies()).toEqual([]);
+    gate.resolve();
+    await Bun.sleep(50);
+    // It failed, so the next try waits a minute; after that it tries again and lands.
+    expect(await service.sweepUnansweredReplies()).toEqual([]);
+    now = "2026-12-03T10:05:30Z";
+    expect(await service.sweepUnansweredReplies()).toEqual([saved.id]);
+    await Bun.sleep(50);
+    expect(service.ledger.pointingAt("decision", saved.id)).toHaveLength(1);
   });
 
   test("a late accept during snooze remains unauthorized after the snooze expires", async () => {
