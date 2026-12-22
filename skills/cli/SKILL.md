@@ -29,6 +29,15 @@ Answers are JSON, and `--json` is accepted everywhere without changing them. Nam
 id — Task ref, Space id, artifact id — and pass a folder only when the command cannot infer it: you
 are already standing in the Task's folder, and `collie task ready <ref>` resolves the list from the ref.
 
+## Reading, and what not to reach for
+
+The Assistant reads facts with `collie` and returns an envelope; it never runs a command that changes
+state — the service dispatches what it returns. Read `collie task show`, `collie task list`,
+`collie inbox list`, `collie receipt list` and `collie role list` instead of guessing from chat.
+
+Never read Collie's state directory, its database or its installed source, and never poll for a
+result: hand the envelope over and the turn ends.
+
 ## AssistantResult, Decision, and ask
 
 All Assistant output uses one envelope with at least one non-null output:
