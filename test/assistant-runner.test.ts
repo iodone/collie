@@ -111,7 +111,7 @@ describe("one-shot Assistant", () => {
     expect(output.result).toEqual(noop);
   });
 
-  test("names the CLI skill by its description and leaves its body to be read on demand", async () => {
+  test("carries the whole CLI skill, by name, description and path, in the prompt", async () => {
     const calls: AssistantRunnerInput[] = [];
     const skill = resolve(new URL("../skills/cli/SKILL.md", import.meta.url).pathname);
     await runAssistant({ ...job, instruction: { ...job.instruction, cli_skill_ref: skill } }, { cli: "codex", model: "default" }, {
@@ -121,8 +121,9 @@ describe("one-shot Assistant", () => {
     expect(calls[0].input).toContain("collie-cli");
     expect(calls[0].input).toContain("Operate Collie through its CLI");
     expect(calls[0].input).toContain(skill);
-    // The body stays in the file: it is read when the Assistant needs it, not carried every turn.
-    expect(calls[0].input).not.toContain("## Work on a Task");
+    // The whole contract is in the prompt, so no part of it can go unread.
+    expect(calls[0].input).toContain("## Work on a Task");
+    expect(calls[0].input).toContain("## Return the result");
   });
 
   test("parses a fenced AssistantResult from JSONL output", async () => {
