@@ -12,7 +12,7 @@ import { workerArgv } from "../../kernel/task-options.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { machineOf, type LaunchMachine } from "../../plugins/herdr/launch.ts";
-import { readPassState, writePassState } from "../../plugins/state/pass-state.ts";
+import { clearPassState, readPassState, writePassState } from "../../plugins/state/pass-state.ts";
 import { locate, openStore, readList, storeFiles, storePath, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { beginTask, worktreesOn } from "./task-again.ts";
@@ -20,6 +20,11 @@ import { waitReason } from "./task-wait.ts";
 
 const RANK: Record<string, number> = { idle: 0, working: 1, done: 2, blocked: 3 };
 const FEED_TIMEOUT_S = 40;
+
+/** Where a --from automation's last look at its source's tasks is kept: one memo row per
+ *  automation, never a copy on the entity. */
+const FROM_SEEN = "from-seen";
+const fromSeenScope = (store: Store, a: Json): string => `${store.loc.folder}:${autoRef(store.prefix, a)}`;
 
 /** A task's status now: its stored state, or for running tasks the most urgent agent status
  *  (blocked > done > working > idle), or "stopped" when no agent is left. */
@@ -127,7 +132,7 @@ export async function watchFrom(input: { store: Store; automation: Json; root: S
   }
   const seen: Json = {};
   diffEvents(answered.tasks, seen, input.now);
-  input.automation.from_seen = seen;
+  writePassState(input.root.db, FROM_SEEN, seen, fromSeenScope(input.store, input.automation));
   return null;
 }
 
@@ -152,7 +157,7 @@ export async function feedsFor(input: { lists: Json[]; root: StoreRoot; run: Run
 
 /** The --from folder's events since this automation last looked: [(event, facts)]. Its record
  *  changes in the store (one save). */
-export function fromEvents(input: { store: Store; automation: Json; feeds: Record<string, Json | Error>; now: number }): [string, Json][] {
+export function fromEvents(input: { store: Store; automation: Json; feeds: Record<string, Json | Error>; now: number; root: StoreRoot }): [string, Json][] {
   const { store, automation: a } = input;
   const answer = (input.feeds ?? {})[fromText(a.from)];
   if (answer === undefined) return [];
@@ -165,12 +170,13 @@ export function fromEvents(input: { store: Store; automation: Json; feeds: Recor
     return [];
   }
   if (a.last_error?.kind === "from") delete a.last_error;
-  const seen = (a.from_seen ??= {}) as Json;
+  const scope = fromSeenScope(store, a);
+  const seen = readPassState(input.root.db, FROM_SEEN, scope);
   const before = JSON.stringify(seen, Object.keys(seen).sort());
   const out = diffEvents(answer.tasks, seen, input.now);
   const ids = new Set(answer.tasks.map((f: Json) => String(f.id)));
   for (const key of Object.keys(seen)) if (key !== "_init" && !ids.has(key)) delete seen[key];
-  if (JSON.stringify(seen, Object.keys(seen).sort()) !== before) store.dirty = true;
+  if (JSON.stringify(seen, Object.keys(seen).sort()) !== before) writePassState(input.root.db, FROM_SEEN, seen, scope);
   return out;
 }
 
@@ -225,7 +231,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
       }
       if (a.from) {
         // Another folder's: its record moves on also while it's off (Settings), as its own folder's does.
-        for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now }) : []) {
+        for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now, root: input.root }) : []) {
           if (a.on.includes(event) && matches(a, facts)) {
             const where = a.from.machine ? `${a.from.machine}:` : "";
             whys.push([`${event}: ${where}${facts.ref}`, eventBrief(event, facts, a.from)]);
@@ -437,13 +443,12 @@ async function setAutoFields(input: AutoOptions & { store: Store; automation: Js
       if (!source.machine && source.folder === store.loc.folder) source = null; // its own folder: what it hears anyway
     }
     if (JSON.stringify(source) !== JSON.stringify(a.from ?? null)) {
+      clearPassState(input.root.db, FROM_SEEN, fromSeenScope(store, a));
       if (source) {
         a.from = source;
-        delete a.from_seen;
         a.warning = await watchFrom({ store, automation: a, root: input.root, run: input.run, now: input.now, home: input.home });
       } else {
         delete a.from;
-        delete a.from_seen;
       }
     }
   }

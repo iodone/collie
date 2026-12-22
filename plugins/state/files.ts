@@ -1,18 +1,11 @@
 // The service's own state files. IO only: what a document contains is decided elsewhere.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Database } from "bun:sqlite";
 
 type Json = Record<string, any>;
-
-/** Writes a document whole or not at all: a reader never sees a partial file. */
-export function writeJsonAtomic(path: string, value: unknown): void {
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
-  renameSync(temporary, path);
-}
 
 /** One notification per id: the file existing is what "already told" means. */
 export function notify(db: Database, id: string, title: string, body: string, options: { replace?: boolean; extra?: Json } = {}): void {
