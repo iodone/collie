@@ -182,7 +182,7 @@ collie question answer --task <task_ref> --receipt <receipt_ref> --message "<ste
 - Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Assistant judgment to dispatch, continue, or deliver does.
 - A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending ask Decisions: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same ask pending again despite the retained later answer.
 - High-risk execution requires the approval ask to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed asks are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
-- Pending Assistant invocations and internal failures create no Decision, ask, Inbox Work, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active Work or notification. Only an actual new Task or actionable ask notifies.
+- Pending Assistant invocations and internal failures create no Decision, ask, Inbox entry, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active entry or notification. Only an actual new Task or actionable ask notifies.
 
 ## Retry an authorized delivery
 

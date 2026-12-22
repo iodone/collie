@@ -23,7 +23,7 @@ kernel/                  # 纯域：无 IO，bun test 直接跑
 plugins/                 # 只做 IO，不做判断
   agent/herdr.ts         # herdr 终端与 Receipt 等待
   agent/assistant.ts   delivery/*
-  state/files.ts         # 原子写 JSON、notifications 表的写与取、settings 路径
+  state/files.ts         # settings 的读写、notifications 表的写与取
   runtime/runner.ts      # hc / herdr-app / git / magick / tar 的运行与 JSON 读取
   herdr/terminals.ts     # live terminals（hc ls 不带 labels，逐个读）
   herdr/launch.ts  herdr/restart.ts  herdr/sessions.ts

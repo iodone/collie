@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, fromText, matches, nextRun, parseOn, STALL_MS } from "../../kernel/automations.ts";
-import { EVENTS, HOW, parseEvery, ruleOf, triggerWords } from "../../kernel/schedule.ts";
+import { HOW, parseEvery, ruleOf, triggerWords } from "../../kernel/schedule.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { starting, taskStatus } from "../../kernel/task-status.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
@@ -151,7 +151,7 @@ export async function feedsFor(input: { lists: Json[]; root: StoreRoot; run: Run
 }
 
 /** The --from folder's events since this automation last looked: [(event, facts)]. Its record
- *  changes in the store, with the runs they fire (one save). */
+ *  changes in the store (one save). */
 export function fromEvents(input: { store: Store; automation: Json; feeds: Record<string, Json | Error>; now: number }): [string, Json][] {
   const { store, automation: a } = input;
   const answer = (input.feeds ?? {})[fromText(a.from)];
@@ -193,23 +193,15 @@ export async function fireAsk(input: AutoOptions & { automation: Json; folder: s
   }
 }
 
-/** What the judge left, written to the automation's own record. */
-export function fireRecord(input: { store: Store; automation: Json; why: string; outcome: FireOutcome; now: number }): void {
+/** What the judge left, as the automation's own state: when it last ran, what it started and why
+ *  nothing did. The history itself is the ledger's. */
+export function fireRecord(input: { store: Store; automation: Json; outcome: FireOutcome; now: number }): void {
   const { store, automation: a, now } = input;
   const outcome = input.outcome;
-  const record: Json = { at: now, why: input.why };
-  if (a.from && EVENTS.includes(input.why.split(":")[0])) record.from = fromText(a.from);
-  record.decision = outcome.decision;
-  record.task = outcome.task;
-  if (outcome.error) {
-    record.error = outcome.error;
-    a.last_error = { at: now, message: outcome.error, kind: "start" };
-  } else {
-    delete a.last_error;
-  }
+  if (outcome.error) a.last_error = { at: now, message: outcome.error, kind: "start" };
+  else delete a.last_error;
   a.last_run = now;
   a.last_task = outcome.task;
-  a.runs = [...(a.runs ?? []).slice(-9), record];
   store.dirty = true;
 }
 
@@ -242,7 +234,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
       } else {
         for (const [event, task] of happened) {
           // Its own tasks never set it off again (no endless chains).
-          const own = task.automation === a.id || (input.ownsTask?.(a, store.ref(task)) ?? false);
+          const own = input.ownsTask?.(a, store.ref(task)) ?? false;
           if ((a.on ?? []).includes(event) && !own && matches(a, task)) {
             whys.push([`${event}: ${store.ref(task)}`, eventBrief(event, { ref: store.ref(task), title: task.title })]);
           }
@@ -264,7 +256,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
     for (const { a, why, outcome } of asked) {
       const automation = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === a.id);
       if (!automation) continue;
-      fireRecord({ store: reopened, automation, why, outcome, now });
+      fireRecord({ store: reopened, automation, outcome, now });
       (report.fired ??= []).push({ folder: input.folder, automation: autoRef(reopened.prefix, automation), task: outcome.task, why });
     }
   } finally {
@@ -351,7 +343,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
       const [title] = positional(rest, new Set());
       a = {
         id: store.data.auto_next ?? 1, title: String(title ?? "").trim(), prompt: "", created: input.now, paused: false,
-        mode: store.loc.kind === "repo" ? "worktree" : "here", runs: [],
+        mode: store.loc.kind === "repo" ? "worktree" : "here",
       };
       await setAutoFields({ ...input, store, automation: a, args: rest, adding: true });
       if (!a.space) a.space = bare(input.space ?? process.env.HERDR_SPACE ?? "") || null;
@@ -388,7 +380,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         const reopened = openStore(input.root, locate(input.root, folder));
         try {
           const target = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === id);
-          if (target) fireRecord({ store: reopened, automation: target, why: "run now", outcome, now: input.now });
+          if (target) fireRecord({ store: reopened, automation: target, outcome, now: input.now });
         } finally {
           reopened.close(reopened.dirty);
         }

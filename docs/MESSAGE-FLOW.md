@@ -104,7 +104,7 @@ spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` +
 
 | 路径 | 内容 |
 |:--|:--|
-| `state.db` | 全部运行状态：`facts`（唯一持久历史）、`task_lists` / `tasks` / `automations`（执行事实）、`artifacts`、`lanes`、`pass_state` |
+| `state.db` | 全部运行状态：`facts`（唯一持久历史）、`task_lists` / `tasks` / `automations`（执行事实）、`artifacts`、`lanes`、`memos`（备忘）、`notifications` |
 | `api.json` | HTTP API 的 `{host, port, at, code_mtime}`，CLI 和 client 读它 |
 | `settings-snapshot.json` | Settings 窗口读的解析后配置 |
 | `incoming/` | 丢文件式的输入 |

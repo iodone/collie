@@ -1266,7 +1266,7 @@ class Chat extends View {
     if (!text && !this.files.length) return;
     const reply = this.workReply;
     if (reply && this.files.length) {
-      toast({ title: "Reply not sent", body: "Item replies accept text only; send attachments in an ordinary chat message.", level: "error" });
+      toast({ title: "Reply not sent", body: "Replies accept text only; send attachments in an ordinary chat message.", level: "error" });
       return;
     }
     this.workReply = null;

@@ -298,7 +298,7 @@ hc run --bg
 - role agent 用 `herdr.role` 标识局部角色
 - role agent 不创建新 task
 - role agent 不写 Task 状态
-- role agent 使用 Item Detail 内的 Role / Agent 视图；Item body 的 Terminal 始终属于 driver，非 driver role 不抢占它
+- role agent 使用 条目 Detail 内的 Role / Agent 视图；条目 body 的 Terminal 始终属于 driver，非 driver role 不抢占它
 
 ### 6.3 交接
 
@@ -340,7 +340,7 @@ Inbox 条目只由 Task、pending ask Decision、Reply、Receipt、Delivery、li
 
 Card 不持久化 `open / answered / closed`。final Reply 是匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply；`later` 只记录 snooze。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。展开或本地关闭 Card 只改变 UI view state，不回答 ask、不终结 Inbox 条目，也不授权动作。
 
-Item body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 与紧凑交付摘要；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / role agent 在详情内切换，非 driver role 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
+条目 body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 与紧凑交付摘要；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / role agent 在详情内切换，非 driver role 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
 
 ### 7.3 phase
 

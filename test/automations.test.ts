@@ -20,9 +20,9 @@ const NOW = recorded.now as number;
 const AUTO: Json = {
   id: 1, title: "Nightly  build ", prompt: "do it", mode: "here", agent: "codex", on: ["ready", "failed"],
   match: "nightly build", space: "alpha", paused: false, next_run: NOW + 3_600_000, last_run: null,
-  last_task: null, last_error: null, runs: [], created: NOW - 86_400_000, every: parseEvery("weekdays 9:00", NOW),
+  last_task: null, last_error: null, created: NOW - 86_400_000, every: parseEvery("weekdays 9:00", NOW),
 };
-const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, runs: [], space: null };
+const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, space: null };
 const view = (automation: Json, enabled = true) => autoView({ prefix: "FOLD", folder: "/repo/collie", automation, enabled });
 
 describe("an automation", () => {
@@ -137,7 +137,6 @@ describe("the automations pass", () => {
       expect(store.data.tasks).toEqual([]);
       const automation = store.data.automations[0];
       expect(automation.next_run).toBeGreaterThan(NOW);
-      expect(automation.runs).toEqual([{ at: NOW, why: "time", decision: "dc_auto0001", task: "FOLD-1" }]);
       expect(automation.last_task).toBe("FOLD-1");
       store.close(false);
       // Its time moved on: nothing fires again.
