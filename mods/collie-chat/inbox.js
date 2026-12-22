@@ -1128,7 +1128,9 @@ export default class Inbox extends View {
       ["detail", "Detail", {}],
       ["receipts", this.receiptsLabel(), {}],
       ["terminal", roleName("driver"), { disabled: !live }],
-      ...helpers.map((agent) => [`agent:${agent.address}`, roleTabName(agent, helpers), {}]),
+      // An agent the service still lists whose terminal is gone cannot be opened: its tab is off,
+      // like the Driver's, and its history stays in Detail.
+      ...helpers.map((agent) => [`agent:${agent.address}`, roleTabName(agent, helpers), { disabled: !isLive(agent.address) }]),
     ];
     return root.child(v().id("collie-thread-head-rows").size_full().pt(8).pb(12).gap(12).border_b(1).border_color(t.border)
       .child(v().flex_none().gap(8)
@@ -1143,7 +1145,7 @@ export default class Inbox extends View {
           } else if (pick === "terminal") cx.spawn(async (cx) => { await showTerminal(cx); cx.notify(); });
           else {
             const agent = helpers.find((item) => `agent:${item.address}` === pick);
-            if (agent) cx.spawn(async (cx) => { await showTerminal(cx, agent, roleTabName(agent, helpers)); cx.notify(); });
+            if (agent && isLive(agent.address)) cx.spawn(async (cx) => { await showTerminal(cx, agent, roleTabName(agent, helpers)); cx.notify(); });
           }
         }))));
   }
