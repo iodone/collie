@@ -151,11 +151,24 @@ async function pointContent(content, cx) {
     try { await writeTextFile(path, JSON.stringify(tree, null, 2), text); break; }
     catch (e) { if (i >= 2) throw e; }
   }
-  const loaded = () => JSON.stringify(find(layout(), TERM)?.content) === JSON.stringify(content);
-  for (let i = 0; i < 30 && !loaded(); i++) {
+  // The app loads a block when it is selected, so it has to be shown before the wait — waiting
+  // first asked for something nothing had asked the app to load yet, and every first click failed.
+  selectPage(TERM);
+  for (let i = 0; i < 30 && !shows(content); i++) {
     await new Promise((done) => cx.timer.after(100, () => done()));
   }
-  if (!loaded()) throw new Error("Herdr didn't load the selected agent.");
+  if (!shows(content)) throw new Error("Herdr didn't load the selected agent.");
+}
+
+/** Whether the item terminal already shows this content. The app fills a block's content out when
+ *  it loads it, so the terminal it names is what is compared — not the whole object. */
+function shows(content) {
+  const now = find(layout(), TERM)?.content;
+  return terminalOf(now) === terminalOf(content) && terminalOf(content) !== null;
+}
+
+function terminalOf(content) {
+  return content?.props?.terminal ?? content?.terminal ?? null;
 }
 
 async function showTerminal(cx, agent = null, name = "Terminal") {
@@ -168,8 +181,9 @@ async function showTerminal(cx, agent = null, name = "Terminal") {
       : { terminal: address };
     if (finished && !content.props.log) throw new Error("This terminal has no readable session history.");
     setShared("collie.item.agent", agent?.address ?? null);
-    if (JSON.stringify(find(layout(), TERM)?.content) !== JSON.stringify(content)) await pointContent(content, cx);
-    selectPage(TERM);
+    // Already showing this terminal: just select it. pointContent selects it itself.
+    if (shows(content)) selectPage(TERM);
+    else await pointContent(content, cx);
     if (!finished) run("pane.focus", { terminal: address });
   } catch (e) {
     toast({ title: "Agent view didn't open", body: plainError(e), level: "error" });
