@@ -185,9 +185,28 @@ function showDetail() {
   selectPage(DETAIL);
 }
 
+/** The open item belongs to the Space it was opened in: another Space's is not this one's. */
+function staleItem() {
+  const open = item();
+  const space = currentSpaceId();
+  return Boolean(open?.space) && Boolean(space) && open.space !== space;
+}
+
+/** A Space switch leaves the item page: Inbox shows the list of the Space now shown. */
+function leaveStaleItem() {
+  closeActionOverlay();
+  closeAcceptOverlay();
+  setShared("collie.item", null);
+  setShared("collie.item.agent", null);
+  setShared("tasks.thread", null);
+  setShared("tasks.thread.receipt", null);
+  setShared("tasks.thread.receipts", null);
+  backToInbox();
+}
+
 // A item always opens on Detail; Terminal and Role views are explicit choices.
 function openItem(work, target, receipt, _cx, showReceipt = false) {
-  setShared("collie.item", { work, target, receipt, at: Date.now() });
+  setShared("collie.item", { work, target, receipt, space: currentSpaceId(), at: Date.now() });
   setShared("collie.item.agent", null);
   setShared("tasks.thread.receipt", showReceipt ? receipt : null);
   setShared("tasks.thread", threadOf(target, work));
@@ -402,6 +421,7 @@ export default class Inbox extends View {
         if (space === this.seenSpace && filter === this.seenFilter) return;
         this.seenSpace = space;
         this.seenFilter = filter;
+        if (staleItem()) leaveStaleItem();
         this.restage();
         this.renderSig = null;
         cx.notify();
@@ -469,7 +489,7 @@ export default class Inbox extends View {
           const work = this.works.find((item) => item.id === open.work.id);
           if (work) {
             const target = this.targets.get(work.id);
-            setSharedIfChanged("collie.item", { work, target, receipt: this.receipts.get(work.id), at: open.at ?? Date.now() });
+            setSharedIfChanged("collie.item", { work, target, receipt: this.receipts.get(work.id), space: open.space ?? currentSpaceId(), at: open.at ?? Date.now() });
             const thread = threadOf(target, work);
             const previous = shared("tasks.thread");
             if (previous?.task === thread.task) thread.at = previous.at ?? thread.at;
@@ -1108,6 +1128,11 @@ export default class Inbox extends View {
   head(t, cx) {
     const cur = item();
     const root = v().id("collie-thread-head").size_full().min_h(0).bg(t.background).text_color(t.foreground);
+    // An item opened in another Space is not this Space's: the list is what this Space shows.
+    if (staleItem()) {
+      cx.timer.after(0, () => leaveStaleItem());
+      return root;
+    }
     const work = cur?.work ?? null;
     if (!work) {
       return root.items_center().justify_center().px(18).text_size(TEXT.label).text_color(t.dim)
