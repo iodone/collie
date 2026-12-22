@@ -1,6 +1,0 @@
-{
-  "name": "collie",
-  "version": "1.0.0",
-  "description": "Collie's own skills: operate Collie through its CLI.",
-  "author": { "name": "Collie" }
-}

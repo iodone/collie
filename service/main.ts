@@ -1612,7 +1612,7 @@ export class CollieService {
   async #decideWithAssistant(job: Json, space: string): Promise<AssistantResult> {
     const config = assistantConfig(this.#assistantSettings(), space);
     const folder = this.spaces.get(space)?.folder;
-    const { result } = await enqueueAssistantJob(space, () => runAssistant(job, { ...config, pluginDir: this.configDir }, {
+    const { result } = await enqueueAssistantJob(space, () => runAssistant(job, config, {
       ...(this.#options.assistant?.run ? { run: this.#options.assistant.run } : {}),
       // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
       // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the

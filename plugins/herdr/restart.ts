@@ -169,20 +169,17 @@ export async function restartAssistant(input: {
 
   const parsed = parseTemplate(join(home, ".config", "herdr-core", "templates", "assistant.md")) ?? { command: "", body: "" };
   const ownCommand = parsed.command;
-  const body = parsed.body.trim();
-  // Claude Code loads the Collie skills itself from this plugin root; a CLI without skills gets the
-  // skill listed in its handoff.
-  const pluginDir = join(home, ".config", "collie");
+  // The pane's Assistant gets the CLI skill the way the headless one does: by description, its
+  // body read from the file when it needs it.
+  const body = `${parsed.body.trim()}\n\n${skillBlock(join(home, ".config", "collie", "skills", "cli", "SKILL.md"))}`.trim();
   const cwdArgs = cwd ? ["--cwd", cwd] : [];
   let next: string | undefined;
 
   if (input.resume) {
     if (argv.length === 0) throw new Error("--resume needs --argv");
     const key = argv[0].split("/").at(-1)!;
-    const resumed = role === "assistant" && key === "claude" && !argv.includes("--plugin-dir")
-      ? [...argv, "--plugin-dir", pluginDir] : argv;
     const out = JSON.parse(await hc(["run", "--bg", "--json", "--no-parent", ...cwdArgs, ...newLabels,
-      "--label", `${LABELS.agent}=${key}`, "--", "sh", "-c", `${CLEAN_ENV} exec "$@"`, "herdr-clean", ...resumed]) || "{}");
+      "--label", `${LABELS.agent}=${key}`, "--", "sh", "-c", `${CLEAN_ENV} exec "$@"`, "herdr-clean", ...argv]) || "{}");
     next = out.address;
   } else if (argv.length === 0 && role === "assistant" && !ownCommand) {
     const out = JSON.parse(await hc(["run", "--bg", "--json", "--no-parent", ...cwdArgs, ...newLabels, "assistant", handoff]) || "{}");
@@ -202,14 +199,12 @@ export async function restartAssistant(input: {
     let msg = handoff;
     if (role === "assistant" && body) {
       const isClaude = line.split(/\s+/)[0].split("/").at(-1) === "claude";
-      if (isClaude && !line.includes("--plugin-dir")) line += ` --plugin-dir ${shellQuote(pluginDir)}`;
       if (isClaude && !line.includes("--append-system-prompt") && !line.includes("--system-prompt")) {
         if (!line.includes("--permission-mode")) line += " --permission-mode auto";
         const encoded = Buffer.from(body, "utf8").toString("base64");
         line += ` --append-system-prompt "$(printf %s '${encoded}' | base64 -d)"`;
       } else {
-        msg = isClaude ? `${body}\n\n${handoff}`
-          : `${body}\n\n${skillBlock(join(pluginDir, "skills", "cli", "SKILL.md"))}\n\n${handoff}`;
+        msg = `${body}\n\n${handoff}`;
       }
     }
     const one = `herdr-handoff-${process.pid}`;

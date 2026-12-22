@@ -121,8 +121,6 @@ describe("the installer", () => {
       expect(isFile(join(root, ".config/collie/roles", role))).toBe(true);
     }
     expect(readdirSync(join(root, ".config/collie/playbooks")).filter((name) => name.endsWith(".md")).length).toBeGreaterThan(0);
-    // The config dir is a Claude Code plugin root: an agent loads the Collie skills from it.
-    expect(isFile(join(root, ".config/collie/.claude-plugin/plugin.json"))).toBe(true);
     expect(isFile(join(root, ".config/collie/skills/cli/SKILL.md"))).toBe(true);
     expect(existsSync(join(root, ".config/herdr-core/templates/dev"))).toBe(false);
     expect(isFile(join(root, ".local/bin/collie"))).toBe(true);

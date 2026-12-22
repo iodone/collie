@@ -139,10 +139,6 @@ function sourceFiles(source: string): Map<string, string> {
   }
   const skill = join(source, "skills/cli/SKILL.md");
   if (isFile(skill)) files.set(`${CONFIG}/skills/cli/SKILL.md`, skill);
-  // The config dir is also a Claude Code plugin root: the manifest beside `skills/` lets an agent
-  // load every Collie skill at startup with `--plugin-dir`, by description, body on demand.
-  const plugin = join(source, "skills/plugin.json");
-  if (isFile(plugin)) files.set(`${CONFIG}/.claude-plugin/plugin.json`, plugin);
   const ruleset = join(source, "protocol/fixtures/ruleset.json");
   if (isFile(ruleset)) files.set(`${STATE}/ruleset.json`, ruleset);
   for (const name of ["collie", "collie-install", "collie-sync", "collie-receipts", "collie-secret"]) {

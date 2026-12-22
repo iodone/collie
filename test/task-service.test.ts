@@ -402,13 +402,11 @@ describe("service-owned Task commands", () => {
       expect(status.assistants).toEqual([{ address: "t1", state: "live", space: "collie" }]);
       const restarted = await service.restartAssistant({ terminal: "t-old", argv: ["claude"], resume: true });
       expect(restarted.terminal).toBe("t-new");
-      // The restart is the service's own: no Python, and the resumed argv goes in as it is, plus the
-      // plugin root so Claude Code loads the Collie skills.
+      // The restart is the service's own: no Python, and the resumed argv goes in as it is.
       expect(runtimeCalls.some((call) => call.file === "python3")).toBe(false);
       const started = runtimeCalls.find((call) => call.args[0] === "run")!;
       expect(started.args.join(" ")).toContain("-- sh -c");
-      expect(started.args).toContain("claude");
-      expect(started.args.slice(-2)).toEqual(["--plugin-dir", join(home, ".config", "collie")]);
+      expect(started.args.at(-1)).toBe("claude");
       expect(runtimeCalls.some((call) => call.args[0] === "kill" && call.args[1] === "t-old")).toBe(true);
     } finally {
       if (before === undefined) delete process.env.HOME; else process.env.HOME = before;
