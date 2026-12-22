@@ -1,4 +1,5 @@
 import type { Dispatch } from "./ingress.ts";
+import { derivableAnchors } from "./task-proof.ts";
 import { occurrenceKey } from "./input-shape.ts";
 
 type Json = Record<string, any>;
@@ -53,8 +54,8 @@ export function briefText(
     ["## Acceptance", ...list(spawn.acceptance).map((item) => `- ${item}`)].join("\n"),
     [
       "## Proof",
-      ...(list(spawn.proof_required).length
-        ? ["交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；它必须包含：", ...list(spawn.proof_required).map((item) => `- ${item}`)]
+      ...(derivableAnchors(list(spawn.proof_required)).kept.length
+        ? ["交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；它必须包含：", ...derivableAnchors(list(spawn.proof_required)).kept.map((item) => `- ${item}`)]
         : ["交付时 Collie 从你的 commit 与改动过的文件推导 proof.refs；这份交付没有约定的锚点，但必须给出人可以打开的凭据。"]),
     ].join("\n"),
   ];

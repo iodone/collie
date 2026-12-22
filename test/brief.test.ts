@@ -45,6 +45,23 @@ describe("task brief", () => {
     expect(text).not.toContain("collie-task ready");
   });
 
+  test("a proof anchor Collie cannot derive is not asked of the driver", () => {
+    // A review changes nothing: no commit, no changed file, so no anchor to derive.
+    const review = {
+      ...decision,
+      actions: [{ ...decision.actions[0], spawn: { ...decision.actions[0].spawn, proof_required: ["note:*"] } }],
+    };
+    const text = briefText(
+      dispatch, review, "/Users/mi/work/projects/miergo",
+      { name: "review", description: "Review", version: 7, file: "/playbooks/review.md" },
+      "---\nkind: role\n---\n你负责评审。",
+      { roles: [{ name: "reviewer", description: "Reviewer", file: "/roles/reviewer.md" }] },
+      "---\nname: collie-cli\n---\n# Collie CLI",
+    );
+    expect(text).toContain("这份交付没有约定的锚点");
+    expect(text).not.toContain("note:*");
+  });
+
   test("states the repository, the object, the acceptance and the proof the Decision named", () => {
     const text = briefText(dispatch, decision, "/Users/mi/work/projects/miergo");
     expect(text).toContain("## Repository");

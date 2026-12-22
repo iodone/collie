@@ -172,7 +172,7 @@ continuation 示例：
 
 - 每个 action 带 `kind` 和 `risk_tags`；没有风险时写 `[]`。
 - `spawn_task` 带 `spawn`，一次 Decision 只有一个 spawn。
-- `spawn` 必须自足：`repodir` 是 Task 运行的仓库目录（绝对路径）。你不知道它的本地目录时写 `null`——service 会用 source 声明的 `repo_dirs`，仍然没有就写 Question Request 问，**不要**猜一个目录。消息指名了仓库时，service 会核对该目录的 `origin` 是不是那个仓库，对不上就问。`acceptance` 写交付时必须成立的事实，`proof_required` 写 `proof.refs` 必须给出的锚点（`commit:*` / `file:<路径>`）。缺这些字段的 spawn 会被拒。
+- `spawn` 必须自足：`repodir` 是 Task 运行的仓库目录（绝对路径）。你不知道它的本地目录时写 `null`——service 会用 source 声明的 `repo_dirs`，仍然没有就写 Question Request 问，**不要**猜一个目录。消息指名了仓库时，service 会核对该目录的 `origin` 是不是那个仓库，对不上就问。`acceptance` 写交付时必须成立的事实，`proof_required` 写 `proof.refs` 必须给出的锚点（`commit:*` / `file:<路径>`）——Collie 只从 commit 和改动过的文件推导锚点，别的（note id、命令、artifact）它造不出来。评审这类不改代码的交付留空：它的凭据是那份可以打开的评审记录。缺这些字段的 spawn 会被拒。
 - continuation 引用同一 `task_ref`，可带 `supersedes_ref`；不得与 `spawn_task` 同时使用，也不得重复创建 Task。
 - `priority` / `hold` 指向已有 task。
 - `emit_command` 带 `egress`；不可逆动作声明风险，由 service guard 创建 Approval ask。

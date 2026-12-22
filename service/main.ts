@@ -38,6 +38,7 @@ import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
 import { loadObjects, recordObject } from "../plugins/task/objects.ts";
 import { replyInput } from "./reply-input.ts";
+import { derivableAnchors } from "../kernel/task-proof.ts";
 import { projectInput } from "../kernel/input-shape.ts";
 import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
@@ -2717,12 +2718,30 @@ export class CollieService {
   }
 
   /** The anchors the Decision that spawned a Task asked its delivery to carry. */
+  /** The Decision whose spawn created this Task: the one the bound Decision supersedes. */
+  #spawnDecisionOf(taskRef: string): Json | null {
+    for (const decision of this.ledger.ofTask("decision", taskRef)) {
+      const spawn = decision.supersedes_ref ? this.ledger.factOf("decision", decision.supersedes_ref) : null;
+      if (spawn && (spawn.actions ?? []).some((action: Json) => action.kind === "spawn_task")) return spawn;
+    }
+    return null;
+  }
+
+  /** What a delivery has to carry as anchors. Only what Collie derives counts: a requirement it
+   *  cannot derive is dropped, not asked for — asking it makes every such round a question. */
   #proofRequiredFor(taskRef: string): string[] {
-    const spawn = this.ledger.ofTask("decision", taskRef)
-      .map((decision) => (decision.supersedes_ref ? this.ledger.factOf("decision", decision.supersedes_ref) : null))
-      .flatMap((decision) => decision?.actions ?? [])
-      .find((action: Json) => action.kind === "spawn_task")?.spawn;
-    return (Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String);
+    const spawn = this.#spawnDecisionOf(taskRef)?.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
+    const { kept, dropped } = derivableAnchors((Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String));
+    if (dropped.length) console.error(`collie ${taskRef}: proof anchors Collie cannot derive are not asked for: ${dropped.join("、")}`);
+    return kept;
+  }
+
+  /** Whether this round is a review. A review round is written with run.kind "build" as often as
+   *  not, so the playbook its Decision or its spawn names is what says so. */
+  #isReview(decision: Json, taskRef: string): boolean {
+    return decision.run?.kind === "review"
+      || decision.playbook?.name === "review"
+      || this.#spawnDecisionOf(taskRef)?.playbook?.name === "review";
   }
 
   async acceptReceipt(decisionId: string, receipt: Json, folder?: string): Promise<AssistantResult> {
@@ -2777,7 +2796,7 @@ export class CollieService {
         }
         // A review that did not pass ends here: its verdict is the delivery, and nobody waits on a
         // person for a round that is already answered. A pass stays ready for the person to accept.
-        if (decision.run?.kind === "review" && receipt.verdict === "fail") {
+        if (receipt.verdict === "fail" && this.#isReview(decision, receipt.task.id)) {
           try {
             await completeTask({
               root: storeRoot(this.#options.taskStore.dir, this.db),

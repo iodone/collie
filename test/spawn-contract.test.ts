@@ -114,6 +114,46 @@ test("a review that did not pass ends by itself; one that passed stays ready", a
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a review round written with run.kind build still closes on a fail, and an anchor Collie cannot derive is not asked for", async () => {
+  const dir = scratch();
+  try {
+    const root = scratchRoot(dir);
+    seedList(root, dir, { prefix: "MIER", next: 2, tasks: [{ id: 1, title: "Review", state: "ready", created_at: 1 }] });
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: inertAgent },
+      workspaces: { collie: { folder: dir } },
+      taskStore: { dir },
+      runtime: { run: async () => "{}" },
+    });
+    service.ledger.append("decision", {
+      id: "dc_reviewspawn0001", key: "human:item:review", space: "collie", origin: "human",
+      why: "派一轮评审", decided_by: "assistant", decided_at: "2026-11-13T09:00:00Z",
+      playbook: { name: "review", version: 7 },
+      occurrence: { object_key: "none:msg_review", kind: "none", round: 1, hops: 0 },
+      actions: [{ kind: "spawn_task", risk_tags: [], spawn: {
+        title: "Review", brief_ref: "/tmp/brief.md", base: "current", access: "read", repodir: null,
+        acceptance: ["评审结论已给出"], proof_required: ["note:*"],
+      } }],
+      risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: null },
+    });
+    service.ledger.append("decision", {
+      id: "dc_reviewbound0001", key: "human:item:review", space: "collie", origin: "human",
+      why: "绑定评审 Task", decided_by: "system", decided_at: "2026-11-13T09:00:01Z",
+      occurrence: { object_key: "none:msg_review", kind: "none", round: 2, hops: 0 },
+      actions: [{ kind: "noop", risk_tags: [] }],
+      risk: { tags: [], requires_approval: false }, run: { kind: "build", task_ref: "MIER-1" },
+      supersedes_ref: "dc_reviewspawn0001",
+    });
+    await service.acceptReceipt("dc_reviewbound0001", { ...receiptFor("dc_reviewbound0001", []), verdict: "fail" }, dir);
+    const task = readList(root, storePath(root, dir).slug)?.tasks[0];
+    expect(task.state).toBe("done");
+    expect(task.done_by).toBe("system");
+    // The note:* the spawn asked for cannot be derived, so it is not turned into a question.
+    expect(service.ledger.asks.filter((ask) => String(askOf(ask)?.prompt ?? "").includes("凭据"))).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
 describe("the spawn contract", () => {
   test.each([
     ["repodir", { acceptance: ["改动已提交"], proof_required: ["commit:*"] }],
