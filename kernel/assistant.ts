@@ -24,6 +24,8 @@ export interface CoordinateOptions {
   running?: Json[];
   activeTasks?: Json[];
   rolePromptRef?: string;
+  /** The CLI skill's file: its name and description reach the Assistant, its body only when it reads it. */
+  cliSkillRef?: string;
   policy?: string;
   origin?: "event" | "human";
   decided_by?: "system" | "assistant" | "human";
@@ -310,6 +312,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     instruction: {
       role_prompt_ref: options.rolePromptRef ?? resolve(new URL("../templates/assistant.md", import.meta.url).pathname),
       output_contract: "urn:collie:assistant-result:v1",
+      ...(options.cliSkillRef ? { cli_skill_ref: options.cliSkillRef } : {}),
     },
   };
   if (Buffer.byteLength(JSON.stringify(job.snapshot)) > SNAPSHOT_BYTES_MAX) {

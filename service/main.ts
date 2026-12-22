@@ -1197,6 +1197,7 @@ export class CollieService {
     this.#rememberTasks([{ tasks: tasks.active }]);
     return coordinate(dispatch, {
       rolePromptRef: this.#assistantPrompt(), ...options,
+      cliSkillRef: join(this.configDir, "skills", "cli", "SKILL.md"),
       running: tasks.running, activeTasks: tasks.active,
       taskObjects: loadObjects(this.db),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),

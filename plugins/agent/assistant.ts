@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadProtocol } from "../../protocol/validate.mjs";
 import type { AssistantResult } from "../../kernel/assistant.ts";
+import { skillBlock } from "./skill.ts";
 
 type Json = Record<string, any>;
 const protocol = await loadProtocol(resolve(new URL("../../protocol", import.meta.url).pathname));
@@ -213,7 +214,7 @@ export async function runAssistant(
   config: AssistantConfig,
   options: { run?: AssistantRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
 ): Promise<{ result: AssistantResult; session: string | null }> {
-  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
+  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n${skillBlock(job.instruction.cli_skill_ref)}只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
   const output = await (options.run ?? defaultRunner)({
     command: config.cli,
     args: assistantCliArgs(config),

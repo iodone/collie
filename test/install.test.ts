@@ -43,7 +43,7 @@ beforeEach(() => {
   fakeBin = join(base, "fake-bin");
   // the source checkout
   mkdirSync(source, { recursive: true });
-  for (const directory of ["bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol"]) {
+  for (const directory of ["bin", "layouts", "templates", "defaults", "lib", "core", "design", "mods", "kernel", "plugins", "service", "protocol", "skills"]) {
     if (existsSync(join(REPO, directory))) cpSync(join(REPO, directory), join(source, directory), { recursive: true });
   }
   cpSync(join(REPO, "addons.json"), join(source, "addons.json"));
@@ -121,6 +121,7 @@ describe("the installer", () => {
       expect(isFile(join(root, ".config/collie/roles", role))).toBe(true);
     }
     expect(readdirSync(join(root, ".config/collie/playbooks")).filter((name) => name.endsWith(".md")).length).toBeGreaterThan(0);
+    expect(isFile(join(root, ".config/collie/skills/cli/SKILL.md"))).toBe(true);
     expect(existsSync(join(root, ".config/herdr-core/templates/dev"))).toBe(false);
     expect(isFile(join(root, ".local/bin/collie"))).toBe(true);
     const helper = join(root, ".local/bin/collie-sync");

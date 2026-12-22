@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync,
 import { join } from "node:path";
 import { CLEAN_ENV, shellQuote } from "../../kernel/launch-argv.ts";
 import { LABELS } from "../../kernel/labels.ts";
+import { skillBlock } from "../agent/skill.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 
 export type Json = Record<string, any>;
@@ -168,7 +169,9 @@ export async function restartAssistant(input: {
 
   const parsed = parseTemplate(join(home, ".config", "herdr-core", "templates", "assistant.md")) ?? { command: "", body: "" };
   const ownCommand = parsed.command;
-  const body = parsed.body.trim();
+  // The pane's Assistant gets the CLI skill the way the headless one does: by description, its
+  // body read from the file when it needs it.
+  const body = `${parsed.body.trim()}\n\n${skillBlock(join(home, ".config", "collie", "skills", "cli", "SKILL.md"))}`.trim();
   const cwdArgs = cwd ? ["--cwd", cwd] : [];
   let next: string | undefined;
 
