@@ -125,6 +125,19 @@ describe("one-shot Assistant", () => {
     expect(calls[0].input).not.toContain("## Work on a Task");
   });
 
+  test("a Claude Code judge loads the skill from the plugin root, and lists it only without one", async () => {
+    const calls: AssistantRunnerInput[] = [];
+    const skill = resolve(new URL("../skills/cli/SKILL.md", import.meta.url).pathname);
+    const withSkill = { ...job, instruction: { ...job.instruction, cli_skill_ref: skill } };
+    const run = async (input: AssistantRunnerInput) => { calls.push(input); return JSON.stringify(noop); };
+    await runAssistant(withSkill, { cli: "claude", model: "default", pluginDir: "/home/u/.config/collie" }, { run });
+    expect(calls[0].args).toContain("--plugin-dir");
+    expect(calls[0].args).toContain("/home/u/.config/collie");
+    expect(calls[0].input).not.toContain("## Skills");
+    await runAssistant(withSkill, { cli: "claude", model: "default" }, { run });
+    expect(calls[1].input).toContain("## Skills");
+  });
+
   test("parses a fenced AssistantResult from JSONL output", async () => {
     const body = "```json\n" + JSON.stringify(noop) + "\n```";
     const output = await runAssistant(job, { cli: "codex" }, {

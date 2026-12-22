@@ -12,6 +12,8 @@ export interface AssistantConfig {
   cli: "claude" | "codex";
   model?: string;
   effort?: string;
+  /** Claude Code's plugin root: it loads the skills under it at startup. */
+  pluginDir?: string;
 }
 
 export interface AssistantRunnerInput {
@@ -52,6 +54,9 @@ export function assistantCliArgs(config: AssistantConfig): string[] {
     // every request (measured: 59.5k vs 38.1k input tokens) and cost seconds of startup before
     // the first call. The Assistant reads facts through `collie`, not through those servers.
     "--strict-mcp-config",
+    // Claude Code loads the skills under the plugin root itself: by description now, body when it
+    // needs it.
+    ...(config.pluginDir ? ["--plugin-dir", config.pluginDir] : []),
     ...(model ? ["--model", model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
     ...(config.fast !== undefined ? ["--settings", JSON.stringify({ fastMode: Boolean(config.fast) })] : []),
@@ -214,7 +219,10 @@ export async function runAssistant(
   config: AssistantConfig,
   options: { run?: AssistantRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
 ): Promise<{ result: AssistantResult; session: string | null }> {
-  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n${skillBlock(job.instruction.cli_skill_ref)}只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
+  // A CLI that loads the skill itself needs no listing; one without skills (Codex) gets its name,
+  // description and path.
+  const listing = config.cli === "claude" && config.pluginDir ? "" : skillBlock(job.instruction.cli_skill_ref);
+  const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n${listing}只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
   const output = await (options.run ?? defaultRunner)({
     command: config.cli,
     args: assistantCliArgs(config),

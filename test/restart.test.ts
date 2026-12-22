@@ -108,6 +108,9 @@ describe("a assistant restart", () => {
           const written = readFileSync(template, "utf8");
           expect(written).toContain("--append-system-prompt \"$(printf %s '");
           expect(written).toContain("--permission-mode auto");
+          // Claude Code loads the Collie skills itself from the plugin root at the config dir.
+          expect(written).toContain("--plugin-dir");
+          expect(written).toContain(join(home, ".config", "collie"));
           expect(written).toContain("command: for v in $(env");
           return JSON.stringify({ address: "t9", first_message: { sent: true } });
         }
