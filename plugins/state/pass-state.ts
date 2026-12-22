@@ -1,4 +1,4 @@
-// What a pass keeps between its rounds: one row per key of its state, in pass_state. IO only; what
+// What a pass keeps between its rounds: one row per key of its state, in memos. IO only; what
 // a key means is the pass's own.
 
 import type { Database } from "bun:sqlite";
@@ -14,6 +14,11 @@ export function readPassState(db: Database, pass: string, scope = ""): Json {
 /** A pass's state, replaced whole: what it no longer has is gone. */
 export function writePassState(db: Database, pass: string, state: Json, scope = "", at = new Date().toISOString()): void {
   db.run("INSERT OR REPLACE INTO memos (owner, scope, value, at) VALUES (?, ?, ?, ?)", pass, scope, JSON.stringify(state), at);
+}
+
+/** What a pass kept for this scope, forgotten. */
+export function clearPassState(db: Database, pass: string, scope = ""): void {
+  db.run("DELETE FROM memos WHERE owner = ? AND scope = ?", pass, scope);
 }
 
 /** A read-modify-write of one pass's state: the state is written back only when `touch()` was

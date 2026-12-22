@@ -24,7 +24,7 @@
 - 至少一个已登录的 CLI agent（Claude Code / Codex）；
 - collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
 - 运行期与测试都不需要解释器；
-- Inbox 使用独立 layout；Item 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
+- Inbox 使用独立 layout；条目 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。
 
 安装器在写入前检查 `bun`、`git`。
 
@@ -125,7 +125,7 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 
 ## 状态与队列
 
-只有实际创建新 Task 或可行动 ask 时才发送一次通知：service 在 `pass_state` 里写一行通知，Inbox 读取后立即消费删除。续接同一 Task、Todo / Working / Needs you / Settled 投影变化、noop 判断、pending Assistant invocation、内部调用失败、刷新、重启和历史扫描都不通知；已消费文件不会重放，未消费文件在下次 Inbox 打开时仍可提示。
+只有实际创建新 Task 或可行动 ask 时才发送一次通知：service 在 `notifications` 表里写一行通知，Inbox 取走即删。续接同一 Task、Todo / Working / Needs you / Settled 投影变化、noop 判断、pending Assistant invocation、内部调用失败、刷新、重启和历史扫描都不通知；已取走的行不会重放，未取走的行在下次 Inbox 打开时仍可提示。
 
 - Decision 是不可变判断：dispatch / continuation / delivery / noop，或唯一的一个 `ask` action（那条 Decision 就是 envelope 的 `request`，Inbox 的 `request_id` 就是它的 id）；记录 why、actions、来源 / Task 等 refs、`decided_by` 和 `decided_at`。Decision 没有生命周期状态，也不包含 Card。
 - ask Decision 的 `ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`；`context_ref` 指向 UI 用于推导 choices 的不可变来源 facts，不保存 reply options 或 Suggestions。question ask 可以由 Assistant 产生且不关联 Task；approval ask 由 service guard 为 Decision 中精确的 guarded action 追加，并以不可变 `action_ref` 链接该 action。
@@ -136,9 +136,9 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 - Inbox active items 只来自 Task 和 pending ask Decisions。pending Assistant invocation、noop 判断、内部 invocation failure 和已被取代的历史不创建 活跃条目；orphan Task 与没有 Task 的有效 question ask 仍保持可见。
 - Inbox 条目的 Todo / Working / Needs you / Settled 是 Task、pending ask Decision、Reply、Receipt、Delivery、live agent 与 UI Suggestions 的只读投影，不写回 Ledger 或 task store。精确规则见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)；running 且 live agent 明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - Inbox 是 Ledger 与 task 库的用户态读时投影（`kernel/projection.ts`），包含 Task 和 pending ask Decisions，**不是**内部调用记录或全部 Decision 的镜像；Todo / Working 也不是等待 Decision 的队列。
-- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 Item。
+- Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 条目。
 - Settled 必须同时满足 Task `done` 和没有 current pending ask；Task done 但仍有 pending ask 时不投影 Settled。Accept / Archive 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
-- Item 默认打开最左侧 Detail，展示 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
+- 条目 默认打开最左侧 Detail，展示 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作可由 Assistant 写 `Decision.run.kind = build | review | verify` 作为可选的不可变元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 在 Settings › Incoming 里写（Everywhere 或某个 Space），由 service 存进 `~/.config/collie/settings.json` 的 policy 层，assistant 只读。
 - `ruleset.json` 的 `budget.per_hour` 控制唤醒预算，默认每 60 分钟滑动窗口 100 次。预算耗尽不会伪造 pending Decision、ask 或新 Task：已有 `todo` Task 继续按 Todo 可见，没有 Task 的内部等待不生成 活跃条目。Todo 提供 Reply / Archive；Reply 默认建议“立即执行这个任务”，点击建议本身不创建 Decision，由 Assistant 判断后才可追加引用当前 Task 的新 Decision；Archive 将当前 Task 终结为 `done`。`max_hops` 与 `ask_first` 护栏需要授权时追加 approval ask Decision。

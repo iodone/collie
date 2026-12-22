@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, matches, nextRun, parseOn } from "../kernel/automations.ts";
+import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, fromText, matches, nextRun, parseOn } from "../kernel/automations.ts";
 import { parseEvery } from "../kernel/schedule.ts";
-import { automationsPass, statusOf } from "../service/flows/automations.ts";
+import { automationsPass, feed, fromEvents, statusOf, watchFrom } from "../service/flows/automations.ts";
 import { CollieService } from "../service/main.ts";
 import { locate, openStore, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
 import { judge } from "./support/judge.ts";
@@ -20,9 +20,9 @@ const NOW = recorded.now as number;
 const AUTO: Json = {
   id: 1, title: "Nightly  build ", prompt: "do it", mode: "here", agent: "codex", on: ["ready", "failed"],
   match: "nightly build", space: "alpha", paused: false, next_run: NOW + 3_600_000, last_run: null,
-  last_task: null, last_error: null, runs: [], created: NOW - 86_400_000, every: parseEvery("weekdays 9:00", NOW),
+  last_task: null, last_error: null, created: NOW - 86_400_000, every: parseEvery("weekdays 9:00", NOW),
 };
-const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, runs: [], space: null };
+const EVENT_AUTO: Json = { id: 2, title: "On ready", prompt: "", mode: "here", on: ["ready"], paused: false, space: null };
 const view = (automation: Json, enabled = true) => autoView({ prefix: "FOLD", folder: "/repo/collie", automation, enabled });
 
 describe("an automation", () => {
@@ -117,6 +117,32 @@ describe("the automations pass", () => {
     seedList(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, ...data })
   };
 
+  test("a --from automation keeps its last look in a memo, never on the entity", async () => {
+    const { root, folder, dir } = sandbox();
+    const other = join(dir, "other");
+    mkdirSync(other, { recursive: true });
+    try {
+      const task = { id: 1, title: "Ship it", state: "todo", created_at: NOW - 1000, agents: [] };
+      seed(root, other, { tasks: [task], automations: [], auto_next: 1 });
+      seed(root, folder, { tasks: [], automations: [{ ...EVENT_AUTO, from: { machine: null, folder: other } }], auto_next: 3 });
+      const store = openStore(root, locate(root, folder));
+      const automation = store.data.automations[0];
+      const options = { root, run, home: dir, now: NOW };
+      const look = async () => ({ [fromText(automation.from)]: await feed({ ...options, folder: other }) });
+      expect(await watchFrom({ ...options, store, automation })).toBeNull();
+      expect(automation.from_seen).toBeUndefined();
+      // The first look is the baseline: nothing is news yet.
+      expect(fromEvents({ ...options, store, automation, feeds: await look() })).toEqual([]);
+      // The source's task becomes ready: that is news, and the entity still holds no copy.
+      seed(root, other, { tasks: [{ ...task, state: "ready" }], automations: [], auto_next: 1 });
+      expect(fromEvents({ ...options, store, automation, feeds: await look() }).map(([event]) => event)).toContain("ready");
+      expect(automation.from_seen).toBeUndefined();
+      store.close(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a time that came fires it once and asks the judge; it writes no Task of its own", async () => {
     const { root, folder, dir } = sandbox();
     try {
@@ -137,7 +163,6 @@ describe("the automations pass", () => {
       expect(store.data.tasks).toEqual([]);
       const automation = store.data.automations[0];
       expect(automation.next_run).toBeGreaterThan(NOW);
-      expect(automation.runs).toEqual([{ at: NOW, why: "time", decision: "dc_auto0001", task: "FOLD-1" }]);
       expect(automation.last_task).toBe("FOLD-1");
       store.close(false);
       // Its time moved on: nothing fires again.

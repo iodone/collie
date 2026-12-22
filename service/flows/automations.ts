@@ -5,14 +5,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, fromText, matches, nextRun, parseOn, STALL_MS } from "../../kernel/automations.ts";
-import { EVENTS, HOW, parseEvery, ruleOf, triggerWords } from "../../kernel/schedule.ts";
+import { HOW, parseEvery, ruleOf, triggerWords } from "../../kernel/schedule.ts";
 import { bare, settingsFor, settingsLayers } from "../../kernel/settings.ts";
 import { starting, taskStatus } from "../../kernel/task-status.ts";
 import { workerArgv } from "../../kernel/task-options.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { agentRunning, detail, liveOfTask } from "../../plugins/herdr/agents.ts";
 import { machineOf, type LaunchMachine } from "../../plugins/herdr/launch.ts";
-import { readPassState, writePassState } from "../../plugins/state/pass-state.ts";
+import { clearPassState, readPassState, writePassState } from "../../plugins/state/pass-state.ts";
 import { locate, openStore, readList, storeFiles, storePath, type Json, type Store, type StoreRoot } from "../../plugins/task/store.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { beginTask, worktreesOn } from "./task-again.ts";
@@ -20,6 +20,11 @@ import { waitReason } from "./task-wait.ts";
 
 const RANK: Record<string, number> = { idle: 0, working: 1, done: 2, blocked: 3 };
 const FEED_TIMEOUT_S = 40;
+
+/** Where a --from automation's last look at its source's tasks is kept: one memo row per
+ *  automation, never a copy on the entity. */
+const FROM_SEEN = "from-seen";
+const fromSeenScope = (store: Store, a: Json): string => `${store.loc.folder}:${autoRef(store.prefix, a)}`;
 
 /** A task's status now: its stored state, or for running tasks the most urgent agent status
  *  (blocked > done > working > idle), or "stopped" when no agent is left. */
@@ -127,7 +132,7 @@ export async function watchFrom(input: { store: Store; automation: Json; root: S
   }
   const seen: Json = {};
   diffEvents(answered.tasks, seen, input.now);
-  input.automation.from_seen = seen;
+  writePassState(input.root.db, FROM_SEEN, seen, fromSeenScope(input.store, input.automation));
   return null;
 }
 
@@ -151,8 +156,8 @@ export async function feedsFor(input: { lists: Json[]; root: StoreRoot; run: Run
 }
 
 /** The --from folder's events since this automation last looked: [(event, facts)]. Its record
- *  changes in the store, with the runs they fire (one save). */
-export function fromEvents(input: { store: Store; automation: Json; feeds: Record<string, Json | Error>; now: number }): [string, Json][] {
+ *  changes in the store (one save). */
+export function fromEvents(input: { store: Store; automation: Json; feeds: Record<string, Json | Error>; now: number; root: StoreRoot }): [string, Json][] {
   const { store, automation: a } = input;
   const answer = (input.feeds ?? {})[fromText(a.from)];
   if (answer === undefined) return [];
@@ -165,12 +170,13 @@ export function fromEvents(input: { store: Store; automation: Json; feeds: Recor
     return [];
   }
   if (a.last_error?.kind === "from") delete a.last_error;
-  const seen = (a.from_seen ??= {}) as Json;
+  const scope = fromSeenScope(store, a);
+  const seen = readPassState(input.root.db, FROM_SEEN, scope);
   const before = JSON.stringify(seen, Object.keys(seen).sort());
   const out = diffEvents(answer.tasks, seen, input.now);
   const ids = new Set(answer.tasks.map((f: Json) => String(f.id)));
   for (const key of Object.keys(seen)) if (key !== "_init" && !ids.has(key)) delete seen[key];
-  if (JSON.stringify(seen, Object.keys(seen).sort()) !== before) store.dirty = true;
+  if (JSON.stringify(seen, Object.keys(seen).sort()) !== before) writePassState(input.root.db, FROM_SEEN, seen, scope);
   return out;
 }
 
@@ -193,23 +199,15 @@ export async function fireAsk(input: AutoOptions & { automation: Json; folder: s
   }
 }
 
-/** What the judge left, written to the automation's own record. */
-export function fireRecord(input: { store: Store; automation: Json; why: string; outcome: FireOutcome; now: number }): void {
+/** What the judge left, as the automation's own state: when it last ran, what it started and why
+ *  nothing did. The history itself is the ledger's. */
+export function fireRecord(input: { store: Store; automation: Json; outcome: FireOutcome; now: number }): void {
   const { store, automation: a, now } = input;
   const outcome = input.outcome;
-  const record: Json = { at: now, why: input.why };
-  if (a.from && EVENTS.includes(input.why.split(":")[0])) record.from = fromText(a.from);
-  record.decision = outcome.decision;
-  record.task = outcome.task;
-  if (outcome.error) {
-    record.error = outcome.error;
-    a.last_error = { at: now, message: outcome.error, kind: "start" };
-  } else {
-    delete a.last_error;
-  }
+  if (outcome.error) a.last_error = { at: now, message: outcome.error, kind: "start" };
+  else delete a.last_error;
   a.last_run = now;
   a.last_task = outcome.task;
-  a.runs = [...(a.runs ?? []).slice(-9), record];
   store.dirty = true;
 }
 
@@ -233,7 +231,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
       }
       if (a.from) {
         // Another folder's: its record moves on also while it's off (Settings), as its own folder's does.
-        for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now }) : []) {
+        for (const [event, facts] of a.on ? fromEvents({ store, automation: a, feeds: input.feeds ?? {}, now, root: input.root }) : []) {
           if (a.on.includes(event) && matches(a, facts)) {
             const where = a.from.machine ? `${a.from.machine}:` : "";
             whys.push([`${event}: ${where}${facts.ref}`, eventBrief(event, facts, a.from)]);
@@ -242,7 +240,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
       } else {
         for (const [event, task] of happened) {
           // Its own tasks never set it off again (no endless chains).
-          const own = task.automation === a.id || (input.ownsTask?.(a, store.ref(task)) ?? false);
+          const own = input.ownsTask?.(a, store.ref(task)) ?? false;
           if ((a.on ?? []).includes(event) && !own && matches(a, task)) {
             whys.push([`${event}: ${store.ref(task)}`, eventBrief(event, { ref: store.ref(task), title: task.title })]);
           }
@@ -264,7 +262,7 @@ export async function automationsPass(input: AutoOptions & { folder: string; see
     for (const { a, why, outcome } of asked) {
       const automation = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === a.id);
       if (!automation) continue;
-      fireRecord({ store: reopened, automation, why, outcome, now });
+      fireRecord({ store: reopened, automation, outcome, now });
       (report.fired ??= []).push({ folder: input.folder, automation: autoRef(reopened.prefix, automation), task: outcome.task, why });
     }
   } finally {
@@ -351,7 +349,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
       const [title] = positional(rest, new Set());
       a = {
         id: store.data.auto_next ?? 1, title: String(title ?? "").trim(), prompt: "", created: input.now, paused: false,
-        mode: store.loc.kind === "repo" ? "worktree" : "here", runs: [],
+        mode: store.loc.kind === "repo" ? "worktree" : "here",
       };
       await setAutoFields({ ...input, store, automation: a, args: rest, adding: true });
       if (!a.space) a.space = bare(input.space ?? process.env.HERDR_SPACE ?? "") || null;
@@ -388,7 +386,7 @@ export async function autoCommand(input: AutoOptions & { args: string[] }): Prom
         const reopened = openStore(input.root, locate(input.root, folder));
         try {
           const target = (reopened.data.automations ?? []).find((candidate: Json) => candidate.id === id);
-          if (target) fireRecord({ store: reopened, automation: target, why: "run now", outcome, now: input.now });
+          if (target) fireRecord({ store: reopened, automation: target, outcome, now: input.now });
         } finally {
           reopened.close(reopened.dirty);
         }
@@ -445,13 +443,12 @@ async function setAutoFields(input: AutoOptions & { store: Store; automation: Js
       if (!source.machine && source.folder === store.loc.folder) source = null; // its own folder: what it hears anyway
     }
     if (JSON.stringify(source) !== JSON.stringify(a.from ?? null)) {
+      clearPassState(input.root.db, FROM_SEEN, fromSeenScope(store, a));
       if (source) {
         a.from = source;
-        delete a.from_seen;
         a.warning = await watchFrom({ store, automation: a, root: input.root, run: input.run, now: input.now, home: input.home });
       } else {
         delete a.from;
-        delete a.from_seen;
       }
     }
   }

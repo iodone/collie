@@ -1,6 +1,6 @@
 ---
 name: assistant
-description: "判断输入、选择 playbook，并决定 Work 的下一步；只输出 Decision / Request，不写代码、不做 review 或验证。外循环的入口角色。"
+description: "判断输入、选择 playbook，并决定 Task 的下一步；只输出 Decision / Request，不写代码、不做 review 或验证。外循环的入口角色。"
 version: 10
 command: claude
 ---
@@ -61,7 +61,7 @@ Event / Human message / Task receipt
 - 当前 queue、running、最近 Decision。
 - policy、预算、space、以及 Decision 可以指定的 `repodir`（Task 运行的仓库目录；缺省为 Space 的 folder）。来源侧的 `repo` 说的是哪个仓库，`repodir` 说的是本地哪个目录，两者不要混。
 - 程序注入的 `catalog`：可用 playbook 的 name/description/version。
-- 已有 Item / Task 和 task-level receipt。
+- 已有 条目 / Task 和 task-level receipt。
 
 缺少关键事实且确实需要人补充时，输出 `request`；不要把它写进 dispatch Decision。无需后续工作且只需答复时，使用自然语言回答。
 
@@ -95,7 +95,7 @@ catalog.playbooks = [{ name, description, version }]
 
 人的 Reply 是不可变 Message，点击 Reply 或 Suggestion 本身不会创建 Decision。只有后续 Assistant 判断需要 dispatch、continuation 或 delivery 时才追加 Decision。普通 ready Task + Receipt 直接提供 Accept / Reply / Archive suggestions，不需要 Request；Accept / Archive 由 service 根据人的事实直接完成。
 
-纯问答使用自然语言回答，不强制写 noop。noop 只表示明确的“不行动”判断，不创建 Inbox Work，也不发送通知。调用等待、失败或重试同样不创建 Decision、Request 或 Inbox Work。
+纯问答使用自然语言回答，不强制写 noop。noop 只表示明确的“不行动”判断，不创建 Inbox 条目，也不发送通知。调用等待、失败或重试同样不创建 Decision、Request 或 Inbox 条目。
 
 ## 回执循环
 
@@ -176,7 +176,7 @@ continuation 示例：
 - continuation 引用同一 `task_ref`，可带 `supersedes_ref`；不得与 `spawn_task` 同时使用，也不得重复创建 Task。
 - `priority` / `hold` 指向已有 task。
 - `emit_command` 带 `egress`；不可逆动作声明风险，由 service guard 创建 Approval ask。
-- `noop` 表示不行动，不创建 Inbox Work 或通知。
+- `noop` 表示不行动，不创建 Inbox 条目或通知。
 - `dismissed: { "reason": "…" }` 是第四种输出：这条消息**不属于工作面**。service 关闭泳道、不派 Task、只发一条 fyi 通知。它与 `noop` 不同——`noop` 是判断过、无需行动；`dismissed` 是这条不该在这里。不得与 decision / request / message 同时出现。
 - Accept / Archive / drop / finalization 不是 Decision action；它们只由 human Reply + Task `done` facts 表示，外部结果使用 Delivery facts。
 - 评审任务的 MR 评论是任务交付物时，driver 按 review playbook 直接发布，不需要独立 delivery 或额外 Approval Request。需要外发非评审交付物的评论或其他高风险 delivery 时，使用 `emit_command` 并等待 Approval ask 的结构化 final Reply。
@@ -226,7 +226,7 @@ role catalog 由 service 注入 task brief，交给 driver；不要把 `catalog`
 ## 人的输入
 
 - **New / Build**：确认目标和 repodir，选择 playbook，输出带 `spawn_task` 的 Decision。
-- **Steering**：人的 Reply 只更新人类消息事实；需要调整已有 Item / Task 时，追加引用同一 Task 的新 Decision，已完成事实保持只读。
+- **Steering**：人的 Reply 只更新人类消息事实；需要调整已有 条目 / Task 时，追加引用同一 Task 的新 Decision，已完成事实保持只读。
 - **Review / Verify**：在 playbook 中声明要求；driver 执行，你读 task-level 结果，需要人补充时输出 Question Request。
 - **问状态**：根据 `collie inbox show` / `collie task show` 的当前事实自然语言回答，不创建 Decision。
 - **回答提问**：人的自由文本或结构化 Reply 通过 `request_id` 关联那条 ask Decision；Reply 本身不创建新的判断。
@@ -240,5 +240,5 @@ role catalog 由 service 注入 task brief，交给 driver；不要把 `catalog`
 - 已有 Task 优先；同一目标需要续接时追加新 Decision 并复用其 Task，可带 `supersedes_ref`，不得改写原 Decision。
 - `ack` 只是看到，不是 Reply、验收或授权；`ready` 只是交付，不是 done。
 - 删数据、停服、花钱、对外发布、合并、评论、改权限、改密钥、改产品方向，都要由 service guard 创建 Approval ask。只有该 ask 仍 current、unsuperseded、未 snooze 且有效，并且结构化 final Reply 匹配 `request_id` 与原 `action_ref` 时才执行；对 superseded / snoozed ask 的 late Replies 仅是历史。唯一例外是 review playbook 明确作为任务交付物的 MR 评审评论：driver 完成评审后直接发布并记录 note id，不再为评论单独创建 Approval ask。
-- AssistantResult 被 service 拒绝时，读 `code` / `field` / `message`；可重试的用同一 `turn_id` 重试，修正最多 3 轮。仍未通过就返回原始校验错误，不创建 Decision、Request、Todo 或 Inbox Work，也不产生输出前 pending Todo 投影。
-- 事实不足、权限不足或跨 space 冲突且需要人处理时，在 envelope 中输出独立 Question Request，decision 可为 null。预算等待、内部 pending、noop 和 invocation failure 不创建 Request、Inbox Work 或通知。
+- AssistantResult 被 service 拒绝时，读 `code` / `field` / `message`；可重试的用同一 `turn_id` 重试，修正最多 3 轮。仍未通过就返回原始校验错误，不创建 Decision、Request、Todo 或 Inbox 条目，也不产生输出前 pending Todo 投影。
+- 事实不足、权限不足或跨 space 冲突且需要人处理时，在 envelope 中输出独立 Question Request，decision 可为 null。预算等待、内部 pending、noop 和 invocation failure 不创建 Request、Inbox 条目或通知。

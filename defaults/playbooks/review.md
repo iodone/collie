@@ -35,9 +35,9 @@ version: 7
    正文必须可独立阅读，不含本地临时路径。
 
 7. **直接贴到 PR。**
-   评论是评审任务的交付物，不是需要再次授权的独立 delivery。评论定稿后直接发布到 MR，**不得为了发评论再出一次 accept 卡，也不得等到 Item accept 后才发布**。
+   评论是评审任务的交付物，不是需要再次授权的独立 delivery。评论定稿后直接发布到 MR，**不得为了发评论再出一次 accept 卡，也不得等到 条目 accept 后才发布**。
    每个 head sha 只保留一条评论；修订时编辑已有评论，不新发。
-   评论发布后，把 note id 或 URL 和 unproven 交回发起方。Item accept 只负责人验收并结束当前 Item，与评论发布分开。
+   评论发布后，把 note id 或 URL 和 unproven 交回发起方。条目 accept 只负责人验收并结束当前条目，与评论发布分开。
    是否 approve、merge 或 push 仍需单独的 Decision 授权，不在本 playbook 范围内；Verdict 不是合并放行。
 
 ## 交付

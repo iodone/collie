@@ -41,7 +41,7 @@ export function findAuto(input: { prefix: string; folder: string; automations: J
 export function autoView(input: { prefix: string; folder: string; automation: Json; enabled: boolean }): Json {
   const { automation: a } = input;
   const view: Json = {};
-  for (const key of ["id", "title", "prompt", "mode", "agent", "on", "match", "space", "paused", "next_run", "last_run", "last_task", "last_error", "runs", "created"]) {
+  for (const key of ["id", "title", "prompt", "mode", "agent", "on", "match", "space", "paused", "next_run", "last_run", "last_task", "last_error", "created"]) {
     view[key] = a[key] ?? null;
   }
   view.ref = autoRef(input.prefix, a);
@@ -150,7 +150,7 @@ export function diffEvents(facts: Json[], seen: Json, now: number): [string, Jso
     // Quiet since: a running task whose agents aren't working.
     cur.quiet = status === "working" || f.state !== "running" ? null : (cur.quiet || now);
     if (prev === undefined) {
-      if (!first && !f.automation && f.state !== "done") out.push(["added", f]);
+      if (!first && f.state !== "done") out.push(["added", f]);
       // New since the last look and already on: what it went through meanwhile (an answer
       // missed while this side or the other was down).
       if (!first && f.state === "ready") out.push(["ready", f]);

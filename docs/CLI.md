@@ -222,7 +222,7 @@ collie inbox show --decision dc_...
 collie inbox show --item COLL-42
 ```
 
-输出 Decision 的 Item 投影：
+输出 Decision 的 条目 投影：
 
 ```json
 {
@@ -277,7 +277,7 @@ collie inbox adopt \
 
 `summary`、`details`、`proof` 都是 `ready` 的必填交付字段；`proof` 必须是可核验引用。review / verify 是 playbook 编排的 role agent 活动，不是 Task 命令、字段或 `ready` gate。
 
-Receipt 查询投影附带 `number`：按 Ledger 的全局写入顺序从 1 编号，按 Task 过滤或按时间倒序展示时都不重新编号。`received_at` 是 Receipt 的生成时间；Item 详情和 Receipts tab 统一展示这两个字段。
+Receipt 查询投影附带 `number`：按 Ledger 的全局写入顺序从 1 编号，按 Task 过滤或按时间倒序展示时都不重新编号。`received_at` 是 Receipt 的生成时间；条目 详情和 Receipts tab 统一展示这两个字段。
 
 ```sh
 collie task list --json
@@ -291,7 +291,7 @@ collie task ready COLL-42 \
 
 人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Task done 但仍有 current pending ask 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
-Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；Item 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
+Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；条目 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 
 ## 5. Artifact 与 Secret 边界
 
