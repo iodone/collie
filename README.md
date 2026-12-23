@@ -1,179 +1,179 @@
 # Collie
 
-[English](README.en.md) | 中文
+[中文](README.zh-CN.md) | English
 
-Collie 是 [Herdr](https://herdr.dev/) 的插件，名字来自牧羊犬。以前你大多守着一个 agent 会话干活；当同时跑多个仓库、多个 agent 时，真正的问题变成「怎么把这一群管明白」——谁在做什么、哪件事该接、哪一步需要你拍板。Herdr 是放牧的场地，Collie 就是那只帮你拢住羊群的牧羊犬。
+Collie is a plugin for [Herdr](https://herdr.dev/), named after the herding dog. Most of the time you used to work inside a single agent session. Once you run several repositories and several agents at once, the real question becomes how to manage the herd: who is doing what, which piece of work should be picked up next, and which decision needs you. Herdr is the pasture; Collie is the dog that keeps the flock together.
 
-它不把每件事都塞进你的聊天窗口，而是先判断值不值得做，再交给一个独立任务去完成；做完把结果和证据送回来，由你决定收下、退回还是继续。你不用逐个盯终端，只在真的需要决定、授权或验收时出现。
+It does not dump every event into your chat window. It first decides whether something is worth doing, then hands it to an independent task to finish. When the task comes back, it brings the result and the evidence with it, and you decide whether to accept it, send it back, or keep going. You do not have to watch terminals one by one; you only show up when a decision, an approval, or an acceptance is actually needed.
 
 <img src="preview.png" alt="Collie workbench" width="100%">
 
-## 为什么
+## Why
 
-把外部事件直接注入 agent 对话，会同时带来四个问题：
+Injecting external events directly into an agent conversation causes four problems at once:
 
-- **打断**——机器事件和人的发言挤在同一条对话里，注意力被持续占用；
-- **语义混淆**——「看过了」和「处理完了」没有区分，待办永远清不干净；
-- **没有全局**——同一件事可能被两个来源各派一次；
-- **判断散落**——有的规则在 prompt 里，有的在脚本里，有的在人脑子里。
+- **Interruption** — machine events and human messages compete for the same conversation, so your attention never gets a break.
+- **Mixed semantics** — "seen" and "handled" are not distinguished, so the queue never really clears.
+- **No global view** — the same piece of work can be dispatched twice by two different sources.
+- **Scattered judgment** — some rules live in prompts, some in scripts, and some only in someone's head.
 
-Collie 的结构是对这四点的回应：每 Space 一个判断者，入口只负责把事件变成输入，执行只交结果，判断与验收重新回到同一条链路。
+Collie is built as a response to those four problems: each Space has one judge, entry points only turn events into input, execution only returns results, and judgment and acceptance come back to the same loop.
 
-## 构建理念
+## Design principles
 
-1. **分清「做什么」和「怎么做」。** 值得做的事先有人统一判断，再交给独立的任务去完成；做完的结果回到判断，决定是继续、交付，还是先不动。这样你管理的是事情本身，不是一次 agent 会话。
-2. **一件事只有一个判断者。** 外部事件、你说的话、任务做完的结果都交给同一个判断者，不会出现两个地方各自派活、各说各话。
-3. **只在需要你时打扰。** 界面默认安静，只有新任务需要你注意、有事情等你拍板、或者任务做完了等你验收时，才会出现在 Inbox。中间过程可以看，但不会追着你报进度。
-4. **结果可核验，不靠猜。** 每次交付都带过程摘要和可打开的凭据，历史会保留。你不用翻聊天记录，也不用凭时间推测它到底交了什么。
-5. **规则由你定。** 外部事件、网页、issue 只是别人给的内容，不算命令；真正的指令来自你写的规则和分工。agent 可以起草新规则，但不能自己改规则、改预算或绕过审批。
+1. **Separate "what to do" from "how to do it".** Something worth doing is first judged in one place, then handed to an independent task. The result returns to judgment, which decides whether to continue, deliver, or leave it alone. You manage the work itself, not one agent session.
+2. **One judge per piece of work.** External events, what you say, and finished-task results all go to the same judge, so two places never dispatch work or tell different stories.
+3. **Only interrupt you when needed.** The interface stays quiet by default. Items appear in the Inbox only when a new task needs your attention, something waits for your call, or a task is ready for acceptance. You can watch the middle if you want, but it will not chase you with progress updates.
+4. **Results are verifiable, not guessed.** Every delivery carries a summary and openable proof, and history is kept. You do not have to dig through chat logs or guess from timestamps what was actually delivered.
+5. **You set the rules.** External events, web pages, and issues are material other people sent you, not commands. The real instructions come from the rules and roles you write. Agents may draft new rules, but they cannot change rules or budgets on their own or bypass approval.
 
-## 开始使用
+## Getting started
 
-把下面这段发给你的 agent：
+Send this prompt to your agent:
 
 ```text
 Read ~/.config/herdr-app/AGENTS.md, then install the Collie layout and plugin from https://github.com/iodone/collie. Clone it, run ./install.sh --yes, enable the service with `collie service enable`, check the installed mods with `herdr-app check`, switch to the `collie` layout, and confirm `collie service check` passes. Leave my current layout in place.
 ```
 
-## 事情怎么流转
+## How work flows
 
 ```mermaid
 flowchart LR
-  IN["外部事件<br/>人的话<br/>Task 回执"] --> A["Assistant<br/>每 Space 一个"]
+  IN["External events<br/>Human messages<br/>Task receipts"] --> A["Assistant<br/>one per Space"]
   A --> D{"Decision"}
   D -->|spawn_task| T["Task<br/>driver + role agents"]
-  D -->|ask| C["Card / Inbox<br/>等你回答"]
-  D -->|egress / noop| X["投递或不动"]
+  D -->|ask| C["Card / Inbox<br/>waiting for you"]
+  D -->|egress / noop| X["Deliver or do nothing"]
   T --> R["Receipt<br/>summary / details / proof"]
   R --> IN
-  T -.状态.-> I["Inbox"]
+  T -.status.-> I["Inbox"]
   C --> I
-  I --> H["你"]
+  I --> H["You"]
   H --> IN
 ```
 
 ---
 
-## 你可以用它做什么
+## What you can do with it
 
-### 一个工作台看 Space、Agent 和文件
+### One workbench for Spaces, Agents, and files
 
-- 每个 **Space** 是一个协作域，绑定你的上下文、Assistant 和 policy；一个 Space 下面可以挂多个 checkout / worktree。
-- 侧栏的 **Agents** 跟随当前 Space，显示原生 agent 状态，点击即可进入对应 tab。
-- 点击 worktree 只切换所属 Space 与视图上下文，不会偷偷创建 Terminal；需要时再显式 New / Open。
-- **Files / Changes** 共享同一个 selectedWorktree：浏览目录、只读预览、看未提交变更和 diff、提交。切 worktree 时两边同步更新。
+- Each **Space** is a collaboration domain that binds your context, an Assistant, and a policy. A Space can own multiple checkouts and worktrees.
+- The **Agents** list follows the active Space, shows native agent status, and takes you to the matching tab when clicked.
+- Clicking a worktree only switches its Space and view context; it does not create a terminal behind your back. Use New / Open explicitly when you need one.
+- **Files / Changes** share the same selectedWorktree: browse directories, preview files read-only, inspect uncommitted changes and diffs, and commit. Switching worktrees refreshes both tabs together.
 
-### 和人说话，或者从外部事件开始
+### Talk to it, or let external events start work
 
-- 每个 Space 有一个 **Assistant chat**。你直接说要做什么、补充上下文或让同一件事返工；消息进入该 Space 唯一的判断面。
-- 外部系统的事件由 service 轮询（首期支持 GitLab，GitHub 后续），或通过带 app key 的 `POST /v1/ingress` 推入。两者都走入口归一、去重、归并、Space 解析，然后进入判断。
-- 同一对象用 `source + key` 去重并归并；多 Space 候选时不会静默选边，而是生成一条待确认的 Decision 让你选。
-- 入口不判断业务：poll、intake、`collie inbox create`、`collie chat turn`、receipt、automation 都只是「谁在什么时候产生一条 Message」。
+- Each Space has an **Assistant chat**. Say what you want done, add context, or ask the same task to rework something; the message enters that Space's single judge.
+- Events from external systems are polled by the service (GitLab first, GitHub later), or pushed through `POST /v1/ingress` with an app key. Both paths go through normalization, deduplication, merging, and Space resolution before judgment.
+- The same object is deduplicated and merged by `source + key`. When multiple Spaces are candidates, Collie does not pick silently; it creates a Decision waiting for you to choose.
+- Entry points do not judge business logic: poll, intake, `collie inbox create`, `collie chat turn`, receipt, and automation are only ways of producing a Message at some place and time.
 
-### 界面原则：清晰、密集、安静
+### Interface principles: clear, dense, quiet
 
-- 打开工作台先看到 Space、Agent、条目和交付证据，而不是装饰性 dashboard；没有渐变、插画和无意义的卡片堆叠。
-- 状态同时用文本、计数或徽章表达，不只靠颜色；危险操作使用明确动词并在原上下文中回显错误。
-- 键盘路径与鼠标等价：Enter 确认、Esc 取消；需要人决策或不可逆操作时会明确确认。
-- 写操作返回时结果已经可读，不等定时器或刷新；空态显示真实状态，不填充演示数据。
+- The workbench shows Spaces, Agents, items, and delivery evidence first, not a decorative dashboard. No gradients, illustrations, or meaningless stacks of cards.
+- Status is expressed with text, counts, or badges, not color alone. Destructive actions use explicit verbs and show errors in context.
+- Keyboard and mouse paths are equivalent: Enter confirms, Esc cancels, and decisions or irreversible actions require explicit confirmation.
+- When a write operation returns, the result is already readable; nothing waits for a timer or refresh. Empty states show the real state, not demo data.
 
-### Inbox：只显示值得你看的
+### Inbox: only what deserves your attention
 
-Inbox 是读时投影，不写回，也不展示内部调用记录。每个条目只有四种可见状态：
+The Inbox is a read-time projection. It does not write back or show internal invocation records. Each item has one of four visible states:
 
-| 状态 | 含义 |
+| State | Meaning |
 |---|---|
-| `Todo` | Task 已创建但还没开始 |
-| `Working` | Task 正在跑，暂时不需要你 |
-| `Needs you` | 有待确认的 Decision，或需要你验收 / 恢复 |
-| `Settled` | Task 已结束，且没有仍然待你回答的 Decision |
+| `Todo` | Task created, not started yet |
+| `Working` | Task is running and does not need you right now |
+| `Needs you` | A Decision waits for you, or you need to accept / recover a Task |
+| `Settled` | Task is finished and no Decision is still waiting for your answer |
 
-- 支持按当前 Space 或全部 Space 过滤；过滤不会改变通知状态。
-- 待确认的 Decision 渲染为 **Card**。你可以自由文本回答、选择选项，或者 `later` 延后；展开或关闭 Card 只是视图行为，不等于回答或授权。
-- `Settled` 不等于删除：Receipt、Proof 和历史都保留。
-- 只有真正新建 Task 或出现可行动的 ask 时才会通知一次；Todo / Working 的变化、noop、重启和刷新不会反复打扰你。
+- Filter by the current Space or all Spaces; filtering never changes notification state.
+- A pending Decision renders as a **Card**. You can reply in free text, choose an option, or `later` to snooze it. Expanding or closing a Card is only view state; it is not an answer or an authorization.
+- `Settled` does not mean deleted: Receipts, Proof, and history are kept.
+- A notification is sent once only when a Task is actually created or an actionable ask appears. Todo / Working changes, noops, restarts, and refreshes do not keep bothering you.
 
-### Task：执行与验收分离
+### Task: execution and acceptance are separate
 
-- Task 是唯一的执行状态机：`todo → running → ready → done`。`ready` 表示可以验收，`done` 表示这轮执行结束。
-- 每个 Task 只有一个 **driver**。driver 可以自己完成工作，也可以按 playbook 启动 reviewer / verifier / 自定义 role agent；role 的局部结论不会直接改写 Task 状态。
-- driver 只能把 Task 推进到 `ready`，并提交三项交付字段：`summary`、`details`、`proof`。
-- review 轮必须带 `--verdict`：`fail` 时由 service 直接收尾，不进入验收队列；`pass` 留在 `ready` 等你处理。
-- 在 `ready` 基础上你可以直接 **Accept**（`ready → done`）、**Archive**（结束并保留证据）或发 **Reply / steering** 继续同一个 Task。返工复用同一个 Task ref，不重复派工。
-- 交付和证据分离：Receipt 记录交付，Proof 用来复核；merge / comment / close 这类投递由 playbook / Decision delivery 控制，不是 Task 状态，也不是 Accept 的前置条件。
+- Task is the only execution state machine: `todo → running → ready → done`. `ready` means ready for acceptance; `done` means this round of execution is over.
+- Each Task has exactly one **driver**. The driver can finish the work itself or start reviewer / verifier / custom role agents according to its playbook; a role's local conclusion never rewrites Task state directly.
+- A driver can only move a Task to `ready`, with three delivery fields: `summary`, `details`, and `proof`.
+- A review round must include `--verdict`: `fail` is closed directly by the service and does not enter the acceptance queue; `pass` stays at `ready` for you.
+- From `ready` you can **Accept** (`ready → done`), **Archive** (finish and keep the evidence), or send a **Reply / steering** to continue the same Task. Rework reuses the same Task ref instead of dispatching a duplicate.
+- Delivery and evidence are separate: Receipts record delivery, Proof lets you verify it. Merge / comment / close are delivery actions controlled by the playbook and Decision delivery; they are neither Task states nor prerequisites for Accept.
 
-### Receipts 与 Proof
+### Receipts and Proof
 
-- 每次 `ready` 生成一条独立且持久的 Receipt，按 `task_ref` 关联，保留 `summary`、`details`、`proof`、时间与轮次编号。
-- 同一个 Task 多轮交付各自保留，不互相覆盖。
-- 条目详情默认打开 **Detail**，展示等待原因、Decision / Reply / Delivery 历史和交付摘要；**Receipts** 是独立 tab，可进入 Receipt 详情和 Proof viewer。
-- **Terminal** tab 指向 driver；其他 role 在详情里以 Role / Agent tab 查看，不另开主页面。
+- Every `ready` creates an independent, durable Receipt keyed by `task_ref`, keeping `summary`, `details`, `proof`, timestamps, and round number.
+- Multiple rounds of delivery on the same Task are preserved separately and never overwrite each other.
+- Item details open on **Detail** by default, showing why it is waiting, Decision / Reply / Delivery history, and the delivery summary. **Receipts** is a separate tab that opens Receipt details and the Proof viewer.
+- The **Terminal** tab points to the driver. Other roles appear as Role / Agent tabs inside the details instead of opening another main-surface tab.
 
-### 可替换的 Role、Playbook 与 policy
+### Replaceable Roles, Playbooks, and policy
 
-- **Playbook** 决定 driver 如何编排工作：先 review 再 verify，还是直接修复；包含哪些验收要求。
-- **Role** 描述职责、禁项和输入输出约束，不等于某个具体 agent 名称。
-- 判断面只读 policy / budget / guard，不能自改；你在 Settings 或配置文件里决定 `ask_first`、预算等护栏。
-- 预算耗尽或 guard 命中时不会伪造成功，也不会静默放行：该问你的会变成待确认的 Decision。
+- **Playbook** decides how the driver arranges work: review then verify, or fix directly; which acceptance requirements apply.
+- **Role** describes responsibilities, prohibitions, and input/output constraints. It is not a specific agent name.
+- The judge only reads policy / budget / guard and cannot change them. You decide `ask_first`, budgets, and other guardrails in Settings or config files.
+- Running out of budget or hitting a guard neither fakes success nor silently lets things through: anything that needs your call becomes a pending Decision.
 
-### 密钥不进入对话和日志
+### Secrets stay out of chats and logs
 
-- `collie secret set` 把值存进独立 vault（目录 `0700`、文件 `0600`），agent 只按名字使用。
-- agent 在终端里用 `collie-secret ask <NAME> --why ...` 请求密钥，由你在 chat 的掩码卡片里填写；之后用 `collie-secret run <NAME> -- <cmd>` 运行，输出中的值会被替换成隐藏标记。
-- 密钥值不进入普通业务状态流、artifact 或模型上下文。
+- `collie secret set` stores values in a separate vault (directory `0700`, file `0600`); agents use them only by name.
+- In a terminal, an agent calls `collie-secret ask <NAME> --why ...` to request a secret. You fill it in through a masked card in chat, then the agent runs `collie-secret run <NAME> -- <cmd>`, with values in the output replaced by hidden markers.
+- Secret values never enter ordinary business state, artifacts, or model context.
 
 ---
 
-## 配置与扩展
+## Configuration and extensions
 
-扩展点是配置，不是新目录：
+Extension points are configuration, not new directories:
 
-| 位置 | 作用 |
+| Location | Purpose |
 |---|---|
-| `~/.config/collie/roles/*.md` | Role：职责、禁项、输入输出 |
-| `~/.config/collie/playbooks/*.md` | Playbook：交给 driver 的编排说明 |
-| `~/.config/collie/assistant.json` | 每个 Space 或全局的 Assistant CLI / model / effort |
-| `~/.config/collie/settings.json` | Settings 页保存的 policy 等配置 |
-| `~/.config/collie/sources.json` | 外部事件 source |
-| `~/.config/collie/workspaces.json` | 工作区映射 |
-| `~/.local/state/collie/ruleset.json` | 预算、`max_hops`、`ask_first` 等护栏（安装到状态目录） |
-| `~/.config/collie/skills/cli/SKILL.md` | 给 agent 的 CLI 简明契约 |
+| `~/.config/collie/roles/*.md` | Role: responsibilities, prohibitions, inputs and outputs |
+| `~/.config/collie/playbooks/*.md` | Playbook: orchestration instructions handed to the driver |
+| `~/.config/collie/assistant.json` | Assistant CLI / model / effort per Space or globally |
+| `~/.config/collie/settings.json` | Policy and other settings saved from the Settings page |
+| `~/.config/collie/sources.json` | External event sources |
+| `~/.config/collie/workspaces.json` | Workspace mappings |
+| `~/.local/state/collie/ruleset.json` | Budget, `max_hops`, `ask_first`, and other guardrails (installed into the state directory) |
+| `~/.config/collie/skills/cli/SKILL.md` | Concise CLI contract for agents |
 
-Role / Playbook 使用 skill 风格的 `name` / `description` / `version`；用 `collie role list` 查看当前 registry。详细规则见 [`docs/SETTINGS.md`](docs/SETTINGS.md)。
+Roles and Playbooks use skill-style `name` / `description` / `version`. Use `collie role list` to inspect the current registry. See [`docs/SETTINGS.md`](docs/SETTINGS.md) for details.
 
-运行状态集中在单个 SQLite 数据库 `~/.local/state/collie/state.db`，按事实 / 实体 / 备忘三类组织；配置、正文内容和密钥仍然是文件。备份用 `collie service backup`，导出可 diff 的文本用 `collie service export`，恢复方式见 [`docs/RUNBOOK.md`](docs/RUNBOOK.md)。
+All runtime state lives in one SQLite database, `~/.local/state/collie/state.db`, organized as facts / entities / memos. Configuration, content bodies, and secrets remain files. Back up with `collie service backup`, export diffable text with `collie service export`, and restore according to [`docs/RUNBOOK.md`](docs/RUNBOOK.md).
 
-## 能力状态
+## Capability status
 
-| 优先级 | 能力 | 状态 |
+| Priority | Capability | Status |
 |---|---|---|
-| P0 | Space 切换 / 创建 / 关闭，checkout 与 worktree 管理 | 真实 |
-| P0 | 当前 Space 的原生 Agents 列表 | 真实 |
-| P0 | 交互式 Assistant chat，人的消息直接进入判断面 | 真实 |
-| P0 | 外部事件 ingress：去重、归并、Space 解析 | 真实 |
-| P0 | Inbox 投影、Space 过滤、waiting Card、attention 状态 | 真实 |
-| P0 | Item 的 Detail / Terminal / Receipts 视图 | 真实 |
-| P0 | Task driver、role agents、worktree、ready / done 交付 | 真实 |
-| P0 | Files / Changes 并列子 tab，共享 selectedWorktree | 真实 |
-| P0 | Receipts 汇总与 Receipt 详情 | 真实 |
-| P0 | New Space / New worktree / Open / Delete 确认与键盘操作 | 真实 |
-| P1 | Rules / policy proposal、Settings、proof / artifact viewer | 真实 |
-| P2 | 更多 source、channel、delivery adapter | 未决，不在当前收敛范围 |
+| P0 | Space switching / creation / closing, checkout and worktree management | Real |
+| P0 | Native Agents list for the active Space | Real |
+| P0 | Interactive Assistant chat; human messages enter the judge directly | Real |
+| P0 | External event ingress: dedup, merge, Space resolution | Real |
+| P0 | Inbox projection, Space filtering, waiting Cards, attention state | Real |
+| P0 | Item Detail / Terminal / Receipts views | Real |
+| P0 | Task driver, role agents, worktree, ready / done delivery | Real |
+| P0 | Files / Changes side-by-side tabs sharing selectedWorktree | Real |
+| P0 | Receipts summary and Receipt details | Real |
+| P0 | New Space / New worktree / Open / Delete confirmations and keyboard paths | Real |
+| P1 | Rules / policy proposal, Settings, proof / artifact viewer | Real |
+| P2 | More source, channel, and delivery adapters | Undecided; outside the current scope |
 
-## 文档
+## Docs
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — 双循环、概念、闸门、存储、边界（词汇真源）
-- [`docs/MESSAGE-FLOW.md`](docs/MESSAGE-FLOW.md) — 一条输入从入口到人看见结果
-- [`docs/COLLABORATION.md`](docs/COLLABORATION.md) — Assistant / Driver / Role agent 的边界
-- [`docs/TASK-LIFECYCLE.md`](docs/TASK-LIFECYCLE.md) — Task 逐态判定
-- [`docs/CLI.md`](docs/CLI.md) — `collie` 命令面
-- [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — 安装、排障、回滚
-- [`docs/SETTINGS.md`](docs/SETTINGS.md) — 配置与扩展
-- [`PRODUCT.md`](PRODUCT.md) — 产品需求与能力状态
-- [`DESIGN.md`](DESIGN.md) — 视觉、交互与可访问性规范
-- [`protocol/README.md`](protocol/README.md) — schema 索引
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — dual loop, concepts, gates, storage, boundaries (source of truth for terms)
+- [`docs/MESSAGE-FLOW.md`](docs/MESSAGE-FLOW.md) — one input from entry point to the person seeing the result
+- [`docs/COLLABORATION.md`](docs/COLLABORATION.md) — boundaries between Assistant / Driver / Role agent
+- [`docs/TASK-LIFECYCLE.md`](docs/TASK-LIFECYCLE.md) — state transitions for Tasks
+- [`docs/CLI.md`](docs/CLI.md) — the `collie` command surface
+- [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — install, troubleshooting, rollback
+- [`docs/SETTINGS.md`](docs/SETTINGS.md) — configuration and extensions
+- [`PRODUCT.md`](PRODUCT.md) — product requirements and capability status
+- [`DESIGN.md`](DESIGN.md) — visual, interaction, and accessibility rules
+- [`protocol/README.md`](protocol/README.md) — schema index
 
-## 灵感参考
+## Inspiration
 
-- [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop) — 事件入口的参考实现：`source + key` 去重、同对象归并、hops 熔断。
-- [shepherdr](https://github.com/eliasstravik/shepherdr) — 安装、升级、自检约定与 Assistant 形态的参考。
+- [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop) — reference for event ingress: `source + key` dedup, same-object merging, and hops circuit-breaking.
+- [shepherdr](https://github.com/eliasstravik/shepherdr) — reference for install, upgrade, and self-check conventions, and for the Assistant shape.
