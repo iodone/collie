@@ -52,6 +52,31 @@ describe("the client a mod talks to the service through", () => {
     const { exec } = bridge(() => ({ code: 0, stdout: "not json", stderr: "" }));
     const error = await api(exec).inbox().catch((e: unknown) => e);
     expect((error as CollieError).kind).toBe("malformed");
+    expect((error as CollieError).message).toBe("inbox list answered without JSON (8 chars)");
+  });
+
+  test("a runtime error inside the parse is not renamed into a malformed answer", async () => {
+    const boom = new Error("out of memory");
+    const parse = JSON.parse;
+    JSON.parse = () => { throw boom; };
+    try {
+      const { exec } = bridge(() => ({ code: 0, stdout: "{}", stderr: "" }));
+      const error = await api(exec).inbox().catch((e: unknown) => e);
+      expect(error).toBe(boom);
+    } finally {
+      JSON.parse = parse;
+    }
+  });
+
+  test("a polled reading carries the caller's last hash", async () => {
+    const { exec, seen } = bridge((argv) => ok(argv.includes("--if-changed") ? { unchanged: true, hash: argv.at(-1) } : {}));
+    const polled = api(exec);
+    expect(await polled.inboxChanged("h1")).toEqual({ unchanged: true, hash: "h1" });
+    expect(await polled.taskChanged(["list", "--all", "--json"], "h2")).toEqual({ unchanged: true, hash: "h2" });
+    expect(seen).toEqual([
+      ["inbox", "list", "--if-changed", "h1"],
+      ["task", "list", "--all", "--json", "--if-changed", "h2"],
+    ]);
   });
 
   test("a timeout is told apart from a refusal, and an idempotent call is retried", async () => {

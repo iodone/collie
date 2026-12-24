@@ -219,8 +219,11 @@ function openItem(work, target, receipt, _cx, showReceipt = false) {
   selectPage(showReceipt ? RECEIPTS : DETAIL);
 }
 
-async function loadInbox() {
-  return await apiClient().inbox();
+/** The Inbox projection, or no snapshot when it is the same as at `hash` ("" the first read). */
+async function loadInbox(hash) {
+  const answer = await apiClient().inboxChanged(hash);
+  if (answer?.unchanged) return { hash: answer.hash ?? hash, snapshot: null };
+  return { hash: answer?.hash ?? hash, snapshot: answer?.data };
 }
 
 async function navigation(works, groups) {
@@ -400,6 +403,8 @@ export default class Inbox extends View {
     this.receipts = new Map();
     this.error = null;
     this.loading = false;
+    this.inboxHash = "";
+    this.panelHash = "";
     this.spaceFilter = shared("inbox.spaceFilter") ?? "current";
     if (this.view === "queue") {
       try {
@@ -467,7 +472,19 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       let shouldNotify = false;
       try {
-        const snapshot = await loadInbox();
+        const seen = await loadInbox(this.inboxHash);
+        if (!seen.snapshot) {
+          // Same projection as the one shown: only the countdowns move, and an earlier error is over.
+          const wasError = this.error !== null;
+          this.error = null;
+          this.inboxHash = seen.hash;
+          if (wasError) this.restage();
+          const clock = this.clockSignature();
+          shouldNotify = wasError || clock !== this.clockSig;
+          this.clockSig = clock;
+          return;
+        }
+        const snapshot = seen.snapshot;
         this.works = projectWork(snapshot);
         const links = await navigation(this.works, snapshot.task_groups ?? []);
         this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
@@ -475,14 +492,11 @@ export default class Inbox extends View {
         const visible = this.restage();
         this.error = null;
         const signature = JSON.stringify([this.works, [...this.targets], [...this.receipts], visible.map((work) => work.id)]);
-        const clock = JSON.stringify(this.staged.map((work) => {
-          const target = this.targets.get(work.id);
-          const left = work.stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
-          return [work.id, left];
-        }));
+        const clock = this.clockSignature();
         shouldNotify = signature !== this.renderSig || clock !== this.clockSig;
         this.renderSig = signature;
         this.clockSig = clock;
+        this.inboxHash = seen.hash;
         // The open item follows its Work and Task only when their data changes.
         const open = item();
         if (open?.work?.id) {
@@ -511,6 +525,15 @@ export default class Inbox extends View {
     });
   }
 
+  // The countdowns on working rows move with the clock, snapshot or not.
+  clockSignature() {
+    return JSON.stringify(this.staged.map((work) => {
+      const target = this.targets.get(work.id);
+      const left = work.stage === "working" ? shortLeft(minutesLeft(target?.progress)) : null;
+      return [work.id, left];
+    }));
+  }
+
   // The projection holds every Space, so which rows a Space or a filter shows is a re-filter of
   // what we already have. A Space switch must not wait for the next snapshot: this is instant,
   // and refresh() follows with the fresh one.
@@ -532,13 +555,19 @@ export default class Inbox extends View {
     this.panelBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const snapshot = await loadInbox();
-        this.works = projectWork(snapshot);
-        const links = await navigation(this.works, snapshot.task_groups ?? []);
-        this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
-        this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
-        this.panel = { list: snapshot.receipts ?? [], loading: false, error: null };
+        const seen = await loadInbox(this.panelHash);
+        if (seen.snapshot) {
+          const snapshot = seen.snapshot;
+          this.works = projectWork(snapshot);
+          const links = await navigation(this.works, snapshot.task_groups ?? []);
+          this.targets = new Map([...links].map(([id, value]) => [id, value.target]));
+          this.receipts = new Map([...links].map(([id, value]) => [id, value.receipt]));
+          this.panel = { list: snapshot.receipts ?? [], loading: false, error: null };
+          this.panelHash = seen.hash;
+        }
       } catch (error) {
+        // The next pass reads the whole projection again: the panel holds no list to show from a hash.
+        this.panelHash = "";
         this.panel = { list: [], loading: false, error: String(error?.message ?? error) };
       } finally {
         this.panelBusy = false;

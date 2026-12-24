@@ -190,9 +190,19 @@ function readTasks() {
   return reading ??= readTasksNow().finally(() => { reading = null; });
 }
 
+// The last task list read: asked with its hash, so a 20 s poll that finds nothing new writes a
+// short line instead of the whole list (Herdr never frees a mod's exec output).
+let tasksHash = "";
 async function readTasksNow() {
-  const list = await json(CLI(), ["task", "list", "--all", "--json"]);
-  put("inbox.tasks", readyTaskRows(list, null));
+  const r = await exec(CLI(), ["task", "list", "--all", "--json", "--if-changed", tasksHash]).catch(() => null);
+  if (r && r.code === 0) {
+    let answer = null;
+    try { answer = JSON.parse(r.stdout); } catch {}
+    if (answer && !answer.unchanged) {
+      tasksHash = answer.hash ?? tasksHash;
+      put("inbox.tasks", readyTaskRows(answer.data ?? [], null));
+    }
+  }
   await readRetries();
 }
 

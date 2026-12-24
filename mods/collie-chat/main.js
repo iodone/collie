@@ -232,6 +232,7 @@ class Chat extends View {
     // Its task's id (HERD-12), for the box's "Message HERD-12".
     this.taskRef = P?.task ?? null;
     this.tasks = [];
+    this.spaceTasksHash = "";
     if (!this.addr && this.role && this.slot) this.addr = this.slotAgent();
     this.machine = this.addr?.includes("/") ? this.addr.split("/")[0] : null;
     this.phase = "finding";
@@ -1924,10 +1925,16 @@ class Chat extends View {
   }
 
   // Every folder's tasks on its machine (collie task list --all): a space's tasks can be in any
-  // folder, not only where its Assistant runs.
+  // folder, not only where its Assistant runs. Polled every 8 s, so the answer comes hashed: an
+  // unchanged list writes a short line instead of the whole JSON (see bin/collie printHashed).
   async loadSpaceTasks() {
-    const d = await apiClient().task([...(this.machine ? ["--on", this.machine] : []), "list", "--all", "--json"]).catch(() => null);
-    if (Array.isArray(d)) this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder })));
+    const argv = ["list", ...(this.machine ? ["--on", this.machine] : []), "--all", "--json"];
+    const answer = await apiClient().taskChanged(argv, this.spaceTasksHash).catch(() => null);
+    if (!answer || answer.unchanged) return;
+    const d = answer.data;
+    if (!Array.isArray(d)) return;
+    this.spaceTasks = d.flatMap((g) => (g.tasks ?? []).map((x) => ({ ...x, folder: g.folder })));
+    this.spaceTasksHash = answer.hash ?? this.spaceTasksHash;
   }
 
   taskSig() {

@@ -156,6 +156,34 @@ describe("collie, the command line", () => {
     expect(secret.err).toContain("collie secret supports only");
   });
 
+  test("a polled reading answers unchanged until its content moves", async () => {
+    const root = join(base, "root");
+    const first = await cli(["inbox", "list", "--root", root, "--if-changed", ""]);
+    expect(first.err).toBe("");
+    expect(first.code).toBe(0);
+    const inbox = JSON.parse(first.out) as { hash: string; data: Record<string, unknown> };
+    expect(inbox.hash).toBeTypeOf("string");
+    expect(inbox.data).toBeTypeOf("object");
+    expect(JSON.parse((await cli(["inbox", "list", "--root", root, "--if-changed", inbox.hash])).out))
+      .toEqual({ unchanged: true, hash: inbox.hash });
+
+    // The task list, read the same way: a new task moves it, and the next poll settles again.
+    const before = await cli(["task", "--root", root, "list", "--all", "--json", "--if-changed", ""]);
+    expect(before.err).toBe("");
+    const old = JSON.parse(before.out) as { hash: string; data: unknown[] };
+    expect(Array.isArray(old.data)).toBe(true);
+    expect(JSON.parse((await cli(["task", "--root", root, "list", "--all", "--json", "--if-changed", old.hash])).out))
+      .toEqual({ unchanged: true, hash: old.hash });
+    const added = await cli(["task", "--root", root, "add", "Poll me", "--prompt", "Poll", "--folder", folder, "--space", "collie", "--json"]);
+    expect(added.code).toBe(0);
+    const moved = JSON.parse((await cli(["task", "--root", root, "list", "--all", "--json", "--if-changed", old.hash])).out);
+    expect(moved.unchanged).toBeUndefined();
+    expect(moved.hash).not.toBe(old.hash);
+    expect(JSON.stringify(moved.data)).toContain("Poll me");
+    expect(JSON.parse((await cli(["task", "--root", root, "list", "--all", "--json", "--if-changed", moved.hash])).out))
+      .toEqual({ unchanged: true, hash: moved.hash });
+  });
+
   test("an unknown command is a usage error", async () => {
     const result = await cli(["nonsense"]);
     expect(result.code).toBe(2);

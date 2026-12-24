@@ -87,6 +87,7 @@ export default class Spaces extends View {
     this.machines = [];
     this.taskGroups = [];
     this.taskGroupsByMachine = new Map();
+    this.taskHashes = new Map(); // machine (null: here) → the last list's hash
     this.refreshTasks(cx);
     cx.timer.every(3000, (cx) => this.refreshTasks(cx));
     try {
@@ -110,10 +111,16 @@ export default class Spaces extends View {
       try {
         await Promise.all(targets.map(async (on) => {
           try {
-            const result = await exec(`${appHome()}/bin/collie`, ["task", ...(on ? ["--on", on] : []), "list", "--all", "--json", "--slim"]);
+            // Polled every 3 s per machine: asked with the list's hash, an unchanged list answers
+            // a short line instead of the whole JSON (Herdr never frees a mod's exec output).
+            const hash = this.taskHashes.get(on) ?? "";
+            const result = await exec(`${appHome()}/bin/collie`, ["task", "list", ...(on ? ["--on", on] : []), "--all", "--json", "--slim", "--if-changed", hash]);
             if (result.code === 0) {
-              const groups = JSON.parse(result.stdout || "[]");
-              this.taskGroupsByMachine.set(on, groups.map((group) => ({ ...group, machine: on })));
+              const answer = JSON.parse(result.stdout || "{}");
+              if (!answer?.unchanged && Array.isArray(answer?.data)) {
+                this.taskHashes.set(on, answer.hash ?? hash);
+                this.taskGroupsByMachine.set(on, answer.data.map((group) => ({ ...group, machine: on })));
+              }
             }
           } catch { /* Keep this machine's last visible Task projection. */ }
         }));

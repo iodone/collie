@@ -5,6 +5,7 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
+import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -104,6 +105,19 @@ const writeOut = (data: string | Uint8Array): void => {
 };
 const say = (text: string): void => { writeOut(text); };
 const printJson = (value: unknown): void => { say(`${JSON.stringify(value)}\n`); };
+
+/**
+ * A reading answer the caller polls with `--if-changed <its last hash>`: `{ hash, data }` when
+ * the answer moved, `{ unchanged: true, hash }` when it did not. A mod polling every few seconds
+ * then writes almost nothing until something changed. Herdr never frees what a mod's exec
+ * returned (herdrdev/herdr-app#1953), so a full snapshot per poll grew the window's script heap
+ * until the mods ran out of memory.
+ */
+function printHashed(value: unknown, previous: string): void {
+  const body = JSON.stringify(value);
+  const hash = createHash("sha256").update(body).digest("hex");
+  printJson(previous === hash ? { unchanged: true, hash } : { hash, data: value });
+}
 
 // ---- what runs beside this entry ---------------------------------------------------------------
 
@@ -221,9 +235,15 @@ async function taskCommand(root: string, state: string | undefined, rest: string
   if (!rest.length || !publicCommands.includes(rest[0])) {
     throw new InstallError(`collie task supports only ${publicCommands.join("/")}`);
   }
-  const argv = [...rest];
+  // --if-changed <hash>: the last answer the caller holds. The service never sees it; a reading
+  // command's answer is hashed here (see printHashed).
+  const at = rest.indexOf("--if-changed");
+  const previous = at >= 0 ? rest[at + 1] ?? "" : undefined;
+  const argv = at >= 0 ? [...rest.slice(0, at), ...rest.slice(at + 2)] : [...rest];
   if (!argv.includes("--folder") && !argv.includes("--all") && !argv.includes("--on")) argv.push("--folder", process.cwd());
-  printJson(await post(root, "/task", { argv }, state));
+  const data = await post(root, "/task", { argv }, state);
+  if (previous === undefined) printJson(data);
+  else printHashed(data, previous);
   return 0;
 }
 
@@ -475,8 +495,11 @@ async function messageCommand(root: string, state: string | undefined, args: str
 async function inboxCommand(root: string, args: string[], state?: string): Promise<number> {
   const sub = args[0];
   if (sub === "list") {
-    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir"], boolean: ["--json"] });
-    printJson(await get(rootOf(flags), "/inbox", text(flags, "state-dir")));
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--if-changed"], boolean: ["--json"] });
+    const data = await get(rootOf(flags), "/inbox", text(flags, "state-dir"));
+    const previous = text(flags, "if-changed");
+    if (previous === undefined) printJson(data);
+    else printHashed(data, previous);
     return 0;
   }
   if (sub === "create") {
