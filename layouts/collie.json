@@ -1,6 +1,8 @@
 {
   "id": "root",
   "type": "row",
+  "title": "Collie",
+  "preview": "mods/collie-chrome/preview.png",
   "children": [
     {
       "id": "sidebar",
