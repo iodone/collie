@@ -277,6 +277,50 @@ describe("the installer", () => {
     expect(readJson(join(root, ".config/herdr-app/installed.collie.json")).files[relative]).toBe(sha256(target));
   }, 30_000);
 
+  test("an app-rewritten layout is replaced on update, not held as .new", async () => {
+    await install();
+    const relative = ".config/herdr-app/layouts/collie.json";
+    const target = join(root, relative);
+    // What Herdr does when it saves the window: adds runtime terminal blocks and rewrites
+    // weights as float32.
+    const rewritten = readJson(target);
+    const floats = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(floats);
+      if (!value || typeof value !== "object") return;
+      const record = value as Record<string, unknown>;
+      for (const [key, child] of Object.entries(record)) {
+        if (key === "weight" && typeof child === "number") record[key] = Math.fround(child);
+        else floats(child);
+      }
+    };
+    floats(rewritten);
+    rewritten.children.push({ id: "app-term", type: "block", content: { terminal: "t1" } });
+    writeFileSync(target, JSON.stringify(rewritten));
+    const rewrittenBytes = readFileSync(target);
+
+    // Nothing changed upstream: the app-rewritten copy stays as it is.
+    await runCli(["service", "update", "--root", root, "--yes"]);
+    expect(readFileSync(target).equals(rewrittenBytes)).toBe(true);
+    expect(existsSync(`${target}.new`)).toBe(false);
+
+    // Upstream changes the layout: the app-rewritten old copy is replaced, not sent to review.
+    const layout = readJson(join(source, "layouts/collie.json"));
+    layout.title = "v2";
+    writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(layout));
+    await runCli(["service", "update", "--root", root, "--yes"]);
+    expect(readJson(target).title).toBe("v2");
+    expect(existsSync(`${target}.new`)).toBe(false);
+    const backups = join(root, ".config/herdr-app/.collie-backup");
+    const saved = existsSync(backups)
+      ? readdirSync(backups).map((stamp) => join(backups, stamp, "layouts/collie.json")).filter(isFile)
+      : [];
+    expect(saved.some((path) => readFileSync(path).equals(rewrittenBytes))).toBe(true);
+    const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.layouts[relative]).toBeTypeOf("string");
+    expect(manifest.files[relative]).toBe(sha256(target));
+    await runCli(["service", "check", "--root", root]);
+  }, 30_000);
+
   test("a modified file gets a .new and doctor fails", async () => {
     await install();
     const target = join(root, ".config/herdr-app/layouts/collie.json");
