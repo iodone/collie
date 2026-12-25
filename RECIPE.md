@@ -21,7 +21,7 @@ proof, so every part of the window is a `collie-*` mod backed by that service.
 > collie service enable
 > ```
 >
-> Then switch to the `collie` layout. `collie doctor` and `herdr-app check` each
+> Then switch to the `collie` layout. `collie service check` and `herdr-app check` each
 > mod prove the install. `./install.sh` needs `bun` and `git`.
 
 ## What you see
@@ -133,7 +133,7 @@ dividers (see `design/tokens.js` and `design/direction.md` for every number):
 
 - **Do not install by copying files.** See the box at the top: the mods need the
   helpers, the runtime and the addon manifest that only `./install.sh` writes,
-  and the collie service must be enabled afterwards. `collie doctor` fails loudly
+  and the collie service must be enabled afterwards. `collie service check` fails loudly
   if the copy is incomplete; `herdr-app check mods/<name>` catches per-mod errors.
 - `layouts/collie.json` names shipped mods (`workspace-chrome`,
   `workspace-status`) that Herdr ships read-only — never copy or edit those; the
@@ -144,16 +144,18 @@ dividers (see `design/tokens.js` and `design/direction.md` for every number):
 - Sizes assume a window at least ~1100px wide; narrower, the sidebar folds to a
   44px rail (76px on macOS) and labels truncate.
 - Collie expects the Herdr version it was installed against; after a Herdr
-  upgrade run `collie doctor` and `herdr-app check` each mod.
+  upgrade run `collie service check` and `herdr-app check` each mod.
 - The build needs `bun` and `git`; `bin/collie-sync --check` must stay green or
   the copied tokens in the mods have drifted from `design/tokens.js`.
+- Do not put extra files under `layouts/`: `collie service check` parses every
+  file there as a layout JSON. That is why this layout's preview lives at
+  `mods/collie-chrome/preview.png` instead of `layouts/collie.png`.
 
 ## Done when
 
 - `herdr-app check mods/collie-chat` (and each `collie-*` mod) reports no errors.
-- `collie doctor` passes: file hashes, modes, layout mods, state dir, service
-  running the installed code.
-- `collie service status` shows the service up and `collie service check` passes.
+- `collie service check` passes: file hashes, modes, layout mods, state dir, and
+  the running service has the installed code.
 - Switching to `collie` (`ctrl-shift-l`) shows the three-column window: Spaces
   and Agents on the left, the active agent's terminal with its header in the
   middle, Files / Inbox / Receipts on the right, the status row at the bottom.
