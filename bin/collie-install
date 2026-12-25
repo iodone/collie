@@ -281,10 +281,22 @@ async function keyPlan(root: string, source: string, policy: string, yes: boolea
 
 type Plan = { rel: string; source: string | null; sha256: string; action: string };
 
+const isLayout = (rel: string): boolean => rel.startsWith(`${APP}/layouts/`);
+
+/** A layout as authored: the app's runtime terminal blocks and float32 weights do not count. */
+function layoutDigest(path: string): string | null {
+  try {
+    return createHash("sha256").update(JSON.stringify(withoutDynamicTerminals(readJson(path)))).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
 function buildPlan(root: string, source: string, adopt: boolean): { old: any; plans: Plan[] } {
   const old = loadManifest(root);
   const files = sourceFiles(source);
   const oldFiles: Record<string, string> = old.files ?? {};
+  const oldLayouts: Record<string, string> = old.layouts ?? {};
   const plans: Plan[] = [];
   for (const rel of [...files.keys()].sort()) {
     const origin = files.get(rel) as string;
@@ -300,8 +312,10 @@ function buildPlan(root: string, source: string, adopt: boolean): { old: any; pl
       if (current === incoming) action = "unchanged";
       else if (previous && current === previous) action = "replace";
       // The app rewrote a layout in place (terminal blocks, float32 weights): it is still the
-      // authored layout, so there is nothing to review.
-      else if (previous && rel.startsWith(`${APP}/layouts/`) && sameLayout(target, origin)) action = "unchanged";
+      // authored layout it was installed from, so an unchanged source leaves it alone and an
+      // upstream change replaces it without a .new to review.
+      else if (previous && isLayout(rel) && sameLayout(target, origin)) action = "unchanged";
+      else if (previous && isLayout(rel) && oldLayouts[rel] && layoutDigest(target) === oldLayouts[rel]) action = "replace";
       else if (previous) action = "modified";
       else if (adopt) action = "adopt";
       else throw new InstallError(`unmanaged file differs: ${target}; use --adopt to take ownership`);
@@ -312,7 +326,13 @@ function buildPlan(root: string, source: string, adopt: boolean): { old: any; pl
     if (files.has(rel) || hostGenerated(rel)) continue;
     const target = targetPath(root, rel);
     let action = "remove";
-    if (existsSync(target) && (!isFile(target) || sha256(target) !== oldFiles[rel])) action = "stale-modified";
+    if (existsSync(target)) {
+      // An app-rewritten layout is still the copy Collie installed, so it goes without review.
+      const sameAuthored = isFile(target) && (isLayout(rel) && oldLayouts[rel]
+        ? layoutDigest(target) === oldLayouts[rel]
+        : sha256(target) === oldFiles[rel]);
+      if (!sameAuthored) action = "stale-modified";
+    }
     plans.push({ rel, source: null, sha256: oldFiles[rel], action });
   }
   return { old, plans };
@@ -592,7 +612,7 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
   const backups = new Backups(root, false);
   const manifest: any = {
     schema: 1, name: NAME, version: readJson(join(source, "addons.json")).version ?? "0.0.0",
-    source, files: {}, modes: {}, owned_keys: keys.owned,
+    source, files: {}, modes: {}, layouts: {}, owned_keys: keys.owned,
   };
   for (const item of plans) {
     const rel = item.rel;
@@ -600,6 +620,7 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
     if (item.action === "stale-modified") {
       manifest.files[rel] = item.sha256;
       if (rel in (old.modes ?? {})) manifest.modes[rel] = old.modes[rel];
+      if (oldLayouts[rel]) manifest.layouts[rel] = oldLayouts[rel];
       continue;
     }
     if (item.action === "remove") {
@@ -611,6 +632,10 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
     const mode = statSync(origin).mode & 0o777;
     manifest.files[rel] = item.sha256;
     manifest.modes[rel] = mode;
+    if (isLayout(rel)) {
+      const digest = layoutDigest(origin);
+      if (digest) manifest.layouts[rel] = digest;
+    }
     if (["replace", "adopt", "remove"].includes(item.action)) backups.save(root, rel);
     if (item.action === "modified") atomicWrite(`${target}.new`, readFileSync(origin), mode);
     else if (item.action !== "unchanged") atomicWrite(target, readFileSync(origin), mode);
@@ -760,6 +785,7 @@ async function uninstall(args: Args): Promise<number> {
   for (const rel of Object.keys(manifest.files ?? {}).sort()) {
     const expected = manifest.files[rel];
     const path = targetPath(root, rel);
+    const layouts: Record<string, string> = manifest.layouts ?? {};
     if (hostGenerated(rel)) {
       // The host app owns the file; only Collie's own leftover beside it goes.
       const pending = `${path}.new`;
@@ -769,10 +795,15 @@ async function uninstall(args: Args): Promise<number> {
       }
       continue;
     }
-    if (existsSync(path) && (!isFile(path) || sha256(path) !== expected)) {
-      out(`keep modified   ${path}`);
-      remaining[rel] = expected;
-      continue;
+    if (existsSync(path)) {
+      const sameAuthored = isFile(path) && (isLayout(rel) && layouts[rel]
+        ? layoutDigest(path) === layouts[rel]
+        : sha256(path) === expected);
+      if (!sameAuthored) {
+        out(`keep modified   ${path}`);
+        remaining[rel] = expected;
+        continue;
+      }
     }
     out(`remove          ${path}`);
     if (!args.dryRun && existsSync(path)) {
@@ -806,6 +837,7 @@ async function uninstall(args: Args): Promise<number> {
   if (Object.keys(remaining).length) {
     manifest.files = remaining;
     manifest.modes = Object.fromEntries(Object.entries(manifest.modes ?? {}).filter(([key]) => key in remaining));
+    if (manifest.layouts) manifest.layouts = Object.fromEntries(Object.entries(manifest.layouts as Record<string, string>).filter(([key]) => key in remaining));
     manifest.owned_keys = {};
     writeJson(manifestPath(root), manifest);
     out("modified files remain; backups and state were not removed");
