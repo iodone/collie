@@ -195,4 +195,79 @@ describe("Event status", () => {
 });
 
 describe("Collie service health", () => {
+  test("/task watchdog fails fast and health shows the failure until a command succeeds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-watchdog-"));
+    paths.push(dir);
+    let mode: "hang" | "ok" = "hang";
+    const pending: Array<() => void> = [];
+    const service = {
+      stateDir: dir,
+      taskCommand: (argv: string[]) => mode === "hang"
+        ? new Promise((resolve) => { pending.push(() => resolve({ argv })); })
+        : Promise.resolve({ argv }),
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service, { taskTimeoutMs: 80 });
+    servers.push(server);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 900);
+    let response: { status: number; body: any };
+    const started = Date.now();
+    try {
+      const raw = await fetch(`${base}/task`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ argv: ["show", "MIER-1", "--json"] }), signal: controller.signal,
+      });
+      response = { status: raw.status, body: await raw.json() };
+    } catch (error) {
+      response = { status: 0, body: { error: String(error) } };
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(response.status).toBe(504);
+    expect(response.body.error).toContain("timed out");
+    expect(Date.now() - started).toBeLessThan(900);
+
+    const degraded = await get(base, "/health");
+    expect(degraded.body.ok).toBe(false);
+    expect(degraded.body.task).toMatchObject({ ok: false });
+    expect(degraded.body.task.error).toContain("timed out");
+
+    // The CLI reports the same failure instead of hanging.
+    const cli = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "service", "health"], {
+      stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: base, HOME: dir },
+    });
+    expect(await cli.exited).toBe(1);
+    expect(JSON.parse(await new Response(cli.stdout).text())).toMatchObject({ ok: false });
+
+    // A later successful command clears the failure.
+    mode = "ok";
+    while (pending.length) pending.shift()!();
+    expect((await post(base, { argv: ["list", "--json"] }, "/task")).status).toBe(200);
+    expect((await get(base, "/health")).body.ok).toBe(true);
+  });
+
+  test("collie task fails fast when /task is stuck", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-cli-watchdog-"));
+    paths.push(dir);
+    const service = {
+      stateDir: dir,
+      taskCommand: () => new Promise(() => {}),
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service, { taskTimeoutMs: 80 });
+    servers.push(server);
+    const child = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "task", "--root", dir, "show", "MIER-1", "--json"], {
+      stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: base, HOME: dir },
+    });
+    const started = Date.now();
+    const code = await Promise.race([
+      child.exited,
+      Bun.sleep(1_000).then(() => { child.kill("SIGKILL"); return "hung" as const; }),
+    ]);
+    const stderr = await new Response(child.stderr).text();
+    expect(code).not.toBe("hung");
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("timed out");
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });
