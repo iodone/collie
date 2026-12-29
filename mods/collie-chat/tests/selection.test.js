@@ -265,6 +265,23 @@ describe("the transcript's visible window", () => {
     expect(pinned.transcriptWindow(rows, 300).exact).toBe(false);
   });
 
+  test("prepared row offsets start at zero so the bottom window reaches the newest row", () => {
+    const chat = chatFor(rows, {
+      rowOffsets: [], offsetPrefix: 0, totalHeight: 0, sizes: [],
+      heights: new Map(), estimates: null, heightsFor: 75, measureContent: new Map(),
+      scrollTarget: null, revealTried: null, pinned: true,
+    });
+    chat.prepareSizes(rows, rows.map((row) => row.id));
+    expect(chat.rowOffsets[0]).toBe(0);
+    expect(chat.offsetAt(rows.length)).toBe(chat.totalHeight);
+    chat.listH = 400;
+    const win = chat.transcriptWindow(rows, 400);
+    expect(win.exact).toBe(true);
+    expect(win.start).toBeGreaterThan(0);
+    expect(win.renderEnd).toBe(rows.length);
+    expect(win.renderEnd).toBeGreaterThan(win.renderStart);
+  });
+
   test("following the newest or an anchor targets the row, not a stale index", () => {
     const chat = chatFor(rows, { pinned: true, stick: true });
     chat.follow_bottom(rows);
