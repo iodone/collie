@@ -72,15 +72,26 @@ export function questionChoices(context, taskRef = null, states = null) {
   });
   if (choices.length) return choices;
   if (valid.length) return [];
-  if (typeof taskRef !== "string" || !taskRef) return [];
-  if (stateOf(taskRef, null) === "done") return [];
+  if (typeof taskRef === "string" && taskRef) {
+    if (stateOf(taskRef, null) === "done") return [];
+    return [{
+      option: questionOptionId(taskRef),
+      task_ref: taskRef,
+      state: null,
+      effect: null,
+      label: `继续 ${taskRef}`,
+      description: `续接 Task ${taskRef}`,
+    }];
+  }
+  // A question with neither candidates nor a Task is independent: answering it settles the ask
+  // and nothing else, so it derives one plain answer option.
   return [{
-    option: questionOptionId(taskRef),
-    task_ref: taskRef,
+    option: "answer",
+    task_ref: null,
     state: null,
     effect: null,
-    label: `继续 ${taskRef}`,
-    description: `续接 Task ${taskRef}`,
+    label: "Answer",
+    description: "回答这个问题",
   }];
 }
 
@@ -145,6 +156,11 @@ function objectsOfAsk(decision, ask, context, options) {
   }
   const inputs = Array.isArray(options.inputs) ? options.inputs : [];
   add(inputs.find((input) => input && input.id === decision?.input_ref)?.object);
+  if (objects.length) return objects;
+  // A system question raised without an input still names the object it occurred on.
+  const key = typeof decision?.occurrence?.object_key === "string" ? decision.occurrence.object_key : "";
+  const index = key.indexOf(":");
+  if (index > 0) add({ kind: key.slice(0, index), id: key.slice(index + 1) });
   return objects;
 }
 
@@ -159,18 +175,38 @@ export function mootAsk(decision, options = {}) {
   const tasks = Array.isArray(options.tasks) ? options.tasks : [];
   const replies = Array.isArray(options.replies) ? options.replies : [];
   const before = typeof options.before === "string" && options.before ? options.before : null;
+  // The final reply at `before` may itself have finalized the Task (a Task-closing answer on the
+  // ask). Same-millisecond timestamps must not turn that settlement into a moot.
+  const finalReply = before
+    ? replies.find((message) => message?.source === "human" && message.reply?.request_id === decision.id
+      && String(message.received_at ?? "") === before) ?? null
+    : null;
+  const closesTask = (ref) => Boolean(finalReply && finalReply.reply?.task_ref === ref
+    && (finalReply.reply.option === "archive" || finalReply.reply.option === "drop"
+      || (finalReply.reply.option === "accept" && typeof finalReply.reply.receipt_ref === "string" && finalReply.reply.receipt_ref)));
+  const doneBefore = (at, ref) => {
+    if (!before) return true;
+    if (!at) return !closesTask(ref);
+    if (at < before) return true;
+    return at === before && !closesTask(ref);
+  };
   // Whether a Task was already done before `before`: a Task finished by this very reply shares or
   // follows its timestamp, and a reply that answers an ask only finalized the Task when that ask
   // was still pending; a late answer is history and never closes the Task.
   const taskDone = (ref) => {
     if (typeof ref !== "string" || !ref) return false;
-    for (const item of tasks) {
-      if (item?.ref !== ref || item?.state !== "done") continue;
-      if (!before) return true;
-      const at = typeof item.done_at === "number"
-        ? new Date(item.done_at).toISOString()
-        : typeof item.done_at === "string" ? item.done_at : "";
-      if (at && at < before) return true;
+    const known = tasks.filter((item) => item?.ref === ref);
+    if (known.length) {
+      // The Task list is the truth when it knows the Task: a closing reply whose command failed
+      // leaves the Task active, and a late reply never closes it.
+      for (const item of known) {
+        if (item.state !== "done") continue;
+        const at = typeof item.done_at === "number"
+          ? new Date(item.done_at).toISOString()
+          : typeof item.done_at === "string" ? item.done_at : "";
+        if (doneBefore(at, ref)) return true;
+      }
+      return false;
     }
     for (const message of replies) {
       const reply = message?.reply;
@@ -179,9 +215,8 @@ export function mootAsk(decision, options = {}) {
       const closed = reply.option === "archive" || reply.option === "drop"
         || (reply.option === "accept" && typeof reply.receipt_ref === "string" && reply.receipt_ref !== "");
       if (!closed) continue;
-      if (!before) return true;
       const at = String(message.received_at ?? "");
-      if (at && at <= before) return true;
+      if (doneBefore(at, ref)) return true;
     }
     return false;
   };

@@ -376,6 +376,50 @@ describe("public kernel AssistantResult", () => {
     expect(untouched.decision?.decided_by).not.toBe("system");
   });
 
+  test("a stale Task beside another active Task asks with every candidate instead of continuing one", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "Stale", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "running", title: "Current", start: "814d388a" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!90" },
+    };
+    const dispatch = dispatchFor(101, "human");
+    dispatch.input.object = { kind: "mr", id: "olap/sol-datum!90" };
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "复审", actions: [spawn()], run: { kind: "review", task_ref: null } }),
+    });
+    expect(asked.decision).toBeNull();
+    expect(askOf(asked.request)).toMatchObject({ kind: "question", task_ref: null });
+    const context = ledger.history("context").at(-1);
+    expect(context.candidates.map((candidate: any) => candidate.task_ref)).toEqual(["MATE-1", "MATE-2"]);
+    expect(questionChoices(context).map((choice: any) => choice.option))
+      .toEqual(["continue:MATE-1", "continue:MATE-2"]);
+  });
+
+  test("a spawn's declared object scopes the stale gate when the message names none", async () => {
+    const ledger = scratch();
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" }];
+    const taskObjects = { "MATE-1": { kind: "mr", id: "olap/sol-datum!90" } };
+    const dispatch = dispatchFor(102, "human");
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const result = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({
+        why: "Build B", actions: [spawn("edit", { kind: "mr", id: "olap/sol-datum!91" })],
+        run: { kind: "build", task_ref: null },
+      }),
+    });
+    expect(result.request).toBeNull();
+    expect(result.decision?.decided_by).not.toBe("system");
+    expect(result.decision?.actions?.[0]?.kind).toBe("spawn_task");
+    expect(result.decision?.run?.task_ref ?? null).toBeNull();
+  });
+
   test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
     const ledger = scratch();
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];

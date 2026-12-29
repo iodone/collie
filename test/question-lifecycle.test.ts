@@ -221,17 +221,25 @@ describe("question context payload and structured answers", () => {
     const ask = askOf(asked.request)!;
     expect(ask).toMatchObject({ kind: "question", task_ref: null, context_ref: null });
     expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([asked.request!.id]);
+    expect(questionChoices(null, null).map((choice: Json) => choice.option)).toEqual(["answer"]);
 
     await expect(service.reply({
       request_id: asked.request!.id, option: "accept", message: "", turn_id: "turn-independent-accept",
     })).rejects.toThrow("accept requires receipt_ref");
     expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([asked.request!.id]);
 
+    // A comment is a human message only: the independent question stays pending.
+    await service.reply({
+      request_id: asked.request!.id, message: "still thinking", turn_id: "turn-independent-comment",
+    });
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([asked.request!.id]);
+
     const decisions = service.ledger.decisions.length;
     const replied = await service.reply({
-      request_id: asked.request!.id, option: "drop", message: "", turn_id: "turn-independent-answer",
+      request_id: asked.request!.id, option: "answer", message: "main", turn_id: "turn-independent-answer",
     });
     expect(replied.result).toBeNull();
+    expect(replied.reply.reply).toMatchObject({ request_id: asked.request!.id, option: "answer", message: "main" });
     expect(service.ledger.decisions.length).toBe(decisions);
     expect(service.ledger.decisions.every((decision) => decision.run?.task_ref == null)).toBe(true);
     expect((await service.inboxSnapshot()).requests).toEqual([]);
@@ -438,5 +446,57 @@ describe("question lifecycle", () => {
     expect(inbox.requests).toEqual([]);
     expect(inbox.moot_requests).toEqual([]);
     expect(inbox.tasks.find((task: Json) => task.ref === "T-9")?.state).toBe("done");
+  });
+
+  test("a known active Task is not mooted by a historical closing reply", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-9", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ], { runningOnce: true });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-9?", { task_ref: "T-9" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t9-active", message: "What next?" });
+    const requestId = asked.request!.id;
+    // A closing reply persisted before its Task command failed: the Task is still running, so the
+    // question must remain pending.
+    service.ledger.append("input", {
+      ...structuredClone(event),
+      id: "msg_close00000001", key: "human:task-close-t9", source: "human", type: "human.reply",
+      object: { kind: "task", id: "T-9" },
+      reply: { request_id: null, task_ref: "T-9", receipt_ref: null, option: "archive", message: "", turn_id: "turn-failed-close", snooze_until: null },
+      space_candidates: ["collie"], received_at: "2026-12-03T10:06:00Z",
+    });
+    const inbox = await service.inboxSnapshot();
+    expect(inbox.requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+    expect(inbox.moot_requests).toEqual([]);
+    expect(inbox.tasks.find((task: Json) => task.ref === "T-9")?.state).toBe("running");
+  });
+
+  test("a hops-overflow system question moots when its object closes", async () => {
+    const dir = scratch();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: judge(() => ({ decision: null, request: null, message: null })),
+    });
+    const [asked] = await service.process({ ...structuredClone(event), id: "ev_hops00000009", hops: 9 });
+    const requestId = asked.request!.id;
+    expect(askOf(asked.request)).toMatchObject({ kind: "question", task_ref: null, context_ref: null });
+    expect(asked.request!.input_ref).toBe("ev_hops00000009");
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+
+    service.ledger.append("input", {
+      ...structuredClone(event),
+      id: "ev_closed0000099", key: "mr!93@closed-hops", source: "gitlab",
+      object: { kind: "mr", id: "mr!93", url: event.object.url },
+      state: "closed", revision: { kind: "git", value: "closed" },
+      space_candidates: ["collie"], received_at: "2026-12-03T10:05:00Z",
+    });
+    const inbox = await service.inboxSnapshot();
+    expect(inbox.requests).toEqual([]);
+    expect(inbox.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
   });
 });

@@ -1415,11 +1415,11 @@ export class CollieService {
       run: this.#snapshotRunner(),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
-    this.#rememberTasks([{ tasks: tasks.active }]);
+    this.#rememberTasks([{ tasks: tasks.all }]);
     return coordinate(dispatch, {
       rolePromptRef: this.#assistantPrompt(), ...options,
       cliSkillRef: join(this.configDir, "skills", "cli", "SKILL.md"),
-      running: tasks.running, activeTasks: tasks.active,
+      running: tasks.running, activeTasks: tasks.active, knownTasks: tasks.all,
       taskObjects: loadObjects(this.db),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });

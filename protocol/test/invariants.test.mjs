@@ -116,7 +116,10 @@ test("question option id 从候选 Task ref 派生，payload 里没有 options",
   assert.equal(choices.every((choice) => !Object.hasOwn(choice, "persisted")), true);
 
   assert.deepEqual(questionChoices({ candidates: [] }, "T-9").map((choice) => choice.option), ["continue:T-9"]);
-  assert.deepEqual(questionChoices(null, null), []);
+  // A question with neither candidates nor a Task is independent: it derives a plain answer option.
+  assert.deepEqual(questionChoices(null, null).map((choice) => choice.option), ["answer"]);
+  assert.equal(questionChoices(null, null)[0].task_ref, null);
+  assert.deepEqual(renderQuestionChoices(null, null), questionChoices(null, null));
   // A candidate whose Task already ended is not offered; all ended leaves no choice.
   assert.deepEqual(questionChoices(context, null, { "SD-2": "done" }).map((choice) => choice.option), ["continue:SD-5"]);
   assert.deepEqual(questionChoices(context, null, { "SD-2": "done", "SD-5": "done" }), []);
@@ -125,6 +128,27 @@ test("question option id 从候选 Task ref 派生，payload 里没有 options",
   assert.deepEqual(renderQuestionChoices(context), choices);
   assert.deepEqual(renderQuestionChoices(context, null, { "SD-2": "done" }), questionChoices(context, null, { "SD-2": "done" }));
   assert.deepEqual(renderQuestionChoices({ candidates: [] }, "T-9"), questionChoices({ candidates: [] }, "T-9"));
+});
+
+test("moot question：已知活跃 Task 不被历史关闭 Reply 误判为 done", () => {
+  const bound = askWith({ ask: { kind: "question", task_ref: "T-1" } });
+  const archive = replyWith(null, { task_ref: "T-1", option: "archive" });
+  // The Task list knows T-1 is still running: a persisted closing reply whose command failed
+  // must not moot the question or close the Task.
+  assert.equal(mootAsk(bound, { tasks: [{ ref: "T-1", state: "running" }], replies: [archive] }), false);
+  assert.equal(mootAsk(bound, { tasks: [{ ref: "T-1", state: "running" }], replies: [archive], before: NOW }), false);
+  // Without a Task list the closing reply is still the only evidence of finalization.
+  assert.equal(mootAsk(bound, { replies: [archive] }), true);
+});
+
+test("moot question：没有 input_ref 的系统 question 按 occurrence 的对象结束", () => {
+  const asked = askWith({
+    id: "dc_hops00000001", input_ref: null,
+    occurrence: { object_key: "mr:mr!93", kind: "mr", round: 1, hops: 9 },
+  });
+  const closed = { id: "ev_closed", object: { kind: "mr", id: "mr!93" }, state: "closed", received_at: "2026-11-13T11:00:00Z" };
+  assert.equal(mootAsk(asked, { inputs: [closed] }), true);
+  assert.equal(mootAsk(asked, { inputs: [] }), false);
 });
 
 test("moot question：绑定 Task done 或所有候选 Task done 后不再 pending", () => {

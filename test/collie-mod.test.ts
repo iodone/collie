@@ -126,7 +126,8 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
     ] });
     expect(workSuggestions(approval).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "drop", "archive"]);
     expect(replySuggestion(approval)).toBe("补充授权约束：");
-    expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["reply", "drop", "archive"]);
+    expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["answer", "reply", "drop", "archive"]);
+    expect(workSuggestions(question).find((suggestion) => suggestion.option === "answer")?.task_ref ?? null).toBeNull();
     expect(workSuggestions(question).some((suggestion) => suggestion.option === "later")).toBe(false);
     expect(replySuggestion(question)).toBe("回答这个选择：");
   });

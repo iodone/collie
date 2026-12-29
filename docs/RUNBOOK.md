@@ -158,7 +158,7 @@ ask 回复、普通验收与选择通过不可变 Reply 和 Task facts 完成，
 
 ```bash
 # 结构化回答一条 question ask（--request-id 就是那条 ask Decision 的 id）；
-# 选项由 context payload 在 render 时派生，如 continue:<task_ref>。
+# 选项由 context payload 在 render 时派生，如 continue:<task_ref>；独立 question 为 answer。
 collie reply --request-id dc_xxx --option continue:COLL-42 --turn-id turn-201
 
 # 只是评论或补充信息：只记人消息，不结算请求。

@@ -404,9 +404,9 @@ type Reply = {
 }
 ```
 
-`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；ask 与 payload 都不保存 options，选项只在 render / 校验时派生为 `continue:<task_ref>`。question ask 可以不关联 Task；对象上恰好一个活跃 Task 时由 bound / stale gate 直接写 continuation Decision，不再提问。approval ask 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；question ask 不需要该字段。ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision，双方记录都保持不变。
+`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；ask 与 payload 都不保存 options，选项只在 render / 校验时派生为 `continue:<task_ref>`，既无候选也无 `task_ref` 的独立 question 派生为 `answer`。question ask 可以不关联 Task；对象上恰好一个活跃 Task 时由 bound / stale gate 直接写 continuation Decision，不再提问。approval ask 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；question ask 不需要该字段。ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision，双方记录都保持不变。
 
-回答一条 ask 的 Reply 携带匹配 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可将其留空。只有结构化非 `later` 的 option 才结算 ask：question 的 `continue:<task_ref>` 在同一轮结算并写入续接该 Task 的新 Decision；`--comment` 或无 option 只记人消息。`turn_id` 去重一次人类输入，`request_id` 防止同一条 ask 的授权动作重复执行。高风险执行还必须由 service 确认 approval ask 仍 current、unsuperseded、未 snooze 且有效，并校验结构化 final Reply 与原 `action_ref`。对 superseded、moot 或 snoozed ask 的 late Replies 只保留为历史，绝不能执行 guarded action；Suggestion、自由文本和 Card view state 都不是授权凭证。
+回答一条 ask 的 Reply 携带匹配 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可将其留空。只有结构化非 `later` 的 option 才结算 ask：question 的 `continue:<task_ref>` 在同一轮结算并写入续接该 Task 的新 Decision，独立 question 的 `answer` 只结算请求；`--comment` 或无 option 只记人消息。`turn_id` 去重一次人类输入，`request_id` 防止同一条 ask 的授权动作重复执行。高风险执行还必须由 service 确认 approval ask 仍 current、unsuperseded、未 snooze 且有效，并校验结构化 final Reply 与原 `action_ref`。对 superseded、moot 或 snoozed ask 的 late Replies 只保留为历史，绝不能执行 guarded action；Suggestion、自由文本和 Card view state 都不是授权凭证。
 
 ---
 

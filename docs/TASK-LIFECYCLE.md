@@ -139,7 +139,7 @@ type Ask = {
 ```
 
 - `question` 用于缺少信息、Space / branch 选择或需要人作业务判断的场景，可以没有 Task；对象上恰好一个活跃 Task 时由 bound / stale gate 直接写 continuation Decision，不再发 question。
-- 多候选 question 的 `context_ref` 指向不可变 context fact：含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。payload 不保存 `options`，选项只在 render / 校验时派生为 `continue:<task_ref>`。
+- 多候选 question 的 `context_ref` 指向不可变 context fact：含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。payload 不保存 `options`，选项只在 render / 校验时派生为 `continue:<task_ref>`；无候选、无 `task_ref` 的独立 question 派生为 `answer`。
 - `approval` 用于 merge、close、push、policy 等授权。service guard 让它通过 `action_ref` 指向原 Decision 的精确动作；不能由 UI 提交另一份参数。
 - ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision；原始记录保持不变。
 - 普通 ready 验收不需要 ask，Task `ready` + Receipt 就足以生成验收界面。
@@ -178,7 +178,7 @@ Moot = 绑定 Task 全部 done，或对象最新状态 closed / merged（含同�
 - UI 关闭 Card 不写入 Reply，也不结案；重新打开时应能恢复同一 pending ask。
 - `turn_id` 防止一次人类输入重复提交；`request_id` 防止一个 Approval Request 的授权动作重复执行。
 
-**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令；自由文本、`--comment` 或不带 option 的回复不结算提问。例外是结构化回答 question 的 `continue:<task_ref>`：它会在同一轮结算请求并写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）。其他自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
+**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令；自由文本、`--comment` 或不带 option 的回复不结算提问。例外是结构化回答 question 的 `continue:<task_ref>`：它会在同一轮结算请求并写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）；独立 question 的 `answer` 只结算请求。其他自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
 
 普通条目的回复通过原生 `collie-chat.request` 预填 Decision / Task / Receipt 上下文，不直接写 agent terminal。Accept、Close 和高风险授权等结构化选项由 service 校验 Reply 引用后执行。
 

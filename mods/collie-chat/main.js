@@ -1347,6 +1347,7 @@ class Chat extends View {
       if (reply.request_id) payload.request_id = reply.request_id;
       if (reply.task_ref) payload.task_ref = reply.task_ref;
       if (reply.receipt_ref) payload.receipt_ref = reply.receipt_ref;
+      if (reply.option) payload.option = reply.option;
       try {
         await apiClient().reply(payload);
       } catch (error) {

@@ -194,7 +194,7 @@ collie question answer \
   --turn-id turn-129
 ```
 
-回答带候选 Task 的 question 时，选项 id 从不可变 payload 在 render 时派生为 `continue:<task_ref>`；`collie reply` 与 `collie question answer` 等价，`--comment` 或不带 `--option` 只记评论、不结算：
+回答带候选 Task 的 question 时，选项 id 从不可变 payload 在 render 时派生为 `continue:<task_ref>`；既无候选也无 `task_ref` 的独立 question 派生为 `answer`，只结算请求。`collie reply` 与 `collie question answer` 等价，`--comment` 或不带 `--option` 只记评论、不结算：
 
 ```sh
 collie reply \
@@ -209,13 +209,13 @@ collie reply \
   --turn-id turn-131
 ```
 
-问人是一条不可变的 Decision：它的 `actions` 里带一个 `kind: "ask"` 的 action，`ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`。没有独立的 Request fact——`request_id` 就是这条 Decision 的 id（`dc_…`），`supersedes_ref` 也在 Decision 上。`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；选项只在 render / 校验时派生为 `continue:<task_ref>`，payload 与 ask 都不保存 `options`。question ask 可以不关联 Task；approval ask 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。
+问人是一条不可变的 Decision：它的 `actions` 里带一个 `kind: "ask"` 的 action，`ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`。没有独立的 Request fact——`request_id` 就是这条 Decision 的 id（`dc_…`），`supersedes_ref` 也在 Decision 上。`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；选项只在 render / 校验时派生为 `continue:<task_ref>`（独立 question 为 `answer`），payload 与 ask 都不保存 `options`。question ask 可以不关联 Task；approval ask 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。
 
 Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task_ref`、`receipt_ref`、`option`、`message`、`snooze_until` 和幂等 `turn_id`。回答一条 ask Decision 时携带匹配的 `request_id`（= 那条 Decision 的 id）；普通 Task steering 不需要 `request_id`。`later` 是带 `snooze_until` 的 Reply，到期后同一条 ask 重新成为 pending。
 
 Inbox active items 来自 Task 和 pending ask Decisions。匹配 `request_id` 且携带非 `later` 结构化 `option` 的 Reply 才是 final Reply；`--comment`、不带 `option` 的回复只记人消息，不结算请求；`later` 只记录 snooze，不是 final。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代、未 moot，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。
 
-结构化回答 question 的 `continue:<task_ref>` 会在同一轮结算请求、写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）并从 Inbox 移除该行；`accept` 仍要求 `receipt_ref`，`drop` / `archive` 结算请求但不续接。绑定的 Task 全部到 `done`，或对象（context 对象；绑定 Task 覆盖的对象；两者都没有时，提问来源 input 的对象）最新状态为 `closed` / `merged`（同对象 input 的 `state` / `merge_status` 或 `merged` / `closed` Delivery）后，关联 question 标为 `moot`、不再 pending；moot 后的迟到回复只作历史，不续接也不执行动作，也不把 moot 变回已结算。
+结构化回答 question 的 `continue:<task_ref>` 会在同一轮结算请求、写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）并从 Inbox 移除该行；独立 question 的 `answer` 只结算请求，不写 continuation Decision；`accept` 仍要求 `receipt_ref`，`drop` / `archive` 结算请求但不续接。绑定的 Task 全部到 `done`，或对象（context 对象；绑定 Task 覆盖的对象；两者都没有时，提问来源 input 的对象；没有 `input_ref` 的系统 question 用 occurrence 的对象）最新状态为 `closed` / `merged`（同对象 input 的 `state` / `merge_status` 或 `merged` / `closed` Delivery）后，关联 question 标为 `moot`、不再 pending；已知 Task 仍活跃时，历史关闭 Reply 不当作 Task done。moot 后的迟到回复只作历史，不续接也不执行动作，也不把 moot 变回已结算。
 
 orphan Task 和没有 Task 的有效 question ask 都保持可见；Assistant 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending ask；仅 Task done 但仍有 pending ask 时不是 Settled。
 

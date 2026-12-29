@@ -23,6 +23,8 @@ export interface CoordinateOptions {
   spaceNote?: string;
   running?: Json[];
   activeTasks?: Json[];
+  /** Every Task the caller knows, including done ones: moot checks need the finished state. */
+  knownTasks?: Json[];
   rolePromptRef?: string;
   /** The CLI skill's file: its name and description reach the Assistant, its body only when it reads it. */
   cliSkillRef?: string;
@@ -48,6 +50,7 @@ const inputOf = (dispatch: Dispatch): Json => dispatch.input;
 function activeItems(
   ledger: Ledger, space: string, rawTasks: Json[], at: string,
   taskObjects: Record<string, Json> = {},
+  knownTasks: Json[] = rawTasks,
 ): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
@@ -65,7 +68,7 @@ function activeItems(
       covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
-  const activeRequests = ledger.pendingAsks(at, { tasks: rawTasks, taskObjects })
+  const activeRequests = ledger.pendingAsks(at, { tasks: knownTasks, taskObjects })
     .filter((ask) => ask.space === space)
     .sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at)) || String(a.id).localeCompare(String(b.id)))
     .map((ask) => {
@@ -273,7 +276,7 @@ function validateApproval(request: Json | null, decision: Json | null): void {
 }
 
 export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
-  return systemQuestion(dispatch, at, `hops ${inputOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
+  return systemQuestion(dispatch, at, `hops ${inputOf(dispatch).hops ?? 0} 超过上限，请检查这条链`, inputOf(dispatch).id ?? null);
 }
 
 /** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
@@ -324,7 +327,10 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   }));
   // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
   // a Task past the cap stops refusing a second one beside it.
-  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at, options.taskObjects ?? {});
+  const activeAll = activeItems(
+    ledger, dispatch.space, options.activeTasks ?? [], at, options.taskObjects ?? {},
+    options.knownTasks ?? options.activeTasks ?? [],
+  );
   // An event starts a new round. While the previous round's Task is still running this one is not
   // dispatched at all: two agents on one object is never what an event asked for. A receipt is
   // not an event about an object — it reports work under way and continues it.
@@ -458,30 +464,53 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       throw new Error("a receipt cannot spawn a Task; it continues the one it reports on");
     }
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
-    // When the message names an object and Tasks carry their objects, only that object's stale
-    // Tasks are candidates: another object's stale Task is not this message's to continue.
+    // The subject object comes from the spawn's declaration first, then the Message's object.
+    // When it names an object and Tasks carry their objects, only that object's Tasks are
+    // candidates: another object's stale Task is not this message's to continue.
+    const declared = spawns[0]?.spawn?.object;
+    const subject = declared && typeof declared.kind === "string" ? declared : input.object;
+    const realObject = (object: Json | null | undefined) => object
+      && typeof object.kind === "string" && object.kind !== "none"
+      && typeof object.id === "string" && object.id ? object : null;
     const allStaleRefs = stale.map((item) => item.task_ref);
     const hasTaskObjects = Object.keys(options.taskObjects ?? {}).length > 0;
-    const subjectObject = input.object && typeof input.object.kind === "string" && input.object.kind !== "none"
-      ? input.object : null;
+    const subjectObject = realObject(subject);
     const staleCandidates = subjectObject && hasTaskObjects
       ? stale.filter((item) => sameObject(options.taskObjects?.[item.task_ref], subjectObject))
       : stale;
     const staleRefs = staleCandidates.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && allStaleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
-      const staleItems = activeAll.filter((item: Json) => !item.request_id && staleRefs.includes(item.task_ref));
-      if (staleRefs.length === 1) {
+      // One active Task on the object is the answer already: continue it. Several active Tasks
+      // (stale or not) are the person's choice, and the question carries every one of them.
+      const scoped = Boolean(subjectObject && hasTaskObjects);
+      const bound = scoped
+        ? boundTasks(
+          activeAll.filter((item: Json) => !item.request_id)
+            .map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+          subjectObject,
+          options.taskObjects ?? {},
+        )
+        : [];
+      const candidates = scoped && bound.length ? bound : staleRefs;
+      const directRef = scoped
+        ? (candidates.length === 1 && staleRefs.includes(candidates[0]) ? candidates[0] : null)
+        : (staleRefs.length === 1 ? staleRefs[0] : null);
+      if (directRef) {
         return directContinuation(
           ledger, dispatch, options, ruleset, origin, at, proposal,
-          staleRefs[0], `Task ${staleRefs[0]} 的结论已过期，直接续接它重新处理`,
+          directRef, `Task ${directRef} 的结论已过期，直接续接它重新处理`,
           nextRound(), naturalMessage,
         );
       }
-      const context = questionContext(dispatch.space, at, input.object, input, staleItems);
+      const staleItems = activeAll.filter((item: Json) => !item.request_id && candidates.includes(item.task_ref));
+      const context = questionContext(dispatch.space, at, subjectObject ?? input.object, input, staleItems);
+      const prompt = candidates.some((ref) => !staleRefs.includes(ref))
+        ? `这个对象有多个活跃 Task：${candidates.join("、")}；要续接哪一个重新处理？`
+        : `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`;
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
-        prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        prompt: prompt.slice(0, 200),
         task_ref: null,
         context_ref: context.ref,
       });
@@ -495,8 +524,6 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     }
     // What this spawn is about: its own declaration first, then the Message's object. A human
     // Message names no object, so a spawn from chat declares one for this gate to see it.
-    const declared = spawns[0]?.spawn?.object;
-    const subject = declared && typeof declared.kind === "string" ? declared : input.object;
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
     const bound = spawns.length && !outputRequest && !isEvent

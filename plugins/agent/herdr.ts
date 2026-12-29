@@ -47,11 +47,13 @@ export async function runningHerdrTasks(space: string, options: HerdrAgentOption
   return runningTaskFacts(await readHerdrTasks(options), space, (options.now ?? (() => new Date()))());
 }
 
-export async function herdrTaskSnapshot(space: string, options: HerdrAgentOptions = {}): Promise<{ running: Json[]; active: Json[] }> {
+export async function herdrTaskSnapshot(space: string, options: HerdrAgentOptions = {}): Promise<{ running: Json[]; active: Json[]; all: Json[] }> {
   const tasks = await readHerdrTasks(options);
+  const inSpace = tasks.filter((task) => task?.space === space);
   return {
     running: runningTaskFacts(tasks, space, (options.now ?? (() => new Date()))()),
-    active: tasks.filter((task) => task?.space === space && task?.state !== "done"),
+    active: inSpace.filter((task) => task?.state !== "done"),
+    all: inSpace,
   };
 }
 
