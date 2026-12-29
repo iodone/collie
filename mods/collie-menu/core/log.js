@@ -80,7 +80,7 @@ function isNameWord(tokens, index) {
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   const next = tokens[index + 1];
-  return !next || (isHomeNamePart(next.value) && !HOME_PROSE_RE.test(next.value));
+  return !next || (isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value));
 }
 
 function pathShapedToken(value) {
@@ -148,7 +148,9 @@ function maskHomePrefixes(text) {
           if (slash > 0) {
             const prefix = token.value.slice(0, slash);
             const proseStop = HOME_PROSE_RE.test(prefix) && HOME_SLASH_PROSE_RE.test(prefix);
-            if (HOME_NAME_RE.test(prefix) && (!proseStop || pathShapedAt(tokens, index))) {
+            const suffix = token.value.slice(slash + 1).split(/[\\/]/)[0];
+            const slashProse = proseStop && HOME_PROSE_RE.test(suffix);
+            if (HOME_NAME_RE.test(prefix) && (!proseStop || (!slashProse && pathShapedAt(tokens, index)))) {
               attachedEnd = token.start + slash;
             }
             break;

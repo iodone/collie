@@ -916,7 +916,7 @@ const logIsNameWord = (tokens: { start: number; end: number; value: string }[], 
   if (logIsHomeNamePart(token.value)) return true;
   if (!LOG_HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   const next = tokens[index + 1];
-  return !next || (logIsHomeNamePart(next.value) && !LOG_HOME_PROSE_RE.test(next.value));
+  return !next || (logIsHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value));
 };
 const logPathShapedToken = (value: string): boolean => {
   const slashes = value.match(/[\\/]/g)?.length ?? 0;
@@ -978,7 +978,9 @@ const logMaskHomePrefixes = (text: string): string => {
           if (slash > 0) {
             const prefix = token.value.slice(0, slash);
             const proseStop = LOG_HOME_PROSE_RE.test(prefix) && LOG_HOME_SLASH_PROSE_RE.test(prefix);
-            if (LOG_HOME_NAME_RE.test(prefix) && (!proseStop || logPathShapedAt(tokens, index))) {
+            const suffix = token.value.slice(slash + 1).split(/[\\/]/)[0];
+            const slashProse = proseStop && LOG_HOME_PROSE_RE.test(suffix);
+            if (LOG_HOME_NAME_RE.test(prefix) && (!proseStop || (!slashProse && logPathShapedAt(tokens, index)))) {
               attachedEnd = token.start + slash;
             }
             break;

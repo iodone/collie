@@ -121,6 +121,15 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("path /Users/jean-luc Picard")).toBe("path ~");
     expect(normalizeMessage("cannot read /Users/John and Smith/x is gone")).toBe("cannot read ~ and Smith/x is gone");
     expect(normalizeMessage("open /Users/alice to/from the file")).toBe("open ~ to/from the file");
+    expect(normalizeMessage("open /Users/alice to/from foo/bar.js")).toBe("open ~ to/from foo/bar.js");
+    expect(normalizeMessage("open /Users/alice in/of foo/bar.js")).toBe("open ~ in/of foo/bar.js");
+    expect(normalizeMessage("failed at /Users/john in/My Documents/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("cannot read /Users/alice Error reading config")).toBe("cannot read ~ Error reading config");
+    expect(normalizeMessage("failed at /Users/john Error opening")).toBe("failed at ~ Error opening");
+    expect(normalizeMessage("cannot read /Users/alice Error opening file")).toBe("cannot read ~ Error opening file");
+    expect(normalizeMessage("failed /Users/alice Error opening file")).toBe("failed ~ Error opening file");
+    expect(normalizeMessage("failed /Users/alice Error writing output")).toBe("failed ~ Error writing output");
+    expect(normalizeMessage("cannot read /Users/alice Unexpected token")).toBe("cannot read ~ Unexpected token");
     expect(normalizeMessage("failed at /Users/john smith/Documents while loading")).toBe("failed at Documents while loading");
     expect(normalizeMessage("cannot read /Users/john smith/Documents because it is gone")).toBe("cannot read Documents because it is gone");
     expect(normalizeMessage("failed at /Users/John smith/Documents while loading")).toBe("failed at Documents while loading");
@@ -552,6 +561,8 @@ describe("collie log", () => {
       { source: "service", event: "thirteenth", msg: "open '/Users/o'brien/Documents/app.js'" },
       { source: "service", event: "fourteenth", msg: "failed at /Users/john Do/Documents/app.js" },
       { source: "service", event: "fifteenth", msg: "failed at /Users/josé garcía/Documents/app.js" },
+      { source: "service", event: "sixteenth", msg: "cannot read /Users/alice Error reading config" },
+      { source: "service", event: "seventeenth", msg: "open /Users/alice to/from foo/bar.js" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -591,6 +602,8 @@ describe("collie log", () => {
     expect(byEvent.get("thirteenth").msg).toBe("open 'app.js'");
     expect(byEvent.get("fourteenth").msg).toBe("failed at app.js");
     expect(byEvent.get("fifteenth").msg).toBe("failed at app.js");
+    expect(byEvent.get("sixteenth").msg).toBe("cannot read ~ Error reading config");
+    expect(byEvent.get("seventeenth").msg).toBe("open ~ to/from foo/bar.js");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
