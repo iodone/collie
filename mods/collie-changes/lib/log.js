@@ -6,6 +6,7 @@
 // bin/collie-sync: edit lib/log.js, never a copy.
 
 import * as herdr from "herdr";
+import * as gpuiKit from "gpui-kit";
 import { buildRecord, ID_KEYS, normalizeError } from "../core/log.js";
 
 const appHome = () => {
@@ -32,9 +33,17 @@ const execFile = (...args) => {
 };
 const cxProxies = new WeakMap();
 const guardedProxies = new WeakSet();
-const guardedElements = new WeakMap();
+const reportedErrors = new WeakSet();
 
 let dropped = 0;
+
+/** True the first time this error is reported; later nested guards only rethrow it. */
+function claimError(error) {
+  if (!error || (typeof error !== "object" && typeof error !== "function")) return true;
+  if (reportedErrors.has(error)) return false;
+  reportedErrors.add(error);
+  return true;
+}
 
 function isChecking() {
   try { return typeof herdr.checking === "function" && Boolean(herdr.checking()); } catch { return false; }
@@ -138,14 +147,14 @@ export function guard(fn, context = {}, options = {}) {
       const result = fn.apply(this, wrappedArgs);
       if (result && typeof result.then === "function") {
         return result.then(undefined, (error) => {
-          void reportCrash(error, ctx);
+          if (claimError(error)) void reportCrash(error, ctx);
           if (rethrow) throw error;
           return undefined;
         });
       }
       return result;
     } catch (error) {
-      void reportCrash(error, ctx);
+      if (claimError(error)) void reportCrash(error, ctx);
       if (rethrow) throw error;
       return undefined;
     }
@@ -196,28 +205,75 @@ export function guardCx(cx, context = {}) {
   return proxy;
 }
 
-function guardElement(node, context, event) {
-  if (!node || typeof node !== "object" || Array.isArray(node)) return node;
-  if (guardedElements.has(node)) return guardedElements.get(node);
-  const proxy = new Proxy(node, {
-    get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver);
-      if (typeof value !== "function") return value;
-      return function guardedBuilder(...args) {
-        const name = String(prop);
-        const handler = /^on_/.test(name) || name === "hover" || name === "when";
-        const wrapped = args.map((arg) => {
-          if (handler && typeof arg === "function") return guard(arg, { ...context, event: `${event}.${name}` });
-          return looksLikeCx(arg) ? guardCx(arg, context) : arg;
-        });
-        const result = value.apply(target, wrapped);
-        if (result === target) return proxy;
-        return result && typeof result === "object" ? guardElement(result, context, event) : result;
+// Every gpui-kit element shares one prototype whose methods register callbacks with the host
+// (`on_click`, `on_key_down`, `hover`, `when`, ...). Patching those methods while a guarded view
+// method runs catches handlers registered inside render() bodies, not only the returned element.
+const HANDLER_METHODS = [
+  "on_click", "on_mouse_move", "on_window_mouse_move", "on_size_change", "on_hover",
+  "on_key_down", "on_key_up", "on_modifiers_changed", "on_mouse_down", "on_mouse_up",
+  "on_window_mouse_up", "on_mouse_down_out", "on_drop", "on_scroll_wheel", "on_pinch",
+  "on_action", "on_item_click", "on_item_mouse_down", "on_change", "on_step", "on_open_change",
+  "on_confirm", "on_dismiss", "on_resize", "on_token_click", "on_token_hover", "on_link_click",
+  "on_selection_change",
+];
+const SYNC_CALLBACK_METHODS = ["when", "hover"];
+const guardStack = [];
+let builderProto = { proto: null, originals: new Map() };
+
+function elementProto() {
+  if (builderProto.proto) return builderProto.proto;
+  try {
+    const make = gpuiKit.div;
+    const node = typeof make === "function" ? make() : null;
+    const proto = node && typeof node === "object" ? Object.getPrototypeOf(node) : null;
+    const usable = proto && proto !== Object.prototype && proto !== Function.prototype
+      && HANDLER_METHODS.some((name) => typeof proto[name] === "function");
+    if (usable) builderProto.proto = proto;
+  } catch { /* no builder prototype in this runtime or test mock */ }
+  return builderProto.proto;
+}
+
+/** Run `fn` with the gpui-kit builder prototype's callback methods guarded for `context`. */
+function withElementGuard(context, fn) {
+  const proto = elementProto();
+  if (!proto) return fn();
+  const top = guardStack.length === 0;
+  if (top) {
+    for (const name of HANDLER_METHODS) {
+      const original = proto[name];
+      if (typeof original !== "function") continue;
+      builderProto.originals.set(name, original);
+      proto[name] = function guardedHandler(...args) {
+        const ctx = guardStack[guardStack.length - 1] ?? context;
+        const wrapped = args.map((arg) => typeof arg === "function"
+          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` })
+          : arg);
+        return original.apply(this, wrapped);
       };
-    },
-  });
-  guardedElements.set(node, proxy);
-  return proxy;
+    }
+    for (const name of SYNC_CALLBACK_METHODS) {
+      const original = proto[name];
+      if (typeof original !== "function") continue;
+      builderProto.originals.set(name, original);
+      proto[name] = function guardedSyncCallback(...args) {
+        const ctx = guardStack[guardStack.length - 1] ?? context;
+        const wrapped = args.map((arg) => typeof arg === "function"
+          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` }, { rethrow: true })
+          : arg);
+        return original.apply(this, wrapped);
+      };
+    }
+  }
+  guardStack.push(context);
+  try {
+    return fn();
+  } finally {
+    guardStack.pop();
+    if (guardStack.length === 0) {
+      for (const [name, original] of builderProto.originals) proto[name] = original;
+      builderProto.originals.clear();
+    }
+  }
 }
 
 /**
@@ -236,7 +292,7 @@ export function guardView(Base, mod, extra = {}) {
         if (!descriptor || typeof descriptor.value !== "function") continue;
         const original = descriptor.value;
         this[key] = guard(function guardedField(...callArgs) {
-          return original.apply(this, callArgs);
+          return withElementGuard({ ...context, event: key }, () => original.apply(this, callArgs));
         }, { ...context, event: key }, { rethrow: true });
       }
     }
@@ -249,8 +305,9 @@ export function guardView(Base, mod, extra = {}) {
       configurable: true,
       writable: true,
       value: function guardedLifecycle(...args) {
-        const result = guard(original, { ...context, event: name }, { rethrow: true }).apply(this, args);
-        return name === "render" ? guardElement(result, context, name) : result;
+        return withElementGuard({ ...context, event: name }, () => (
+          guard(original, { ...context, event: name }, { rethrow: true }).apply(this, args)
+        ));
       },
     });
   }
@@ -268,7 +325,9 @@ export function guardView(Base, mod, extra = {}) {
         configurable: true,
         writable: true,
         value: function guardedMethod(...args) {
-          return guard(original, { ...context, event: key }, { rethrow: true }).apply(this, args);
+          return withElementGuard({ ...context, event: key }, () => (
+            guard(original, { ...context, event: key }, { rethrow: true }).apply(this, args)
+          ));
         },
       });
     }

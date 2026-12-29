@@ -164,10 +164,11 @@ describe("the service log sink", () => {
       exit(code: number) { proc.exited = code; },
     };
     const log = createLogger(stateDir, { ...FIXED, now: () => new Date("2026-04-01T00:00:00.000Z") });
-    const dispose = installCrashHandlers(log, { proc, exitOnUncaught: true });
+    const dispose = installCrashHandlers(log, { proc, exitOnCrash: true });
     handlers.uncaughtException(stackError("uncaught 42", "/a/main.ts", 4, "uncaughtFn"));
     expect(proc.exited).toBe(1);
     handlers.unhandledRejection(stackError("rejected 43", "/b/main.ts", 8, "rejectedFn"));
+    expect(proc.exited).toBe(1);
     handlers.unhandledRejection(stackError("rejected 44", "/c/main.ts", 12, "rejectedFn"));
     dispose();
     expect(Object.keys(handlers)).toEqual([]);

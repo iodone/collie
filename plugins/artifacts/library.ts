@@ -296,6 +296,12 @@ export function copyFiles(src: string, files: string[], dst: string): void {
 export function recipeParts(dst: string, modDir: string): void {
   copyFileSync(join(modDir, "recipe-view.js"), join(dst, "recipe-view.js"));
   copyFileSync(join(modDir, "core", "recipe.js"), join(dst, "recipe.js"));
+  // The recipe view is guarded like every other mod view; its log module and core travel with it.
+  for (const [from, to] of [["lib/log.js", "lib/log.js"], ["core/log.js", "core/log.js"]] as const) {
+    if (!existsSync(join(modDir, from))) continue;
+    mkdirSync(dirname(join(dst, to)), { recursive: true });
+    copyFileSync(join(modDir, from), join(dst, to));
+  }
   // the recipe as a module the view imports at once (a check then draws every block, not an empty panel)
   const data = readFileSync(join(dst, "recipe.json"), "utf8");
   writeFileSync(join(dst, "recipe-data.js"), `// Written by collie-artifact from recipe.json.\nexport default ${data.trim()};\n`);

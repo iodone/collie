@@ -15,7 +15,12 @@ mock.module("herdr", () => ({
   props: () => ({}), closeOverlay: () => {}, run: () => {}, theme: () => ({}),
   settings: () => ({}), notify: () => {}, spaces: () => [],
 }));
-mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}) }));
+class FakeElement {
+  on_click(handler) { this.handler = handler; return this; }
+  when(condition, branch) { if (condition) branch(this); return this; }
+  child() { return this; }
+}
+mock.module("gpui-kit", () => ({ View: class {}, div: () => new FakeElement(), svg: () => new FakeElement() }));
 mock.module("gpui-base", () => ({ v_flex: () => ({}) }));
 
 const { guard, guardView, modLog } = await import("../lib/log.js");
@@ -89,11 +94,16 @@ describe("the shared mod log guard", () => {
     expect(record.fingerprint).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  test("guardView wraps lifecycle methods, render handlers and cx callbacks", async () => {
+  test("guardView wraps lifecycle methods, inline render handlers and cx callbacks", async () => {
     state.execs = [];
     class Demo extends Object {
       init() { this.ready = true; }
-      render() { return { on_click(fn) { state.click = fn; return this; } }; }
+      render() {
+        const element = new FakeElement();
+        element.on_click(() => { throw new Error("click boom 5"); });
+        state.element = element;
+        return element;
+      }
       boom() { throw new RangeError("method boom 3"); }
       spawnThrough(cx) { return cx.spawn(async () => { throw new Error("spawn boom 4"); }); }
     }
@@ -107,9 +117,10 @@ describe("the shared mod log guard", () => {
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "RangeError", event: "boom" });
 
     state.execs = [];
-    const element = view.render();
-    element.on_click(() => { throw new Error("click boom 5"); });
-    expect(() => state.click({}, {})).not.toThrow();
+    const original = FakeElement.prototype.on_click;
+    view.render();
+    expect(FakeElement.prototype.on_click).toBe(original);
+    expect(() => state.element.handler({}, {})).not.toThrow();
     await settle();
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "render.on_click" });
 
@@ -118,5 +129,31 @@ describe("the shared mod log guard", () => {
     await view.spawnThrough(cx);
     await settle();
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "spawnThrough.spawn" });
+  });
+
+  test("a crash through nested guarded calls is reported once", async () => {
+    state.execs = [];
+    class Nested extends Object {
+      render() { return this.boom(); }
+      boom() { throw new Error("nested boom 6"); }
+      spawnVia(cx) {
+        return cx.spawn(async () => {
+          this.boom();
+        });
+      }
+    }
+    const Guarded = guardView(Nested, "collie-demo");
+    const view = new Guarded();
+    expect(() => view.render()).toThrow("nested boom 6");
+    await settle();
+    expect(state.execs).toHaveLength(1);
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "boom" });
+
+    state.execs = [];
+    const cx = { spawn(body) { return body({}); }, notify() {} };
+    await view.spawnVia(cx);
+    await settle();
+    expect(state.execs).toHaveLength(1);
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "boom" });
   });
 });

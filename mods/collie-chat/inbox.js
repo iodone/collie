@@ -18,6 +18,7 @@ import { ownProgress, taskDot } from "./lib/item-dot.js";
 import { roleName, taskRefFromName } from "./core/role-names.js";
 import { assistantChatTarget } from "./core/spaces.js";
 import { openViewer } from "./lib/artview.js";
+import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
@@ -387,7 +388,7 @@ function action(id, label, enabled, onClick, t) {
     .child(label);
 }
 
-export default class Inbox extends View {
+class Inbox extends View {
 
   init(_props, cx) {
     this.view = _props?.view ?? props()?.view ?? "queue";
@@ -1220,3 +1221,5 @@ export default class Inbox extends View {
     return this.queue(t);
   }
 }
+
+export default guardView(Inbox, "collie-chat");

@@ -1079,7 +1079,8 @@ export class CollieService {
     return { written, files: [...files] };
   }
 
-  /** Startup self-check: herdr-app status `errors` become crash records. Command output only. */
+  /** Startup self-check: herdr-app status `errors` become crash records. Each startup records the
+   *  errors reported at that moment (repeats across restarts are separate occurrences). */
   async selfCheck(): Promise<Json> {
     const app = await this.#runtimeJson("herdr-app", ["status"]).catch(() => null);
     const raw = app?.errors;
@@ -3007,7 +3008,6 @@ if (import.meta.main) {
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
   installCrashHandlers(service.log);
-  await service.selfCheck().catch((error) => service.log.error("service.self_check_failed", { msg: `collie self-check failed: ${error instanceof Error ? error.message : error}` }, error));
   await service.refreshSpaces(true).catch((error) => service.log.error("service.spaces_refresh_failed", { msg: `collie spaces refresh failed: ${error instanceof Error ? error.message : error}` }, error));
   // One HTTP API for everything: the CLI's command routes and the ingress route. The service
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
@@ -3032,6 +3032,9 @@ if (import.meta.main) {
     service.log.warn("service.api_exposed", { msg: `collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front` });
   }
   service.log.info("service.api_listening", { msg: `collie API listening on http://${apiHost}:${boundPort}` });
+  // The startup self-check runs off the startup path: `herdr-app status` has a 60 s timeout and
+  // must not hold the API's first listen. Its records land in crashes.jsonl when it answers.
+  void service.selfCheck().catch((error) => service.log.error("service.self_check_failed", { msg: `collie self-check failed: ${error instanceof Error ? error.message : error}` }, error));
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {

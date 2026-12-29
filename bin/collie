@@ -655,13 +655,27 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
   const hasError = record.error_class !== undefined || record.stack !== undefined || record.error !== undefined || record.error_message !== undefined;
   const message = noAnsi(record.msg ?? record.message ?? record.error_message ?? (record.error instanceof Error ? record.error.message : record.error ? String(record.error) : ""));
   const errorClass = noAnsi(record.error_class ?? (record.error && typeof record.error === "object" && record.error.name) ?? "Error");
-  const stack = noAnsi(record.stack ?? (record.error && typeof record.error === "object" ? record.error.stack : "") ?? "").trim()
-    || (hasError ? `${errorClass}${message ? `: ${message}` : ""}` : undefined);
+  const rawStack = noAnsi(record.stack ?? (record.error && typeof record.error === "object" ? record.error.stack : "") ?? "").trim();
+  const stack = hasError
+    ? (logNormalizeStack(rawStack) || logNormalizeStack(`${errorClass}${message ? `: ${message}` : ""}`))
+    : undefined;
+  const component = typeof record.component === "string" && record.component ? record.component : source === "crash" ? "cli" : source;
+  const frames = hasError ? logStackFrames(stack ?? "") : [];
+  const event = noAnsi(record.event ?? (hasError ? "error" : "log"));
+  const fingerprint = typeof record.fingerprint === "string" && record.fingerprint
+    ? noAnsi(record.fingerprint)
+    : hasError
+      ? logHashHex([
+          logNormalizeMessage(errorClass),
+          ...(frames.length ? frames.map(logNormalizeMessage) : message ? [logNormalizeMessage(message)] : []),
+          logNormalizeMessage(component),
+        ].join("|"))
+      : logHashHex([event, source].join("|"));
   const prepared: Record<string, any> = {
     ts: typeof record.ts === "string" && record.ts ? noAnsi(record.ts) : new Date().toISOString(),
     level: String(record.level ?? (hasError ? "error" : "info")).toLowerCase(),
-    event: noAnsi(record.event ?? (hasError ? "error" : "log")),
-    fingerprint: record.fingerprint ?? createHash("sha256").update([errorClass, stack ?? "", source, message].join("|")).digest("hex").slice(0, 16),
+    event,
+    fingerprint,
     source,
     version,
     pid: record.pid !== undefined ? record.pid : process.pid,
@@ -673,7 +687,7 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
     machine: record.machine ?? null,
     os: record.os ?? process.platform,
     surface: record.surface ?? "cli",
-    component: typeof record.component === "string" && record.component ? record.component : source === "crash" ? "cli" : source,
+    component,
   };
   if (hasError) {
     prepared.error_class = errorClass;
@@ -761,7 +775,73 @@ function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
   return [...groups.values()].sort((a, b) => b.count - a.count || String(b.last_seen).localeCompare(String(a.last_seen)));
 }
 
-const noAnsi = (value: unknown): string => String(value ?? "").replace(/\u001b\[[0-9;]*m/g, "");
+// Fallback record normalization mirrors core/log.js: the same FNV fingerprint, stack normalization
+// and frame extraction, so a crash written without core/log.js still groups with service/mod crashes.
+const LOG_ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+const LOG_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const LOG_HEX_ID_RE = /0x[0-9a-f]+|\b[0-9a-f]{16,}\b/gi;
+const LOG_LONG_NUMBER_RE = /\b\d{5,}\b/g;
+const LOG_PATH_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:[^\s():\\/]+[\\/])+[^\s():\\/]+/g;
+const noAnsi = (value: unknown): string => String(value ?? "").replace(LOG_ANSI_RE, "");
+const logShortPath = (raw: string): string => {
+  const clean = noAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
+  return clean.split(/[\\/]+/).filter(Boolean).slice(-2).join("/");
+};
+const logNormalizeMessage = (value: unknown): string => {
+  let text = noAnsi(value).replace(/\r\n?/g, " ").replace(/\s+/g, " ").trim();
+  text = text.replace(LOG_PATH_RE, (match) => logShortPath(match).split("/").pop() || "file");
+  text = text.replace(LOG_UUID_RE, "<id>").replace(LOG_HEX_ID_RE, "<id>").replace(LOG_LONG_NUMBER_RE, "<id>");
+  return text.replace(/\d+/g, "#").slice(0, 240);
+};
+const logNormalizeStack = (stack: unknown): string => {
+  const raw = noAnsi(stack).replace(/\r\n?/g, "\n").trim();
+  if (!raw) return "";
+  const lines = raw.split("\n").slice(0, 40).map((line) => {
+    let text = line.replace(/\s+$/, "");
+    text = text.replace(LOG_PATH_RE, (match) => logShortPath(match));
+    text = text.replace(LOG_UUID_RE, "<id>").replace(LOG_HEX_ID_RE, "<id>").replace(LOG_LONG_NUMBER_RE, "<id>");
+    return text.replace(/[ \t]+/g, " ").trim();
+  });
+  return lines.join("\n").slice(0, 4000);
+};
+const logStackFrames = (stack: unknown): string[] => {
+  const lines = noAnsi(stack).replace(/\r\n?/g, "\n").split("\n");
+  const frames: string[] = [];
+  for (const line of lines) {
+    const text = line.trim();
+    if (!text.startsWith("at ")) continue;
+    const body = text.slice(3).trim();
+    let fn = "";
+    let location = body;
+    if (body.endsWith(")") && body.lastIndexOf(" (") >= 0) {
+      const split = body.lastIndexOf(" (");
+      fn = body.slice(0, split).trim();
+      location = body.slice(split + 2, -1).trim();
+    }
+    location = location.replace(/:\d+:\d+$/, "").replace(/:\d+$/, "");
+    const base = logShortPath(location).split("/").pop() || logShortPath(location);
+    const cleanFn = fn.replace(/^(?:async|new)\s+/, "")
+      .replace(LOG_UUID_RE, "#").replace(LOG_HEX_ID_RE, "#").replace(/\d+/g, "#")
+      .replace(/[<>\s]+/g, "").trim();
+    const cleanBase = base.replace(LOG_UUID_RE, "#").replace(LOG_HEX_ID_RE, "#").replace(/\d+/g, "#");
+    frames.push(cleanFn ? `${cleanFn}@${cleanBase}` : cleanBase);
+    if (frames.length >= 3) break;
+  }
+  return frames;
+};
+const logFnv32 = (text: string, seed: number): number => {
+  let hash = seed >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+};
+const logHashHex = (text: string): string => {
+  const left = logFnv32(text, 0x811c9dc5).toString(16).padStart(8, "0");
+  const right = logFnv32(text, 0x9e3779b9).toString(16).padStart(8, "0");
+  return left + right;
+};
 
 function prettyLogRecord(record: Record<string, any>): string {
   const parts = [

@@ -4,7 +4,7 @@
 // into `logs/incoming/`, which the next service tick merges. Files are capped and rotated on the
 // existing service tick. IO only; the record shape lives in core/log.js.
 
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -291,16 +291,21 @@ type ProcessLike = {
   exit?(code: number): void;
 };
 
-/** uncaughtException / unhandledRejection → crash records. Returns the disposer. */
-export function installCrashHandlers(logger: Logger, options: { proc?: ProcessLike; exitOnUncaught?: boolean } = {}): () => void {
+/**
+ * uncaughtException / unhandledRejection → crash records, then exit(1) so the supervisor restarts
+ * the process (the same terminate-and-restart behavior Node/Bun had before this handler existed).
+ * Returns the disposer.
+ */
+export function installCrashHandlers(logger: Logger, options: { proc?: ProcessLike; exitOnCrash?: boolean } = {}): () => void {
   const proc = options.proc ?? (process as unknown as ProcessLike);
-  const exitOnUncaught = options.exitOnUncaught ?? true;
+  const exitOnCrash = options.exitOnCrash ?? true;
   const onUncaught = (error: unknown): void => {
     try { logger.crash("uncaughtException", error, { level: "fatal" }); } catch { /* still exit below */ }
-    if (exitOnUncaught) proc.exit?.(1);
+    if (exitOnCrash) proc.exit?.(1);
   };
   const onRejection = (reason: unknown): void => {
     try { logger.crash("unhandledRejection", reason, { level: "error" }); } catch { /* the handler itself must stay safe */ }
+    if (exitOnCrash) proc.exit?.(1);
   };
   proc.on("uncaughtException", onUncaught);
   proc.on("unhandledRejection", onRejection);
@@ -308,8 +313,4 @@ export function installCrashHandlers(logger: Logger, options: { proc?: ProcessLi
     proc.off?.("uncaughtException", onUncaught);
     proc.off?.("unhandledRejection", onRejection);
   };
-}
-
-export function logsExist(stateDir: string): boolean {
-  return existsSync(logDir(stateDir));
 }

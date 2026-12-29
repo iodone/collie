@@ -85,6 +85,7 @@ export const defaultRunner: AssistantRunner = ({ command, args, input, timeoutMs
     child.kill("SIGKILL");
     const diagnostic = (stderr.trim() || stdout.trim()).slice(-500);
     const error = new Error(`assistant timed out after ${timeoutMs}ms${diagnostic ? `: ${diagnostic}` : ""}`);
+    console.error(error.message);
     reject(error);
   }, timeoutMs);
   timer.unref();
