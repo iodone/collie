@@ -472,14 +472,13 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const realObject = (object: Json | null | undefined) => object
       && typeof object.kind === "string" && object.kind !== "none"
       && typeof object.id === "string" && object.id ? object : null;
-    const allStaleRefs = stale.map((item) => item.task_ref);
     const hasTaskObjects = Object.keys(options.taskObjects ?? {}).length > 0;
     const subjectObject = realObject(subject);
     const staleCandidates = subjectObject && hasTaskObjects
       ? stale.filter((item) => sameObject(options.taskObjects?.[item.task_ref], subjectObject))
       : stale;
     const staleRefs = staleCandidates.map((item) => item.task_ref);
-    const continuesStale = proposal.run?.task_ref != null && allStaleRefs.includes(proposal.run.task_ref);
+    const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
       // One active Task on the object is the answer already: continue it. Several active Tasks
       // (stale or not) are the person's choice, and the question carries every one of them.

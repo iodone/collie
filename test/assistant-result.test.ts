@@ -376,6 +376,28 @@ describe("public kernel AssistantResult", () => {
     expect(untouched.decision?.decided_by).not.toBe("system");
   });
 
+  test("continuing another object's stale Task does not bypass the subject object's stale gate", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "ready", title: "B", start: "95351f8" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!91" },
+    };
+    const dispatch = dispatchFor(103, "human");
+    dispatch.input.object = { kind: "mr", id: "olap/sol-datum!90" };
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const continued = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "续接另一个对象", actions: [], run: { kind: "review", task_ref: "MATE-2" } }),
+    });
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({ decided_by: "system", actions: [], run: { task_ref: "MATE-1" } });
+    expect(continued.decision?.why).toContain("MATE-1");
+  });
+
   test("a stale Task beside another active Task asks with every candidate instead of continuing one", async () => {
     const ledger = scratch();
     const activeTasks = [
