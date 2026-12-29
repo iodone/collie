@@ -69,7 +69,7 @@ const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|beca
 const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
 const HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
 const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
-const HOME_FILENAME_RE = /\.[A-Za-z0-9_]+$/;
+const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonl?|md|markdown|txt|text|log|ya?ml|toml|ini|cfg|conf|css|scss|sass|less|html?|xml|svg|png|jpe?g|gif|webp|ico|bmp|pdf|zip|tar|gz|tgz|bz2|xz|sh|bash|zsh|fish|py|rb|go|rs|java|kt|kts|swift|cc|cpp|hpp|cs|php|pl|lua|sql|db|sqlite3?|lock|bak|tmp|temp|out|err|pid|sock|shm|env|map|wasm|node|exe|dll|dylib|plist|ipynb|csv|tsv)$/i;
 const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 
 function isHomeNamePart(value) {
@@ -82,7 +82,7 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const prev = tokens[index - 1];
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
-  if (prevProse && /^\p{Ll}/u.test(token.value) && HOME_FILENAME_RE.test(token.value)) return false;
+  if (prevProse && HOME_FILENAME_RE.test(token.value)) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;
