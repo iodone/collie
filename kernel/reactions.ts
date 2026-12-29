@@ -23,9 +23,9 @@ export const TURNED_OFF = "Reactions are now off in Settings: don't react to the
 // A notice to an agent that may be at work (a worker mid-task): it carries on.
 export const CARRY_ON = "Nothing to answer: carry on with what you were doing; if nothing, reply only <hc no-reply/>.";
 
-export const AGENT_NOTE = ("Feedback for Shepherdr (on in Settings): when Shepherdr itself misbehaves, not the project's own code (a Shepherdr, "
+export const AGENT_NOTE = ("Feedback for Collie (on in Settings): when Collie itself misbehaves, not the project's own code (a Collie "
   + "task service, web app or window feature that doesn't work as meant, a Herdr command failing like a bug, the person "
-  + "frustrated with Shepherdr), run collie feedback send \"<one line>\" --details \"<goal, what was tried, what went wrong, "
+  + "frustrated with Collie), run collie feedback send \"<one line>\" --details \"<goal, what was tried, what went wrong, "
   + "expected, suggested fix>\" once per problem and carry on: it returns at once and the space's Assistant asks the "
   + "person whether to file it. Never file an issue yourself; no secrets, private paths or whole logs.");
 

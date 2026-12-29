@@ -129,7 +129,11 @@ export function roleInstructions(templates: string): string {
   const path = join(templates, "roles", "worker.md");
   let text: string | null = null;
   try { text = readFileSync(path, "utf8"); } catch { text = null; }
-  if (text !== null) {
+  // An upgraded machine keeps the role file it was seeded with. Old Collie templates still name
+  // Shepherdr and removed `collie-task` commands, which the task agent would read as the truth;
+  // replace such a legacy template with the current one, and keep any other template as written.
+  const legacy = text !== null && (text.includes("Shepherdr") || text.includes("collie-task"));
+  if (text !== null && !legacy) {
     const front = /^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/.exec(text);
     return (front ? text.slice(front[0].length) : text).trim();
   }

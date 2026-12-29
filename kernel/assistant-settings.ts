@@ -14,7 +14,7 @@ export type Json = Record<string, any>;
 /** What an Assistant was last told, on its terminal: a short hash of each settings line. */
 export const LABEL = LABELS.settings;
 
-export const HEAD = ("Your settings: (Shepherdr settings for this space, the truth for every task you add; a task's own --set wins, "
+export const HEAD = ("Your settings: (Collie settings for this space, the truth for every task you add; a task's own --set wins, "
   + "and `collie task show <id>` says what one task has)");
 export const BY: Record<string, string> = { space: "set for this space", machine: "this machine's setting", everywhere: "your setting everywhere" };
 export const NOTICE_END = "Nothing to answer: reply only <hc no-reply/>.";
@@ -100,8 +100,8 @@ export function rows(input: { space: string | null | undefined; d: Json; auto: [
         [["autopilot", "every"], ["autopilot", "events"], ["autopilot", "direction"], ["autopilot", null]]],
       ["reactions", "Reactions", reacting ? "on (react to some of the person's messages with one emoji)"
         : "off (never react to the person's messages)", reacting ? "on" : "off", [["agents", "reactions"]]],
-      ["feedback", "Feedback offers", offering ? `on (offer once to file a Shepherdr problem as an issue on ${repo}, only on the person's yes)`
-        : "off (never offer feedback for Shepherdr; file nothing)", offering ? "on" : "off",
+      ["feedback", "Feedback offers", offering ? `on (offer once to file a Collie problem as an issue on ${repo}, only on the person's yes)`
+        : "off (never offer feedback for Collie; file nothing)", offering ? "on" : "off",
         [["agents", "feedback"], ["agents", "feedback_repo"]]],
     ];
   };

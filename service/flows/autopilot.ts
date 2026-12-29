@@ -66,15 +66,15 @@ export function message(input: { root: StoreRoot; cfg: Json; space: string; reco
   const fileWords = existsSync(path) ? heartbeatWords(path) : null;
   const [words, where] = heartbeatOf({ cfg: input.cfg, space, fileWords });
   let beat = blank(words) ? "" : words.trim();
-  const src = ({ space: "this space's own, Shepherdr settings > Autopilot",
-    everywhere: "Everywhere's, Shepherdr settings > Autopilot" } as Record<string, string>)[where] ?? path.replace(home, "~");
+  const src = ({ space: "this space's own, Collie settings > Autopilot",
+    everywhere: "Everywhere's, Collie settings > Autopilot" } as Record<string, string>)[where] ?? path.replace(home, "~");
   if (beat.length > HEARTBEAT_MAX) beat = beat.slice(0, HEARTBEAT_MAX) + (where === "file" ? `\n… (cut here: read the rest in ${path})` : "\n… (cut here)");
   const progress = a.progress;
   const prog = progress ? `Saved progress (${when(progress.at)}):\n${progress.text}` : "Saved progress: none yet (this is the first wake).";
   const why = input.reasons[0] + (input.reasons.length > 1 ? ` (also: ${input.reasons.slice(1).join(", ")})` : "");
   const waits = waiting({ root: input.root, space, record: a }).map((line) => `- ${line}`).join("\n");
   const aim = directionOf(space, input.cfg);
-  const aimWords = aim ? `Direction (set by the person, Shepherdr settings > Autopilot): ${aim}`
+  const aimWords = aim ? `Direction (set by the person, Collie settings > Autopilot): ${aim}`
     : "Direction: none set. Work out what matters most from the project itself: its README, docs and goals, "
       + "recent commits and merged tasks, open issues and PRs, and what the person asked for lately.";
   let body = `Autopilot wake: ${why}, ${when(now)}.\n`
@@ -84,7 +84,7 @@ export function message(input: { root: StoreRoot; cfg: Json; space: string; reco
     + "yourself and unblock them. The one exception is a take-over: something irreversible or outside this "
     + "space that can't wait (spending money, deploying or publishing, deleting data, credentials, a security "
     + "problem) or being stuck after retrying twice: don't do it, send one collie alert send \"<what>\" "
-    + "--body \"<why>\", say it in one line and carry on with other work. A problem in Shepherdr itself is no question either: note it with collie feedback send \"<one line>\" --details \"…\" --later "
+    + "--body \"<why>\", say it in one line and carry on with other work. A problem in Collie itself is no question either: note it with collie feedback send \"<one line>\" --details \"…\" --later "
     + "and offer it once the person is back. Read the heartbeat, the "
     + "direction and your saved progress below, look at the tasks (collie task list --json), and do the most "
     + "useful work the heartbeat permits: unblock and check what's open, start what's ready to start, and, "

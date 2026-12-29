@@ -151,7 +151,7 @@ export function setBase(input: {
       try {
         baseRef(run, main, own);
       } catch (error) {
-        throw new Error(`This space's base branch is ${own} (Shepherdr settings > Tasks > Base branch), but: `
+        throw new Error(`This space's base branch is ${own} (Collie settings > Tasks > Base branch), but: `
           + `${error instanceof Error ? error.message : String(error)} Change the setting, or pass --base.`);
       }
       task.base = own;

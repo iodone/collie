@@ -1,4 +1,4 @@
-// `collie feedback send`: an agent that isn't a Assistant reports a problem in Shepherdr and its
+// `collie feedback send`: an agent that isn't a Assistant reports a problem in Collie and its
 // Assistant gets one news line (held while the person writes to it); a Assistant is told
 // whether to offer it, and files it — a duplicate search first, then the issue — only on yes.
 

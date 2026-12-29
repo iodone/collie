@@ -36,8 +36,8 @@ export const versionMod = (base: string, version: number): string => `${base}--v
 /** The label that asks the person's screen to show an artifact. */
 export const SHOW = "herdr.show";
 
-/** Collie has no web app of its own yet: this is Shepherdr's, when the machine serves one. */
-export const NO_LINK = "No web link here: Shepherdr's web app isn't served or hasn't linked this machine (collie has no "
+/** Collie has no web app of its own yet; a link is to a served web app, when the machine has one. */
+export const NO_LINK = "No web link here: no web app is served or has linked this machine (Collie has no "
   + "web app yet). It is one of this machine's artifacts; `collie artifact export <id> --out DIR` copies its files out.";
 
 /** artifact.js, written into the installed mod: who made it and how to answer them. */
