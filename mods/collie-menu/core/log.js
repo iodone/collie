@@ -62,7 +62,7 @@ export function shortPath(raw) {
 }
 
 const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|home)[\\/]/gi;
-const HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
+const HOME_DELIM_RE = /[\n'"`()\[\]{}<>,;:]/;
 
 const HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
 const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|close|copy|could|create|delete|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|load|loading|missing|move|not|of|off|on|open|opened|or|our|out|over|parse|path|paths|permission|read|remove|rename|save|sync|the|their|them|then|there|these|they|this|those|through|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|write|you|your)$/i;
@@ -84,7 +84,9 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
     if (!delimiterAfter || pathClosed) return true;
     return tokens.every((entry) => !/^\p{Ll}/u.test(entry.value));
   }
-  return isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value);
+  if (isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value)) return true;
+  if (!tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value))) return false;
+  return /^\p{Ll}/u.test(next.value) && !HOME_PATH_START_RE.test(next.value);
 }
 
 function pathShapedToken(value) {
@@ -110,6 +112,8 @@ function closesWrappedPath(text, start, runEnd) {
   if (delimiter === "'" || delimiter === '"' || delimiter === "`") return before.endsWith(delimiter);
   if (delimiter === ")") return before.endsWith("(");
   if (delimiter === "]") return before.endsWith("[");
+  if (delimiter === "}") return before.endsWith("{");
+  if (delimiter === ">") return before.endsWith("<");
   return false;
 }
 
@@ -155,6 +159,8 @@ function maskHomePrefixes(text) {
       } else {
         let contiguousEnd = 0;
         let attachedEnd = -1;
+        const delimiterAfter = runEnd < text.length;
+        const pathClosed = closesWrappedPath(text, start, runEnd);
         for (let index = 1; index < tokens.length; index += 1) {
           const token = tokens[index];
           if (HOME_PATH_START_RE.test(token.value)) break;
@@ -169,8 +175,7 @@ function maskHomePrefixes(text) {
             }
             break;
           }
-          const delimiterAfter = runEnd < text.length;
-          if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, closesWrappedPath(text, start, runEnd))) break;
+          if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, pathClosed)) break;
           contiguousEnd = index;
         }
         if (attachedEnd >= 0) {
