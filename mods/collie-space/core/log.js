@@ -69,9 +69,10 @@ const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|beca
 const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
 const HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
 const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
-const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff)$/i;
+const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|map|out|err|pid|sock|shm|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff)$/i;
 const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
-const HOME_SURNAME_PARTICLE_RE = /^(?:al|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
+const HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
+const HOME_SURNAME_TAIL_EXT_RE = /^(?:app|bin)$/i;
 
 function isHomeNamePart(value) {
   if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
@@ -84,7 +85,9 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   const prevDotted = prev && prev.value.includes(".");
   if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
-  if ((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !(prevProse && HOME_SURNAME_PARTICLE_RE.test(token.value.split(".")[0]))) return false;
+  const dottedTail = HOME_FILENAME_RE.test(token.value) && HOME_SURNAME_TAIL_EXT_RE.test(token.value.split(".").pop())
+    && HOME_SURNAME_PARTICLE_RE.test(token.value.split(".")[0]);
+  if ((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !dottedTail) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;

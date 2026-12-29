@@ -119,6 +119,11 @@ describe("the one log record shape", () => {
       source: "crash", event: "open", error_class: "Error", error_message: `failed at /Users/John Read ${file}`,
     }, FIXED));
     expect(otherFiles.map((record) => record.msg)).toEqual(["failed at ~ app.vue", "failed at ~ app.svelte", "failed at ~ app.app"]);
+    const artifactFiles = ["app.js.map", "server.pid", "build.out", "run.err", "app.sock", "cache.shm"].map((file) => buildRecord({
+      source: "crash", event: "open", error_class: "Error", error_message: `failed at /Users/John Read ${file}`,
+    }, FIXED));
+    expect(artifactFiles.map((record) => record.msg)).toEqual(["failed at ~ app.js.map", "failed at ~ server.pid", "failed at ~ build.out", "failed at ~ run.err", "failed at ~ app.sock", "failed at ~ cache.shm"]);
+    expect(new Set(artifactFiles.map((record) => record.fingerprint)).size).toBe(6);
     const dottedA = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/An de.Vries" }, FIXED);
     const dottedB = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/John Read van.app" }, FIXED);
     expect(dottedA.msg).toBe("failed at ~");
@@ -205,7 +210,18 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at /Users/John Read app.svelte")).toBe("failed at ~ app.svelte");
     expect(normalizeMessage("failed at /Users/John Read app.astro")).toBe("failed at ~ app.astro");
     expect(normalizeMessage("failed at /Users/John Read app.app")).toBe("failed at ~ app.app");
-    expect(normalizeMessage("failed at /Users/John Read van.vue")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/John Read app.js.map")).toBe("failed at ~ app.js.map");
+    expect(normalizeMessage("failed at /Users/John Read server.pid")).toBe("failed at ~ server.pid");
+    expect(normalizeMessage("failed at /Users/John Read build.out")).toBe("failed at ~ build.out");
+    expect(normalizeMessage("failed at /Users/John Read run.err")).toBe("failed at ~ run.err");
+    expect(normalizeMessage("failed at /Users/John Read app.sock")).toBe("failed at ~ app.sock");
+    expect(normalizeMessage("failed at /Users/John Read cache.shm")).toBe("failed at ~ cache.shm");
+    expect(normalizeMessage("failed at /Users/John Read de.json")).toBe("failed at ~ de.json");
+    expect(normalizeMessage("failed at /Users/John Read la.json")).toBe("failed at ~ la.json");
+    expect(normalizeMessage("open /Users/An de.Vries van.app")).toBe("open ~");
+    expect(normalizeMessage("failed at /Users/John Read bin.app")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/John Read bin.json")).toBe("failed at ~ bin.json");
+    expect(normalizeMessage("failed at /Users/John Read van.vue")).toBe("failed at ~ van.vue");
     expect(normalizeMessage("open /Users/An de.Vries app.js")).toBe("open ~ app.js");
     expect(normalizeMessage("open /Users/John Read o.brien app.js")).toBe("open ~ app.js");
     expect(normalizeMessage("failed at /Users/An de.Vries")).toBe("failed at ~");
@@ -678,6 +694,11 @@ describe("collie log", () => {
       { source: "service", event: "thirty-sixth", msg: "failed at /Users/John Read app.vue" },
       { source: "service", event: "thirty-seventh", msg: "failed at /Users/John Read app.app" },
       { source: "service", event: "thirty-eighth", msg: "open /Users/An de.Vries app.js" },
+      { source: "service", event: "thirty-ninth", msg: "failed at /Users/John Read app.js.map" },
+      { source: "service", event: "fortieth", msg: "failed at /Users/John Read server.pid" },
+      { source: "service", event: "forty-first", msg: "failed at /Users/John Read de.json" },
+      { source: "service", event: "forty-second", msg: "open /Users/An de.Vries van.app" },
+      { source: "service", event: "forty-third", msg: "failed at /Users/John Read bin.app" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -740,6 +761,11 @@ describe("collie log", () => {
     expect(byEvent.get("thirty-sixth").msg).toBe("failed at ~ app.vue");
     expect(byEvent.get("thirty-seventh").msg).toBe("failed at ~ app.app");
     expect(byEvent.get("thirty-eighth").msg).toBe("open ~ app.js");
+    expect(byEvent.get("thirty-ninth").msg).toBe("failed at ~ app.js.map");
+    expect(byEvent.get("fortieth").msg).toBe("failed at ~ server.pid");
+    expect(byEvent.get("forty-first").msg).toBe("failed at ~ de.json");
+    expect(byEvent.get("forty-second").msg).toBe("open ~");
+    expect(byEvent.get("forty-third").msg).toBe("failed at ~");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
