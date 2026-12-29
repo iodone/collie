@@ -147,12 +147,41 @@ export function replySuggestion(work, live = {}) {
 }
 
 // Descriptors are created at render time and never persisted. Structured options are Replies.
+export function questionChoices(context, taskRef = null) {
+  const candidates = Array.isArray(context?.candidates) ? context.candidates : [];
+  const choices = candidates.flatMap((candidate) => {
+    if (!candidate || typeof candidate.task_ref !== "string" || !candidate.task_ref) return [];
+    const effect = candidate.effect ?? null;
+    const summary = effect?.summary ?? effect?.description
+      ?? `继续 ${candidate.task_ref}${candidate.state ? `（${candidate.state}）` : ""}`;
+    return [{
+      option: `continue:${candidate.task_ref}`,
+      task_ref: candidate.task_ref,
+      state: candidate.state ?? null,
+      effect,
+      label: summary,
+      description: effect?.summary ?? effect?.description ?? null,
+    }];
+  });
+  if (choices.length) return choices;
+  if (typeof taskRef !== "string" || !taskRef) return [];
+  return [{
+    option: `continue:${taskRef}`,
+    task_ref: taskRef,
+    state: null,
+    effect: null,
+    label: `继续 ${taskRef}`,
+    description: `续接 Task ${taskRef}`,
+  }];
+}
+
 export function workSuggestions(work, live = {}) {
   const stage = itemStage(work, live);
   const out = [];
   if (stage === "needs" && canAccept(work)) {
     out.push({ option: "accept", label: work?.request?.kind === "approval" ? "Approve" : "Accept" });
   }
+  if (work?.request?.kind === "question") out.push(...questionChoices(work.request.context, work.request.task_ref));
   out.push({ option: "reply", label: "Reply", message: replySuggestion(work, live) });
   if (stage !== "settled" && work?.request) out.push({ option: "drop", label: work.request.kind === "approval" ? "Reject" : "Drop" });
   if (stage !== "settled") out.push({ option: "archive", label: "Close" });

@@ -9,6 +9,8 @@ export interface ReplyInput {
   message: string;
   turn_id: string;
   snooze_until?: string;
+  /** The words are a comment on the request, never an answer that settles it. */
+  comment?: boolean;
   /** Record the fact only: the Assistant that already has the words judges and commits. */
   record_only?: boolean;
 }
@@ -29,6 +31,10 @@ export function replyInput(input: Json): ReplyInput {
   if (input.snooze_until !== undefined
     && (typeof input.snooze_until !== "string" || !Number.isFinite(Date.parse(input.snooze_until)))) {
     throw new Error("invalid snooze_until");
+  }
+  if (input.comment !== undefined && typeof input.comment !== "boolean") throw new Error("reply comment must be a boolean");
+  if (input.comment && input.option !== undefined && input.option !== null) {
+    throw new Error("a comment cannot carry an option");
   }
   return { ...input, message } as ReplyInput;
 }

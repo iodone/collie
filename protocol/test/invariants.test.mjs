@@ -14,9 +14,12 @@ import {
   askOf,
   isFinalReply,
   judgeProgress,
+  mootAsk,
   nextHops,
   pendingAsk,
   priorityChanges,
+  questionChoices,
+  questionOptionId,
 } from "../invariants.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -64,9 +67,11 @@ function approvalWith(decision = decisionFixture, ask = {}) {
 
 // ── Final Reply / pending Request ─────────────────────────────
 
-test("final Reply 接受非 later option 或实质正文", () => {
+test("final Reply 只接受非 later 的结构化 option，正文不算结算", () => {
   assert.equal(isFinalReply(replyWith("req_scope01", { option: "accept", message: "" })), true);
-  assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  保持兼容  " })), true);
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: "continue:T-1", message: "" })), true);
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  保持兼容  " })), false);
+  assert.equal(isFinalReply(replyWith("req_scope01", { option: "", message: "保持兼容" })), false);
   assert.equal(isFinalReply(replyWith("req_scope01", { option: null, message: "  \n" })), false);
   assert.equal(isFinalReply({ source: "gitlab", reply: replyFixture.reply }), false);
 });
@@ -85,7 +90,72 @@ test("pending ask 只认匹配它 id 的最终 Reply", () => {
   assert.equal(pendingAsk(ask, [ask], [], NOW), true);
   assert.equal(pendingAsk(ask, [ask], [replyWith("dc_other00000001", { option: "accept" })], NOW), true);
   assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: "accept", message: "" })], NOW), false);
-  assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: null, message: "答案" })], NOW), false);
+  assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: null, message: "答案" })], NOW), true);
+  assert.equal(pendingAsk(ask, [ask], [replyWith(ask.id, { option: "continue:T-1", message: "" })], NOW), false);
+});
+
+test("question option id 从候选 Task ref 派生，payload 里没有 options", () => {
+  const context = {
+    id: "ctx_1",
+    object: { kind: "mr", id: "mr!93", url: "https://example.test/mr/93" },
+    event: { revision: { kind: "git", value: "abc123" }, data_ref: "/tmp/ev.json" },
+    candidates: [
+      { task_ref: "SD-2", state: "ready", effect: { kind: "continue", task_ref: "SD-2", to_state: "running", summary: "继续 SD-2（ready）" } },
+      { task_ref: "SD-5", state: "running", effect: { kind: "continue", task_ref: "SD-5", to_state: "running", summary: "继续 SD-5（running）" } },
+    ],
+  };
+  assert.equal(questionOptionId("SD-2"), "continue:SD-2");
+  const choices = questionChoices(context);
+  assert.deepEqual(choices.map((choice) => choice.option), ["continue:SD-2", "continue:SD-5"]);
+  assert.deepEqual(choices.map((choice) => choice.task_ref), ["SD-2", "SD-5"]);
+  assert.deepEqual(choices.map((choice) => choice.state), ["ready", "running"]);
+  assert.equal(choices[0].label, "继续 SD-2（ready）");
+  assert.equal(choices[0].effect.to_state, "running");
+  assert.equal(Object.hasOwn(context, "options"), false);
+  assert.equal(choices.every((choice) => !Object.hasOwn(choice, "persisted")), true);
+
+  assert.deepEqual(questionChoices({ candidates: [] }, "T-9").map((choice) => choice.option), ["continue:T-9"]);
+  assert.deepEqual(questionChoices(null, null), []);
+});
+
+test("moot question：绑定 Task done 或所有候选 Task done 后不再 pending", () => {
+  const bound = askWith({ ask: { kind: "question", task_ref: "T-1" } });
+  assert.equal(mootAsk(bound, { tasks: [{ ref: "T-1", state: "running" }] }), false);
+  assert.equal(mootAsk(bound, { tasks: [{ ref: "T-1", state: "done" }] }), true);
+  assert.equal(pendingAsk(bound, [bound], [], NOW, { tasks: [{ ref: "T-1", state: "done" }] }), false);
+
+  const context = {
+    object: { kind: "mr", id: "mr!93" },
+    candidates: [{ task_ref: "T-1" }, { task_ref: "T-2" }],
+  };
+  const multi = askWith({ ask: { kind: "question", context_ref: "collie:fact:context:ctx_1" } });
+  assert.equal(mootAsk(multi, { context, tasks: [{ ref: "T-1", state: "done" }, { ref: "T-2", state: "ready" }] }), false);
+  assert.equal(mootAsk(multi, { context, tasks: [{ ref: "T-1", state: "done" }, { ref: "T-2", state: "done" }] }), true);
+
+  // Closing the bound Task through a human Reply also settles the question as moot.
+  assert.equal(mootAsk(bound, { replies: [replyWith("other", { task_ref: "T-1", option: "archive" })] }), true);
+});
+
+test("moot question：对象 closed/merged 后不再 pending，评论不把已结束对象改回未结束", () => {
+  const context = {
+    object: { kind: "mr", id: "mr!93" },
+    candidates: [{ task_ref: "T-1" }],
+  };
+  const asked = askWith({ ask: { kind: "question", context_ref: "collie:fact:context:ctx_1" } });
+  const closed = { object: { kind: "mr", id: "mr!93" }, state: "closed", received_at: "2026-11-13T11:00:00Z" };
+  const comment = { object: { kind: "mr", id: "mr!93" }, received_at: "2026-11-13T11:05:00Z" };
+  assert.equal(mootAsk(asked, { context, inputs: [closed, comment] }), true);
+  assert.equal(pendingAsk(asked, [asked], [], NOW, { context, inputs: [closed, comment] }), false);
+
+  const reopened = { object: { kind: "mr", id: "mr!93" }, state: "opened", received_at: "2026-11-13T11:10:00Z" };
+  assert.equal(mootAsk(asked, { context, inputs: [closed, comment, reopened] }), false);
+  assert.equal(mootAsk(asked, { context, inputs: [{ object: { kind: "mr", id: "mr!93" }, merge_status: "merged", received_at: "2026-11-13T11:00:00Z" }] }), true);
+  assert.equal(mootAsk(asked, { context, inputs: [{ object: { kind: "mr", id: "mr!99" }, state: "closed", received_at: "2026-11-13T11:00:00Z" }] }), false);
+
+  const decision = { id: "dc_merge01", occurrence: { object_key: "mr:mr!93" } };
+  const delivery = { decision_ref: "dc_merge01", outcome: "merged", delivered_at: "2026-11-13T11:20:00Z" };
+  assert.equal(mootAsk(asked, { context, decisions: [decision], deliveries: [delivery] }), true);
+  assert.equal(mootAsk(asked, { context, decisions: [{ ...decision, occurrence: { object_key: "mr:mr!99" } }], deliveries: [delivery] }), false);
 });
 
 test("later 在 snooze 到期时重新 pending，边界时刻即到期", () => {

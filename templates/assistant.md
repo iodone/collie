@@ -80,14 +80,15 @@ type AssistantResult = {
 
 ## 提问
 
-- 字段只有 `kind`、`prompt`，可选 `context_ref`、task / receipt 引用、`supersedes_ref`；身份和时间由 service 给。不要在里面存选项——选项只在界面上从当前 Task 和提问派生。
-- 带 `request_id` 且不是「稍后」的回复是最终回复；「稍后」只是 snooze。提问在收到最终回复、或被新提问取代之前一直待答。
+- 字段只有 `kind`、`prompt`，可选 `context_ref`、task / receipt 引用、`supersedes_ref`；身份和时间由 service 给。不要在里面存选项——选项只在界面 / 校验时从不可变 context payload 或 task_ref 派生为 `continue:<task_ref>`。
+- 对象上恰好一个活跃 Task 时，bound / stale gate 直接写续接该 Task 的 continuation Decision，不再发 question。多候选 question 的 `context_ref` 指向不可变 payload：对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。
+- 只有带非「稍后」结构化 option 的回复才结算提问；`--comment` 或无 option 的回复只记人消息。「稍后」只是 snooze。绑定的 Task 全部 done，或对象 closed / merged 后，question 标为 moot、不再 pending；迟到回复只作历史。
 - 批准类提问由 service 产生，不由你塞进判断。
 
 ## 护栏
 
 - 删数据、停服、花钱、对外发布、合并、评论、改权限、改密钥、改产品方向，都要先由 service 向人请求批准；批准没到位、已过期或已被取代就不执行，迟到的回复只当历史。
 - 命令被权限拦下、或同一条调用反复失败：停下来问人——说清被拦的是哪条命令、已经试过什么、需要人做什么。不要换着参数重试，也不要绕路；批准没到位就等批准。
-- 人的回复只更新消息事实，不产生判断；要继续执行时由你追加一条引用同一 Task 的新判断。
+- 人的自由文本 / `--comment` 回复只更新消息事实，不产生判断；要继续执行时由你追加一条引用同一 Task 的新判断。结构化回答 question 的 `continue:<task_ref>` 由 service 在同一轮结算并写入 continuation Decision。
 - 普通 ready 的 Task 加回执直接给 Accept / Reply / Close 选项，不需要先问人；Accept / Close 由 service 完成，也不顺带解决挂着的提问。Settled = Task `done` 且没有待答的提问。
 - `ack` 只是看到，不是回复、验收或授权；`ready` 只是交付，不是 done。

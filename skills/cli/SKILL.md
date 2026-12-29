@@ -59,7 +59,9 @@ A Decision is an immutable judgment about dispatching or continuing work, delive
 
 An ask Decision's `ask` carries `kind: question | approval`, `prompt`, optional `context_ref`, Task / Receipt refs and `action_ref`; a question ask may exist without a Task. A service guard appends an approval ask Decision for an exact Decision action and links it with immutable `action_ref`.
 
-An ask never persists reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Close and custom choices, exist only at render time and are not Decisions or an executable choice contract.
+When an object already has exactly one active Task, the bound and stale gates write a system continuation Decision for that Task instead of asking a question. Multi-candidate questions carry a non-empty `context_ref` pointing to an immutable context fact (`collie:fact:context:<id>`): its payload holds the object (`kind` / `id` / `url`), event `revision` and `data_ref`, and each candidate Task's `task_ref`, `state` and continuation `effect`.
+
+An ask never persists reply options or Suggestions. Options are derived at render / validation time from the context payload as `continue:<task_ref>` (`questionOptionId` / `questionChoices`). All Suggestions, including Accept / Reply / Close and custom choices, exist only at render time and are not Decisions or an executable choice contract.
 
 ## Read the registry
 
@@ -172,10 +174,11 @@ Drivers record `status` and finish each round at `ready`. Every ready round adds
 
 ## Answer a Question or a Task
 
-Answer a question ask with free-form text, approve an approval ask, or snooze an ask:
+Answer a question ask with a structured option, approve an approval ask, or snooze an ask:
 
 ```sh
-collie question answer --request-id <request_id> --message "<answer>" --turn-id <id>
+collie reply --request-id <request_id> --option continue:<task_ref> --turn-id <id>
+collie reply --request-id <request_id> --message "<comment>" --comment --turn-id <id>
 collie question answer --request-id <approval_request_id> --option accept --turn-id <id>
 collie question answer --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
 ```
@@ -190,11 +193,12 @@ collie question answer --task <task_ref> --receipt <receipt_ref> --message "<ste
 
 On the wire, Close is still `option: "archive"`; auto-archiving (`archived`, hidden from Inbox) is a separate store flag controlled by `tasks.archive_after`.
 
-- An answer is an immutable human Message. Answering an ask uses its `request_id` (the ask Decision's id); ordinary Task steering does not need one.
+- An answer is an immutable human Message. Answering an ask uses its `request_id` (the ask Decision's id); ordinary Task steering does not need one. `collie reply` is an alias for `collie question answer`; `--comment` and replies without `--option` only record a human message and never settle a request.
+- A structured question option `continue:<task_ref>` settles the request in the same round and appends an immutable continuation Decision for that Task (`running → needs-you → running`); `accept` requires `receipt_ref`, while `drop` / `archive` settle without continuing. The chosen Task stays on the card via `task_ref`.
 - Task ready + Receipt directly yields Accept / Reply / Close render-time Suggestions. Accept and Close require no prior ask or new Decision; service writes human Reply + Task `done`.
-- Task finalization never implicitly resolves or supersedes linked asks. Only an explicit final non-`later` answer resolves an ask, or an explicit later ask Decision supersedes it with `supersedes_ref`. Otherwise linked asks remain pending; Settled = Task `done` AND no current pending ask.
-- Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Assistant judgment to dispatch, continue, or deliver does.
-- A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending ask Decisions: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same ask pending again despite the retained later answer.
+- Task finalization never implicitly resolves or supersedes linked asks. Only an explicit final non-`later` structured option resolves an ask, or an explicit later ask Decision supersedes it with `supersedes_ref`. A question becomes moot (no longer pending) once every bound Task is `done`, or the object is `closed` / `merged`; late replies then remain history only. Otherwise linked asks remain pending; Settled = Task `done` AND no current pending ask.
+- Clicking Reply or a Suggestion does not inherently create a Decision. For a structured question continuation, the service writes the continuation Decision in the same round; otherwise only a subsequent Assistant judgment to dispatch, continue, or deliver does.
+- A final answer matches `request_id` and carries a non-`later`, non-empty structured `option`; free text, `--comment` and no-option replies are comments only. `later` only snoozes. Inbox active items derive from Tasks and pending ask Decisions: no final answer, not superseded, not moot, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same ask pending again despite the retained later answer.
 - High-risk execution requires the approval ask to remain current, unsuperseded, unsnoozed, and valid, plus a structured final answer matching `request_id` and the original immutable `action_ref`. Late answers to superseded or snoozed asks are history only and must never execute guarded actions. UI state, Suggestions, and natural language are not authorization.
 - Pending Assistant invocations and internal failures create no Decision, ask, Inbox entry, or notification, and no pre-output pending Todo projection. A noop Decision is valid history but creates no active entry or notification. Only an actual new Task or actionable ask notifies.
 

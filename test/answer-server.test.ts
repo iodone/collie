@@ -76,6 +76,30 @@ describe("AssistantResult and Reply command transport", () => {
     expect(approved).toEqual({ replied: {
       request_id: "req_approval", option: "accept", message: "", turn_id: "turn-approve",
     } });
+
+    const continued = await run([
+      "reply", "--state-dir", dir, "--request-id", "dc_question", "--option", "continue:T-1", "--turn-id", "turn-continue",
+    ]);
+    expect(continued).toEqual({ replied: {
+      request_id: "dc_question", option: "continue:T-1", message: "", turn_id: "turn-continue",
+    } });
+
+    const commented = await run([
+      "reply", "--state-dir", dir, "--request-id", "dc_question", "--message", "Just a note",
+      "--comment", "--turn-id", "turn-comment",
+    ]);
+    expect(commented).toEqual({ replied: {
+      request_id: "dc_question", message: "Just a note", comment: true, turn_id: "turn-comment",
+    } });
+
+    const refused = Bun.spawn([
+      process.execPath, new URL("../bin/collie", import.meta.url).pathname,
+      "reply", "--state-dir", dir, "--request-id", "dc_question", "--comment", "--option", "drop",
+      "--turn-id", "turn-bad-comment",
+    ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: base } });
+    const [refusedErr, refusedCode] = await Promise.all([new Response(refused.stderr).text(), refused.exited]);
+    expect(refusedCode).toBe(2);
+    expect(refusedErr).toContain("--comment cannot be combined with --option");
   });
 
 });

@@ -123,27 +123,26 @@ Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事�
 - 仅询问交付内容时，Assistant 直接回答，不启动 driver。
 - Card 的展开、收起和本地关闭只是 UI 状态，不改变 Inbox 条目或授权事实。
 
-## 6. Request、Suggestion 与 Reply
+## 6. ask Decision、Suggestion 与 Reply
 
-Request 是需要人输入的独立不可变事实，不属于 Decision，也没有生命周期：
+需要人输入的提问是一条只带一个 `ask` action 的不可变 Decision（`request_id` 即这条 Decision 的 id），没有独立的 Request fact，也没有生命周期：
 
 ```ts
-type Request = {
+type Ask = {
   kind: "question" | "approval"
-  request_id: string
   prompt: string
-  context_ref: string | null      // 供 UI 推导建议的只读上下文
+  context_ref: string | null      // 指向不可变 context payload
   task_ref: string | null
   receipt_ref: string | null
   action_ref: string | null       // approval 时指向 Decision 的具体 guarded action
-  supersedes_ref: string | null   // 指向被替代的 Request
 }
 ```
 
-- `question` 用于缺少信息、Space / branch 选择或需要人作业务判断的场景，可以没有 Task，也可以没有 Decision。
+- `question` 用于缺少信息、Space / branch 选择或需要人作业务判断的场景，可以没有 Task；对象上恰好一个活跃 Task 时由 bound / stale gate 直接写 continuation Decision，不再发 question。
+- 多候选 question 的 `context_ref` 指向不可变 context fact：含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。payload 不保存 `options`，选项只在 render / 校验时派生为 `continue:<task_ref>`。
 - `approval` 用于 merge、close、push、policy 等授权。service guard 让它通过 `action_ref` 指向原 Decision 的精确动作；不能由 UI 提交另一份参数。
-- Request 不保存回复选项。Inbox 根据 Task、Request `kind / prompt / context_ref` 和 Receipt 动态生成 Suggestions，例如 ready 时的 Accept / Reply / Close；Suggestions 不是 Decision，也不持久化。
-- 普通 ready 验收不需要 Request，Task `ready` + Receipt 就足以生成验收界面。
+- ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision；原始记录保持不变。
+- 普通 ready 验收不需要 ask，Task `ready` + Receipt 就足以生成验收界面。
 
 Reply 是不可变的人类 Message。普通 steering 可以不回答 Request；结构化回答携带 `request_id`：
 
@@ -159,23 +158,27 @@ type Reply = {
 }
 ```
 
-当前待答复 Request 由事实推导：
+当前待答复 ask 由事实推导：
 
 ```text
-Final Reply = 匹配 request_id，且 option != "later" 的 Reply
+Final Reply = 匹配 request_id，且携带非 "later" 结构化 option 的 Reply
+Comment     = 无 option 或带 --comment 的回复（只记人消息，不结算）
 Snoozed = 最新 later Reply 的 snooze_until > now
-Pending Request = Request 已写入
-                  + 没有 Final Reply
-                  + 没有被新 Request 替代
-                  + 不处于 Snoozed
+Pending ask = ask 已写入
+              + 没有 Final Reply
+              + 没有被新 ask 替代
+              + 未 moot
+              + 不处于 Snoozed
+Moot = 绑定 Task 全部 done，或对象最新状态 closed / merged（含同对象 Delivery）
 ```
 
-- `later` 是带 `snooze_until` 的 snooze Reply，不是最终答复。到期后即使该 Reply 已存在，同一 Request 仍重新成为 pending。
-- 新 Request 的 `supersedes_ref` 使被替代的 Request 不再显示，但不改写记录。
-- UI 关闭 Card 不写入 Reply，也不结案；重新打开时应能恢复同一 pending Request。
+- `later` 是带 `snooze_until` 的 snooze Reply，不是最终答复。到期后即使该 Reply 已存在，同一 ask 仍重新成为 pending。
+- 新 ask 的 `supersedes_ref` 使被替代的 ask 不再显示，但不改写记录。
+- moot 后的迟到回复只作历史，不续接、不执行动作。
+- UI 关闭 Card 不写入 Reply，也不结案；重新打开时应能恢复同一 pending ask。
 - `turn_id` 防止一次人类输入重复提交；`request_id` 防止一个 Approval Request 的授权动作重复执行。
 
-**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令。自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
+**点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令；自由文本、`--comment` 或不带 option 的回复不结算提问。例外是结构化回答 question 的 `continue:<task_ref>`：它会在同一轮结算请求并写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）。其他自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
 
 普通条目的回复通过原生 `collie-chat.request` 预填 Decision / Task / Receipt 上下文，不直接写 agent terminal。Accept、Close 和高风险授权等结构化选项由 service 校验 Reply 引用后执行。
 

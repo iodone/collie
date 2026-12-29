@@ -4,10 +4,10 @@
 
 import { randomUUID } from "node:crypto";
 import { askOf, pendingAsk } from "../protocol/invariants.mjs";
-import { aboutOf, occurrenceKey, originOf } from "./input-shape.ts";
+import { aboutOf, occurrenceKey, originOf, parseFactRef } from "./input-shape.ts";
 
 type Json = Record<string, any>;
-export type Kind = "input" | "decision" | "delivery";
+export type Kind = "input" | "decision" | "delivery" | "context";
 export type Entry = { seq: number; kind: Kind; payload: Json };
 
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -41,7 +41,10 @@ export const taskRefOf = (kind: Kind, payload: Json): string | null => text(
 
 /** When a fact happened, by kind: the column the database indexes it by. */
 const atOf = (kind: Kind, payload: Json): string | null => text(
-  kind === "decision" ? payload.decided_at : kind === "delivery" ? payload.delivered_at : payload.received_at,
+  kind === "decision" ? payload.decided_at
+    : kind === "delivery" ? payload.delivered_at
+    : kind === "context" ? payload.created_at
+    : payload.received_at,
 );
 
 /** What a history is kept in. An append is all of a batch or none of it. */
@@ -234,10 +237,36 @@ export class Ledger {
     return this.#store.count?.(kind) ?? this.read(kind).length;
   }
 
-  /** The asks still waiting for an answer at this moment. */
-  pendingAsks(now: string = new Date().toISOString()): Json[] {
+  /** The immutable payload a context_ref names, or null when it names none or is not a context. */
+  contextOf(ref: unknown): Json | null {
+    if (typeof ref !== "string" || !ref) return null;
+    const named = parseFactRef(ref);
+    return named?.kind === "context" ? this.factOf("context", named.id) : null;
+  }
+
+  /** The asks still waiting for an answer at this moment; moot asks are no longer pending. */
+  pendingAsks(now: string = new Date().toISOString(), options: Json = {}): Json[] {
     const asks = this.asks;
+    if (!asks.length) return [];
     const replies = this.withReply("input");
-    return asks.filter((ask) => pendingAsk(ask, asks, replies, now));
+    const tasks = Array.isArray(options.tasks) ? options.tasks : [];
+    let facts: { inputs: Json[]; deliveries: Json[]; decisions: Json[] } | null = null;
+    const objectFacts = () => (facts ??= {
+      inputs: options.inputs ?? this.inputs,
+      deliveries: options.deliveries ?? this.deliveries,
+      decisions: options.decisions ?? this.decisions,
+    });
+    return asks.filter((ask) => {
+      const context = this.contextOf(askOf(ask)?.context_ref);
+      const object = context?.object;
+      const loaded = object?.kind && object?.id ? objectFacts() : null;
+      return pendingAsk(ask, asks, replies, now, {
+        tasks,
+        inputs: loaded?.inputs ?? [],
+        deliveries: loaded?.deliveries ?? [],
+        decisions: loaded?.decisions ?? [],
+        context,
+      });
+    });
   }
 }

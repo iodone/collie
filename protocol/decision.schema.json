@@ -607,7 +607,7 @@
                 "null"
               ],
               "maxLength": 240,
-              "description": "供界面推导建议的只读上下文引用。"
+              "description": "指向不可变 context fact（collie:fact:context:<id>）的只读引用；question 时含对象、event 与候选 Task 的续接效果，选项在 render 时派生为 continue:<task_ref>，不持久化。"
             },
             "task_ref": {
               "type": [

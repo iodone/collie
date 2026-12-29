@@ -131,6 +131,24 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
     expect(replySuggestion(question)).toBe("回答这个选择：");
   });
 
+  test("a question context payload derives continuation choices at render time, never persisted", () => {
+    const context = {
+      object: { kind: "mr", id: "mr!93" },
+      candidates: [
+        { task_ref: "T-1", state: "ready", effect: { kind: "continue", task_ref: "T-1", from_state: "ready", to_state: "running", summary: "继续 T-1" } },
+        { task_ref: "T-2", state: "running", effect: { kind: "continue", task_ref: "T-2", from_state: "running", to_state: "running", summary: "继续 T-2" } },
+      ],
+    };
+    const [work] = projectWork({ requests: [
+      makeRequest("dc_bound", { context_ref: "collie:fact:context:ctx_1", context }),
+    ] });
+    expect(work.request.context).not.toHaveProperty("options");
+    expect(workSuggestions(work).map((suggestion) => suggestion.option))
+      .toEqual(["continue:T-1", "continue:T-2", "reply", "drop", "archive"]);
+    expect(workSuggestions(work).find((suggestion) => suggestion.option === "continue:T-2"))
+      .toMatchObject({ task_ref: "T-2", state: "running", label: "继续 T-2" });
+  });
+
   test("Task lifecycle and live agents implement the fixed four-stage priority", () => {
     expect(itemStage({ id: "done", task: makeTask("COLL-1", "done"), requests: [] })).toBe("settled");
     expect(itemStage({ id: "blocked", task: makeTask("COLL-1", "ready"), requests: [] }, { blocked: true, driver: true })).toBe("needs");

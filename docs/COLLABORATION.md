@@ -336,9 +336,9 @@ Card         上述事实与 Receipt / Delivery 的无状态渲染
 
 Inbox 条目只由 Task、pending ask Decision、Reply、Receipt、Delivery、live agent 和 render-time Suggestions 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)。active items 来自 Task 和 pending ask Decisions；pending Assistant invocation、noop、内部 invocation failure 与被取代的历史不创建 活跃条目。orphan Task 和没有 Task 的有效 question ask 仍可见。Task running 且 live agent 明确 `needs/stopped` 时为 Needs you；idle terminal 不算活跃工作。current pending ask 优先于 Task done：Settled 必须同时满足 Task `done` 和没有 current pending ask。
 
-普通 Task ready + Receipt 直接产生 Accept / Reply / Close suggestions，不需要问人。所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。人始终可以发送自由文本 Reply。
+普通 Task ready + Receipt 直接产生 Accept / Reply / Close suggestions，不需要问人。所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。人始终可以发送自由文本或 `--comment`，但它只记作人消息，不结算请求。
 
-Card 不持久化 `open / answered / closed`。final Reply 是匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply；`later` 只记录 snooze。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。展开或本地关闭 Card 只改变 UI view state，不回答 ask、不终结 Inbox 条目，也不授权动作。
+Card 不持久化 `open / answered / closed`。final Reply 是匹配 `request_id` 且携带非 `later` 结构化 `option` 的 Reply；`--comment`、无 option 或 `later` 都不结算（`later` 只记录 snooze）。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代、未 moot，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。展开或本地关闭 Card 只改变 UI view state，不回答 ask、不终结 Inbox 条目，也不授权动作。
 
 条目 body 由 **Detail、Receipts、Terminal、Role / Agent tabs** 组成。Detail 在最左侧，承载 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 与紧凑交付摘要；Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 属于 driver；reviewer / verifier / role agent 在详情内切换，非 driver role 不能抢占 driver 的默认 Terminal。Receipt 按 Task ref 关联，Proof 通过现有 viewer 展示，不能从日志、publisher 或时间窗口推断交付。
 
@@ -404,9 +404,9 @@ type Reply = {
 }
 ```
 
-`context_ref` 指向 UI 用于推导 choices 的不可变来源 facts；ask 不保存 reply options 或 Suggestions。question ask 可以不关联 Task。approval ask 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；question ask 不需要该字段。ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision，双方记录都保持不变。
+`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；ask 与 payload 都不保存 options，选项只在 render / 校验时派生为 `continue:<task_ref>`。question ask 可以不关联 Task；对象上恰好一个活跃 Task 时由 bound / stale gate 直接写 continuation Decision，不再提问。approval ask 必须带 `action_ref`，固定链接到 Decision 中的精确 guarded action；question ask 不需要该字段。ask Decision 可通过 `supersedes_ref` 取代另一条 ask Decision，双方记录都保持不变。
 
-回答一条 ask 的 Reply 携带匹配 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可将其留空。`turn_id` 去重一次人类输入，`request_id` 防止同一条 ask 的授权动作重复执行。高风险执行还必须由 service 确认 approval ask 仍 current、unsuperseded、未 snooze 且有效，并校验结构化 final Reply 与原 `action_ref`。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不能执行 guarded action；Suggestion、自由文本和 Card view state 都不是授权凭证。
+回答一条 ask 的 Reply 携带匹配 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可将其留空。只有结构化非 `later` 的 option 才结算 ask：question 的 `continue:<task_ref>` 在同一轮结算并写入续接该 Task 的新 Decision；`--comment` 或无 option 只记人消息。`turn_id` 去重一次人类输入，`request_id` 防止同一条 ask 的授权动作重复执行。高风险执行还必须由 service 确认 approval ask 仍 current、unsuperseded、未 snooze 且有效，并校验结构化 final Reply 与原 `action_ref`。对 superseded、moot 或 snoozed ask 的 late Replies 只保留为历史，绝不能执行 guarded action；Suggestion、自由文本和 Card view state 都不是授权凭证。
 
 ---
 
@@ -447,9 +447,9 @@ Assistant chooses playbook
 
 完整命令、参数和状态迁移以 [`CLI.md`](CLI.md) 为准；注入 Assistant / Driver 的 `skills/cli/SKILL.md` 保持自包含，不依赖本文表格。
 
-人通过 `collie inbox create` 发一条 human Message（带 brief / kind / playbook 提示），service 按输入的 intent 用确定性规则生成 spawn_task Decision，并创建、启动 Task 后立即返回；不唤醒 headless Assistant，也不等 Task 交付。Driver 只用 `collie task status/ready` 记录进度和交付，Receipt 之后由 task 生命周期回到 service 对账。headless Event 与 Chat 都能提交 `decision=null` 的 ask Decision（`request` 字段）；自然语言 message 仅用于 Chat。人通过 `collie question answer` 写入 Reply：回答一条 ask 时携带 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。Reply 本身不创建 Decision。
+人通过 `collie inbox create` 发一条 human Message（带 brief / kind / playbook 提示），service 按输入的 intent 用确定性规则生成 spawn_task Decision，并创建、启动 Task 后立即返回；不唤醒 headless Assistant，也不等 Task 交付。Driver 只用 `collie task status/ready` 记录进度和交付，Receipt 之后由 task 生命周期回到 service 对账。headless Event 与 Chat 都能提交 `decision=null` 的 ask Decision（`request` 字段）；自然语言 message 仅用于 Chat。人通过 `collie question answer` 或 `collie reply` 写入 Reply：回答一条 ask 时携带 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。自由文本 / `--comment` 只记人消息、不结算；结构化 question 的 `continue:<task_ref>` 在同一轮结算并写入续接该 Task 的不可变 Decision；其他 Reply 本身不创建 Decision。
 
-普通 ready Task + Receipt 不要求先问人；Accept / Close 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked asks。只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；否则 linked ask 继续 pending。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Close / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
+普通 ready Task + Receipt 不要求先问人；Accept / Close 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked asks。只有显式 final non-later 结构化 Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；否则 linked ask 继续 pending。绑定 Task 全部 done，或对象 closed / merged（含同对象 Delivery）后，关联 question 标为 moot、不再 pending，迟到回复只作历史。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Close / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
 
 service 自己跑 tick / revive / scheduler，由 `collie service tick` 触发。Chat 只使用 `collie` CLI；`/inbox`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 

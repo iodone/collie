@@ -56,7 +56,7 @@
       ],
       "minLength": 1,
       "maxLength": 240,
-      "description": "供 UI 动态推导 Suggestions 的不可变上下文引用。"
+      "description": "指向不可变 context fact（collie:fact:context:<id>）的引用；question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。不持久化 options；选项在 render 时派生为 continue:<task_ref>。"
     },
     "task_ref": {
       "type": [

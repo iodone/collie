@@ -26,7 +26,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { approvalError, askOf, pendingAsk } from "../protocol/invariants.mjs";
+import { approvalError, askOf, isFinalReply, pendingAsk, questionChoices } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import { argValue } from "../kernel/args.ts";
@@ -488,6 +488,24 @@ export class CollieService {
     return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
   }
 
+  /** The immutable payload a question's context_ref names, or null. */
+  #contextOf(askDecision: Json | null): Json | null {
+    const ref = askOf(askDecision)?.context_ref;
+    return this.ledger.contextOf(ref);
+  }
+
+  /** What pending-ask checks need from live Tasks and facts: bound Task done or object ended
+   *  makes a question moot without rewriting the immutable ask Decision. */
+  #askOptions(askDecision: Json | null): Json {
+    return {
+      tasks: [...this.#tasks.values()],
+      inputs: this.ledger.inputs,
+      deliveries: this.ledger.deliveries,
+      decisions: this.ledger.decisions,
+      context: this.#contextOf(askDecision),
+    };
+  }
+
   /** What is waiting to be told, taken: the Inbox shows each once. */
   takeNotifications(): Json {
     return { notifications: takeNotifications(this.db) };
@@ -530,7 +548,7 @@ export class CollieService {
   }
 
   #notifyResult(result: AssistantResult): void {
-    if (result.request && this.ledger.pendingAsks(this.#at()).some((ask) => ask.id === result.request?.id)) {
+    if (result.request && pendingAsk(result.request, this.ledger.asks, this.ledger.withReply("input"), this.#at(), this.#askOptions(result.request))) {
       this.#notify(result.request.id, "Needs your reply", askOf(result.request)?.prompt ?? "", result.request.space ?? null, "request");
     }
   }
@@ -2706,13 +2724,15 @@ export class CollieService {
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
     option?: string; message?: string | null; turn_id: string; snooze_until?: string;
+    /** The words are a comment on the request, never an answer that settles it. */
+    comment?: boolean;
     /** Record the fact only: the Assistant that already has the words judges and commits. */
     record_only?: boolean;
   }): Promise<Json> {
     // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
     // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
-    const { message: words } = replyInput(input);
+    const { message: words, comment } = replyInput(input);
     const previous = this.ledger.withReply("input").find((message) => message.reply?.turn_id === input.turn_id);
     const request = input.request_id ? this.ledger.factOf("decision", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
@@ -2728,9 +2748,21 @@ export class CollieService {
     const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
     if (request && request.space !== space) throw new Error("reply space does not match Request");
+    const question = askOf(request);
+    const questionAnswer = question?.kind === "question";
+    const questionContext = questionAnswer ? this.#contextOf(request) : null;
+    const choices = questionAnswer ? questionChoices(questionContext, question?.task_ref) : [];
+    const structuredQuestion = questionAnswer && Boolean(input.option) && input.option !== "later" && !comment;
+    if (structuredQuestion) {
+      const allowed = new Set([...choices.map((choice) => choice.option), "accept", "drop", "archive"]);
+      if (!allowed.has(input.option!)) throw new Error(`unknown option for question: ${input.option}`);
+    }
+    const selectedTask = structuredQuestion
+      ? choices.find((choice) => choice.option === input.option)?.task_ref ?? null
+      : null;
     const directTaskReply = input.option === "archive" || input.option === "drop"
-      || (input.option === "accept" && request?.kind !== "approval");
-    if (input.option === "accept" && request?.kind !== "approval" && taskRef && !receipt) {
+      || (input.option === "accept" && question?.kind !== "approval");
+    if (input.option === "accept" && question?.kind !== "approval" && taskRef && !receipt) {
       throw new Error("accept requires receipt_ref");
     }
     const reply = {
@@ -2773,11 +2805,11 @@ export class CollieService {
     const answered = Boolean(previous) && Boolean(request);
     const priorReplies = this.ledger.withReply("input").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
-      ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at())
+      ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at(), this.#askOptions(request))
       : false;
     let result: AssistantResult | null = null;
     let delivery: Json | null = null;
-    if (directTaskReply && taskRef) {
+    if (directTaskReply && taskRef && (!request || wasPending)) {
       const taskDecision = linked ?? { space, run: { kind: "build", task_ref: taskRef } };
       // Already executed: the Task this Reply settles is already settled, so the command is not
       // run a second time.
@@ -2808,13 +2840,18 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (!input.record_only && input.option !== "later" && (!request || wasPending) && !answered
-      && (this.#options.decide || this.#options.assistant)) {
-      const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
-      const sourceLane = request
-        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : undefined)
+    } else if (questionAnswer && wasPending && selectedTask && !answered) {
+      const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
+      const lane = sourceInput
+        ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
         : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-      if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
+      const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+      const decision = this.#replyContinuation(saved, space, selectedTask, input.option!);
+      this.ledger.append("decision", decision);
+      result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous));
+    } else if (!input.record_only && !comment && !request && input.option !== "later"
+      && (this.#options.decide || this.#options.assistant)) {
+      const sourceLane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       const dispatch: Dispatch = { kind: "assistant", laneKey: sourceLane, space, input: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
       const persistedRequest = this.ledger.pointingAt("decision", savedIdentity).find((item) => askOf(item)) ?? null;
@@ -2829,7 +2866,7 @@ export class CollieService {
         });
       result = await this.#executeResult(coordinated, dispatch, false, Boolean(previous));
     }
-    if (askOf(request)?.kind === "question" && wasPending) {
+    if (askOf(request)?.kind === "question" && wasPending && isFinalReply(saved)) {
       const sourceInput = request.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
       const sourceLane = sourceInput ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id }) : undefined;
       const noActiveWork = !result?.request && (!result?.decision
@@ -2841,6 +2878,35 @@ export class CollieService {
     }
     const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
     return outcome;
+  }
+
+  /** The continuation a structured answer selects: the Task keeps its identity and gets one new
+   *  immutable Decision. Every surface reads run.task_ref from that Decision. */
+  #replyContinuation(saved: Json, space: string, taskRef: string, option: string): Json {
+    const linked = this.ledger.ofTask("decision", taskRef).filter((item) => !askOf(item)).at(-1) ?? null;
+    const decision = {
+      id: ledgerId("dc"),
+      key: saved.source === "human" ? saved.key : `${saved.source}:${saved.key}`,
+      space,
+      origin: "human",
+      playbook: linked?.playbook ?? null,
+      space_candidates: saved.space_candidates ?? [space],
+      input_ref: saved.id,
+      why: `回复 ${option} 续接 Task ${taskRef}`.slice(0, 140),
+      decided_by: "system",
+      decided_at: this.#at(),
+      ...(linked?.repodir ? { repodir: linked.repodir } : {}),
+      occurrence: {
+        object_key: occurrenceKey(saved), kind: saved.object?.kind ?? "none",
+        round: this.ledger.ofObjectKey("decision", occurrenceKey(saved)).length + 1, hops: saved.hops ?? 0,
+      },
+      actions: [],
+      risk: { tags: [], requires_approval: false },
+      run: { kind: linked?.run?.kind ?? "build", task_ref: taskRef },
+    };
+    const validation = protocol.validate(decision, "urn:collie:decision:v2");
+    if (!validation.valid) throw new Error(`invalid continuation decision: ${JSON.stringify(validation.errors)}`);
+    return decision;
   }
 
   /** Replies a sweep is judging right now, and when a failed one may be tried again. */
@@ -2866,12 +2932,10 @@ export class CollieService {
       if ((this.#sweepBackoff.get(saved.id)?.nextAt ?? 0) > now) continue;
       const space = saved.space_candidates?.[0];
       if (!space) continue;
-      const request = reply.request_id ? this.ledger.factOf("decision", reply.request_id) : null;
-      const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
-      const lane = request
-        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : null)
-        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-      if (!lane) continue;
+      // A comment on a Request, or a late answer to one that is no longer pending, is history
+      // only: only a Task steering Reply (no Request) waits for a judgment here.
+      if (reply.request_id) continue;
+      const lane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
       this.#sweeping.add(saved.id);
       swept.push(saved.id);

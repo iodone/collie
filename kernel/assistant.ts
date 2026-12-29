@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { aboutOf, occurrenceKey, projectInput, sameObject } from "./input-shape.ts";
+import { aboutOf, factRef, occurrenceKey, projectInput, sameObject } from "./input-shape.ts";
 import { askOf } from "../protocol/invariants.mjs";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
@@ -62,7 +62,7 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
-  const activeRequests = ledger.pendingAsks(at)
+  const activeRequests = ledger.pendingAsks(at, { tasks: rawTasks })
     .filter((ask) => ask.space === space)
     .sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at)) || String(a.id).localeCompare(String(b.id)))
     .map((ask) => {
@@ -80,6 +80,79 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       };
     });
   return [...activeTasks, ...activeRequests];
+}
+
+/** One immutable question payload: what the question is about and what continuing each candidate
+ *  Task would do. Choices are derived at render time from this payload, never stored here. */
+function questionContext(
+  space: string,
+  at: string,
+  object: { kind?: string; id?: string; url?: string } | null | undefined,
+  input: Json,
+  candidates: Json[],
+): { ref: string; payload: Json } {
+  const id = ledgerId("ctx");
+  const payload = {
+    id,
+    space,
+    created_at: at,
+    object: {
+      kind: typeof object?.kind === "string" ? object.kind : "none",
+      id: typeof object?.id === "string" ? object.id : String(input.id ?? ""),
+      url: typeof object?.url === "string"
+        ? object.url
+        : sameObject(object, input.object) && typeof input.object?.url === "string" ? input.object.url : null,
+    },
+    event: {
+      revision: input.revision ?? null,
+      data_ref: input.data_ref ?? null,
+    },
+    candidates: candidates.map((item) => {
+      const taskRef = String(item.task_ref ?? "");
+      const state = item.task_state ?? null;
+      return {
+        task_ref: taskRef,
+        state,
+        effect: {
+          kind: "continue",
+          task_ref: taskRef,
+          from_state: state,
+          to_state: "running",
+          summary: `继续 ${taskRef}${state ? `（${state}）` : ""}，重新处理这个对象`,
+        },
+      };
+    }),
+  };
+  return { ref: factRef("context", id), payload };
+}
+
+/** A gate that already knows the answer must act on it, not ask: one active Task is continued. */
+function directContinuation(
+  ledger: Ledger,
+  dispatch: Dispatch,
+  options: CoordinateOptions,
+  ruleset: Json,
+  origin: "event" | "human",
+  at: string,
+  proposal: Json,
+  target: string,
+  why: string,
+  round: number,
+  message: string | null = null,
+): AssistantResult {
+  const candidate = buildDecision(dispatch, { ...options, origin }, at, inputOf(dispatch).id ?? null, {
+    why: why.slice(0, 140),
+    actions: [],
+    run: { kind: proposal.run?.kind ?? "build", task_ref: target },
+    ...(proposal.playbook ? { playbook: proposal.playbook } : {}),
+    ...(proposal.repodir ? { repodir: proposal.repodir } : {}),
+  }, round, "system");
+  const decision = applyGuard(candidate, ruleset, { authoritative: { hops: candidate.occurrence.hops } }).decision;
+  assertValid(decision, "urn:collie:decision:v2");
+  const result = { decision, request: null, message };
+  assertValid(result, "urn:collie:assistant-result:v1");
+  ledger.append("decision", decision);
+  return result;
 }
 
 /** Active Tasks (running / ready) that already cover this object, by ref. One owner for the rule:
@@ -385,14 +458,27 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     const staleRefs = stale.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
+      const staleItems = activeAll.filter((item: Json) => !item.request_id && staleRefs.includes(item.task_ref));
+      if (staleRefs.length === 1) {
+        return directContinuation(
+          ledger, dispatch, options, ruleset, origin, at, proposal,
+          staleRefs[0], `Task ${staleRefs[0]} 的结论已过期，直接续接它重新处理`,
+          nextRound(), naturalMessage,
+        );
+      }
+      const context = questionContext(dispatch.space, at, input.object, input, staleItems);
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
+        context_ref: context.ref,
       });
       const asked = { decision: null, request, message: naturalMessage };
       assertValid(request, "urn:collie:decision:v2");
-      ledger.append("decision", request);
+      ledger.appendMany([
+        { kind: "context", payload: context.payload },
+        { kind: "decision", payload: request },
+      ]);
       return asked;
     }
     // What this spawn is about: its own declaration first, then the Message's object. A human
@@ -403,20 +489,34 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
     // round, not a new one: ask which to continue instead of creating it.
     const bound = spawns.length && !outputRequest && !isEvent
       ? boundTasks(
-        activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+        activeAll.filter((item: Json) => !item.request_id)
+          .map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
         subject,
         options.taskObjects ?? {},
       )
       : [];
     if (bound.length) {
+      if (bound.length === 1) {
+        return directContinuation(
+          ledger, dispatch, options, ruleset, origin, at, proposal,
+          bound[0], `这个对象已有活跃 Task：${bound[0]}，直接续接它重新处理`,
+          nextRound(), naturalMessage,
+        );
+      }
+      const boundItems = activeAll.filter((item: Json) => !item.request_id && bound.includes(item.task_ref));
+      const context = questionContext(dispatch.space, at, subject, input, boundItems);
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
+        context_ref: context.ref,
       });
       const asked = { decision: null, request, message: naturalMessage };
       assertValid(request, "urn:collie:decision:v2");
-      ledger.append("decision", request);
+      ledger.appendMany([
+        { kind: "context", payload: context.payload },
+        { kind: "decision", payload: request },
+      ]);
       return asked;
     }
     const target = proposal.supersedes_ref
