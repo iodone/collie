@@ -115,7 +115,15 @@ describe("the one log record shape", () => {
     const upperB = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/John Read Main.js" }, FIXED);
     expect(upperA.msg).toBe("failed at ~ App.js");
     expect(upperB.msg).toBe("failed at ~ Main.js");
-    expect(new Set([appA.fingerprint, appB.fingerprint, upperA.fingerprint, upperB.fingerprint]).size).toBe(4);
+    const otherFiles = ["app.vue", "app.svelte", "app.app"].map((file) => buildRecord({
+      source: "crash", event: "open", error_class: "Error", error_message: `failed at /Users/John Read ${file}`,
+    }, FIXED));
+    expect(otherFiles.map((record) => record.msg)).toEqual(["failed at ~ app.vue", "failed at ~ app.svelte", "failed at ~ app.app"]);
+    const dottedA = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/An de.Vries" }, FIXED);
+    const dottedB = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/John Read van.app" }, FIXED);
+    expect(dottedA.msg).toBe("failed at ~");
+    expect(dottedB.msg).toBe("failed at ~");
+    expect(new Set([appA.fingerprint, appB.fingerprint, upperA.fingerprint, upperB.fingerprint, ...otherFiles.map((record) => record.fingerprint)]).size).toBe(7);
   });
 
   test("paths with spaces and home folders never leak user names into a record", () => {
@@ -193,6 +201,13 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at /Users/John Read config.json")).toBe("failed at ~ config.json");
     expect(normalizeMessage("failed at /Users/John Read App.js")).toBe("failed at ~ App.js");
     expect(normalizeMessage("failed at /Users/John Read Main.js")).toBe("failed at ~ Main.js");
+    expect(normalizeMessage("failed at /Users/John Read app.vue")).toBe("failed at ~ app.vue");
+    expect(normalizeMessage("failed at /Users/John Read app.svelte")).toBe("failed at ~ app.svelte");
+    expect(normalizeMessage("failed at /Users/John Read app.astro")).toBe("failed at ~ app.astro");
+    expect(normalizeMessage("failed at /Users/John Read app.app")).toBe("failed at ~ app.app");
+    expect(normalizeMessage("failed at /Users/John Read van.vue")).toBe("failed at ~");
+    expect(normalizeMessage("open /Users/An de.Vries app.js")).toBe("open ~ app.js");
+    expect(normalizeMessage("open /Users/John Read o.brien app.js")).toBe("open ~ app.js");
     expect(normalizeMessage("failed at /Users/An de.Vries")).toBe("failed at ~");
     expect(normalizeMessage("failed at /Users/John Read o.brien")).toBe("failed at ~");
     expect(normalizeMessage("failed at /Users/John Read st.clair")).toBe("failed at ~");
@@ -660,6 +675,9 @@ describe("collie log", () => {
       { source: "service", event: "thirty-third", msg: "failed at /Users/An de.Vries" },
       { source: "service", event: "thirty-fourth", msg: "failed at /Users/John Read o.brien" },
       { source: "service", event: "thirty-fifth", msg: "failed at /Users/John Read van.app" },
+      { source: "service", event: "thirty-sixth", msg: "failed at /Users/John Read app.vue" },
+      { source: "service", event: "thirty-seventh", msg: "failed at /Users/John Read app.app" },
+      { source: "service", event: "thirty-eighth", msg: "open /Users/An de.Vries app.js" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -719,6 +737,9 @@ describe("collie log", () => {
     expect(byEvent.get("thirty-third").msg).toBe("failed at ~");
     expect(byEvent.get("thirty-fourth").msg).toBe("failed at ~");
     expect(byEvent.get("thirty-fifth").msg).toBe("failed at ~");
+    expect(byEvent.get("thirty-sixth").msg).toBe("failed at ~ app.vue");
+    expect(byEvent.get("thirty-seventh").msg).toBe("failed at ~ app.app");
+    expect(byEvent.get("thirty-eighth").msg).toBe("open ~ app.js");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
