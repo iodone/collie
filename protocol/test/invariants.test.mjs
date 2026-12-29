@@ -195,6 +195,11 @@ test("moot question：before 截止点区分已结算与 moot 后迟到回复", 
   assert.equal(mootAsk(bound, {
     replies: [answer], tasks: [doneAt("2026-11-13T12:00:01Z")], before: answer.received_at,
   }), false);
+  // A comment recorded in the same millisecond as the closing answer does not hide its settlement.
+  const comment = { ...replyWith(bound.id, { task_ref: "T-1", option: null, message: "note" }), received_at: answer.received_at };
+  assert.equal(mootAsk(bound, {
+    replies: [comment, answer], tasks: [doneAt(answer.received_at)], before: answer.received_at,
+  }), false);
 });
 
 

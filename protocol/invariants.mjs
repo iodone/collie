@@ -183,15 +183,16 @@ export function mootAsk(decision, options = {}) {
   const tasks = Array.isArray(options.tasks) ? options.tasks : [];
   const replies = Array.isArray(options.replies) ? options.replies : [];
   const before = typeof options.before === "string" && options.before ? options.before : null;
-  // The final reply at `before` may itself have finalized the Task (a Task-closing answer on the
-  // ask). Same-millisecond timestamps must not turn that settlement into a moot.
-  const finalReply = before
-    ? replies.find((message) => message?.source === "human" && message.reply?.request_id === decision.id
-      && String(message.received_at ?? "") === before) ?? null
-    : null;
-  const closesTask = (ref) => Boolean(finalReply && finalReply.reply?.task_ref === ref
-    && (finalReply.reply.option === "archive" || finalReply.reply.option === "drop"
-      || (finalReply.reply.option === "accept" && typeof finalReply.reply.receipt_ref === "string" && finalReply.reply.receipt_ref)));
+  // The final replies at `before` may themselves have finalized the Task (a Task-closing answer on
+  // the ask). Same-millisecond timestamps must not turn that settlement into a moot, and a comment
+  // recorded in the same millisecond must not hide the closing reply.
+  const finalReplies = before
+    ? replies.filter((message) => message?.source === "human" && message.reply?.request_id === decision.id
+      && String(message.received_at ?? "") === before && isFinalReply(message))
+    : [];
+  const closesTask = (ref) => finalReplies.some((message) => message.reply?.task_ref === ref
+    && (message.reply.option === "archive" || message.reply.option === "drop"
+      || (message.reply.option === "accept" && typeof message.reply.receipt_ref === "string" && message.reply.receipt_ref)));
   const doneBefore = (at, ref) => {
     if (!before) return true;
     if (!at) return !closesTask(ref);
