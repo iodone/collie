@@ -73,6 +73,8 @@ const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|te
 const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 const HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
 const HOME_SURNAME_TAIL_EXT_RE = /^app$/i;
+const HOME_SURNAME_SUFFIX_RE = /^(?:jr|sr|i{1,3}|iv)$/i;
+const HOME_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{2,}$/;
 
 function isHomeNamePart(value) {
   if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
@@ -87,13 +89,31 @@ function isDottedSurnameTail(value) {
     && (HOME_SURNAME_TAIL_EXT_RE.test(ext) || (/^\p{Lu}/u.test(ext) && /\p{Ll}/u.test(ext)));
 }
 
-function isNameWord(tokens, index, delimiterAfter, pathClosed) {
+function isTrailingDottedName(value) {
+  if (isDottedSurnameTail(value)) return true;
+  if (!value.includes(".") || HOME_FILENAME_RE.test(value)) return false;
+  const parts = value.split(".");
+  if (parts.length !== 2) return false;
+  const [first, second] = parts;
+  if (!/^\p{L}+$/u.test(first) || !/^\p{L}+$/u.test(second)) return false;
+  return HOME_SURNAME_PARTICLE_RE.test(first) || HOME_SURNAME_SUFFIX_RE.test(second);
+}
+
+function isFilenameStop(tokens, index) {
   const token = tokens[index];
   const prev = tokens[index - 1];
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   const prevDotted = prev && prev.value.includes(".");
+  return Boolean((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value));
+}
+
+function isNameWord(tokens, index, delimiterAfter, pathClosed) {
+  const token = tokens[index];
+  const prev = tokens[index - 1];
+  const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
-  if ((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value)) return false;
+  if (isFilenameStop(tokens, index)) return false;
+  if (HOME_ERROR_CODE_RE.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value)) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;
@@ -106,21 +126,13 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   return tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value));
 }
 
-function isFilenameStop(tokens, index) {
-  const token = tokens[index];
-  const prev = tokens[index - 1];
-  const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
-  const prevDotted = prev && prev.value.includes(".");
-  return Boolean((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value));
-}
-
 function isTrailingNameToken(tokens, index, delimiterAfter, pathClosed) {
   const value = tokens[index]?.value;
   if (!value || HOME_PATH_START_RE.test(value) || /[\\/]/.test(value) || /[=:]/.test(value)) return false;
   if (HOME_SURNAME_TAIL_STOP_RE.test(value)) return false;
-  if (isDottedSurnameTail(value)) return true;
+  if (HOME_ERROR_CODE_RE.test(value)) return false;
+  if (isTrailingDottedName(value)) return true;
   if (HOME_FILENAME_RE.test(value)) return false;
-  if (value.includes(".")) return HOME_NAME_RE.test(value) && /\p{Ll}/u.test(value);
   if (HOME_SURNAME_PARTICLE_RE.test(value) && /^\p{Ll}/u.test(value)) {
     return Boolean(tokens[index + 1]) && isTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
   }
@@ -231,7 +243,7 @@ function maskHomePrefixes(text) {
                   last = ahead;
                   continue;
                 }
-                if (HOME_FILENAME_RE.test(value) && !isDottedSurnameTail(value)
+                if (HOME_FILENAME_RE.test(value) && !isTrailingDottedName(value)
                   && !HOME_PATH_START_RE.test(value) && !/[\\/]/.test(value)) {
                   kept.push(ahead);
                   last = ahead;
