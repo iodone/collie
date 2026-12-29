@@ -603,6 +603,7 @@ async function feedbackCommand(root: string, args: string[]): Promise<number> {
 
 const LOG_FILE_RE = /\.jsonl(?:\.\d+)?$/;
 const LOG_INCOMING_MAX = 500;
+const LOG_LEVELS = ["debug", "info", "warn", "error", "fatal"];
 
 function logWindow(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
@@ -652,10 +653,17 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
       now: new Date(),
     });
   }
-  const hasError = record.error_class !== undefined || record.stack !== undefined || record.error !== undefined || record.error_message !== undefined;
+  const hasError = record.error !== undefined || record.error_class !== undefined || record.stack !== undefined
+    || record.error_message !== undefined || record.error_name !== undefined;
   const message = noAnsi(record.msg ?? record.message ?? record.error_message ?? (record.error instanceof Error ? record.error.message : record.error ? String(record.error) : ""));
-  const errorClass = noAnsi(record.error_class ?? (record.error && typeof record.error === "object" && record.error.name) ?? "Error");
   const rawStack = noAnsi(record.stack ?? (record.error && typeof record.error === "object" ? record.error.stack : "") ?? "").trim();
+  let errorClass = record.error_class ?? record.error_name ?? (record.error && typeof record.error === "object" ? record.error.name : undefined);
+  if (!errorClass) {
+    const first = String(rawStack).split("\n")[0] ?? "";
+    const match = /^([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(first);
+    errorClass = match ? match[1] : "Error";
+  }
+  errorClass = noAnsi(errorClass).trim() || "Error";
   const stack = hasError
     ? (logNormalizeStack(rawStack) || logNormalizeStack(`${errorClass}${message ? `: ${message}` : ""}`))
     : undefined;
@@ -671,9 +679,11 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
           logNormalizeMessage(component),
         ].join("|"))
       : logHashHex([event, source].join("|"));
+  const rawLevel = typeof record.level === "string" ? record.level.toLowerCase() : "";
+  const level = LOG_LEVELS.includes(rawLevel) ? rawLevel : hasError ? "error" : "info";
   const prepared: Record<string, any> = {
     ts: typeof record.ts === "string" && record.ts ? noAnsi(record.ts) : new Date().toISOString(),
-    level: String(record.level ?? (hasError ? "error" : "info")).toLowerCase(),
+    level,
     event,
     fingerprint,
     source,
@@ -694,7 +704,7 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
     prepared.stack = stack;
   }
   if (message) prepared.msg = message;
-  const reserved = new Set(["ts", "level", "event", "fingerprint", "source", "version", "pid", "os", "surface", "component", "error", "error_class", "error_message", "stack", "msg", "message", "space", "task_ref", "decision_ref", "receipt_ref", "turn_id", "machine"]);
+  const reserved = new Set(["ts", "level", "event", "fingerprint", "source", "version", "pid", "os", "surface", "component", "error", "error_class", "error_name", "error_message", "stack", "msg", "message", "space", "task_ref", "decision_ref", "receipt_ref", "turn_id", "machine"]);
   for (const [key, value] of Object.entries(record)) {
     if (!reserved.has(key) && value !== undefined) prepared[key] = typeof value === "string" ? noAnsi(value) : value;
   }
@@ -711,31 +721,52 @@ function writeLogIncoming(state: string, records: Record<string, any>[]): string
   for (const record of records) {
     const name = `${Date.now()}-${process.pid}-${randomBytes(4).toString("hex")}.json`;
     const path = join(incoming, name);
-    writeFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o644 });
+    const tmp = join(incoming, `.${name}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o644 });
+    renameSync(tmp, path);
     files.push(path);
   }
   return files;
 }
 
 function readLogRecords(dir: string, since: number | undefined): Record<string, any>[] {
-  let names: string[] = [];
-  try { names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { return []; }
   const rows: { record: Record<string, any>; index: number }[] = [];
   let index = 0;
-  for (const name of names) {
-    let textValue = "";
-    try { textValue = readFileSync(join(dir, name), "utf8"); } catch { continue; }
+  const take = (record: any) => {
+    if (!record || typeof record !== "object" || Array.isArray(record)) return;
+    if (since !== undefined) {
+      const at = Date.parse(record.ts);
+      if (!Number.isFinite(at) || at < since) return;
+    }
+    rows.push({ record, index: index++ });
+  };
+  const takeLines = (textValue: string) => {
     for (const line of textValue.split("\n")) {
       if (!line.trim()) continue;
       let record: any;
       try { record = JSON.parse(line); } catch { continue; }
-      if (!record || typeof record !== "object" || Array.isArray(record)) continue;
-      if (since !== undefined) {
-        const at = Date.parse(record.ts);
-        if (!Number.isFinite(at) || at < since) continue;
-      }
-      rows.push({ record, index: index++ });
+      take(record);
     }
+  };
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { /* no logs dir yet */ }
+  for (const name of names) {
+    let textValue = "";
+    try { textValue = readFileSync(join(dir, name), "utf8"); } catch { continue; }
+    takeLines(textValue);
+  }
+  // Records spooled while the service was down are still the person's logs: include them even
+  // before the next tick merges them.
+  const incoming = join(dir, "incoming");
+  let spooled: string[] = [];
+  try { spooled = readdirSync(incoming).filter((name) => name.endsWith(".json")).sort(); } catch { /* no spool */ }
+  for (const name of spooled) {
+    let textValue = "";
+    try { textValue = readFileSync(join(incoming, name), "utf8"); } catch { continue; }
+    let parsed: any;
+    try { parsed = JSON.parse(textValue); } catch { continue; }
+    if (Array.isArray(parsed)) for (const item of parsed) take(item);
+    else take(parsed);
   }
   rows.sort((left, right) => {
     const a = Date.parse(left.record.ts);
@@ -854,7 +885,7 @@ function prettyLogRecord(record: Record<string, any>): string {
   }
   if (record.error_class) parts.push(`error=${record.error_class}`);
   parts.push(`fp=${record.fingerprint ?? "-"}`);
-  if (record.msg) parts.push(String(record.msg).replace(/\s+/g, " ").slice(0, 300));
+  if (record.msg) parts.push(String(record.msg).replace(/\s+/g, " "));
   return noAnsi(parts.join(" "));
 }
 
@@ -863,7 +894,7 @@ function prettyCrashGroup(group: Record<string, any>): string {
     group.last_seen ?? "-", `x${group.count}`,
     `first_seen=${group.first_seen ?? "-"}`, `last_seen=${group.last_seen ?? "-"}`,
     group.error_class ?? "-", group.component ?? "-", `fp=${group.fingerprint}`,
-    String(group.msg ?? "").replace(/\s+/g, " ").slice(0, 300),
+    String(group.msg ?? "").replace(/\s+/g, " "),
   ].join(" "));
 }
 

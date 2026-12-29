@@ -113,7 +113,7 @@ describe("the service log sink", () => {
     const stateDir = scratch();
     const file = writeIncoming(stateDir, { source: "mod:collie-files", event: "files.open", msg: "\u001b[32mopen\u001b[0m" });
     expect(existsSync(file)).toBe(true);
-    expect(readdirSync(join(stateDir, "logs", "incoming"))).toHaveLength(1);
+    expect(readdirSync(join(stateDir, "logs", "incoming"))).toEqual([file.split("/").pop()]);
     const dir = join(stateDir, "logs");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "mod-collie-files.jsonl"), "{\"ts\":\"2026-01-01T00:00:00.000Z\",\"event\":\"files.start\",\"source\":\"mod:collie-files\"}\n");
@@ -123,6 +123,16 @@ describe("the service log sink", () => {
     const records = readRecords(stateDir);
     expect(records.map((record) => record.event)).toEqual(["files.start", "files.open"]);
     expect(records[1].msg).toBe("open");
+  });
+
+  test("an unreadable spool file stays in incoming instead of being deleted", () => {
+    const stateDir = scratch();
+    const dir = join(stateDir, "logs", "incoming");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "broken.json"), "{not json");
+    writeIncoming(stateDir, { source: "mod:collie-files", event: "files.open" });
+    expect(mergeIncoming(stateDir)).toBe(1);
+    expect(readdirSync(dir)).toEqual(["broken.json"]);
   });
 
   test("a file over the size cap rotates and rotated records stay readable", () => {
@@ -218,6 +228,45 @@ describe("CollieService log integration", () => {
     expect(groups.every((group) => group.first_seen && group.last_seen)).toBe(true);
   });
 
+  test("selfCheck flattens errors grouped by mod into one crash record per error", async () => {
+    const stateDir = scratch();
+    const service = new CollieService({
+      stateDir, ruleset,
+      agent: { run: async () => [] },
+      runtime: {
+        run: async (file, args) => {
+          if (file === "herdr-app" && args[0] === "status") {
+            return JSON.stringify({ errors: { "collie-broken": ["failed to load", { message: "render exploded" }] } });
+          }
+          return "{}";
+        },
+      },
+    });
+    expect(await service.selfCheck()).toEqual({ errors: 2, recorded: 2 });
+    const crashes = readRecords(stateDir).filter((record) => record.source === "crash");
+    expect(crashes).toHaveLength(2);
+    expect(crashes.map((record) => String(record.msg))).toEqual(["failed to load", "render exploded"]);
+  });
+
+  test("a startup failure before the service exists is written to crashes.jsonl", async () => {
+    const stateDir = scratch();
+    const rulesetPath = join(stateDir, "ruleset.json");
+    writeFileSync(rulesetPath, "{broken ruleset");
+    const child = Bun.spawn([process.execPath, join(REPO, "service", "main.ts")], {
+      env: { ...process.env, HERDR_INBOX_STATE: stateDir, HERDR_INBOX_RULESET: rulesetPath, COLLIE_API_PORT: "0" },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect(code).toBe(1);
+    expect(err).toContain("collie service failed to start");
+    expect(out).toBe("");
+    const crashes = readRecords(stateDir).filter((record) => record.source === "crash");
+    expect(crashes).toHaveLength(1);
+    expect(crashes[0]).toMatchObject({ event: "startup_failed", level: "fatal", error_class: "SyntaxError" });
+  });
+
   test("the service tick merges incoming files and rotates over the cap", async () => {
     const stateDir = scratch();
     const service = new CollieService({
@@ -254,6 +303,10 @@ describe("collie log", () => {
     const record = lines(readFileSync(join(stateDir, "logs", "incoming", incoming[0]), "utf8"))[0];
     expect(record).toMatchObject({ source: "mod:collie-files", event: "files.open", msg: "open" });
     expect(record.ts && record.level === "info" && record.fingerprint && record.version && record.pid).toBeTruthy();
+    // Unmerged spool records are still visible to `collie log` while the service is down.
+    const read = await cli(["log", "--since", "15m", "--json"], { HOME: base });
+    expect(read.code).toBe(0);
+    expect(lines(read.out).map((item) => item.event)).toEqual(["files.open"]);
   });
 
   test("write --json/jsonl, read --since, --crashes and --pretty against a running service", async () => {

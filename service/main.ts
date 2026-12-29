@@ -163,6 +163,9 @@ export interface CollieServiceOptions {
   taskStore?: { dir?: string };
   /** The log sink's per-file size cap in bytes; an env override or 2 MiB by default. */
   log?: { maxBytes?: number };
+  /** The logger the service writes through. The entry point builds it before the service exists
+   *  and installs the crash handlers on it, so a crash while starting up is captured too. */
+  logger?: Logger;
 }
 
 export class CollieService {
@@ -200,7 +203,7 @@ export class CollieService {
   constructor(options: CollieServiceOptions) {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
-    this.log = createLogger(this.stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
+    this.log = options.logger ?? createLogger(this.stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
     const configuredMax = Number(process.env.COLLIE_LOG_MAX_BYTES);
     this.#logMaxBytes = options.log?.maxBytes ?? (Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : LOG_DEFAULT_MAX_BYTES);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
@@ -1084,13 +1087,16 @@ export class CollieService {
   async selfCheck(): Promise<Json> {
     const app = await this.#runtimeJson("herdr-app", ["status"]).catch(() => null);
     const raw = app?.errors;
-    const errors: Json[] = Array.isArray(raw)
-      ? raw
-      : typeof raw === "string" && raw.trim()
-        ? [raw]
-        : raw && typeof raw === "object"
-          ? Object.entries(raw as Json).map(([mod, error]) => (error && typeof error === "object" && !Array.isArray(error) ? { mod, ...(error as Json) } : { mod, error }))
-          : [];
+    const errors: Json[] = [];
+    const add = (value: any, mod?: string): void => {
+      if (value === null || value === undefined) return;
+      if (Array.isArray(value)) { for (const item of value) add(item, mod); return; }
+      if (mod === undefined) { errors.push(value); return; }
+      errors.push(value && typeof value === "object" ? { mod, ...(value as Json) } : { mod, error: value });
+    };
+    if (Array.isArray(raw)) for (const item of raw) add(item);
+    else if (typeof raw === "string" && raw.trim()) add(raw);
+    else if (raw && typeof raw === "object") for (const [mod, error] of Object.entries(raw as Json)) add(error, mod);
     let recorded = 0;
     for (const error of errors) {
       if (error === null || error === undefined || (typeof error === "string" && !error.trim())) continue;
@@ -3000,14 +3006,25 @@ if (import.meta.main) {
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
   const assistantPath = join(configDir, "assistant.json");
-  const service = new CollieService({
-    stateDir,
-    configDir,
-    ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
-    assistant: { settingsPath: assistantPath },
-    taskStore: { dir: process.env.COLLIE_TASK_STORE },
-  });
-  installCrashHandlers(service.log);
+  // Crash capture goes live before anything that can throw: reading the ruleset and constructing
+  // the service are exactly the startup failures that should leave a crash record.
+  const log = createLogger(stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
+  installCrashHandlers(log);
+  let service: CollieService;
+  try {
+    service = new CollieService({
+      stateDir,
+      configDir,
+      logger: log,
+      ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
+      assistant: { settingsPath: assistantPath },
+      taskStore: { dir: process.env.COLLIE_TASK_STORE },
+    });
+  } catch (error) {
+    log.crash("startup_failed", error, { level: "fatal", component: "service" });
+    process.stderr.write(`collie service failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
   await service.refreshSpaces(true).catch((error) => service.log.error("service.spaces_refresh_failed", { msg: `collie spaces refresh failed: ${error instanceof Error ? error.message : error}` }, error));
   // One HTTP API for everything: the CLI's command routes and the ingress route. The service
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an

@@ -150,11 +150,16 @@ export function writeIncoming(stateDir: string, input: Json, defaults: LoggerDef
   const record = normalizeRecord(input, { source: input.source ?? "service", surface: input.surface ?? "cli", ...defaults });
   const name = `${Date.now()}-${process.pid}-${randomBytes(4).toString("hex")}.json`;
   const path = join(dir, name);
-  writeFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o644 });
+  // Write a temp file in the same folder and rename it into place: mergeIncoming never sees a
+  // half-written record, and a merge running at the same time never deletes one mid-write.
+  const tmp = join(dir, `.${name}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o644 });
+  renameSync(tmp, path);
   return path;
 }
 
-/** Append every spooled incoming file to the sink and remove it. Returns how many were merged. */
+/** Append every readable spooled incoming file to the sink and remove it. Returns how many were
+ *  merged. Unreadable files stay in the spool for inspection instead of being deleted. */
 export function mergeIncoming(stateDir: string): number {
   const dir = incomingDir(stateDir);
   let names: string[];
@@ -166,21 +171,24 @@ export function mergeIncoming(stateDir: string): number {
   let merged = 0;
   for (const name of names) {
     const path = join(dir, name);
-    let remove = true;
+    let raw: Json | Json[];
     try {
-      const raw = JSON.parse(readFileSync(path, "utf8"));
-      const items = Array.isArray(raw) ? raw : [raw];
-      for (const item of items) {
-        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-        const source = typeof item.source === "string" && item.source ? item.source : "service";
-        try {
-          appendRecord(stateDir, normalizeRecord(item, { source, surface: item.surface ?? "cli" }));
-          merged += 1;
-        } catch {
-          remove = false;
-        }
+      raw = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      continue;
+    }
+    let remove = true;
+    const items = Array.isArray(raw) ? raw : [raw];
+    for (const item of items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const source = typeof item.source === "string" && item.source ? item.source : "service";
+      try {
+        appendRecord(stateDir, normalizeRecord(item, { source, surface: item.surface ?? "cli" }));
+        merged += 1;
+      } catch {
+        remove = false;
       }
-    } catch { /* an unreadable spool file is dropped rather than blocking the rest */ }
+    }
     if (remove) rmSync(path, { force: true });
   }
   return merged;

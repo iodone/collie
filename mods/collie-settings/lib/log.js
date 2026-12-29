@@ -7,6 +7,7 @@
 
 import * as herdr from "herdr";
 import * as gpuiKit from "gpui-kit";
+import * as gpuiBase from "gpui-base";
 import { buildRecord, ID_KEYS, normalizeError } from "../core/log.js";
 
 const appHome = () => {
@@ -34,6 +35,7 @@ const execFile = (...args) => {
 const cxProxies = new WeakMap();
 const guardedProxies = new WeakSet();
 const reportedErrors = new WeakSet();
+let defaultContext = { mod: "unknown" };
 
 let dropped = 0;
 
@@ -100,7 +102,9 @@ export async function deliver(record) {
   try {
     const dir = INCOMING();
     const name = `${Date.now()}-${Math.floor(Math.random() * 1e9).toString(36)}-${Math.random().toString(16).slice(2, 10)}.json`;
-    const result = await execFile("sh", ["-c", 'mkdir -p "$1" && printf "%s\\n" "$2" > "$1/$3"', "x", dir, payload, name]);
+    // Write a temp file in the same folder and rename it, so the service's merge never sees a
+    // half-written record.
+    const result = await execFile("sh", ["-c", 'mkdir -p "$1" && printf "%s\\n" "$2" > "$1/.tmp-$3" && mv -f "$1/.tmp-$3" "$1/$3"', "x", dir, payload, name]);
     if (result && result.code === 0) return true;
   } catch {
     /* count the drop below */
@@ -140,6 +144,9 @@ export function guard(fn, context = {}, options = {}) {
   const mod = typeof context === "string" ? context : context?.mod ?? "unknown";
   const ctx = contextOf(mod, context);
   const rethrow = Boolean(options && options.rethrow);
+  // Internal helpers (methods a view calls itself) rethrow without reporting: only host entry
+  // points report, so an error the mod catches and shows itself never becomes a crash record.
+  const report = !(options && options.report === false);
   return function guarded(...args) {
     if (isChecking()) return fn.apply(this, args);
     const wrappedArgs = args.map((arg) => (looksLikeCx(arg) ? guardCx(arg, ctx) : arg));
@@ -147,14 +154,14 @@ export function guard(fn, context = {}, options = {}) {
       const result = fn.apply(this, wrappedArgs);
       if (result && typeof result.then === "function") {
         return result.then(undefined, (error) => {
-          if (claimError(error)) void reportCrash(error, ctx);
+          if (report && claimError(error)) void reportCrash(error, ctx);
           if (rethrow) throw error;
           return undefined;
         });
       }
       return result;
     } catch (error) {
-      if (claimError(error)) void reportCrash(error, ctx);
+      if (report && claimError(error)) void reportCrash(error, ctx);
       if (rethrow) throw error;
       return undefined;
     }
@@ -220,6 +227,39 @@ const SYNC_CALLBACK_METHODS = ["when", "hover"];
 const guardStack = [];
 let builderProto = { proto: null, originals: new Map() };
 
+// InputState / TextareaState / EditorState in gpui-base register callbacks with `.on(event, fn)`
+// on each instance (there is no shared prototype to patch). Wrap the constructor once per script
+// build so every state that comes back registers its handlers inside guard() — with the cx
+// argument guarded too — attributed to the context that created it.
+const STATE_NEW_ORIGINAL = Symbol.for("collie.log.stateNewOriginal");
+function wrapStateCtor(ctor) {
+  if (!ctor || typeof ctor.new !== "function") return;
+  const original = ctor.new[STATE_NEW_ORIGINAL] ?? ctor.new;
+  if (typeof original !== "function") return;
+  const wrapped = function wrappedStateNew(...args) {
+    const state = original.apply(this, args);
+    try {
+      if (state && (typeof state === "object" || typeof state === "function") && typeof state.on === "function") {
+        const originalOn = state.on;
+        Object.defineProperty(state, "on", {
+          configurable: true,
+          writable: true,
+          value: function guardedStateOn(event, handler) {
+            if (typeof handler !== "function") return originalOn.call(this, event, handler);
+            const base = guardStack[guardStack.length - 1] ?? defaultContext;
+            const ctx = { ...base, event: `${base.event ?? "input"}.on:${String(event)}` };
+            return originalOn.call(this, event, guard(handler, ctx));
+          },
+        });
+      }
+    } catch { /* a state that refuses an own `on` keeps its native handler */ }
+    return state;
+  };
+  wrapped[STATE_NEW_ORIGINAL] = original;
+  try { ctor.new = wrapped; } catch { /* a frozen host export keeps its own constructor */ }
+}
+for (const name of ["InputState", "TextareaState", "EditorState"]) wrapStateCtor(gpuiBase?.[name]);
+
 function elementProto() {
   if (builderProto.proto) return builderProto.proto;
   try {
@@ -258,7 +298,7 @@ function withElementGuard(context, fn) {
       proto[name] = function guardedSyncCallback(...args) {
         const ctx = guardStack[guardStack.length - 1] ?? context;
         const wrapped = args.map((arg) => typeof arg === "function"
-          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` }, { rethrow: true })
+          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` }, { rethrow: true, report: false })
           : arg);
         return original.apply(this, wrapped);
       };
@@ -277,12 +317,15 @@ function withElementGuard(context, fn) {
 }
 
 /**
- * Wrap a mod's exported View class: init, render, cleanup, every class method and every
- * instance function field run inside guard(); cx.spawn/timer callbacks and cx arguments are
- * guarded too, so callbacks the mod hands to Herdr are covered without touching each call site.
+ * Wrap a mod's exported View class. Host entry points (init, update, render, cleanup, close) report
+ * errors as crash records; internal methods and function fields only rethrow to the enclosing
+ * boundary, so an error the mod catches and shows itself is not a crash. Element callbacks,
+ * InputState `.on` handlers, cx.spawn/timer callbacks and cx arguments are guarded too, so
+ * callbacks the mod hands to Herdr are covered without touching each call site.
  */
 export function guardView(Base, mod, extra = {}) {
   const context = { mod, ...extra };
+  defaultContext = context;
   class Guarded extends Base {
     constructor(...args) {
       super(...args);
@@ -290,24 +333,23 @@ export function guardView(Base, mod, extra = {}) {
         if (key === "constructor") continue;
         const descriptor = Object.getOwnPropertyDescriptor(this, key);
         if (!descriptor || typeof descriptor.value !== "function") continue;
-        const original = descriptor.value;
-        this[key] = guard(function guardedField(...callArgs) {
-          return withElementGuard({ ...context, event: key }, () => original.apply(this, callArgs));
-        }, { ...context, event: key }, { rethrow: true });
+        const guardedOriginal = guard(descriptor.value, { ...context, event: key }, { rethrow: true, report: false });
+        this[key] = function guardedField(...callArgs) {
+          return withElementGuard({ ...context, event: key }, () => guardedOriginal.apply(this, callArgs));
+        };
       }
     }
   }
-  const lifecycle = ["init", "render", "cleanup"];
+  const lifecycle = ["init", "update", "render", "cleanup", "close"];
   for (const name of lifecycle) {
     const original = Base.prototype[name];
     if (typeof original !== "function") continue;
+    const guardedOriginal = guard(original, { ...context, event: name }, { rethrow: true });
     Object.defineProperty(Guarded.prototype, name, {
       configurable: true,
       writable: true,
       value: function guardedLifecycle(...args) {
-        return withElementGuard({ ...context, event: name }, () => (
-          guard(original, { ...context, event: name }, { rethrow: true }).apply(this, args)
-        ));
+        return withElementGuard({ ...context, event: name }, () => guardedOriginal.apply(this, args));
       },
     });
   }
@@ -320,14 +362,12 @@ export function guardView(Base, mod, extra = {}) {
       const descriptor = Object.getOwnPropertyDescriptor(proto, key);
       if (!descriptor || typeof descriptor.value !== "function") continue;
       seen.add(key);
-      const original = descriptor.value;
+      const guardedOriginal = guard(descriptor.value, { ...context, event: key }, { rethrow: true, report: false });
       Object.defineProperty(Guarded.prototype, key, {
         configurable: true,
         writable: true,
         value: function guardedMethod(...args) {
-          return withElementGuard({ ...context, event: key }, () => (
-            guard(original, { ...context, event: key }, { rethrow: true }).apply(this, args)
-          ));
+          return withElementGuard({ ...context, event: key }, () => guardedOriginal.apply(this, args));
         },
       });
     }

@@ -21,9 +21,21 @@ class FakeElement {
   child() { return this; }
 }
 mock.module("gpui-kit", () => ({ View: class {}, div: () => new FakeElement(), svg: () => new FakeElement() }));
-mock.module("gpui-base", () => ({ v_flex: () => ({}) }));
+function fakeInputState() {
+  const handlers = {};
+  return {
+    on(event, handler) { handlers[event] = handler; return true; },
+    fire(event, ...args) { return handlers[event]?.(...args); },
+  };
+}
+mock.module("gpui-base", () => ({
+  v_flex: () => ({}),
+  InputState: { new: () => fakeInputState() },
+  TextareaState: { new: () => fakeInputState() },
+}));
 
 const { guard, guardView, modLog } = await import("../lib/log.js");
+const { TextareaState } = await import("gpui-base");
 mock.restore();
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -94,7 +106,7 @@ describe("the shared mod log guard", () => {
     expect(record.fingerprint).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  test("guardView wraps lifecycle methods, inline render handlers and cx callbacks", async () => {
+  test("guardView reports lifecycle errors, inline render handlers and cx callbacks", async () => {
     state.execs = [];
     class Demo extends Object {
       init() { this.ready = true; }
@@ -104,7 +116,6 @@ describe("the shared mod log guard", () => {
         state.element = element;
         return element;
       }
-      boom() { throw new RangeError("method boom 3"); }
       spawnThrough(cx) { return cx.spawn(async () => { throw new Error("spawn boom 4"); }); }
     }
     const Guarded = guardView(Demo, "collie-demo");
@@ -112,11 +123,6 @@ describe("the shared mod log guard", () => {
     view.init();
     expect(view.ready).toBe(true);
 
-    expect(() => view.boom()).toThrow("method boom 3");
-    await settle();
-    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "RangeError", event: "boom" });
-
-    state.execs = [];
     const original = FakeElement.prototype.on_click;
     view.render();
     expect(FakeElement.prototype.on_click).toBe(original);
@@ -131,8 +137,22 @@ describe("the shared mod log guard", () => {
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "spawnThrough.spawn" });
   });
 
-  test("a crash through nested guarded calls is reported once", async () => {
+  test("an error the mod catches internally is not a crash, while an escaping one is reported once", async () => {
     state.execs = [];
+    class Handled extends Object {
+      render() {
+        try { this.fail(); } catch { /* the card shows it */ }
+        return new FakeElement();
+      }
+      fail() { throw new Error("handled local failure"); }
+    }
+    const HandledView = guardView(Handled, "collie-demo");
+    const handled = new HandledView();
+    expect(handled.render()).toBeInstanceOf(FakeElement);
+    expect(() => handled.fail()).toThrow("handled local failure");
+    await settle();
+    expect(state.execs).toHaveLength(0);
+
     class Nested extends Object {
       render() { return this.boom(); }
       boom() { throw new Error("nested boom 6"); }
@@ -147,13 +167,41 @@ describe("the shared mod log guard", () => {
     expect(() => view.render()).toThrow("nested boom 6");
     await settle();
     expect(state.execs).toHaveLength(1);
-    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "boom" });
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "render" });
 
     state.execs = [];
     const cx = { spawn(body) { return body({}); }, notify() {} };
-    await view.spawnVia(cx);
+    await view.spawnVia(cx).catch(() => {});
     await settle();
     expect(state.execs).toHaveLength(1);
-    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "boom" });
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "spawnVia.spawn" });
+  });
+
+  test("InputState and TextareaState .on handlers are guarded, including their cx", async () => {
+    state.execs = [];
+    class WithInput extends Object {
+      init() {
+        this.box = TextareaState.new({ placeholder: "" });
+        this.box.on("change", (_event, cx) => {
+          cx.spawn(async () => { throw new URIError("bad uri %"); });
+        });
+        this.box.on("submit", () => { throw new Error("submit boom 7"); });
+      }
+      render() { return new FakeElement(); }
+    }
+    const Guarded = guardView(WithInput, "collie-demo");
+    const view = new Guarded();
+    view.init();
+    const cx = { spawn(body) { return body({}); }, notify() {} };
+    expect(() => view.box.fire("change", {}, cx)).not.toThrow();
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "URIError" });
+
+    state.execs = [];
+    expect(() => view.box.fire("submit", {}, cx)).not.toThrow();
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({
+      source: "crash", error_class: "Error", event: "init.on:submit", component: "mod:collie-demo",
+    });
   });
 });
