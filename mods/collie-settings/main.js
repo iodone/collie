@@ -62,6 +62,8 @@ export default class InboxSettings extends View {
     this.modelSigs = new Map();
     this.policyMax = null;
     this.connectionInputs = {};
+    this.sourceInputs = {};
+    this.sourceDirty = new Set();
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
@@ -448,6 +450,28 @@ export default class InboxSettings extends View {
       token.on("submit", (_e, cx) => save(cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
+    for (const name of Object.keys(this.sourceInputs)) {
+      if (!(this.ingressState.sources ?? {})[name]) {
+        delete this.sourceInputs[name];
+        this.sourceDirty.delete(name);
+      }
+    }
+    for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
+      const existing = this.sourceInputs[name];
+      if (existing) {
+        // A refresh never overwrites an edit the person has not saved yet.
+        if (!this.sourceDirty.has(name) && existing.since.content().text !== String(source.since ?? "")) {
+          existing.since.set_value(source.since ?? "");
+        }
+        continue;
+      }
+      const since = InputState.new({ placeholder: "2026-12-01T00:00:00Z" });
+      const replaySince = InputState.new({ placeholder: "since (ISO)" });
+      const replayUntil = InputState.new({ placeholder: "until (ISO)" });
+      since.set_value(source.since ?? "");
+      since.on("change", (_e, cx) => { this.sourceDirty.add(name); cx.notify(); });
+      this.sourceInputs[name] = { since, replaySince, replayUntil };
+    }
   }
 
   saveConnection(name, patch, cx) {
@@ -538,6 +562,7 @@ export default class InboxSettings extends View {
         };
         this.sourceError = null;
         this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
+        this.ensureIngressInputs();
         this.saveIngress({ source: repo, value: source }, cx);
         this.newSource.set_value("");
       } catch (error) { this.sourceError = String(error?.message ?? error); }
@@ -668,6 +693,51 @@ export default class InboxSettings extends View {
     });
   }
 
+  /** Save the source's one-time backfill window; an empty field clears it. */
+  saveSourceSince(name, cx) {
+    const inputs = this.sourceInputs[name];
+    const since = inputs?.since.content().text.trim() ?? "";
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/settings/workspace/write", { kind: "ingress", source: name, value: { since: since || null } });
+        this.sourceDirty.delete(name);
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
+  }
+
+  /** Pause or resume automatic polling for one source. */
+  togglePause(name, cx) {
+    const source = this.ingressState.sources?.[name];
+    if (!source) return;
+    const paused = !source.paused;
+    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: { ...source, paused } } };
+    this.saveSource(name, { paused }, cx);
+    cx.notify();
+  }
+
+  /** Poll one source over an explicit window, without changing its steady-state window. */
+  replayNow(name, cx) {
+    const inputs = this.sourceInputs[name];
+    const since = inputs?.replaySince.content().text.trim() ?? "";
+    const until = inputs?.replayUntil.content().text.trim() ?? "";
+    this.polling = name;
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/source/poll", { name, ...(since ? { since } : {}), ...(until ? { until } : {}) });
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+      } finally {
+        this.polling = null;
+      }
+      cx.notify();
+    });
+  }
+
   spaceOfRepo(...args) { return spaceOfRepo(this, ...args); }
 
   routedRepos(...args) { return routedRepos(this, ...args); }
@@ -699,6 +769,8 @@ export default class InboxSettings extends View {
   removeSource(name, cx) {
     const sources = { ...(this.ingressState.sources ?? {}) };
     delete sources[name];
+    delete this.sourceInputs[name];
+    this.sourceDirty.delete(name);
     this.ingressState = { ...this.ingressState, sources };
     this.saveIngress({ source: name, value: null }, cx);
     cx.notify();

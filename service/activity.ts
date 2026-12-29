@@ -5,14 +5,36 @@ type Json = Record<string, any>;
 
 export type ActivityCounts = { accepted: number; merged: number; duplicate: number; recorded: number; dismissed: number; refused: number };
 /** What polling has seen of one source. Nothing here steers a poll: it is what the page shows. */
-export type SourceActivity = { last_polled_at: string | null; last_event_at: string | null; last_error: string | null; counts: ActivityCounts };
+export type SourceActivity = {
+  last_polled_at: string | null;
+  last_event_at: string | null;
+  last_error: string | null;
+  counts: ActivityCounts;
+  /** How many polls in a row failed, and when the current run of failures started. */
+  consecutive_failures: number;
+  first_failure_at: string | null;
+};
 /** What one native client has sent. */
 export type ClientActivity = { last_event_at: string | null; last_error: string | null; counts: ActivityCounts };
 export type IngressActivity = { sources: Record<string, SourceActivity>; clients: Record<string, ClientActivity> };
 
 const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 0, recorded: 0, dismissed: 0, refused: 0 });
-export const emptySourceActivity = (): SourceActivity => ({ last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts() });
+export const emptySourceActivity = (): SourceActivity => ({
+  last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts(),
+  consecutive_failures: 0, first_failure_at: null,
+});
 export const emptyClientActivity = (): ClientActivity => ({ last_event_at: null, last_error: null, counts: emptyCounts() });
+
+/** One poll's outcome for the health line: a failure adds to the run, a good poll clears it. */
+export function markPollHealth(record: Pick<SourceActivity, "consecutive_failures" | "first_failure_at">, ok: boolean, at: string): void {
+  if (ok) {
+    record.consecutive_failures = 0;
+    record.first_failure_at = null;
+    return;
+  }
+  record.consecutive_failures = (record.consecutive_failures ?? 0) + 1;
+  record.first_failure_at = record.first_failure_at ?? at;
+}
 
 /** What polling has seen, as the database holds it: two memos, sources and clients. */
 export function readActivity(db: Database): IngressActivity {

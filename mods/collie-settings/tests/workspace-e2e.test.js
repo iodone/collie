@@ -142,7 +142,10 @@ async function answer(argv) {
     for (const item of payloads) {
       posted.push(item);
       if (route === "/v1/secret") await service.writeSecret(item);
-      else if (route === "/source/poll") await service.pollSources(item.name);
+      else if (route === "/source/poll") await service.pollSources(item.name, {
+        ...(item.since ? { since: item.since } : {}),
+        ...(item.until ? { until: item.until } : {}),
+      });
       else await service.writeWorkspaceSetting(item);
     }
     await service.refreshSettingsSnapshot();
@@ -762,6 +765,77 @@ describe("Settings › Connections", () => {
     expect(status).toBeDefined();
     expect(status).toContain("accepted 1");
     expect(status).toContain("duplicate 0");
+  });
+
+  test("a source's since marks unsaved and saves; Pause and Replay reach the service", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+
+    // Save is grey while nothing changed; typing marks the field unsaved and enables it.
+    expect(byId("ingress-since-save-miergo-mrs")).not.toBeNull();
+    expect(byId("ingress-since-save-miergo-mrs").props.opacity).toBe(0.5);
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(false);
+    view.sourceInputs["miergo-mrs"].since.set_value("2026-12-01T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].since.emit("change", cx);
+    await settle();
+    expect(byId("ingress-since-save-miergo-mrs").props.opacity).not.toBe(0.5);
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(true);
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBeUndefined();
+    await click("ingress-since-save-miergo-mrs");
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
+    expect(view.ingressState.sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(false);
+
+    // Pause writes the flag; the row says paused and offers Resume.
+    await click("ingress-pause-miergo-mrs");
+    expect(queued().at(-1)).toMatchObject({ kind: "ingress", source: "miergo-mrs", value: { paused: true } });
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].paused).toBe(true);
+    await tick();
+    expect(texts()).toContain("Resume");
+    expect(texts().some((text) => typeof text === "string" && text.includes("paused"))).toBe(true);
+
+    // Replay posts the explicit window; Poll now without a window does not carry one.
+    view.sourceInputs["miergo-mrs"].replaySince.set_value("2026-12-01T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].replayUntil.set_value("2026-12-02T00:00:00.000Z");
+    await click("ingress-replay-miergo-mrs");
+    expect(queued().at(-1)).toEqual({
+      name: "miergo-mrs", since: "2026-12-01T00:00:00.000Z", until: "2026-12-02T00:00:00.000Z",
+    });
+    await tick();
+    await click("ingress-poll-miergo-mrs");
+    expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
+  });
+
+  test("a failing source shows consecutive failures and when the first one started", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4" } },
+      sources: {
+        "no-token": {
+          connection: "gitlab-internal", repos: ["olap/miergo"], kinds: ["merge_request"],
+          states: ["opened"], space: "alpha",
+        },
+      },
+    }, null, 2));
+    await service.refreshSettingsSnapshot();
+    await service.pollSources("no-token");
+    await service.pollSources("no-token");
+    const health = service.ingressView().activity.sources["no-token"];
+    expect(health.consecutive_failures).toBe(2);
+    expect(typeof health.first_failure_at).toBe("string");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+    expect(texts().some((text) => typeof text === "string" && text.includes("failing 2× since"))).toBe(true);
+    expect(service.sourceList().sources[0]).toMatchObject({
+      name: "no-token", activity: expect.objectContaining({ consecutive_failures: 2 }),
+    });
   });
 
   test("Push lists apps as rows with a copy and a remove icon, and New adds one in place", async () => {

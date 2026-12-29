@@ -45,8 +45,8 @@ import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Ve
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
-import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
-import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity } from "./activity.ts";
+import { parseEvery, pollSource, type Fetcher, type PollWindow } from "./poll.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList as spaceListOf, writeSpaces, type SpaceRegistry } from "./spaces.ts";
@@ -700,18 +700,30 @@ export class CollieService {
    * Read every source that is due, once. What a poll saw is remembered only once the pipeline has
    * taken the Message, so a judgment that threw does not make the next poll call it unchanged.
    */
-  async pollSources(force?: string): Promise<Json> {
+  async pollSources(force?: string, window?: PollWindow): Promise<Json> {
     const config = loadIngressConfig(this.configDir);
     const activity = readActivity(this.db);
     const state = activity.sources;
     const now = (this.#options.now ?? (() => new Date()))();
+    const replay = window && (window.since !== undefined || window.until !== undefined) ? window : undefined;
+    if (replay?.since !== undefined && !Number.isFinite(Date.parse(replay.since))) throw new Error(`since is not a valid timestamp: ${replay.since}`);
+    if (replay?.until !== undefined && !Number.isFinite(Date.parse(replay.until))) throw new Error(`until is not a valid timestamp: ${replay.until}`);
+    if (replay?.since !== undefined && replay.until !== undefined && Date.parse(replay.until) < Date.parse(replay.since)) throw new Error("until is before since");
     const polled: Json = {};
     for (const [name, source] of Object.entries(config.sources)) {
-      if (source.enabled === false) continue;
       if (force && force !== name) continue;
+      if (source.enabled === false) {
+        polled[name] = { skipped: "disabled" };
+        continue;
+      }
+      const manual = Boolean(force) || Boolean(replay);
+      if (source.paused === true && !manual) {
+        polled[name] = { skipped: "paused" };
+        continue;
+      }
       const record = state[name] ?? emptySourceActivity();
       const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
-      if (!force && !due) continue;
+      if (!manual && !due) continue;
       record.last_polled_at = now.toISOString();
       const connection = config.connections[source.connection ?? ""];
       const token = connection ? credentialOf(connection) : "";
@@ -719,6 +731,7 @@ export class CollieService {
         record.last_error = !connection || connection.enabled === false
           ? `source names no enabled connection (${source.connection ?? "none"})`
           : `connection ${source.connection} has no token in the vault (token_ref)`;
+        markPollHealth(record, false, now.toISOString());
         state[name] = record;
         polled[name] = { error: record.last_error };
         continue;
@@ -726,6 +739,8 @@ export class CollieService {
       const result = await pollSource({
         connection, source, token, stateDir: this.stateDir, db: this.db, now, every: config.poll?.every,
         fetchItems: this.#options.poll?.fetchItems, name,
+        ...(replay?.since !== undefined ? { since: replay.since } : {}),
+        ...(replay?.until !== undefined ? { until: replay.until } : {}),
       });
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
@@ -745,11 +760,18 @@ export class CollieService {
       }
       const rememberedState = readPollState(this.db, name);
       rememberSightings(rememberedState, accepted);
+      // The backfill is done only when the poll's read had no errors: a failure leaves `since` in
+      // place for the next poll to retry.
+      if (result.window.backfill && result.errors.length === 0 && typeof source.since === "string") rememberedState.since_applied = source.since;
       writePollState(this.db, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      markPollHealth(record, record.last_error === null, now.toISOString());
       state[name] = record;
-      polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
+      polled[name] = {
+        events: result.events.length, refused: result.refused.length, errors: result.errors,
+        since: result.window.since, until: result.window.until,
+      };
     }
     writeActivity(this.db, activity);
     // The page reads the snapshot: a poll that just ran must show up there without waiting.
@@ -836,6 +858,33 @@ export class CollieService {
     };
   }
 
+  /** Every source: what it reads, its one-time backfill window, whether it is paused, and its health. */
+  sourceList(): Json {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.db).sources;
+    return {
+      sources: Object.entries(config.sources).map(([name, source]) => {
+        const polled = readPollState(this.db, name);
+        const since = typeof source.since === "string" && source.since ? source.since : null;
+        return {
+          name,
+          connection: source.connection ?? null,
+          repos: source.repos ?? [],
+          kinds: source.kinds ?? [],
+          states: source.states ?? [],
+          space: source.space ?? null,
+          space_map: source.space_map ?? {},
+          since,
+          since_applied: polled.since_applied ?? null,
+          backfill_pending: Boolean(since) && polled.since_applied !== since,
+          paused: source.paused === true,
+          enabled: source.enabled !== false,
+          activity: activity[name] ?? null,
+        };
+      }),
+    };
+  }
+
   /** What one app did, for the Push page: counts, the last event and the last refusal. */
   recordAppActivity(name: string, status: string, error: string | null = null): void {
     const activity = readActivity(this.db);
@@ -919,7 +968,26 @@ export class CollieService {
         if (input.value === null || input.value === undefined) delete group[name];
         // A partial update keeps what it does not name: writing a connection must not drop its
         // token_ref, and writing a source must not drop its repositories.
-        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
+        else {
+          const patch = input.value as Json;
+          const value: Json = { ...(group[name] ?? {}), ...patch };
+          if (group === next.sources) {
+            if (Object.prototype.hasOwnProperty.call(patch, "since")) {
+              if (patch.since === null || patch.since === "") delete value.since;
+              else if (typeof patch.since !== "string") throw new Error("since must be an ISO timestamp");
+              else {
+                const since = patch.since.trim();
+                if (!since) delete value.since;
+                else if (!Number.isFinite(Date.parse(since))) throw new Error(`since must be an ISO timestamp, got ${since}`);
+                else value.since = since;
+              }
+            }
+            if (Object.prototype.hasOwnProperty.call(patch, "paused") && typeof patch.paused !== "boolean") {
+              throw new Error("paused must be true or false");
+            }
+          }
+          group[name] = value;
+        }
       }
     }
     this.#writeJson(path, next);

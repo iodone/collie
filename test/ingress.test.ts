@@ -190,10 +190,162 @@ describe("pull sources", () => {
       expect(reads).toBe(0);
       expect(result.polled["miergo-mrs"].error).toContain("no token in the vault");
       expect(service.ledger.inputs).toHaveLength(0);
+      expect(service.ingressView().activity.sources["miergo-mrs"]).toMatchObject({
+        consecutive_failures: 1, first_failure_at: expect.any(String),
+      });
     } finally {
       if (previous === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previous;
       rmSync(dir, { recursive: true, force: true });
       rmSync(vault, { recursive: true, force: true });
     }
+  });
+});
+
+describe("backfill, replay, pause and health", () => {
+  const withVault = async <T>(run: (dir: string) => Promise<T>): Promise<T> => {
+    const dir = scratch("collie-poll-window-");
+    const vault = scratch("collie-vault-window-");
+    const previous = process.env.COLLIE_SECRETS_HOME;
+    process.env.COLLIE_SECRETS_HOME = vault;
+    try {
+      writeFileSync(join(vault, "vault.json"), JSON.stringify({ version: 1, secrets: { "gitlab-readonly": "tok" } }));
+      return await run(dir);
+    } finally {
+      if (previous === undefined) delete process.env.COLLIE_SECRETS_HOME; else process.env.COLLIE_SECRETS_HOME = previous;
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(vault, { recursive: true, force: true });
+    }
+  };
+
+  test("a source with since reads only that window once, then returns to the steady lookback", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since } },
+      }));
+      const urls: string[] = [];
+      const old = { ...item, iid: 1, updated_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z" };
+      const inside = { ...item, iid: 2, updated_at: "2026-12-06T00:00:00.000Z", created_at: "2026-12-06T00:00:00.000Z" };
+      let clock = new Date("2026-12-07T12:00:00.000Z");
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => clock,
+        poll: { fetchItems: async (url) => { urls.push(url); return [old, inside]; } },
+      });
+
+      // Before the first poll: since is configured and the backfill has not run yet.
+      expect(service.sourceList().sources[0]).toMatchObject({
+        name: "miergo-mrs", since, since_applied: null, backfill_pending: true, paused: false,
+      });
+      const first = await service.pollSources();
+      expect(urls[0]).toContain(`updated_after=${encodeURIComponent(since)}`);
+      expect(first.polled["miergo-mrs"]).toMatchObject({ events: 1, since });
+      // Only the object inside [since, now] was read: the older one was filtered out.
+      expect(service.ledger.inputs).toHaveLength(1);
+      expect(service.ledger.inputs[0].key).toContain("olap/miergo!2@2026-12-06T00:00:00.000Z");
+      expect(service.sourceList().sources[0]).toMatchObject({ since, since_applied: since, backfill_pending: false });
+
+      // The next poll is due two minutes later and reads the steady-state lookback (5m), not since.
+      clock = new Date("2026-12-07T12:02:00.000Z");
+      urls.length = 0;
+      const second = await service.pollSources();
+      const lookback = "2026-12-07T11:57:00.000Z";
+      expect(second.polled["miergo-mrs"].since).toBe(lookback);
+      expect(urls[0]).toContain(`updated_after=${encodeURIComponent(lookback)}`);
+    });
+  });
+
+  test("an explicit poll window reads only [since, until] and leaves the source's since alone", async () => {
+    await withVault(async (dir) => {
+      const sourceSince = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since: sourceSince } },
+      }));
+      const early = { ...item, iid: 1, updated_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z" };
+      const middle = { ...item, iid: 2, updated_at: "2026-12-06T00:00:00.000Z", created_at: "2026-12-06T00:00:00.000Z" };
+      const late = { ...item, iid: 3, updated_at: "2026-12-09T00:00:00.000Z", created_at: "2026-12-09T00:00:00.000Z" };
+      const urls: string[] = [];
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => new Date("2026-12-10T00:00:00.000Z"),
+        poll: { fetchItems: async (url) => { urls.push(url); return [early, middle, late]; } },
+      });
+
+      const replayed = await service.pollSources("miergo-mrs", {
+        since: "2026-12-05T00:00:00.000Z", until: "2026-12-07T00:00:00.000Z",
+      });
+      expect(urls[0]).toContain(`updated_after=${encodeURIComponent("2026-12-05T00:00:00.000Z")}`);
+      expect(replayed.polled["miergo-mrs"]).toMatchObject({
+        events: 1, since: "2026-12-05T00:00:00.000Z", until: "2026-12-07T00:00:00.000Z",
+      });
+      expect(service.ledger.inputs.map((input) => input.key)).toEqual(["olap/miergo!2@2026-12-06T00:00:00.000Z"]);
+      // An explicit replay is not the backfill: the source's own since still runs first.
+      expect(service.sourceList().sources[0]).toMatchObject({ since: sourceSince, since_applied: null, backfill_pending: true });
+
+      await expect(service.pollSources("miergo-mrs", { since: "not-a-time" })).rejects.toThrow("since is not a valid timestamp");
+      await expect(service.pollSources("miergo-mrs", {
+        since: "2026-12-09T00:00:00.000Z", until: "2026-12-05T00:00:00.000Z",
+      })).rejects.toThrow("until is before since");
+    });
+  });
+
+  test("a paused source is skipped by the tick and says so, but an explicit poll still runs", async () => {
+    await withVault(async (dir) => {
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, paused: true } },
+      }));
+      let reads = 0;
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        poll: { fetchItems: async () => { reads += 1; return [item]; } },
+      });
+      const tick = await service.pollSources();
+      expect(tick.polled["miergo-mrs"]).toEqual({ skipped: "paused" });
+      expect(reads).toBe(0);
+      expect(service.sourceList().sources[0]).toMatchObject({ name: "miergo-mrs", paused: true });
+
+      const explicit = await service.pollSources("miergo-mrs");
+      expect(reads).toBe(1);
+      expect(explicit.polled["miergo-mrs"]).toMatchObject({ events: 1 });
+    });
+  });
+
+  test("consecutive failures count up with their first time, and a good poll clears them", async () => {
+    await withVault(async (dir) => {
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": source },
+      }));
+      let fail = true;
+      let clock = new Date("2026-12-07T12:00:00.000Z");
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => clock,
+        poll: { fetchItems: async () => { if (fail) throw new Error("provider down"); return [item]; } },
+      });
+
+      await service.pollSources("miergo-mrs");
+      let health = service.ingressView().activity.sources["miergo-mrs"];
+      expect(health).toMatchObject({
+        consecutive_failures: 1, first_failure_at: "2026-12-07T12:00:00.000Z",
+      });
+      expect(health.last_error).toContain("provider down");
+
+      clock = new Date("2026-12-07T12:10:00.000Z");
+      await service.pollSources("miergo-mrs");
+      health = service.ingressView().activity.sources["miergo-mrs"];
+      expect(health).toMatchObject({
+        consecutive_failures: 2, first_failure_at: "2026-12-07T12:00:00.000Z",
+      });
+
+      fail = false;
+      clock = new Date("2026-12-07T12:20:00.000Z");
+      await service.pollSources("miergo-mrs");
+      health = service.ingressView().activity.sources["miergo-mrs"];
+      expect(health).toMatchObject({ consecutive_failures: 0, first_failure_at: null, last_error: null });
+    });
   });
 });

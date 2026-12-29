@@ -29,6 +29,10 @@ export type SourceConfig = {
   repos?: string[];
   states?: string[];
   every?: string;
+  /** Backfill window: only the first poll reads from here; the steady-state lookback follows. */
+  since?: string;
+  /** Paused sources are skipped by the automatic tick; an explicit poll still runs. */
+  paused?: boolean;
   space?: string;
   space_map?: Record<string, string>;
   /** Declared, never inferred: where a repository this source reads lives on this machine. */

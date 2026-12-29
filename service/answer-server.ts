@@ -67,6 +67,7 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
       ["/v1/collaboration", () => service.collaboration.snapshot()],
       ["/spaces", () => ({ spaces: service.spaceList() })],
       ["/apps", () => service.appList()],
+      ["/sources", () => service.sourceList()],
       ["/ingress", () => service.ingressView()],
       ["/inbox/show", (_input, query) => service.inboxShow({ decision: query.get("decision") ?? undefined, item: query.get("item") ?? undefined })],
       ["/message/read", (_input, query) => service.messageRead(query.get("ref") ?? "")],
@@ -82,7 +83,13 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
       ["/settings/machines", (_input, query) => service.machineSettings({ machine: query.get("machine") ?? undefined })],
     ]),
     post: new Map<string, Answer>([
-      ["/source/poll", (input) => service.pollSources(typeof input.name === "string" ? input.name : undefined)],
+      ["/source/poll", (input) => service.pollSources(
+        typeof input.name === "string" ? input.name : undefined,
+        {
+          ...(typeof input.since === "string" && input.since.trim() ? { since: input.since.trim() } : {}),
+          ...(typeof input.until === "string" && input.until.trim() ? { until: input.until.trim() } : {}),
+        },
+      )],
       ["/app", (input) => service.createApp({ name: input.name, space: input.space })],
       ["/app/rotate", (input) => service.rotateApp(input.name)],
       ["/app/remove", (input) => service.removeApp(input.name)],

@@ -98,6 +98,32 @@ describe("Assistant invocation errors", () => {
 describe("The one door", () => {
 });
 
+describe("Source polling routes", () => {
+  test("POST /source/poll forwards the name and the since/until window; GET /sources lists sources", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-source-poll-route-"));
+    paths.push(dir);
+    const calls: unknown[] = [];
+    const service = {
+      stateDir: dir,
+      pollSources: async (name?: string, window?: unknown) => { calls.push({ name, window }); return { polled: {} }; },
+      sourceList: () => ({ sources: [{ name: "miergo-mrs", since: "2026-12-01T00:00:00Z" }] }),
+    // Partial service double: only the source routes are exercised here.
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service);
+    servers.push(server);
+
+    const polled = await post(base, {
+      name: "miergo-mrs", since: "2026-12-01T00:00:00Z", until: "2026-12-02T00:00:00Z",
+    }, "/source/poll");
+    expect(polled).toEqual({ status: 200, body: { polled: {} } });
+    expect(calls).toEqual([{ name: "miergo-mrs", window: { since: "2026-12-01T00:00:00Z", until: "2026-12-02T00:00:00Z" } }]);
+
+    expect(await get(base, "/sources")).toEqual({
+      status: 200, body: { sources: [{ name: "miergo-mrs", since: "2026-12-01T00:00:00Z" }] },
+    });
+  });
+});
+
 describe("Service-owned Task command transport", () => {
   test("POST /task forwards the command to the service's own task layer", async () => {
     const dir = mkdtempSync(join(tmpdir(), "collie-task-http-"));

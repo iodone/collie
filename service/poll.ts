@@ -160,7 +160,13 @@ const httpFetch: Fetcher = async (url, headers) => {
   return Array.isArray(payload) ? payload : [];
 };
 
-export type PollResult = { events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[] };
+export type PollWindow = { since?: string; until?: string };
+
+export type PollResult = {
+  events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[];
+  /** The read window this poll used, and whether it came from the source's one-time `since`. */
+  window: { since: string; until: string | null; backfill: boolean };
+};
 
 /**
  * Read one source once: every repository, every kind, every state. What is remembered between
@@ -170,6 +176,8 @@ export type PollResult = { events: Json[]; refused: string[]; errors: string[]; 
 export async function pollSource(input: {
   connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; db: Database; now: Date;
   every?: string; provider?: string; fetchItems?: Fetcher;
+  /** Explicit replay window; when absent, a source's unused `since` is read once. */
+  since?: string; until?: string;
   /** The source's name in sources.json; its remembered objects live under that name. */
   name?: string;
 }): Promise<PollResult> {
@@ -177,16 +185,39 @@ export async function pollSource(input: {
   const provider = input.provider ?? connection.provider ?? "gitlab";
   const fetchItems = input.fetchItems ?? httpFetch;
   const stateName = input.name ?? provider;
-  const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
-  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], remembered: [] };
   const system = providerFor(provider);
-  const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
-  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], remembered: [] };
-  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
-  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [] };
-  const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
-  const headers = system.headers(token);
   const state = readPollState(db, stateName);
+  // A source's `since` is a one-time backfill: once that exact since has been read successfully,
+  // the source returns to the steady-state lookback. An explicit poll window overrides it.
+  const backfill = input.since !== undefined ? undefined
+    : typeof source.since === "string" && source.since && state.since_applied !== source.since ? source.since : undefined;
+  const explicitSince = input.since ?? backfill;
+  const since = explicitSince ?? new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
+  const window = { since, until: input.until ?? null, backfill: backfill !== undefined };
+  const failed = (message: string): PollResult => ({ events: [], refused: [], errors: [message], remembered: [], window });
+  if (explicitSince !== undefined && !Number.isFinite(Date.parse(explicitSince))) return failed(`since is not a valid timestamp: ${explicitSince}`);
+  if (input.until !== undefined && !Number.isFinite(Date.parse(input.until))) return failed(`until is not a valid timestamp: ${input.until}`);
+  if (explicitSince !== undefined && input.until !== undefined && Date.parse(input.until) < Date.parse(explicitSince)) return failed("until is before since");
+  const sinceMs = explicitSince !== undefined ? Date.parse(explicitSince) : null;
+  const untilMs = input.until !== undefined ? Date.parse(input.until) : null;
+  // The provider filters by `since` where it can; the window is also enforced here so a provider
+  // that ignores a bound (or a replay's `until`) still reads exactly the requested objects.
+  const inWindow = (item: Json): boolean => {
+    if (sinceMs === null && untilMs === null) return true;
+    const updated = system.read(item).updated_at;
+    const at = typeof updated === "string" ? Date.parse(updated) : NaN;
+    if (!Number.isFinite(at)) return true;
+    if (sinceMs !== null && at < sinceMs) return false;
+    if (untilMs !== null && at > untilMs) return false;
+    return true;
+  };
+  const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
+  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], remembered: [], window };
+  const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
+  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], remembered: [], window };
+  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
+  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [], window };
+  const headers = system.headers(token);
   const remembered: Sighting[] = [];
   const events: Json[] = [];
   const refused: string[] = [];
@@ -209,7 +240,7 @@ export async function pollSource(input: {
               catch { return []; }
             }))).flat()
           : items;
-        for (const item of objects) {
+        for (const item of objects.filter(inWindow)) {
           const objectId = objectIdFor(repo, kind, system.read(item).iid);
           const built = buildEvent({
             connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,
@@ -227,5 +258,5 @@ export async function pollSource(input: {
       }
     }
   }
-  return { events, refused, errors, remembered };
+  return { events, refused, errors, remembered, window };
 }

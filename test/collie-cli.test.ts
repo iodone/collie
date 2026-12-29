@@ -189,4 +189,23 @@ describe("collie, the command line", () => {
     expect(result.code).toBe(2);
     expect(result.err).toContain("invalid choice");
   });
+
+  test("source list shows each source's since and pause state", async () => {
+    mkdirSync(join(base, "config"), { recursive: true });
+    writeFileSync(join(base, "config", "sources.json"), JSON.stringify({
+      connections: { gitlab: { provider: "gitlab", api_base_url: "https://git.example/api/v4", token_ref: "tok" } },
+      sources: {
+        "miergo-mrs": {
+          connection: "gitlab", repos: ["olap/miergo"], kinds: ["merge_request"],
+          since: "2026-12-01T00:00:00.000Z", paused: true,
+        },
+      },
+    }));
+    const result = await cli(["source", "list"]);
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out).sources).toEqual([expect.objectContaining({
+      name: "miergo-mrs", since: "2026-12-01T00:00:00.000Z", paused: true, backfill_pending: true,
+    })]);
+  });
 });
