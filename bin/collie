@@ -344,10 +344,11 @@ async function questionCommand(root: string, state: string | undefined, args: st
 }
 
 async function replyCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
-  const { flags } = parseArgs(args, {
+  const { flags, words } = parseArgs(args, {
     value: ["--root", "--state-dir", "--space", "--request-id", "--task", "--receipt", "--option", "--message", "--turn-id", "--snooze"],
     boolean: ["--comment"],
   });
+  if (words.length) throw new UsageError(`unexpected argument '${words[0]}'; pass the reply text with --message`);
   const base = rootOf(flags);
   if (flags.comment && text(flags, "option") !== undefined) {
     throw new UsageError("--comment cannot be combined with --option");

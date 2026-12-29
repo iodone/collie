@@ -17,7 +17,7 @@ const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-question
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
 /** A task layer with several existing Tasks. `show` reports ready with verifiable evidence. */
-function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitchOnce?: boolean } = {}) {
+function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitchOnce?: boolean; live?: string[] } = {}) {
   const tasks = new Map<string, Json>(initial.map((task) => [task.ref, { ...task }]));
   const calls: string[][] = [];
   const switched = new Set<string>();
@@ -40,7 +40,9 @@ function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitc
     }
     if (args[0] === "start") {
       const task = tasks.get(ref)!;
-      if (agentAtWork(task)) throw new Error(`${ref} is already running (t1live). Use switch to replace it.`);
+      if (agentAtWork(task) || (options.live ?? []).includes(ref)) {
+        throw new Error(`${ref} is already running (t1live). Use switch to replace it.`);
+      }
       switched.add(ref);
       tasks.set(ref, { ...task, state: "running", status: null, needs: null });
       return tasks.get(ref);
@@ -285,6 +287,54 @@ describe("question context payload and structured answers", () => {
     expect(continuations()).toHaveLength(1);
     expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-9", "T-9"]);
     expect(agent.calls.filter((call) => call[0] === "start")).toEqual([]);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a start refusal on a live agent falls back to switch", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-6", title: "Waiting for attention", space: "collie", folder: dir, state: "running", status: "needs", needs: "attention", started_at: 1 },
+    ], { runningOnce: true, live: ["T-6"] });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-6?", { task_ref: "T-6" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t6-fallback", message: "What next?" });
+    const replied = await service.reply({
+      request_id: asked.request!.id, option: "continue:T-6", message: "", turn_id: "turn-t6-fallback-answer",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toEqual(["T-6"]);
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-6"]);
+    expect(service.ledger.decisions.some((decision) =>
+      decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-6")).toBe(true);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a retried reply whose continuation Decision was never written writes it now", async () => {
+    const dir = scratch();
+    const { agent, service, asked } = await twoBoundTasks(dir, "mr!99");
+    const requestId = asked.request!.id;
+    service.ledger.append("input", {
+      ...structuredClone(event),
+      id: "msg_crash00000001", key: "human:reply:turn-crash-before-decision", source: "human", type: "human.reply",
+      object: { kind: "task", id: "T-2" },
+      reply: {
+        request_id: requestId, task_ref: "T-2", receipt_ref: null, option: "continue:T-2",
+        message: "", turn_id: "turn-crash-before-decision", snooze_until: null,
+      },
+      space_candidates: ["collie"], received_at: "2026-12-03T10:06:00Z",
+    });
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-2", message: "", turn_id: "turn-crash-before-decision",
+    });
+    expect(replied.result).not.toBeNull();
+    const continuations = service.ledger.decisions.filter((decision) =>
+      decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-2");
+    expect(continuations).toHaveLength(1);
+    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toContain("T-2");
     expect((await service.inboxSnapshot()).requests).toEqual([]);
   });
 

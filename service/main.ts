@@ -2720,6 +2720,11 @@ export class CollieService {
       }
       return await run(args);
     } catch (error) {
+      // The task layer refuses a start while an agent is live, even in states this view calls
+      // idle. Its refusal is the authoritative signal that the continuation needs a switch.
+      if (command === "start" && error instanceof Error && /is already running/i.test(error.message)) {
+        return this.#taskCommand(decision, "switch", doneBy, folderOverride);
+      }
       if (command === "start" || command === "switch") throw error;
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
@@ -2877,19 +2882,19 @@ export class CollieService {
       }
     } else if (questionAnswer && wasPending && selectedTask && !input.record_only) {
       // A retried turn reuses the continuation Decision it already wrote, so a failure after the
-      // append recovers instead of leaving the Reply settled without its Task.
+      // append recovers instead of leaving the Reply settled without its Task. If the first attempt
+      // stopped before appending it, the retry writes it now instead of returning success silently.
       const persisted = this.ledger.pointingAt("decision", savedIdentity)
         .find((item) => item.run?.task_ref === selectedTask && !askOf(item)) ?? null;
-      if (persisted || !answered) {
-        const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
-        const lane = sourceInput
-          ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
-          : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-        const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
-        const decision = persisted ?? this.#replyContinuation(saved, space, selectedTask, input.option!);
-        if (!persisted) this.ledger.append("decision", decision);
-        result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous));
-      }
+      const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
+      const lane = sourceInput
+        ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
+        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
+      const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+      const decision = persisted ?? this.#replyContinuation(saved, space, selectedTask, input.option!);
+      if (!persisted) this.ledger.append("decision", decision);
+      // Only an already-persisted continuation is recovered; a Decision written now runs fresh.
+      result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous && persisted));
     } else if (!input.record_only && !comment && !request && input.option !== "later"
       && (this.#options.decide || this.#options.assistant)) {
       const sourceLane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });

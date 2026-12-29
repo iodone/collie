@@ -100,6 +100,15 @@ describe("AssistantResult and Reply command transport", () => {
     const [refusedErr, refusedCode] = await Promise.all([new Response(refused.stderr).text(), refused.exited]);
     expect(refusedCode).toBe(2);
     expect(refusedErr).toContain("--comment cannot be combined with --option");
+
+    const stray = Bun.spawn([
+      process.execPath, new URL("../bin/collie", import.meta.url).pathname,
+      "reply", "--state-dir", dir, "--request-id", "dc_question", "--comment", "采用方案 B",
+      "--turn-id", "turn-stray-words",
+    ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: base } });
+    const [strayErr, strayCode] = await Promise.all([new Response(stray.stderr).text(), stray.exited]);
+    expect(strayCode).toBe(2);
+    expect(strayErr).toContain("pass the reply text with --message");
   });
 
 });
