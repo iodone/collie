@@ -270,6 +270,100 @@ describe("the shared mod log guard", () => {
     });
   });
 
+  test("when two mods are pending, each async continuation keeps its own guard context", async () => {
+    state.mode = "up";
+    state.execs = [];
+    const shared = globalThis[Symbol.for("collie.log.guardState")];
+    const pendingBefore = shared.pending.length;
+    let releaseA;
+    let releaseB;
+    const gateA = new Promise((resolve) => { releaseA = resolve; });
+    const gateB = new Promise((resolve) => { releaseB = resolve; });
+    let markA;
+    let markB;
+    const startedA = new Promise((resolve) => { markA = resolve; });
+    const startedB = new Promise((resolve) => { markB = resolve; });
+    const runningA = guard(async () => {
+      markA();
+      await gateA;
+      const element = new FakeElement();
+      element.on_click(() => { throw new Error("two pending element boom"); });
+      state.twoPendingElement = element;
+      const box = TextareaState.new({ placeholder: "" });
+      box.on("submit", () => { throw new Error("two pending input boom"); });
+      state.twoPendingBox = box;
+    }, { mod: "collie-a", event: "startA" })();
+    const runningB = otherMod.guard(async () => {
+      markB();
+      await gateB;
+    }, { mod: "collie-b", event: "startB" })();
+    await Promise.all([startedA, startedB]);
+    if (shared.als) expect(shared.pending).toHaveLength(pendingBefore);
+    releaseA();
+    await runningA;
+    await settle();
+
+    expect(() => state.twoPendingElement.handler({}, {})).not.toThrow();
+    await settle();
+    expect(() => state.twoPendingBox.fire("submit")).not.toThrow();
+    await settle();
+    const records = state.execs.map((exec) => submitted(exec));
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      source: "crash", component: "mod:collie-a", event: "startA.on_click", error_class: "Error",
+    });
+    expect(records[1]).toMatchObject({
+      source: "crash", component: "mod:collie-a", event: "startA.on:submit", error_class: "Error",
+    });
+
+    releaseB();
+    await runningB;
+  });
+
+  test("without async context, repeated pending guards share entries and mixed mods degrade to unknown", async () => {
+    state.mode = "up";
+    state.execs = [];
+    const shared = globalThis[Symbol.for("collie.log.guardState")];
+    const savedAls = shared.als;
+    const savedFallback = shared.fallback;
+    shared.als = null;
+    try {
+      let releaseA;
+      let releaseB;
+      const gateA = new Promise((resolve) => { releaseA = resolve; });
+      const gateB = new Promise((resolve) => { releaseB = resolve; });
+      const waitA = () => gateA.then(() => undefined);
+      const waitB = () => gateB.then(() => undefined);
+      const firstA = guard(waitA, { mod: "collie-a", event: "loop" })();
+      const secondA = guard(waitA, { mod: "collie-a", event: "loop" })();
+      const otherB = otherMod.guard(waitB, { mod: "collie-b", event: "loop" })();
+      expect(shared.pending).toHaveLength(2);
+
+      const mixed = new FakeElement();
+      mixed.on_click(() => { throw new Error("mixed pending boom"); });
+      expect(() => mixed.handler({}, {})).not.toThrow();
+      await settle();
+      expect(submitted(state.execs[0])).toMatchObject({ component: "mod:unknown", event: "callback.on_click" });
+
+      state.execs = [];
+      releaseA();
+      await Promise.all([firstA, secondA]);
+      expect(shared.pending).toHaveLength(1);
+      const onlyB = new FakeElement();
+      onlyB.on_click(() => { throw new Error("only b pending boom"); });
+      expect(() => onlyB.handler({}, {})).not.toThrow();
+      await settle();
+      expect(submitted(state.execs[0])).toMatchObject({ component: "mod:collie-b", event: "loop.on_click" });
+
+      releaseB();
+      await otherB;
+      expect(shared.pending).toHaveLength(0);
+    } finally {
+      shared.als = savedAls;
+      shared.fallback = savedFallback;
+    }
+  });
+
   test("function fields assigned after construction are guarded with their cx argument", async () => {
     state.execs = [];
     class LateField extends Object {

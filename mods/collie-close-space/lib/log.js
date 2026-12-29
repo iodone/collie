@@ -52,12 +52,22 @@ const reportedErrors = new WeakSet();
 
 // One guard state per JS realm: generated copies (one per mod) share the active context stack and
 // install the element callback guard on the host prototype only once.
+function makeAsyncStore() {
+  try {
+    const hooks = typeof process !== "undefined" && typeof process.getBuiltinModule === "function"
+      ? process.getBuiltinModule("node:async_hooks")
+      : null;
+    if (hooks && typeof hooks.AsyncLocalStorage === "function") return new hooks.AsyncLocalStorage();
+  } catch { /* fall back to the pending stack */ }
+  return null;
+}
+
 const guardState = (() => {
   const key = Symbol.for("collie.log.guardState");
   const root = typeof globalThis !== "undefined" ? globalThis : {};
   let shared = root[key];
   if (!shared) {
-    shared = { stack: [], pending: [], fallback: { mod: "unknown" }, proto: null, installed: false };
+    shared = { stack: [], pending: [], fallback: { mod: "unknown" }, proto: null, installed: false, als: makeAsyncStore() };
     try {
       Object.defineProperty(root, key, { value: shared, configurable: true, writable: true });
     } catch {
@@ -65,15 +75,28 @@ const guardState = (() => {
     }
   }
   if (!Array.isArray(shared.pending)) shared.pending = [];
+  if (!(shared.pendingCounts instanceof Map)) shared.pendingCounts = new Map();
+  if (!("als" in shared)) shared.als = makeAsyncStore();
   return shared;
 })();
 
 let dropped = 0;
 
+function pendingKeyOf(ctx) {
+  return `${ctx?.mod ?? "unknown"}\u0000${ctx?.event ?? ""}\u0000${ID_KEYS.map((key) => ctx?.[key] ?? "").join("\u0000")}`;
+}
+
 function currentGuardContext() {
-  return guardState.stack[guardState.stack.length - 1]
-    ?? guardState.pending[guardState.pending.length - 1]
-    ?? guardState.fallback;
+  const top = guardState.stack[guardState.stack.length - 1];
+  if (top) return top;
+  const asyncContext = guardState.als ? guardState.als.getStore() : null;
+  if (asyncContext) return asyncContext;
+  if (guardState.pending.length) {
+    const mods = new Set(guardState.pending.map((entry) => entry?.mod));
+    if (mods.size === 1) return guardState.pending[guardState.pending.length - 1];
+    return { mod: "unknown" };
+  }
+  return guardState.fallback;
 }
 
 /** True the first time this error is reported; later nested guards only rethrow it. */
@@ -194,11 +217,25 @@ export function guard(fn, context = {}, options = {}) {
       const result = withElementGuard(ctx, () => fn.apply(this, wrappedArgs));
       settleFields();
       if (result && typeof result.then === "function") {
-        if (ctx.mod !== "unknown") guardState.pending.push(ctx);
+        const trackPending = !guardState.als && ctx.mod !== "unknown";
+        const pendingKey = trackPending ? pendingKeyOf(ctx) : null;
+        if (trackPending) {
+          const count = (guardState.pendingCounts.get(pendingKey) ?? 0) + 1;
+          guardState.pendingCounts.set(pendingKey, count);
+          const at = guardState.pending.findIndex((entry) => pendingKeyOf(entry) === pendingKey);
+          if (at >= 0) guardState.pending[at] = ctx;
+          else guardState.pending.push(ctx);
+        }
         const release = () => {
-          if (ctx.mod === "unknown") return;
-          const at = guardState.pending.lastIndexOf(ctx);
-          if (at >= 0) guardState.pending.splice(at, 1);
+          if (!trackPending) return;
+          const count = (guardState.pendingCounts.get(pendingKey) ?? 1) - 1;
+          if (count > 0) {
+            guardState.pendingCounts.set(pendingKey, count);
+          } else {
+            guardState.pendingCounts.delete(pendingKey);
+            const at = guardState.pending.findIndex((entry) => pendingKeyOf(entry) === pendingKey);
+            if (at >= 0) guardState.pending.splice(at, 1);
+          }
           if (guardState.fallback === ctx) {
             guardState.fallback = guardState.pending[guardState.pending.length - 1] ?? guardState.fallback;
           }
@@ -327,7 +364,7 @@ function wrapStateCtor(ctor) {
           writable: true,
           value: function guardedStateOn(event, handler) {
             if (typeof handler !== "function") return originalOn.call(this, event, handler);
-            const base = guardState.stack[guardState.stack.length - 1] ?? stateContexts.get(this) ?? guardState.fallback;
+            const base = guardState.stack[guardState.stack.length - 1] ?? stateContexts.get(this) ?? currentGuardContext();
             const ctx = { ...base, event: `${base.event ?? "input"}.on:${String(event)}` };
             return originalOn.call(this, event, guard(handler, ctx));
           },
@@ -399,11 +436,14 @@ function installElementGuard() {
 function withElementGuard(context, fn) {
   installElementGuard();
   guardState.stack.push(context);
-  try {
-    return fn();
-  } finally {
-    guardState.stack.pop();
-  }
+  const run = () => {
+    try {
+      return fn();
+    } finally {
+      guardState.stack.pop();
+    }
+  };
+  return guardState.als ? guardState.als.run(context, run) : run();
 }
 
 installElementGuard();
