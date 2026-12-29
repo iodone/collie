@@ -580,8 +580,17 @@ function unitPath(root: string): string {
   return targetPath(root, serviceUnit(root, Bun.which("bun") ?? "bun", targetPath(root, `${RUNTIME}/service/main.ts`)).path);
 }
 
+/** The state directory in force: COLLIE_STATE_DIR/HERDR_INBOX_STATE when set, else the root's default. */
+function stateDir(root: string): string {
+  const chosen = process.env.COLLIE_STATE_DIR ?? process.env.HERDR_INBOX_STATE;
+  if (!chosen) return targetPath(root, STATE);
+  const expanded = chosen.startsWith("~") ? join(homedir(), chosen.slice(1)) : chosen;
+  return resolve(expanded);
+}
+
 async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {}): Promise<{ ok: boolean; result: any }> {
-  const apiPath = targetPath(root, `${STATE}/api.json`);
+  const own = stateDir(root);
+  const apiPath = join(own, "api.json");
   if (!existsSync(apiPath)) return { ok: false, result: { error: `collie service is not running (no api.json at ${apiPath})` } };
   let api: { host?: string; port?: number };
   try { api = readJson(apiPath); } catch { return { ok: false, result: { error: `the collie API address at ${apiPath} is unreadable` } }; }
@@ -599,7 +608,6 @@ async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {
     return { ok: false, result: { error: "collie service returned invalid JSON" } };
   }
   // An address another install's service left behind would answer with that install's ledger.
-  const own = targetPath(root, STATE);
   if (result?.state_dir !== own) {
     return { ok: false, result: { error: `the collie service at ${api.host}:${api.port} serves ${result?.state_dir}, not ${own}` } };
   }
@@ -734,11 +742,12 @@ async function doctor(args: Args): Promise<number> {
   if (!dependencyFailures.length) check(true, "bun, git, the collie entry and the add-on's required mods");
   const source: string = manifest.source ?? "";
   check(isDir(source), `source checkout exists: ${source}`);
-  check(isDir(join(root, STATE)), `state directory exists: ${join(root, STATE)}`);
-  out(`logs: ${targetPath(root, `${STATE}/logs/service.jsonl`)}`);
+  const state = stateDir(root);
+  check(isDir(state), `state directory exists: ${state}`);
+  out(`logs: ${join(state, "logs", "service.jsonl")}`);
   check(isFile(targetPath(root, `${RUNTIME}/service/main.ts`)), "background service entry is installed");
   try {
-    readJson(targetPath(root, `${STATE}/ruleset.json`));
+    readJson(join(state, "ruleset.json"));
     check(true, "initial ruleset is valid JSON");
   } catch (error) {
     check(false, error instanceof Error ? error.message : String(error));
@@ -786,7 +795,7 @@ async function doctor(args: Args): Promise<number> {
   }
   // The service runs the code it loaded when it started. An install that replaced the entry leaves
   // it answering from the code before that, so say so: nothing else would.
-  const apiPath = targetPath(root, `${STATE}/api.json`);
+  const apiPath = join(stateDir(root), "api.json");
   if (existsSync(apiPath) && (await serviceHealth(root, { ignoreTask: true })).ok) {
     let loaded = 0;
     try { loaded = Number(readJson(apiPath).code_mtime ?? 0); } catch { /* an unreadable address is not a staleness answer */ }

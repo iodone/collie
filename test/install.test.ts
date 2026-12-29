@@ -162,6 +162,20 @@ describe("the installer", () => {
     expect(result.out).toContain("doctor: all checks passed");
   }, 30_000);
 
+  test("doctor names the log file under COLLIE_STATE_DIR/HERDR_INBOX_STATE when set", async () => {
+    await install();
+    const state = join(base, "custom-state");
+    mkdirSync(state, { recursive: true });
+    cpSync(join(root, ".local/state/collie/ruleset.json"), join(state, "ruleset.json"));
+    for (const key of ["COLLIE_STATE_DIR", "HERDR_INBOX_STATE"]) {
+      const result = await spawn([BUN, join(source, "bin/collie-install"), "doctor", "--root", root], {
+        env: { HOME: home, PATH: sandboxPath(), [key]: state },
+      });
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(`logs: ${join(state, "logs/service.jsonl")}`);
+    }
+  }, 30_000);
+
   test("the installed collie answers the UI's queries through the shared transport", async () => {
     await install();
     const env = { HOME: root, PATH: sandboxPath() };

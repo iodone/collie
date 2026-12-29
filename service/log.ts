@@ -267,6 +267,23 @@ export function isCrashRecord(record: Json): boolean {
   return record.source === "crash" || record.error_class !== undefined || record.level === "error" || record.level === "fatal";
 }
 
+const crashTime = (value: unknown): number => {
+  const at = Date.parse(String(value ?? ""));
+  return Number.isFinite(at) ? at : Number.NaN;
+};
+const crashEarlier = (left: unknown, right: unknown): boolean => {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a < b;
+  return String(left ?? "") < String(right ?? "");
+};
+const crashLater = (left: unknown, right: unknown): boolean => {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a >= b;
+  return String(left ?? "") >= String(right ?? "");
+};
+
 /** Crash records deduped by fingerprint, with count/first_seen/last_seen: the reader owns counts. */
 export function crashGroups(records: Json[]): Json[] {
   const groups = new Map<string, Json>();
@@ -290,8 +307,8 @@ export function crashGroups(records: Json[]): Json[] {
       continue;
     }
     group.count += 1;
-    if (at < group.first_seen) group.first_seen = at;
-    if (at >= group.last_seen) {
+    if (crashEarlier(at, group.first_seen)) group.first_seen = at;
+    if (crashLater(at, group.last_seen)) {
       group.last_seen = at;
       group.error_class = record.error_class ?? group.error_class;
       group.component = record.component ?? group.component;
@@ -299,7 +316,9 @@ export function crashGroups(records: Json[]): Json[] {
       group.msg = record.msg ?? group.msg;
     }
   }
-  return [...groups.values()].sort((left, right) => right.count - left.count || String(right.last_seen).localeCompare(String(left.last_seen)));
+  return [...groups.values()].sort((left, right) => right.count - left.count
+    || (crashTime(right.last_seen) || 0) - (crashTime(left.last_seen) || 0)
+    || String(right.last_seen).localeCompare(String(left.last_seen)));
 }
 
 type ProcessLike = {

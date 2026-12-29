@@ -41,13 +41,32 @@ export function shortPath(raw) {
   const clean = stripAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
   let parts = clean.split(/[\\/]+/).filter(Boolean);
   if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
-  const home = parts.findIndex((part) => part === "Users" || part === "home");
+  const home = parts.findIndex((part) => {
+    const lower = part.toLowerCase();
+    return lower === "users" || lower === "home";
+  });
   if (home >= 0 && home + 1 < parts.length) {
     const rest = parts.slice(home + 2);
     if (!rest.length) return "~";
     parts = rest;
+  } else if (parts[0] === "~") {
+    parts = parts.slice(1);
+    if (!parts.length) return "~";
   }
   return parts.slice(-2).join("/");
+}
+
+const HOME_PREFIX_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:users|home)[\\/][^\\/\n'"`()\[\],;:]+/gi;
+
+/** Replace a home prefix (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, with spaces in the
+ *  name, case-insensitively) with `~` before tokenizing, so a home directory is not split at a space. */
+function maskHomePrefixes(text) {
+  return text.replace(HOME_PREFIX_RE, (match, offset, whole) => {
+    const before = whole.slice(0, offset);
+    if (/[A-Za-z0-9_]$/.test(before)) return match;
+    if (!/^file:\/\//i.test(match) && (/:\/$/.test(before) || /:\/\/$/.test(before))) return match;
+    return "~";
+  });
 }
 
 /** Index of an absolute path start inside a token (`/x`, `C:\x`, `file:///x`, `cwd=/x`, `open(/x)`),
@@ -57,6 +76,17 @@ function pathStartIndex(token) {
     const rest = token.slice(index);
     if (/^file:\/\/(?:[A-Za-z]:[\\/]|[\\/])/i.test(rest)) return index;
     if (/^[A-Za-z]:[\\/]/.test(rest) && (index === 0 || !/[A-Za-z0-9_]$/.test(token.slice(0, index)))) return index;
+    if (rest[0] === "~" && (rest.length === 1 || rest[1] === "/" || rest[1] === "\\")) {
+      const before = token.slice(0, index);
+      if (index === 0 || (!/[A-Za-z0-9_]$/.test(before) && !/[\\/]$/.test(before))) return index;
+    }
+    if (rest[0] === "\\" && rest[1] === "\\") {
+      if (rest[2] !== undefined && rest[2] !== "\\" && rest[2] !== "/") {
+        const before = token.slice(0, index);
+        if (index === 0 || !/[A-Za-z0-9_]$/.test(before)) return index;
+      }
+      continue;
+    }
     if (rest[0] !== "/" && rest[0] !== "\\") continue;
     if (rest[1] === "/" || rest[1] === "\\") continue;
     const before = token.slice(0, index);
@@ -70,7 +100,7 @@ function pathStartIndex(token) {
 
 const pathComplete = (text) => {
   const core = text.replace(/[)\],;'"]+$/, "");
-  if (/[\\/]$/.test(core)) return true;
+  if (/[\\/]$/.test(core) || core === "~") return true;
   const last = core.split(/[\\/]/).pop() || "";
   return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
 };
@@ -87,7 +117,30 @@ function maskPaths(text, keepDir) {
     if (!short) return raw;
     return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
   };
-  const parts = text.split(/(\s+)/);
+  const replaceRun = (body) => {
+    const nextStart = (from) => {
+      for (let pos = from; pos < body.length; pos += 1) {
+        if (!/[,;()\[\]'"]/.test(body[pos])) continue;
+        const rel = pathStartIndex(body.slice(pos + 1));
+        if (rel >= 0) return pos + 1 + rel;
+      }
+      return -1;
+    };
+    let out = "";
+    let cursor = 0;
+    while (cursor < body.length) {
+      const start = pathStartIndex(body.slice(cursor));
+      if (start < 0) { out += body.slice(cursor); break; }
+      const at = cursor + start;
+      out += body.slice(cursor, at);
+      const next = nextStart(at + 1);
+      const end = next >= 0 ? next : body.length;
+      out += replacePath(body.slice(at, end));
+      cursor = end;
+    }
+    return out;
+  };
+  const parts = maskHomePrefixes(text).split(/(\s+)/);
   const result = [];
   for (let index = 0; index < parts.length; index += 1) {
     const token = parts[index];
@@ -106,7 +159,7 @@ function maskPaths(text, keepDir) {
       combined += sep + next;
       index += 2;
     }
-    result.push(prefix + replacePath(combined.slice(start)));
+    result.push(prefix + replaceRun(combined.slice(start)));
   }
   return result.join("");
 }
@@ -310,7 +363,7 @@ export function buildRecord(input = {}, defaults = {}) {
     record.error_class = error.error_class;
     record.stack = error.stack;
   }
-  if (msg !== undefined && msg !== null && String(msg) !== "") record.msg = stripAnsi(msg);
+  if (msg !== undefined && msg !== null && String(msg) !== "") record.msg = maskPaths(stripAnsi(msg), false);
   const reserved = new Set([
     "ts", "level", "event", "fingerprint", "source", "version", "pid", "os", "surface", "component",
     "error", "error_class", "error_name", "error_message", "stack", "msg", "message", ...ID_KEYS,

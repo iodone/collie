@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRecord, fingerprintOf, normalizeError, normalizeMessage, stripAnsi } from "../core/log.js";
@@ -29,8 +29,8 @@ function stackError(message: string, file: string, line: number, fn = "runTask")
   return error;
 }
 
-async function cli(args: string[], env: Record<string, string> = {}, cwd = REPO): Promise<{ code: number; out: string; err: string }> {
-  const child = Bun.spawn([process.execPath, CLI, ...args], {
+async function cli(args: string[], env: Record<string, string> = {}, cwd = REPO, script = CLI): Promise<{ code: number; out: string; err: string }> {
+  const child = Bun.spawn([process.execPath, script, ...args], {
     cwd,
     env: { ...process.env, ...env },
     stdout: "pipe", stderr: "pipe",
@@ -104,6 +104,17 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("spawn --root=/Users/alice")).toBe("spawn --root=~");
     expect(normalizeMessage("failed open(/Users/alice/My Documents/app.js)")).toBe("failed open(app.js)");
     expect(normalizeMessage("see https://example.com/users/alice/app.js")).toBe("see https://example.com/users/alice/app.js");
+    expect(normalizeMessage("open C:\\users\\alice\\app.js")).toBe("open app.js");
+    expect(normalizeMessage("failed at /Users/John Smith")).toBe("failed at ~");
+    expect(normalizeMessage("failed at C:\\Users\\John Smith")).toBe("failed at ~");
+    expect(normalizeMessage("open \\\\server\\share\\file.js")).toBe("open file.js");
+    expect(normalizeMessage("open '/Users/a/x.js','/Users/b/y.js'")).toBe("open 'x.js','y.js'");
+    const unc = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (\\\\server\\share\\file.js:1:2)" });
+    expect(unc.stack).toContain("at f (share/file.js:1:2)");
+    const built = buildRecord({ msg: "cannot open /Users/alice/My Documents/secret.txt: EACCES" }, FIXED);
+    expect(built.msg).not.toContain("alice");
+    expect(built.msg).not.toContain("My Documents");
+    expect(built.msg).toContain("secret.txt");
 
     const shallow = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/alice/app.js:1:2)" });
     expect(shallow.stack).not.toContain("alice");
@@ -197,6 +208,19 @@ describe("the service log sink", () => {
     });
     expect(groups[1]).toMatchObject({ count: 1, error_class: "RangeError" });
     expect(groups[1].first_seen).toBe("2026-03-01T10:02:00.000Z");
+  });
+
+  test("crash groups compare first_seen and last_seen by instant, not by string order", () => {
+    const record = (ts: string) => ({
+      ts, level: "error", event: "boom", fingerprint: "abcdef0123456789", source: "crash", error_class: "Error", msg: "x",
+    });
+    const groups = crashGroups([
+      record("2026-01-01T10:00:00+08:00"),
+      record("2026-01-01T03:00:00Z"),
+      record("2026-01-01T04:00:00+08:00"),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ count: 3, first_seen: "2026-01-01T04:00:00+08:00", last_seen: "2026-01-01T03:00:00Z" });
   });
 
   test("uncaughtException and unhandledRejection become crash records", () => {
@@ -421,5 +445,62 @@ describe("collie log", () => {
     } finally {
       server.close();
     }
+  });
+
+  test("collie log --crashes orders offset timestamps by instant", async () => {
+    const base = scratch();
+    const stateDir = join(base, ".local", "state", "collie");
+    mkdirSync(join(stateDir, "logs"), { recursive: true });
+    const row = (ts: string) => JSON.stringify({
+      ts, level: "error", event: "boom", fingerprint: "abcdef0123456789", source: "crash", error_class: "Error", msg: "x",
+    });
+    writeFileSync(join(stateDir, "logs", "crashes.jsonl"), [
+      row("2026-01-01T10:00:00+08:00"), row("2026-01-01T03:00:00Z"), row("2026-01-01T04:00:00+08:00"),
+    ].join("\n") + "\n");
+    const result = await cli(["log", "--crashes", "--since", "2020-01-01", "--json"], { HOME: base });
+    expect(result.code).toBe(0);
+    const groups = lines(result.out);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ count: 3, first_seen: "2026-01-01T04:00:00+08:00", last_seen: "2026-01-01T03:00:00Z" });
+  });
+
+  test("the no-core CLI fallback mirrors core/log.js for error objects, string errors, numeric ts and paths", async () => {
+    const base = scratch();
+    const standalone = join(base, "standalone");
+    mkdirSync(join(standalone, "bin"), { recursive: true });
+    const script = join(standalone, "bin", "collie");
+    copyFileSync(CLI, script);
+    const stateDir = join(base, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const env = { HOME: join(base, "empty-home"), HERDR_INBOX_STATE: stateDir };
+    const inputs = [
+      {
+        source: "crash", event: "first",
+        error: { name: "TypeError", message: "boom 123 /Users/John Smith", stack: "TypeError: boom 123\n    at run (/Users/alice/My Documents/app.js:10:13)" },
+      },
+      { source: "crash", event: "second", error: "TypeError: boom", msg: "failed open('/Users/a/x.js','/Users/b/y.js')" },
+      { source: "service", event: "third", ts: 1767225600000, msg: "open \\\\server\\share\\file.js" },
+    ];
+    const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
+    expect(result.code).toBe(0);
+    expect(result.err).toBe("");
+    const incoming = join(stateDir, "logs", "incoming");
+    const written = readdirSync(incoming).sort().map((name) => lines(readFileSync(join(incoming, name), "utf8"))[0]);
+    const byEvent = new Map(written.map((record) => [record.event, record]));
+    for (const input of inputs) {
+      const record = byEvent.get(input.event);
+      const expected = buildRecord(input, { source: input.source, surface: "cli", version: record.version, pid: record.pid, os: process.platform });
+      expect(record.error_class).toBe(expected.error_class);
+      expect(record.stack).toBe(expected.stack);
+      expect(record.msg).toBe(expected.msg);
+      expect(record.fingerprint).toBe(expected.fingerprint);
+      if ("ts" in input) expect(record.ts).toBe(expected.ts);
+    }
+    expect(byEvent.get("first").error_class).toBe("TypeError");
+    expect(byEvent.get("first").msg).toBe("boom 123 ~");
+    expect(byEvent.get("second").error_class).toBe("TypeError");
+    expect(byEvent.get("second").msg).toBe("failed open('x.js','y.js')");
+    expect(byEvent.get("third").msg).toBe("open file.js");
+    expect(byEvent.get("third").ts).toBe("2026-01-01T00:00:00.000Z");
   });
 });

@@ -76,6 +76,8 @@ describe("the shared mod log guard", () => {
     expect(JSON.parse(spool[5])).toEqual(submitted(state.execs[0]));
     expect(spool[6]).toMatch(/\.json$/);
     expect(spool[7]).toBe("500");
+    expect(spool[2]).toContain(".tmp-$3.part");
+    expect(spool[2]).not.toMatch(/\.tmp-\$3["']/);
     expect(spool[5]).not.toContain("\n");
     expect(JSON.parse(spool[5])).toMatchObject({ source: "crash", error_class: "Error", event: "tick" });
 

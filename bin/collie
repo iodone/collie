@@ -653,22 +653,56 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
       now: new Date(),
     });
   }
-  const hasError = record.error !== undefined || record.error_class !== undefined || record.stack !== undefined
+  const rawError = record.error;
+  const hasError = rawError !== undefined || record.error_class !== undefined || record.stack !== undefined
     || record.error_message !== undefined || record.error_name !== undefined;
-  const message = noAnsi(record.msg ?? record.message ?? record.error_message ?? (record.error instanceof Error ? record.error.message : record.error ? String(record.error) : ""));
-  const rawStack = noAnsi(record.stack ?? (record.error && typeof record.error === "object" ? record.error.stack : "") ?? "").trim();
-  let errorClass = record.error_class ?? record.error_name ?? (record.error && typeof record.error === "object" ? record.error.name : undefined);
-  if (!errorClass) {
-    const first = String(rawStack).split("\n")[0] ?? "";
-    const match = /^([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(first);
-    errorClass = match ? match[1] : "Error";
+  let errorClass = "Error";
+  let errorMessage = "";
+  let stack = "";
+  let frames: string[] = [];
+  if (hasError) {
+    if (rawError !== undefined) {
+      let rawStack = "";
+      if (rawError && typeof rawError === "object") {
+        const named = typeof rawError.name === "string" && rawError.name.trim()
+          ? rawError.name
+          : rawError.constructor && rawError.constructor.name && rawError.constructor.name !== "Object"
+            ? rawError.constructor.name : "Error";
+        errorClass = noAnsi(named).trim() || "Error";
+        errorMessage = typeof rawError.message === "string"
+          ? rawError.message
+          : typeof rawError.error === "string" ? rawError.error : "";
+        rawStack = typeof rawError.stack === "string" ? rawError.stack : "";
+      } else if (typeof rawError === "string") {
+        errorMessage = rawError;
+        const match = /\b([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(rawError);
+        if (match) errorClass = match[1];
+      } else if (rawError !== null) {
+        errorMessage = String(rawError);
+      }
+      if (!rawStack) rawStack = errorMessage ? `${errorClass}: ${errorMessage}` : errorClass;
+      if (record.error_class !== undefined) errorClass = noAnsi(record.error_class).trim() || errorClass;
+      if (record.stack !== undefined) rawStack = noAnsi(record.stack);
+      if (record.msg !== undefined || record.message !== undefined) errorMessage = record.msg ?? record.message;
+      stack = logNormalizeStack(rawStack);
+      if (!stack) stack = logNormalizeStack(errorClass);
+    } else {
+      const rawStack = noAnsi(record.stack ?? record.error_message ?? "");
+      errorClass = noAnsi(record.error_class ?? record.error_name ?? "").trim();
+      if (!errorClass) {
+        const first = String(rawStack).split("\n")[0] ?? "";
+        const match = /^([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(first);
+        errorClass = match ? match[1] : "Error";
+      }
+      errorClass = errorClass.trim() || "Error";
+      errorMessage = noAnsi(record.msg ?? record.message ?? record.error_message ?? "");
+      stack = logNormalizeStack(rawStack);
+      if (!stack) stack = logNormalizeStack(errorMessage ? `${errorClass}: ${errorMessage}` : errorClass);
+    }
+    frames = logStackFrames(stack);
   }
-  errorClass = noAnsi(errorClass).trim() || "Error";
-  const stack = hasError
-    ? (logNormalizeStack(rawStack) || logNormalizeStack(`${errorClass}${message ? `: ${message}` : ""}`))
-    : undefined;
+  const message = noAnsi(hasError ? errorMessage : record.msg ?? record.message ?? record.error_message ?? "");
   const component = typeof record.component === "string" && record.component ? record.component : source === "crash" ? "cli" : source;
-  const frames = hasError ? logStackFrames(stack ?? "") : [];
   const event = noAnsi(record.event ?? (hasError ? "error" : "log"));
   const fingerprint = typeof record.fingerprint === "string" && record.fingerprint
     ? noAnsi(record.fingerprint)
@@ -682,7 +716,11 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
   const rawLevel = typeof record.level === "string" ? record.level.toLowerCase() : "";
   const level = LOG_LEVELS.includes(rawLevel) ? rawLevel : hasError ? "error" : "info";
   const prepared: Record<string, any> = {
-    ts: typeof record.ts === "string" && record.ts ? noAnsi(record.ts) : new Date().toISOString(),
+    ts: typeof record.ts === "string" && record.ts
+      ? noAnsi(record.ts)
+      : typeof record.ts === "number" && Number.isFinite(record.ts)
+        ? new Date(record.ts).toISOString()
+        : new Date().toISOString(),
     level,
     event,
     fingerprint,
@@ -703,7 +741,7 @@ function prepareLogRecord(record: Record<string, any>, root: string, core: any =
     prepared.error_class = errorClass;
     prepared.stack = stack;
   }
-  if (message) prepared.msg = message;
+  if (message) prepared.msg = logMaskPaths(message, false);
   const reserved = new Set(["ts", "level", "event", "fingerprint", "source", "version", "pid", "os", "surface", "component", "error", "error_class", "error_name", "error_message", "stack", "msg", "message", "space", "task_ref", "decision_ref", "receipt_ref", "turn_id", "machine"]);
   for (const [key, value] of Object.entries(record)) {
     if (!reserved.has(key) && value !== undefined) prepared[key] = typeof value === "string" ? noAnsi(value) : value;
@@ -776,6 +814,23 @@ function readLogRecords(dir: string, since: number | undefined): Record<string, 
   return rows.map((row) => row.record);
 }
 
+function crashTime(value: unknown): number {
+  const at = Date.parse(String(value ?? ""));
+  return Number.isFinite(at) ? at : Number.NaN;
+}
+function crashEarlier(left: unknown, right: unknown): boolean {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a < b;
+  return String(left ?? "") < String(right ?? "");
+}
+function crashLater(left: unknown, right: unknown): boolean {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a >= b;
+  return String(left ?? "") >= String(right ?? "");
+}
+
 function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
   const groups = new Map<string, Record<string, any>>();
   for (const record of records) {
@@ -794,8 +849,8 @@ function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
       continue;
     }
     group.count += 1;
-    if (at < group.first_seen) group.first_seen = at;
-    if (at >= group.last_seen) {
+    if (crashEarlier(at, group.first_seen)) group.first_seen = at;
+    if (crashLater(at, group.last_seen)) {
       group.last_seen = at;
       group.error_class = record.error_class ?? group.error_class;
       group.component = record.component ?? group.component;
@@ -803,7 +858,9 @@ function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
       group.msg = record.msg ?? group.msg;
     }
   }
-  return [...groups.values()].sort((a, b) => b.count - a.count || String(b.last_seen).localeCompare(String(a.last_seen)));
+  return [...groups.values()].sort((a, b) => b.count - a.count
+    || (crashTime(b.last_seen) || 0) - (crashTime(a.last_seen) || 0)
+    || String(b.last_seen).localeCompare(String(a.last_seen)));
 }
 
 // Fallback record normalization mirrors core/log.js: the same FNV fingerprint, stack normalization
@@ -817,19 +874,43 @@ const logShortPath = (raw: string): string => {
   const clean = noAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
   let parts = clean.split(/[\\/]+/).filter(Boolean);
   if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
-  const home = parts.findIndex((part) => part === "Users" || part === "home");
+  const home = parts.findIndex((part) => {
+    const lower = part.toLowerCase();
+    return lower === "users" || lower === "home";
+  });
   if (home >= 0 && home + 1 < parts.length) {
     const rest = parts.slice(home + 2);
     if (!rest.length) return "~";
     parts = rest;
+  } else if (parts[0] === "~") {
+    parts = parts.slice(1);
+    if (!parts.length) return "~";
   }
   return parts.slice(-2).join("/");
 };
+const LOG_HOME_PREFIX_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:users|home)[\\/][^\\/\n'"`()\[\],;:]+/gi;
+const logMaskHomePrefixes = (text: string): string => text.replace(LOG_HOME_PREFIX_RE, (match, offset, whole) => {
+  const before = String(whole).slice(0, Number(offset));
+  if (/[A-Za-z0-9_]$/.test(before)) return match;
+  if (!/^file:\/\//i.test(match) && (/:\/$/.test(before) || /:\/\/$/.test(before))) return match;
+  return "~";
+});
 const logPathStartIndex = (token: string): number => {
   for (let index = 0; index < token.length; index += 1) {
     const rest = token.slice(index);
     if (/^file:\/\/(?:[A-Za-z]:[\\/]|[\\/])/i.test(rest)) return index;
     if (/^[A-Za-z]:[\\/]/.test(rest) && (index === 0 || !/[A-Za-z0-9_]$/.test(token.slice(0, index)))) return index;
+    if (rest[0] === "~" && (rest.length === 1 || rest[1] === "/" || rest[1] === "\\")) {
+      const before = token.slice(0, index);
+      if (index === 0 || (!/[A-Za-z0-9_]$/.test(before) && !/[\\/]$/.test(before))) return index;
+    }
+    if (rest[0] === "\\" && rest[1] === "\\") {
+      if (rest[2] !== undefined && rest[2] !== "\\" && rest[2] !== "/") {
+        const before = token.slice(0, index);
+        if (index === 0 || !/[A-Za-z0-9_]$/.test(before)) return index;
+      }
+      continue;
+    }
     if (rest[0] !== "/" && rest[0] !== "\\") continue;
     if (rest[1] === "/" || rest[1] === "\\") continue;
     const before = token.slice(0, index);
@@ -842,7 +923,7 @@ const logPathStartIndex = (token: string): number => {
 };
 const logPathComplete = (text: string): boolean => {
   const core = text.replace(/[)\],;'"]+$/, "");
-  if (/[\\/]$/.test(core)) return true;
+  if (/[\\/]$/.test(core) || core === "~") return true;
   const last = core.split(/[\\/]/).pop() || "";
   return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
 };
@@ -856,7 +937,30 @@ const logMaskPaths = (text: string, keepDir: boolean): string => {
     if (!short) return raw;
     return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
   };
-  const parts = text.split(/(\s+)/);
+  const replaceRun = (body: string): string => {
+    const nextStart = (from: number): number => {
+      for (let pos = from; pos < body.length; pos += 1) {
+        if (!/[,;()\[\]'"]/.test(body[pos])) continue;
+        const rel = logPathStartIndex(body.slice(pos + 1));
+        if (rel >= 0) return pos + 1 + rel;
+      }
+      return -1;
+    };
+    let out = "";
+    let cursor = 0;
+    while (cursor < body.length) {
+      const start = logPathStartIndex(body.slice(cursor));
+      if (start < 0) { out += body.slice(cursor); break; }
+      const at = cursor + start;
+      out += body.slice(cursor, at);
+      const next = nextStart(at + 1);
+      const end = next >= 0 ? next : body.length;
+      out += replacePath(body.slice(at, end));
+      cursor = end;
+    }
+    return out;
+  };
+  const parts = logMaskHomePrefixes(text).split(/(\s+)/);
   const result: string[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     const token = parts[index];
@@ -875,7 +979,7 @@ const logMaskPaths = (text: string, keepDir: boolean): string => {
       combined += sep + next;
       index += 2;
     }
-    result.push(prefix + replacePath(combined.slice(start)));
+    result.push(prefix + replaceRun(combined.slice(start)));
   }
   return result.join("");
 };
