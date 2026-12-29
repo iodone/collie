@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, rmSync, chmodSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -19,7 +19,7 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startApiServer } from "./answer-server.ts";
+import { isLoopbackHost, startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { assistantConfig, enqueueAssistantJob, runAssistant, type AssistantRunner } from "../plugins/agent/assistant.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -2989,6 +2989,25 @@ export class CollieService {
   }
 }
 
+/** The admin key in api.json, if one is there: the CLI's bearer credential off loopback. */
+export function readApiAdminKey(stateDir: string): string {
+  try {
+    const api = JSON.parse(readFileSync(join(stateDir, "api.json"), "utf8"));
+    return typeof api?.admin_key === "string" ? api.admin_key : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Write where the service listens, plus the admin key the command routes need off loopback. */
+export function writeApiJson(stateDir: string, info: Json): void {
+  mkdirSync(stateDir, { recursive: true });
+  const path = join(stateDir, "api.json");
+  writeFileSync(path, `${JSON.stringify(info)}\n`, { mode: 0o600 });
+  // writeFileSync's mode only applies when the file is created: an older api.json is tightened too.
+  try { chmodSync(path, 0o600); } catch { /* a filesystem without modes */ }
+}
+
 if (import.meta.main) {
   const stateDir = process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
@@ -3007,7 +3026,10 @@ if (import.meta.main) {
   // address this process does not own would send every command to whatever does.
   const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
   const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
-  const api = startApiServer(service, apiPort, apiHost);
+  // The command routes need a key when the API is reachable off loopback; the CLI reads it from
+  // api.json and sends it as a bearer. Loopback keeps working without it.
+  const adminKey = readApiAdminKey(stateDir) || randomBytes(24).toString("base64url");
+  const api = startApiServer(service, apiPort, apiHost, { adminKey });
   api.once("error", (error: Error) => {
     console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`);
     process.exit(1);
@@ -3018,9 +3040,9 @@ if (import.meta.main) {
   // `code_mtime` is the code this process loaded: a service started before an install is stale.
   let codeMtime = 0;
   try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
-  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
-  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
-    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
+  writeApiJson(stateDir, { host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime, admin_key: adminKey });
+  if (!isLoopbackHost(apiHost)) {
+    console.error(`collie API is on ${apiHost}: its command routes require the admin key in api.json; the connection is plain HTTP unless a TLS gateway sits in front`);
   }
   console.error(`collie API listening on http://${apiHost}:${boundPort}`);
   const incoming = join(stateDir, "incoming");

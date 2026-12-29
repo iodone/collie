@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CollieService } from "../service/main.ts";
+import { CollieService, readApiAdminKey, writeApiJson } from "../service/main.ts";
+import { startApiServer } from "../service/answer-server.ts";
 import { serveApi } from "./support/api.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
@@ -24,8 +25,8 @@ async function post(base: string, body: unknown, path = "/reply", headers: Recor
   return { status: response.status, body: await response.json() };
 }
 
-async function get(base: string, path: string): Promise<any> {
-  const response = await fetch(`${base}${path}`);
+async function get(base: string, path: string, headers: Record<string, string> = {}): Promise<any> {
+  const response = await fetch(`${base}${path}`, { headers });
   return { status: response.status, body: await response.json() };
 }
 
@@ -121,6 +122,86 @@ describe("Source polling routes", () => {
     expect(await get(base, "/sources")).toEqual({
       status: 200, body: { sources: [{ name: "miergo-mrs", since: "2026-12-01T00:00:00Z" }] },
     });
+  });
+});
+
+describe("Admin key off loopback", () => {
+  test("writeApiJson stores the admin key in api.json with 0600 permissions", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-json-"));
+    paths.push(dir);
+    const path = join(dir, "api.json");
+    // An older file with loose permissions is tightened on the rewrite too.
+    writeFileSync(path, JSON.stringify({ host: "127.0.0.1", port: 1 }), { mode: 0o644 });
+    writeApiJson(dir, { host: "0.0.0.0", port: 2, state_dir: dir, admin_key: "key-123" });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ host: "0.0.0.0", admin_key: "key-123" });
+    expect(readApiAdminKey(dir)).toBe("key-123");
+  });
+
+  test("a non-loopback API refuses command routes without the admin key; loopback keeps working without it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-key-"));
+    paths.push(dir);
+    const service = {
+      stateDir: dir,
+      ledger: { count: () => 0 },
+      status: () => ({ service: "collie", ok: true }),
+      tickTasks: async () => ({ ok: true }),
+    // Partial service double: only the routes exercised here.
+    } as unknown as CollieService;
+
+    const server = startApiServer(service, 0, "0.0.0.0", { adminKey: "admin-secret" });
+    servers.push(server);
+    await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
+    const { port } = server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+
+    expect((await get(base, "/status")).status).toBe(401);
+    expect((await get(base, "/status", { authorization: "Bearer wrong" })).status).toBe(401);
+    expect((await post(base, {}, "/task/tick")).status).toBe(401);
+    expect(await get(base, "/status", { authorization: "Bearer admin-secret" }))
+      .toEqual({ status: 200, body: { service: "collie", ok: true } });
+    expect((await post(base, {}, "/task/tick", { authorization: "Bearer admin-secret" })).status).toBe(200);
+
+    // On loopback the CLI, mods and tests keep working without sending a key.
+    const local = await serveApi(service, { adminKey: "admin-secret" });
+    servers.push(local.server);
+    expect((await get(local.base, "/status")).status).toBe(200);
+  });
+
+  test("the CLI sends the admin key from api.json as a bearer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-key-cli-"));
+    paths.push(dir);
+    const root = join(dir, "root");
+    const state = join(root, ".local", "state", "collie");
+    mkdirSync(state, { recursive: true });
+    const service = {
+      stateDir: state,
+      ledger: { count: () => 0 },
+      status: () => ({ service: "collie", ok: true }),
+    // Partial service double: only /status is exercised by `collie service status`.
+    } as unknown as CollieService;
+    const server = startApiServer(service, 0, "0.0.0.0", { adminKey: "admin-secret" });
+    servers.push(server);
+    await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
+    const { port } = server.address() as { port: number };
+    writeApiJson(state, { host: "127.0.0.1", port, state_dir: state, admin_key: "admin-secret" });
+
+    const run = async () => {
+      const child = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "service", "status", "--root", root], {
+        stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: "" },
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+      return { exitCode, stdout, stderr };
+    };
+    const accepted = await run();
+    expect(accepted.exitCode).toBe(0);
+    expect(JSON.parse(accepted.stdout)).toMatchObject({ service: "collie", ok: true });
+
+    // Without the key in api.json the same command is refused by the non-loopback server.
+    writeApiJson(state, { host: "127.0.0.1", port, state_dir: state });
+    const refused = await run();
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr).toContain("an admin key is required");
   });
 });
 

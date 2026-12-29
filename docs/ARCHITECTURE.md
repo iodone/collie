@@ -144,7 +144,7 @@ flowchart TB
 
 入口只补信封：身份（对象 + 版本）、`source`、space 候选、正文。入口不判断。
 
-- `/v1/ingress` 是唯一的对外 HTTP 入口；丢文件是它的另一种传输。每次调用要 `Authorization: Bearer <app key>`，app 只能投进自己绑定的 Space。
+- `/v1/ingress` 是唯一的外部事件 HTTP 入口；丢文件是它的另一种传输。每次调用要 `Authorization: Bearer <app key>`，app 只能投进自己绑定的 Space。命令路由默认只给本机：`COLLIE_API_HOST` 不是 loopback 时要求 `api.json` 里的 `admin_key`（CLI 自动以 bearer 发送）。
 - 外部系统的事件由 service 拉取，没有 vendor webhook 入站面：轮询按机器级间隔触发，读到的对象按自身状态生成稳定 `key`（`对象@updated_at`），重复读到即重复，漏掉一轮下一轮自愈。
 - 多 `space_candidates` 时用第一个作 primary，但写一条待确认的 Decision 让人确认，不静默选边。
 - 人的话通过 `collie` CLI 落库，不走 ingress。
@@ -239,7 +239,7 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 
 | 路径 | 写入者 | 作用 |
 |---|---|---|
-| `api.json` | service | HTTP 端点；CLI 靠它找到 service |
+| `api.json` | service | HTTP 端点与 `admin_key`（0600）；CLI 靠它找到 service 并在非 loopback 时带上 bearer |
 | `settings-snapshot.json` | service | Settings 页的读时快照 |
 | `policy-initialized` | service | 一次性标记 |
 | `incoming/` | 外部 | 丢文件式的输入，service 轮询消费 |

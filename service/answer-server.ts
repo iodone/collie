@@ -1,12 +1,13 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
 /** How long one /task command may run before the watchdog fails it and marks /health degraded. */
 const DEFAULT_TASK_TIMEOUT_MS = 10_000;
-export type ApiOptions = { taskTimeoutMs?: number };
+export type ApiOptions = { taskTimeoutMs?: number; host?: string; adminKey?: string };
 /** What `collie service restore` may carry: a dump of the whole database. */
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
@@ -132,6 +133,23 @@ function byId(service: CollieService, url: string): Answer | undefined {
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 
+/** Whether a bind host is this machine's loopback: only then are command routes local-only. */
+export function isLoopbackHost(host: string | undefined): boolean {
+  const value = String(host ?? "").trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (!value) return true;
+  return value === "localhost" || value === "::1" || /^127(\.\d{1,3}){3}$/.test(value);
+}
+
+/** The admin key travels as a bearer token; compare without leaking how many bytes matched. */
+function adminKeyAllowed(authorization: string | undefined, adminKey: string): boolean {
+  if (!adminKey) return false;
+  const value = String(authorization ?? "");
+  if (!value.startsWith("Bearer ")) return false;
+  const given = Buffer.from(value.slice(7).trim());
+  const wanted = Buffer.from(adminKey);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
 /** Whether a request's Host is the address this connection landed on. A name that merely resolves
  *  here — a page in a browser that pointed its own domain at loopback — is not this API's address,
  *  and a command route is this machine's own: nothing off this machine may drive it. */
@@ -214,6 +232,8 @@ export function apiHandler(service: CollieService, options: ApiOptions = {}) {
   const taskLane: TaskLane = { health: { ok: true, in_flight: 0 }, seq: 0, failureSeq: 0 };
   const routes = commandRoutes(service, startedAt, taskLane.health);
   const taskTimeoutMs = taskTimeoutMsOf(options);
+  const requireAdmin = !isLoopbackHost(options.host ?? "127.0.0.1");
+  const adminKey = options.adminKey ?? "";
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
@@ -221,6 +241,10 @@ export function apiHandler(service: CollieService, options: ApiOptions = {}) {
       // Ingress is the one route another machine may call, and it asks for an app key.
       if (request.method === "POST" && url === "/v1/ingress") return await ingress(service, request, response);
       if (!hostAllowed(request)) return send(response, 403, { error: "host not allowed" });
+      // Off loopback the command routes are reachable from the network: require the admin key.
+      if (requireAdmin && !adminKeyAllowed(request.headers.authorization, adminKey)) {
+        return send(response, 401, { error: "an admin key is required: Authorization: Bearer <api.json admin_key>" });
+      }
       const answer = request.method === "GET" ? routes.get.get(url) ?? byId(service, url) : request.method === "POST" ? routes.post.get(url) : undefined;
       if (!answer) return send(response, 404, { error: "not found" });
       // A state dump is the whole database: it is the one body that is not a command's words.
@@ -263,5 +287,5 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
 
 /** The one server: HTTP, always on. */
 export function startApiServer(service: CollieService, port: number, host = "127.0.0.1", options: ApiOptions = {}) {
-  return createServer(apiHandler(service, options)).listen(port, host);
+  return createServer(apiHandler(service, { ...options, host })).listen(port, host);
 }

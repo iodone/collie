@@ -41,9 +41,9 @@ function latestSnapshot(root: string): string | null {
   return null;
 }
 
-function apiBase(root: string, flag?: string): string {
+function apiAddress(root: string, flag?: string): { base: string; adminKey: string } {
   const explicit = (process.env.COLLIE_API_URL ?? "").trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
+  if (explicit) return { base: explicit.replace(/\/+$/, ""), adminKey: "" };
   const dir = stateDir(root, flag);
   const path = join(dir, "api.json");
   if (!existsSync(path)) throw new InstallError(`collie service is not running (no api.json at ${path}; start the service or set COLLIE_API_URL)`);
@@ -54,11 +54,17 @@ function apiBase(root: string, flag?: string): string {
     throw new InstallError(`the collie API address at ${path} belongs to another state directory (${api.state_dir})`);
   }
   const host = String(api.host);
-  return `http://${host.includes(":") ? `[${host}]` : host}:${api.port}`;
+  // A wildcard bind is reached on loopback by this machine's own CLI; the Host header still has
+  // to be the address the connection landed on.
+  const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  return {
+    base: `http://${target.includes(":") ? `[${target}]` : target}:${api.port}`,
+    adminKey: typeof api.admin_key === "string" ? api.admin_key : "",
+  };
 }
 
 async function request(root: string, method: "POST" | "GET", route: string, state: string | undefined, payload?: unknown, headers?: Record<string, string>): Promise<any> {
-  const base = apiBase(root, state);
+  const { base, adminKey } = apiAddress(root, state);
   const configured = Number(process.env.COLLIE_TASK_TIMEOUT_MS);
   const timeoutMs = route === "/task"
     ? (Number.isFinite(configured) && configured > 0 ? configured + 5_000 : 15_000)
@@ -67,7 +73,14 @@ async function request(root: string, method: "POST" | "GET", route: string, stat
   try {
     response = await fetch(`${base}${route}`, {
       method,
-      headers: { connection: "close", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...(headers ?? {}) },
+      // The admin key in api.json is the bearer the command routes ask for off loopback; a caller
+      // that passes its own Authorization (an app key for /v1/ingress) keeps it.
+      headers: {
+        connection: "close",
+        ...(method === "POST" ? { "content-type": "application/json" } : {}),
+        ...(adminKey ? { authorization: `Bearer ${adminKey}` } : {}),
+        ...(headers ?? {}),
+      },
       ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
       ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
@@ -389,14 +402,17 @@ async function serviceCommand(root: string, state: string | undefined, args: str
   if (sub === "health") {
     const { flags } = parseArgs(args.slice(1), { value: ["--root"] });
     const base = rootOf(flags);
-    let api: string;
-    try { api = apiBase(base, state); } catch (error) {
+    let api: { base: string; adminKey: string };
+    try { api = apiAddress(base, state); } catch (error) {
       process.stderr.write(`${(error as Error).message}\n`);
       return 1;
     }
     let response: Response;
     try {
-      response = await fetch(`${api}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(3000) });
+      response = await fetch(`${api.base}/health`, {
+        headers: { connection: "close", ...(api.adminKey ? { authorization: `Bearer ${api.adminKey}` } : {}) },
+        signal: AbortSignal.timeout(3000),
+      });
     } catch (error) {
       process.stderr.write(`collie service did not answer: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
@@ -443,9 +459,14 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     if (existsSync(address)) {
       let api: any = null;
       try { api = JSON.parse(readFileSync(address, "utf8")); } catch { api = null; }
-      const base = api ? `http://${String(api.host).includes(":") ? `[${api.host}]` : api.host}:${api.port}` : null;
+      const host = api ? String(api.host) : "";
+      const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+      const base = api ? `http://${target.includes(":") ? `[${target}]` : target}:${api.port}` : null;
       const alive = base
-        ? await fetch(`${base}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(1500) }).then(() => true, () => false)
+        ? await fetch(`${base}/health`, {
+            headers: { connection: "close", ...(typeof api?.admin_key === "string" && api.admin_key ? { authorization: `Bearer ${api.admin_key}` } : {}) },
+            signal: AbortSignal.timeout(1500),
+          }).then(() => true, () => false)
         : false;
       if (alive) throw new InstallError("collie service is running: stop it before restoring a backup");
     }

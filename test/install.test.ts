@@ -300,9 +300,14 @@ describe("the installer", () => {
     expect(err).toContain("collie service ready");
     expect(isDir(join(state, "incoming"))).toBe(true);
     // It says where it listens, and the address is one it was given.
-    const api = readJson(join(state, "api.json"));
+    const apiPath = join(state, "api.json");
+    const api = readJson(apiPath);
     expect(api.state_dir).toBe(state);
     expect(Number(api.port)).toBeGreaterThan(0);
+    // api.json carries the admin key the command routes ask for off loopback, and is private.
+    expect(typeof api.admin_key).toBe("string");
+    expect(api.admin_key.length).toBeGreaterThan(16);
+    expect(statSync(apiPath).mode & 0o777).toBe(0o600);
   }, 30_000);
 
   test("install.sh and --dry-run change nothing", async () => {
