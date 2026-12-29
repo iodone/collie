@@ -391,6 +391,146 @@ describe("the installer", () => {
     expect(result.out).toContain("pending update");
   }, 30_000);
 
+  test("apply pending keeps locally modified files and clears doctor's pending report", async () => {
+    await install();
+    const roleRel = ".config/collie/roles/reviewer.md";
+    const roleTarget = join(root, roleRel);
+    const roleInstalled = sha256(roleTarget);
+    writeFileSync(roleTarget, "local notes\n");
+    writeFileSync(join(source, "defaults/roles/reviewer.md"), "upstream notes\n");
+    const layoutRel = ".config/herdr-app/layouts/collie.json";
+    const layoutTarget = join(root, layoutRel);
+    const local = readJson(layoutTarget);
+    local.local = true;
+    writeFileSync(layoutTarget, JSON.stringify(local));
+    const incoming = readJson(join(source, "layouts/collie.json"));
+    incoming.title = "upstream";
+    writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(incoming));
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    expect(readFileSync(`${roleTarget}.new`, "utf8")).toBe("upstream notes\n");
+    expect(readJson(`${layoutTarget}.new`).title).toBe("upstream");
+    let manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.files[roleRel]).toBe(roleInstalled);
+    expect(manifest.pending[roleRel].sha256).toBe(sha256(`${roleTarget}.new`));
+    expect(manifest.pending[layoutRel].sha256).toBe(sha256(`${layoutTarget}.new`));
+    const before = await runCli(["service", "check", "--root", root], { expected: 1 });
+    expect(before.out).toContain(`pending update requires review: ${roleTarget}.new`);
+    expect(before.out).toContain(`pending update requires review: ${layoutTarget}.new`);
+    expect(before.out).toContain(`modified ${roleTarget}`);
+    const applied = await runCli(["service", "install", "--apply-pending", "--root", root, "--yes"], { expected: 1 });
+    expect(applied.out).toContain("keep modified");
+    expect(existsSync(`${roleTarget}.new`)).toBe(false);
+    expect(existsSync(`${layoutTarget}.new`)).toBe(false);
+    expect(readFileSync(roleTarget, "utf8")).toBe("local notes\n");
+    expect(readJson(layoutTarget).local).toBe(true);
+    manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.pending).toBeUndefined();
+    expect(manifest.files[roleRel]).toBe(roleInstalled);
+    const after = await runCli(["service", "check", "--root", root], { expected: 1 });
+    expect(after.out).not.toContain("pending update");
+    expect(after.out).toContain(`modified ${roleTarget}`);
+  }, 30_000);
+
+  test("apply pending keeps an unreadable layout target", async () => {
+    await install();
+    const relative = ".config/herdr-app/layouts/collie.json";
+    const target = join(root, relative);
+    const local = readJson(target);
+    local.local = true;
+    writeFileSync(target, JSON.stringify(local));
+    const incoming = readJson(join(source, "layouts/collie.json"));
+    incoming.title = "upstream";
+    writeFileSync(join(source, "layouts/collie.json"), JSON.stringify(incoming));
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    writeFileSync(target, "not json\n");
+    const result = await runCli(["service", "install", "--apply-pending", "--root", root, "--yes"], { expected: 1 });
+    expect(result.out).toContain("keep modified");
+    expect(readFileSync(target, "utf8")).toBe("not json\n");
+    expect(existsSync(`${target}.new`)).toBe(false);
+    const check = await runCli(["service", "check", "--root", root], { expected: 1 });
+    expect(check.out).not.toContain("pending update");
+  }, 30_000);
+
+  test("apply pending refuses a .new whose hash differs from the manifest", async () => {
+    await install();
+    const relative = ".config/collie/roles/reviewer.md";
+    const target = join(root, relative);
+    const installed = readFileSync(target);
+    writeFileSync(target, "local notes\n");
+    writeFileSync(join(source, "defaults/roles/reviewer.md"), "upstream notes\n");
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    writeFileSync(target, installed);
+    writeFileSync(`${target}.new`, "tampered\n");
+    const result = await runCli(["service", "install", "--apply-pending", "--root", root, "--yes"]);
+    expect(result.out).toContain("hash differs from manifest");
+    expect(readFileSync(target)).toEqual(installed);
+    expect(existsSync(`${target}.new`)).toBe(false);
+    const check = await runCli(["service", "check", "--root", root]);
+    expect(check.out).not.toContain("pending update");
+    expect(check.out).toContain("doctor: all checks passed");
+  }, 30_000);
+
+  test("apply pending replaces a target whose hash still matches the manifest", async () => {
+    await install();
+    const relative = ".config/collie/roles/reviewer.md";
+    const target = join(root, relative);
+    const installed = readFileSync(target);
+    const original = sha256(target);
+    writeFileSync(target, "local notes\n");
+    writeFileSync(join(source, "defaults/roles/reviewer.md"), "upstream notes\n");
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    writeFileSync(target, installed);
+    const result = await runCli(["service", "install", "--apply-pending", "--root", root, "--yes"]);
+    expect(result.out).toContain("apply pending");
+    expect(readFileSync(target, "utf8")).toBe("upstream notes\n");
+    expect(existsSync(`${target}.new`)).toBe(false);
+    const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.files[relative]).toBe(sha256(target));
+    expect(manifest.files[relative]).not.toBe(original);
+    expect(manifest.pending).toBeUndefined();
+    const backups = join(root, ".config/herdr-app/.collie-backup");
+    const saved = existsSync(backups)
+      ? readdirSync(backups).map((stamp) => join(backups, stamp, "external", relative)).filter(isFile)
+      : [];
+    expect(saved.some((path) => sha256(path) === original)).toBe(true);
+    const check = await runCli(["service", "check", "--root", root]);
+    expect(check.out).toContain("doctor: all checks passed");
+  }, 30_000);
+
+  test("apply pending discards a .new the manifest does not record", async () => {
+    await install();
+    const relative = ".config/collie/roles/reviewer.md";
+    const target = join(root, relative);
+    const installed = readFileSync(target);
+    writeFileSync(`${target}.new`, "stray\n");
+    const result = await runCli(["service", "install", "--apply-pending", "--root", root, "--yes"]);
+    expect(result.out).toContain("not recorded in manifest");
+    expect(readFileSync(target)).toEqual(installed);
+    expect(existsSync(`${target}.new`)).toBe(false);
+    const check = await runCli(["service", "check", "--root", root]);
+    expect(check.out).toContain("doctor: all checks passed");
+  }, 30_000);
+
+  test("discard pending removes only the .new and clears doctor's pending report", async () => {
+    await install();
+    const relative = ".config/collie/roles/reviewer.md";
+    const target = join(root, relative);
+    writeFileSync(target, "local notes\n");
+    writeFileSync(join(source, "defaults/roles/reviewer.md"), "upstream notes\n");
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    const installedHash = readJson(join(root, ".config/herdr-app/installed.collie.json")).files[relative];
+    const result = await runCli(["service", "install", "--discard-pending", "--root", root, "--yes"], { expected: 1 });
+    expect(result.out).toContain("discard pending");
+    expect(existsSync(`${target}.new`)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("local notes\n");
+    const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
+    expect(manifest.pending).toBeUndefined();
+    expect(manifest.files[relative]).toBe(installedHash);
+    const check = await runCli(["service", "check", "--root", root], { expected: 1 });
+    expect(check.out).not.toContain("pending update");
+    expect(check.out).toContain(`modified ${target}`);
+  }, 30_000);
+
   test("an unmanaged conflict needs --adopt, and is backed up", async () => {
     const target = join(root, ".config/herdr-app/layouts/collie.json");
     mkdirSync(dirname(target), { recursive: true });
@@ -440,18 +580,28 @@ describe("the installer", () => {
     expect(existsSync(join(root, ".config/herdr-core"))).toBe(false);
   }, 30_000);
 
-  test("uninstall removes clean files and preserves modified ones", async () => {
+  test("uninstall removes clean files, pending .new files and preserves modified ones", async () => {
     await install();
     const layout = join(root, ".config/herdr-app/layouts/collie.json");
     const template = join(root, ".config/herdr-core/templates/assistant.md");
     writeFileSync(template, "local notes\n");
+    writeFileSync(join(source, "templates/assistant.md"), "upstream notes\n");
+    await runCli(["service", "update", "--root", root, "--yes"], { expected: 1 });
+    expect(readJson(join(root, ".config/herdr-app/installed.collie.json")).pending[".config/herdr-core/templates/assistant.md"]).toBeDefined();
+    writeFileSync(`${layout}.new`, "stray\n");
     await runCli(["service", "remove", "--root", root, "--dry-run"]);
     expect(existsSync(layout)).toBe(true);
+    expect(existsSync(`${template}.new`)).toBe(true);
+    expect(existsSync(`${layout}.new`)).toBe(true);
     await runCli(["service", "remove", "--root", root, "--yes"]);
     expect(existsSync(layout)).toBe(false);
+    expect(existsSync(`${layout}.new`)).toBe(false);
     expect(readFileSync(template, "utf8")).toBe("local notes\n");
+    expect(existsSync(`${template}.new`)).toBe(false);
     const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
     expect(Object.keys(manifest.files)).toContain(".config/herdr-core/templates/assistant.md");
+    expect(Object.keys(manifest.files)).not.toContain(".config/herdr-app/layouts/collie.json");
+    expect(manifest.pending).toBeUndefined();
     expect(existsSync(join(root, ".local/state/collie"))).toBe(true);
   }, 30_000);
 

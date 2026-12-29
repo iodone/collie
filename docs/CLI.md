@@ -347,6 +347,8 @@ collie service start
 collie service disable          # 撤 unit
 collie service check            # 只检查安装完整性，不代表运行正常
 collie service update --yes     # 按 manifest 更新；本地修改保留为 .new 并让 check 报红
+collie service install --apply-pending --yes    # 应用 pending .new 到未修改的目标；本地改过的文件保持原样
+collie service install --discard-pending --yes  # 丢弃 pending 更新：只删 .new
 collie service remove --yes     # 卸掉 Collie 的文件
 collie service backup           # 现在存一份快照，不等十分钟的轮次
 collie service export           # 可 grep、可 diff 的文本
