@@ -57,17 +57,24 @@ const guardState = (() => {
   const root = typeof globalThis !== "undefined" ? globalThis : {};
   let shared = root[key];
   if (!shared) {
-    shared = { stack: [], fallback: { mod: "unknown" }, proto: null, installed: false };
+    shared = { stack: [], pending: [], fallback: { mod: "unknown" }, proto: null, installed: false };
     try {
       Object.defineProperty(root, key, { value: shared, configurable: true, writable: true });
     } catch {
       try { root[key] = shared; } catch { /* a private global keeps a local state */ }
     }
   }
+  if (!Array.isArray(shared.pending)) shared.pending = [];
   return shared;
 })();
 
 let dropped = 0;
+
+function currentGuardContext() {
+  return guardState.stack[guardState.stack.length - 1]
+    ?? guardState.pending[guardState.pending.length - 1]
+    ?? guardState.fallback;
+}
 
 /** True the first time this error is reported; later nested guards only rethrow it. */
 function claimError(error) {
@@ -187,10 +194,21 @@ export function guard(fn, context = {}, options = {}) {
       const result = withElementGuard(ctx, () => fn.apply(this, wrappedArgs));
       settleFields();
       if (result && typeof result.then === "function") {
+        if (ctx.mod !== "unknown") guardState.pending.push(ctx);
+        const release = () => {
+          if (ctx.mod === "unknown") return;
+          const at = guardState.pending.lastIndexOf(ctx);
+          if (at >= 0) guardState.pending.splice(at, 1);
+          if (guardState.fallback === ctx) {
+            guardState.fallback = guardState.pending[guardState.pending.length - 1] ?? guardState.fallback;
+          }
+        };
         return result.then((value) => {
+          release();
           settleFields();
           return value;
         }, (error) => {
+          release();
           settleFields();
           if (report && claimError(error)) void reportCrash(error, ctx);
           if (rethrow) throw error;
@@ -302,7 +320,7 @@ function wrapStateCtor(ctor) {
     const state = original.apply(this, args);
     try {
       if (state && (typeof state === "object" || typeof state === "function") && typeof state.on === "function") {
-        stateContexts.set(state, guardState.stack[guardState.stack.length - 1] ?? guardState.fallback);
+        stateContexts.set(state, currentGuardContext());
         const originalOn = state.on;
         Object.defineProperty(state, "on", {
           configurable: true,
@@ -351,7 +369,7 @@ function installElementGuard() {
     const original = proto[name];
     if (typeof original !== "function" || original[ELEMENT_GUARDED]) continue;
     const wrapped = function guardedHandler(...args) {
-      const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
+      const base = currentGuardContext();
       const ctx = { ...base, event: `${base.event ?? "callback"}.${name}` };
       const wrappedArgs = args.map((arg) => typeof arg === "function" ? guard(arg, ctx) : arg);
       return original.apply(this, wrappedArgs);
@@ -363,7 +381,7 @@ function installElementGuard() {
     const original = proto[name];
     if (typeof original !== "function" || original[ELEMENT_GUARDED]) continue;
     const wrapped = function guardedSyncCallback(...args) {
-      const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
+      const base = currentGuardContext();
       const ctx = { ...base, event: `${base.event ?? "callback"}.${name}` };
       const wrappedArgs = args.map((arg) => typeof arg === "function"
         ? guard(arg, ctx, { rethrow: true, report: false })

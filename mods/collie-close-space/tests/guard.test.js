@@ -35,6 +35,7 @@ mock.module("gpui-base", () => ({
 }));
 
 const { guard, guardView, modLog } = await import("../lib/log.js");
+const otherMod = await import("../../collie-chat/lib/log.js");
 const { TextareaState } = await import("gpui-base");
 mock.restore();
 
@@ -230,6 +231,43 @@ describe("the shared mod log guard", () => {
     expect(() => afterRender.handler({}, {})).not.toThrow();
     await settle();
     expect(submitted(state.execs[0]).msg).toContain("registration after render");
+  });
+
+  test("a mod's async continuation keeps its context after another mod runs", async () => {
+    state.mode = "up";
+    state.execs = [];
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const running = guard(async () => {
+      markStarted();
+      await gate;
+      const element = new FakeElement();
+      element.on_click(() => { throw new Error("late element boom"); });
+      state.crossElement = element;
+      const box = TextareaState.new({ placeholder: "" });
+      box.on("submit", () => { throw new Error("late input boom"); });
+      state.crossBox = box;
+    }, { mod: "collie-a", event: "start" })();
+    await started;
+    otherMod.guard(() => "ok", { mod: "collie-b", event: "other" })();
+    release();
+    await running;
+    await settle();
+
+    expect(() => state.crossElement.handler({}, {})).not.toThrow();
+    await settle();
+    expect(() => state.crossBox.fire("submit")).not.toThrow();
+    await settle();
+    const records = state.execs.map((exec) => submitted(exec));
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      source: "crash", component: "mod:collie-a", event: "start.on_click", error_class: "Error",
+    });
+    expect(records[1]).toMatchObject({
+      source: "crash", component: "mod:collie-a", event: "start.on:submit", error_class: "Error",
+    });
   });
 
   test("function fields assigned after construction are guarded with their cx argument", async () => {

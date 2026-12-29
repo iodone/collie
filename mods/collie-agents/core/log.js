@@ -65,11 +65,31 @@ const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|ho
 const HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
 
 const HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
+const HOME_PARTICLE_RE = /^(?:al|bin|da|das|de|del|della|den|der|di|do|dos|du|el|ibn|la|le|ten|ter|van|von)$/i;
+const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
+const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[A-Za-z0-9_]+/;
+
+function pathAttachedNameEnd(tokens, index) {
+  const token = tokens[index];
+  const slash = token.value.search(/[\\/]/);
+  if (slash <= 0) return -1;
+  const prefix = token.value.slice(0, slash);
+  const slashes = token.value.match(/[\\/]/g)?.length ?? 0;
+  let shaped = HOME_DOTTED_PATH_RE.test(token.value) || slashes > 1 || /[\\/]$/.test(token.value);
+  for (let ahead = index + 1; ahead < tokens.length && !shaped; ahead += 1) {
+    const next = tokens[ahead];
+    if (HOME_PATH_START_RE.test(next.value)) break;
+    const nextSlashes = next.value.match(/[\\/]/g)?.length ?? 0;
+    if (HOME_DOTTED_PATH_RE.test(next.value) || nextSlashes > 1 || /[\\/]$/.test(next.value)) shaped = true;
+  }
+  if (!shaped && index === tokens.length - 1 && !HOME_SLASH_PROSE_RE.test(prefix)) shaped = true;
+  return shaped ? token.start + slash : -1;
+}
 
 /** Replace a home prefix (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, case-insensitive)
- *  with `~` before tokenizing. A spaced name only extends as far as its own path token (a word
- *  followed by `/`), capitalized name words, or a capitalized name word with a subpath; ordinary
- *  prose and a following path are left for maskPaths. */
+ *  with `~` before tokenizing. A spaced name extends over name words and particles to a path
+ *  token when the path looks real, or over a trailing capitalized surname; ordinary prose and a
+ *  following path are left for maskPaths. */
 function maskHomePrefixes(text) {
   let out = "";
   let cursor = 0;
@@ -100,37 +120,55 @@ function maskHomePrefixes(text) {
       if (firstSlash >= 0) {
         nameEnd = first.start + firstSlash;
       } else {
-        const capitalized = /^[A-Z]/.test(first.value);
-        let index = 1;
-        while (index < tokens.length) {
-          const token = tokens[index];
-          if (HOME_PATH_START_RE.test(token.value)) break;
-          const slash = token.value.search(/[\\/]/);
-          if (slash >= 0) {
-            nameEnd = token.start + slash;
-            break;
-          }
-          if (capitalized && /^[A-Z]/.test(token.value)) {
-            nameEnd = token.end;
-            index += 1;
-            continue;
-          }
-          if (capitalized) {
-            let ahead = index;
-            while (ahead < tokens.length) {
-              const next = tokens[ahead];
-              if (HOME_PATH_START_RE.test(next.value)) break;
-              const nextSlash = next.value.search(/[\\/]/);
-              if (nextSlash >= 0) {
-                if (/^[A-Z]/.test(next.value)) nameEnd = next.start + nextSlash;
-                break;
+        let attachedEnd = -1;
+        for (let index = 1; index < tokens.length; index += 1) {
+          if (HOME_PATH_START_RE.test(tokens[index].value)) break;
+          const slash = tokens[index].value.search(/[\\/]/);
+          if (slash < 0) continue;
+          attachedEnd = pathAttachedNameEnd(tokens, index);
+          if (attachedEnd >= 0) break;
+        }
+        if (attachedEnd >= 0) {
+          nameEnd = attachedEnd;
+        } else if (/^[A-Z]/.test(first.value)) {
+          let end = 0;
+          let index = 1;
+          while (index < tokens.length) {
+            const token = tokens[index];
+            if (HOME_PATH_START_RE.test(token.value)) break;
+            if (/^[A-Z]/.test(token.value)) {
+              end = index;
+              index += 1;
+              continue;
+            }
+            if (HOME_PARTICLE_RE.test(token.value)) {
+              let ahead = index;
+              while (ahead < tokens.length && HOME_PARTICLE_RE.test(tokens[ahead].value)) ahead += 1;
+              if (ahead < tokens.length && !HOME_PATH_START_RE.test(tokens[ahead].value) && /^[A-Z]/.test(tokens[ahead].value)) {
+                end = ahead;
+                index = ahead + 1;
+                continue;
               }
-              if (!/^[a-z]/.test(next.value)) break;
-              ahead += 1;
             }
             break;
           }
-          break;
+          nameEnd = tokens[end].end;
+        } else {
+          let end = 0;
+          let index = 1;
+          while (index < tokens.length) {
+            const token = tokens[index];
+            if (HOME_PATH_START_RE.test(token.value)) break;
+            if (/^[A-Z]/.test(token.value) || HOME_PARTICLE_RE.test(token.value)) {
+              end = index;
+              index += 1;
+              continue;
+            }
+            break;
+          }
+          if (end > 0 && end === tokens.length - 1 && tokens.slice(1, end + 1).some((token) => /^[A-Z]/.test(token.value))) {
+            nameEnd = tokens[end].end;
+          }
         }
       }
     }

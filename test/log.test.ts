@@ -114,6 +114,13 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("cannot read /Users/alice Permission denied")).toBe("cannot read ~ Permission denied");
     expect(normalizeMessage("failed at /Users/john smith/app.js")).toBe("failed at app.js");
     expect(normalizeMessage("failed at /Users/John van der Berg/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/john paul smith/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/John paul smith/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/john paul smith/My Documents/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/john Smith")).toBe("failed at ~");
+    expect(normalizeMessage("path /Users/jean-luc Picard")).toBe("path ~");
+    expect(normalizeMessage("cannot read /Users/John and Smith/x is gone")).toBe("cannot read ~ and Smith/x is gone");
+    expect(normalizeMessage("open /Users/alice to/from the file")).toBe("open ~ to/from the file");
     expect(normalizeMessage("see /var/www/Home/index.html")).toBe("see index.html");
     expect(normalizeMessage("failed /var/home/alice/app.js")).toBe("failed app.js");
     expect(normalizeMessage("open \\\\server\\share\\file.js")).toBe("open file.js");
@@ -134,6 +141,13 @@ describe("the one log record shape", () => {
     const spacedLocation = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/John Smith:1:2)" });
     expect(spacedLocation.stack).not.toContain("Smith");
     expect(spacedLocation.frames[0]).toBe("f@~");
+    const spacedLowerLocation = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/john Smith:1:2)" });
+    expect(spacedLowerLocation.stack).not.toContain("Smith");
+    expect(spacedLowerLocation.frames[0]).toBe("f@~");
+    const threeWordLocation = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/john paul smith/app.js:1:2)" });
+    expect(threeWordLocation.stack).not.toContain("smith");
+    expect(threeWordLocation.stack).toContain("at f (app.js:1:2)");
+    expect(threeWordLocation.frames[0]).toBe("f@app.js");
     const relativeHome = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (Home/index.html:1:2)" });
     expect(relativeHome.stack).toContain("at f (Home/index.html:1:2)");
     expect(relativeHome.frames[0]).toBe("f@index.html");
@@ -152,6 +166,8 @@ describe("the one log record shape", () => {
       .toBe(fingerprintOf({ error_class: "Error", message: "failed cwd=/home/bob/Other/app.js", source: "crash" }));
     expect(fingerprintOf({ error_class: "Error", message: "cannot read /Users/alice because permission", source: "crash" }))
       .not.toBe(fingerprintOf({ error_class: "Error", message: "cannot read /Users/alice because missing", source: "crash" }));
+    expect(fingerprintOf({ error_class: "Error", message: "failed at /Users/john Smith", source: "crash" }))
+      .toBe(fingerprintOf({ error_class: "Error", message: "failed at /Users/john Brown", source: "crash" }));
   });
 });
 
@@ -504,6 +520,11 @@ describe("collie log", () => {
       { source: "crash", event: "sixth", error_class: "  RangeError  ", error_message: "bad 123 /Users/alice/My Documents/x.js" },
       { source: "service", event: "seventh", error: null, msg: "after null" },
       { source: "service", event: "eighth", msg: "" },
+      {
+        source: "crash", event: "ninth",
+        error: { name: "Error", message: "failed at /Users/john Smith", stack: "Error: x\n    at f (/Users/john paul smith/app.js:1:2)" },
+        msg: "open /Users/alice to/from the file",
+      },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
