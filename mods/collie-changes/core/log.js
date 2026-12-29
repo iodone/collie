@@ -65,7 +65,7 @@ const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|ho
 const HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
 
 const HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
-const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|could|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|loading|missing|not|of|off|on|opened|or|our|out|over|path|paths|permission|read|the|their|them|then|there|these|they|this|those|through|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|you|your)$/i;
+const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|close|copy|could|create|delete|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|load|loading|missing|move|not|of|off|on|open|opened|or|our|out|over|parse|path|paths|permission|read|remove|rename|save|sync|the|their|them|then|there|these|they|this|those|through|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|write|you|your)$/i;
 const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
 const HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
 const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
@@ -75,12 +75,13 @@ function isHomeNamePart(value) {
   return HOME_NAME_RE.test(value);
 }
 
-function isNameWord(tokens, index) {
+function isNameWord(tokens, index, delimiterAfter) {
   const token = tokens[index];
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   const next = tokens[index + 1];
-  return !next || (isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value));
+  if (!next) return !delimiterAfter;
+  return isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value);
 }
 
 function pathShapedToken(value) {
@@ -155,7 +156,7 @@ function maskHomePrefixes(text) {
             }
             break;
           }
-          if (slash === 0 || !isNameWord(tokens, index)) break;
+          if (slash === 0 || !isNameWord(tokens, index, runEnd < text.length)) break;
           contiguousEnd = index;
         }
         if (attachedEnd >= 0) {

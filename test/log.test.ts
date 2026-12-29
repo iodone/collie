@@ -130,6 +130,15 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed /Users/alice Error opening file")).toBe("failed ~ Error opening file");
     expect(normalizeMessage("failed /Users/alice Error writing output")).toBe("failed ~ Error writing output");
     expect(normalizeMessage("cannot read /Users/alice Unexpected token")).toBe("cannot read ~ Unexpected token");
+    expect(normalizeMessage("open /Users/alice Read: timeout")).toBe("open ~ Read: timeout");
+    expect(normalizeMessage("open /Users/alice Write: timeout")).toBe("open ~ Write: timeout");
+    expect(normalizeMessage("cannot read /Users/alice Error: no such file")).toBe("cannot read ~ Error: no such file");
+    expect(normalizeMessage("cannot read /Users/alice Invalid: no such file")).toBe("cannot read ~ Invalid: no such file");
+    expect(normalizeMessage("failed at /Users/alice Error, retry later")).toBe("failed at ~ Error, retry later");
+    expect(normalizeMessage("open(/Users/alice Read)")).toBe("open(~ Read)");
+    expect(normalizeMessage("open /Users/alice Write timeout")).toBe("open ~ Write timeout");
+    expect(normalizeMessage("open /Users/alice Copy failed")).toBe("open ~ Copy failed");
+    expect(normalizeMessage("open /Users/alice Move failed")).toBe("open ~ Move failed");
     expect(normalizeMessage("failed at /Users/john smith/Documents while loading")).toBe("failed at Documents while loading");
     expect(normalizeMessage("cannot read /Users/john smith/Documents because it is gone")).toBe("cannot read Documents because it is gone");
     expect(normalizeMessage("failed at /Users/John smith/Documents while loading")).toBe("failed at Documents while loading");
@@ -563,6 +572,8 @@ describe("collie log", () => {
       { source: "service", event: "fifteenth", msg: "failed at /Users/josé garcía/Documents/app.js" },
       { source: "service", event: "sixteenth", msg: "cannot read /Users/alice Error reading config" },
       { source: "service", event: "seventeenth", msg: "open /Users/alice to/from foo/bar.js" },
+      { source: "service", event: "eighteenth", msg: "open /Users/alice Read: timeout" },
+      { source: "service", event: "nineteenth", msg: "open /Users/alice Write timeout" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -604,6 +615,8 @@ describe("collie log", () => {
     expect(byEvent.get("fifteenth").msg).toBe("failed at app.js");
     expect(byEvent.get("sixteenth").msg).toBe("cannot read ~ Error reading config");
     expect(byEvent.get("seventeenth").msg).toBe("open ~ to/from foo/bar.js");
+    expect(byEvent.get("eighteenth").msg).toBe("open ~ Read: timeout");
+    expect(byEvent.get("nineteenth").msg).toBe("open ~ Write timeout");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
