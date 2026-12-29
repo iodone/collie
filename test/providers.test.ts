@@ -15,12 +15,16 @@ describe("providers", () => {
     // GitLab: encoded project path, the state as GitLab spells it, the token in private-token.
     expect(providers.gitlab.listUrl(gl, "olap/miergo", "merge_request", "opened", since))
       .toBe("https://git.example/api/v4/projects/olap%2Fmiergo/merge_requests?state=opened&updated_after=2026-01-01T00%3A00%3A00Z&order_by=updated_at&sort=desc&per_page=50");
+    expect(providers.gitlab.listUrl(gl, "olap/miergo", "merge_request", "opened", since, "2026-01-02T00:00:00Z"))
+      .toContain("updated_before=2026-01-02T00%3A00%3A00Z");
     expect(providers.gitlab.listUrl(gl, "olap/miergo", "issue", "closed", since)).toContain("/issues?state=closed");
     expect(providers.gitlab.headers("glpat-x")["private-token"]).toBe("glpat-x");
 
     // GitHub: open not opened, comments come from the repository's issue comments list.
     expect(providers.github.listUrl(gh, "olap/miergo", "merge_request", "opened", since))
       .toContain("/repos/olap/miergo/pulls?state=open");
+    expect(providers.github.listUrl(gh, "olap/miergo", "issue", "closed", since))
+      .toContain(`since=${encodeURIComponent(since)}`);
     expect(providers.github.listUrl(gh, "olap/miergo", "note", "opened", since))
       .toContain("/repos/olap/miergo/issues/comments?since=");
     expect(providers.github.headers("ghp-x").authorization).toBe("Bearer ghp-x");

@@ -742,6 +742,9 @@ export class CollieService {
         ...(replay?.since !== undefined ? { since: replay.since } : {}),
         ...(replay?.until !== undefined ? { until: replay.until } : {}),
       });
+      // The backfill is complete when the read itself had no errors; a downstream pipeline
+      // refusal must not pin `since` forever and flood every later tick with duplicates.
+      const readOk = result.errors.length === 0;
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
@@ -760,9 +763,7 @@ export class CollieService {
       }
       const rememberedState = readPollState(this.db, name);
       rememberSightings(rememberedState, accepted);
-      // The backfill is done only when the poll's read had no errors: a failure leaves `since` in
-      // place for the next poll to retry.
-      if (result.window.backfill && result.errors.length === 0 && typeof source.since === "string") rememberedState.since_applied = source.since;
+      if (result.window.backfill && readOk && typeof source.since === "string") rememberedState.since_applied = source.since;
       writePollState(this.db, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
@@ -3025,7 +3026,7 @@ if (import.meta.main) {
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
   // address this process does not own would send every command to whatever does.
   const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
-  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
+  const apiHost = (process.env.COLLIE_API_HOST ?? "127.0.0.1").trim() || "127.0.0.1";
   // The command routes need a key when the API is reachable off loopback; the CLI reads it from
   // api.json and sends it as a bearer. Loopback keeps working without it.
   const adminKey = readApiAdminKey(stateDir) || randomBytes(24).toString("base64url");

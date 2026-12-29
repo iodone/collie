@@ -806,6 +806,14 @@ describe("Settings › Connections", () => {
     expect(queued().at(-1)).toEqual({
       name: "miergo-mrs", since: "2026-12-01T00:00:00.000Z", until: "2026-12-02T00:00:00.000Z",
     });
+    // Replay with no window is refused instead of quietly becoming a force poll.
+    view.sourceInputs["miergo-mrs"].replaySince.set_value("");
+    view.sourceInputs["miergo-mrs"].replayUntil.set_value("");
+    const before = queued().length;
+    await click("ingress-replay-miergo-mrs");
+    expect(queued().length).toBe(before);
+    expect(view.error).toContain("Replay needs since or until");
+    view.error = null;
     await tick();
     await click("ingress-poll-miergo-mrs");
     expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });

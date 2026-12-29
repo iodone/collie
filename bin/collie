@@ -41,25 +41,41 @@ function latestSnapshot(root: string): string | null {
   return null;
 }
 
-function apiAddress(root: string, flag?: string): { base: string; adminKey: string } {
-  const explicit = (process.env.COLLIE_API_URL ?? "").trim();
-  if (explicit) return { base: explicit.replace(/\/+$/, ""), adminKey: "" };
-  const dir = stateDir(root, flag);
-  const path = join(dir, "api.json");
-  if (!existsSync(path)) throw new InstallError(`collie service is not running (no api.json at ${path}; start the service or set COLLIE_API_URL)`);
-  let api: any;
-  try { api = JSON.parse(readFileSync(path, "utf8")); } catch { throw new InstallError(`the collie API address at ${path} is unreadable`); }
-  // An address another install's service left behind would drive that install's ledger.
-  if (typeof api.state_dir === "string" && resolve(api.state_dir) !== dir) {
-    throw new InstallError(`the collie API address at ${path} belongs to another state directory (${api.state_dir})`);
-  }
-  const host = String(api.host);
+function serviceBase(api: any): string | null {
+  if (!api || api.port === undefined || api.port === null) return null;
+  const host = String(api.host ?? "");
   // A wildcard bind is reached on loopback by this machine's own CLI; the Host header still has
   // to be the address the connection landed on.
-  const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const target = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  return `http://${target.includes(":") ? `[${target}]` : target}:${api.port}`;
+}
+
+function apiAddress(root: string, flag?: string): { base: string; adminKey: string } {
+  const explicit = (process.env.COLLIE_API_URL ?? "").trim().replace(/\/+$/, "");
+  const envKey = (process.env.COLLIE_ADMIN_KEY ?? "").trim();
+  const dir = stateDir(root, flag);
+  const path = join(dir, "api.json");
+  let api: any = null;
+  let failure: string | null = null;
+  if (existsSync(path)) {
+    try { api = JSON.parse(readFileSync(path, "utf8")); } catch { failure = `the collie API address at ${path} is unreadable`; }
+    // An address another install's service left behind would drive that install's ledger.
+    if (api && typeof api.state_dir === "string" && resolve(api.state_dir) !== dir) {
+      failure = `the collie API address at ${path} belongs to another state directory (${api.state_dir})`;
+      api = null;
+    }
+  }
+  if (explicit) {
+    // A COLLIE_API_URL naming the service in api.json still gets its admin key; any other URL
+    // receives none unless the person supplies COLLIE_ADMIN_KEY.
+    const base = serviceBase(api);
+    const adminKey = envKey || (base && explicit === base && typeof api.admin_key === "string" ? api.admin_key : "");
+    return { base: explicit, adminKey };
+  }
+  if (!api) throw new InstallError(failure ?? `collie service is not running (no api.json at ${path}; start the service or set COLLIE_API_URL)`);
   return {
-    base: `http://${target.includes(":") ? `[${target}]` : target}:${api.port}`,
-    adminKey: typeof api.admin_key === "string" ? api.admin_key : "",
+    base: serviceBase(api)!,
+    adminKey: envKey || (typeof api.admin_key === "string" ? api.admin_key : ""),
   };
 }
 

@@ -86,10 +86,7 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
     post: new Map<string, Answer>([
       ["/source/poll", (input) => service.pollSources(
         typeof input.name === "string" ? input.name : undefined,
-        {
-          ...(typeof input.since === "string" && input.since.trim() ? { since: input.since.trim() } : {}),
-          ...(typeof input.until === "string" && input.until.trim() ? { until: input.until.trim() } : {}),
-        },
+        replayWindowOf(input),
       )],
       ["/app", (input) => service.createApp({ name: input.name, space: input.space })],
       ["/app/rotate", (input) => service.rotateApp(input.name)],
@@ -131,36 +128,61 @@ function byId(service: CollieService, url: string): Answer | undefined {
   return undefined;
 }
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/** A host without brackets or an IPv4-mapped IPv6 prefix, so ::ffff:127.0.0.1 reads as 127.0.0.1. */
+function hostOf(host: string | undefined): string {
+  return String(host ?? "").trim().toLowerCase()
+    .replace(/^\[(.*)\]$/, "$1")
+    .replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
+}
 
 /** Whether a bind host is this machine's loopback: only then are command routes local-only. */
 export function isLoopbackHost(host: string | undefined): boolean {
-  const value = String(host ?? "").trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
-  if (!value) return true;
+  const value = hostOf(host);
+  if (!value) return false;
   return value === "localhost" || value === "::1" || /^127(\.\d{1,3}){3}$/.test(value);
 }
 
 /** The admin key travels as a bearer token; compare without leaking how many bytes matched. */
 function adminKeyAllowed(authorization: string | undefined, adminKey: string): boolean {
   if (!adminKey) return false;
-  const value = String(authorization ?? "");
-  if (!value.startsWith("Bearer ")) return false;
-  const given = Buffer.from(value.slice(7).trim());
+  const match = /^bearer\s+(.+)$/i.exec(String(authorization ?? "").trim());
+  if (!match) return false;
+  const given = Buffer.from(match[1].trim());
   const wanted = Buffer.from(adminKey);
   return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+/** The replay window from a POST /source/poll body: strings only, trimmed; empty means unset. */
+function replayWindowOf(input: Json): { since?: string; until?: string } {
+  const window: { since?: string; until?: string } = {};
+  for (const key of ["since", "until"] as const) {
+    const value = input[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") throw new Error(`${key} must be an ISO timestamp`);
+    const trimmed = value.trim();
+    if (trimmed) window[key] = trimmed;
+  }
+  return window;
 }
 
 /** Whether a request's Host is the address this connection landed on. A name that merely resolves
  *  here — a page in a browser that pointed its own domain at loopback — is not this API's address,
  *  and a command route is this machine's own: nothing off this machine may drive it. */
-function hostAllowed(request: IncomingMessage): boolean {
-  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec((request.headers.host ?? "").trim());
+export function hostMatches(host: string | undefined, localAddress: string | undefined, localPort: number | undefined): boolean {
+  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(String(host ?? "").trim());
   if (!match) return false;
   const [, name, port] = match;
-  if (Number(port) !== request.socket.localPort) return false;
-  const local = request.socket.localAddress ?? "";
-  if (name === local || name === `[${local}]`) return true;
-  return LOOPBACK.has(name) && LOOPBACK.has(local);
+  if (Number(port) !== localPort) return false;
+  const requested = hostOf(name);
+  const local = hostOf(localAddress);
+  if (requested === local) return true;
+  return LOOPBACK.has(requested) && LOOPBACK.has(local);
+}
+
+function hostAllowed(request: IncomingMessage): boolean {
+  return hostMatches(request.headers.host, request.socket.localAddress, request.socket.localPort);
 }
 
 /** Runs one /task command under a watchdog so a stuck handler answers and /health says why. */

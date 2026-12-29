@@ -162,6 +162,20 @@ const httpFetch: Fetcher = async (url, headers) => {
 
 export type PollWindow = { since?: string; until?: string };
 
+/** A provider list is read page by page so a backfill window is never silently cut at one page. */
+const MAX_PAGES = 40;
+
+function pageUrl(url: string, page: number): string {
+  if (page <= 1) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}page=${page}`;
+}
+
+function pageSizeOf(url: string): number {
+  const raw = /[?&]per_page=(\d+)/.exec(url)?.[1];
+  const size = raw ? Number(raw) : 50;
+  return Number.isInteger(size) && size > 0 ? size : 50;
+}
+
 export type PollResult = {
   events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[];
   /** The read window this poll used, and whether it came from the source's one-time `since`. */
@@ -188,8 +202,9 @@ export async function pollSource(input: {
   const system = providerFor(provider);
   const state = readPollState(db, stateName);
   // A source's `since` is a one-time backfill: once that exact since has been read successfully,
-  // the source returns to the steady-state lookback. An explicit poll window overrides it.
-  const backfill = input.since !== undefined ? undefined
+  // the source returns to the steady-state lookback. An explicit poll window overrides it and
+  // does not consume it (a replay bounded by `until` alone must leave the backfill pending).
+  const backfill = input.since !== undefined || input.until !== undefined ? undefined
     : typeof source.since === "string" && source.since && state.since_applied !== source.since ? source.since : undefined;
   const explicitSince = input.since ?? backfill;
   const since = explicitSince ?? new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
@@ -227,7 +242,15 @@ export async function pollSource(input: {
       for (const stateName2 of states) {
         let items: Json[];
         try {
-          items = await fetchItems(system.listUrl(connection, repo, kind, stateName2, since), headers);
+          const listUrl = system.listUrl(connection, repo, kind, stateName2, since, input.until);
+          const pageSize = pageSizeOf(listUrl);
+          items = [];
+          for (let page = 1; page <= MAX_PAGES; page += 1) {
+            const pageItems = await fetchItems(pageUrl(listUrl, page), headers);
+            items.push(...pageItems);
+            if (pageItems.length < pageSize) break;
+            if (page === MAX_PAGES) errors.push(`${repo} ${kind}: list truncated after ${MAX_PAGES} pages`);
+          }
         } catch (error) {
           errors.push(`${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
           continue;

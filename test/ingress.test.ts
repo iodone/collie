@@ -288,6 +288,59 @@ describe("backfill, replay, pause and health", () => {
       await expect(service.pollSources("miergo-mrs", {
         since: "2026-12-09T00:00:00.000Z", until: "2026-12-05T00:00:00.000Z",
       })).rejects.toThrow("until is before since");
+
+      // A replay bounded only by until is not the source's backfill and must not consume it.
+      await service.pollSources("miergo-mrs", { until: "2026-12-07T00:00:00.000Z" });
+      expect(service.sourceList().sources[0]).toMatchObject({ since: sourceSince, since_applied: null, backfill_pending: true });
+    });
+  });
+
+  test("a replay window wider than one provider page is read across pages", async () => {
+    const dir = scratch("collie-poll-pages-");
+    const db = openStateDb(dir);
+    try {
+      const since = "2026-12-05T00:00:00.000Z";
+      const until = "2026-12-07T00:00:00.000Z";
+      const items = Array.from({ length: 120 }, (_, index) => {
+        const at = new Date(Date.UTC(2026, 11, 6, 0, index)).toISOString();
+        return { ...item, iid: index + 1, updated_at: at, created_at: at };
+      });
+      const urls: string[] = [];
+      const result = await pollSource({
+        connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir, db,
+        now: new Date("2026-12-10T00:00:00.000Z"), every: "60s", provider: "gitlab", name: "miergo-mrs",
+        since, until,
+        fetchItems: async (url) => {
+          urls.push(url);
+          const page = Number(new URL(url).searchParams.get("page") ?? "1");
+          return items.slice((page - 1) * 50, page * 50) as any;
+        },
+      });
+      expect(urls).toHaveLength(3);
+      expect(urls[0]).toContain(`updated_before=${encodeURIComponent(until)}`);
+      expect(urls[1]).toContain("page=2");
+      expect(urls[2]).toContain("page=3");
+      expect(result.errors).toEqual([]);
+      expect(result.events).toHaveLength(120);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a successful read completes the backfill even when the pipeline later refuses an event", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since } },
+      }));
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        poll: { fetchItems: async () => [item] },
+      });
+      (service as any).handleEvent = async () => { throw new Error("pipeline down"); };
+
+      const first = await service.pollSources("miergo-mrs");
+      expect(first.polled["miergo-mrs"].errors.join(" ")).toContain("pipeline down");
+      expect(service.sourceList().sources[0]).toMatchObject({ since, since_applied: since, backfill_pending: false });
     });
   });
 

@@ -715,7 +715,8 @@ export default class InboxSettings extends View {
     if (!source) return;
     const paused = !source.paused;
     this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: { ...source, paused } } };
-    this.saveSource(name, { paused }, cx);
+    // Partial update: the service merges it, so another field changed since the snapshot stays.
+    this.saveIngress({ source: name, value: { paused } }, cx);
     cx.notify();
   }
 
@@ -724,6 +725,7 @@ export default class InboxSettings extends View {
     const inputs = this.sourceInputs[name];
     const since = inputs?.replaySince.content().text.trim() ?? "";
     const until = inputs?.replayUntil.content().text.trim() ?? "";
+    if (!since && !until) { this.error = "Replay needs since or until"; cx.notify(); return; }
     this.polling = name;
     cx.spawn(async (cx) => {
       try {

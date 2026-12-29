@@ -365,7 +365,7 @@ collie machine tell <target> "<text>"
 - 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。读命令（`inbox` / `receipt` / `retry` 之外的工作面读命令）也接受 `--json`，不改变答案。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Assistant 应把错误原文交回，不要根据聊天记忆伪造成功。
-- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由在 loopback 上不需要 key，`COLLIE_API_HOST` 不是 loopback 时必须带 `api.json` 里的 `admin_key`（CLI 自动以 bearer 发送）。
+- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由在 loopback 上不需要 key，`COLLIE_API_HOST` 不是 loopback 时必须带 `api.json` 里的 `admin_key`（CLI 自动以 bearer 发送；`COLLIE_API_URL` 指向同一服务时仍从 `api.json` 取，指向别处时用 `COLLIE_ADMIN_KEY` 显式给）。
 - `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 拉取，没有定时轮询：一次拉取由 `POST /source/poll` 触发（设置页的 Poll now，或 `collie api POST /source/poll`）。
 - 当前格式是不可变 Decision（含 ask）/ Reply 与四态 Task。
 

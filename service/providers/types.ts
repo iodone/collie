@@ -23,7 +23,7 @@ export type Provider = {
   name: string;
   kinds: Record<string, true>;
   states: Record<string, true>;
-  listUrl(connection: ConnectionConfig, repo: string, kind: string, state: string, since: string): string;
+  listUrl(connection: ConnectionConfig, repo: string, kind: string, state: string, since: string, until?: string): string;
   headers(token: string): Record<string, string>;
   /** The item in this provider's own shape. */
   read(item: Record<string, any>): ProviderItem;
