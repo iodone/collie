@@ -1085,21 +1085,21 @@ describe("an agent's session", () => {
     return dir;
   };
 
-  test("Claude Code names its session for the process, and its log is under its project", () => {
+  test("Claude Code names its session for the process, and its log is under its project", async () => {
     const home = homeWith({
       ".claude/sessions/4242.json": JSON.stringify({ sessionId: "sess-1" }),
       ".claude/projects/-repo-collie/sess-1.jsonl": "{}\n",
     });
     try {
       // A pid whose process tree has no children: the file for the pid itself is read.
-      expect(sessionOf(4242, home)).toEqual({ session: "sess-1", log: join(home, ".claude", "projects", "-repo-collie", "sess-1.jsonl") });
+      expect(await sessionOf(4242, home)).toEqual({ session: "sess-1", log: join(home, ".claude", "projects", "-repo-collie", "sess-1.jsonl") });
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
-  test("a process with no session file and no rollout has none", () => {
+  test("a process with no session file and no rollout has none", async () => {
     const home = homeWith({ ".claude/sessions/other.json": "{}" });
     try {
-      expect(sessionOf(999999, home)).toBeNull();
+      expect(await sessionOf(999999, home)).toBeNull();
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
@@ -1114,9 +1114,15 @@ describe("an agent's session", () => {
       const task1 = store.find("1");
       const live = [{ address: "t1", state: "live", foreground: { name: "claude", pid: 4242 }, status: { state: "working" } }];
       let current = live[0];
-      const run: RuntimeRunner = async (_file, args) => (args[0] === "get" ? JSON.stringify(current) : "{}");
+      let gets = 0;
+      const run: RuntimeRunner = async (_file, args) => {
+        if (args[0] === "get") gets += 1;
+        return args[0] === "get" ? JSON.stringify(current) : "{}";
+      };
       await refreshSessions({ store, task: task1, live, run, home });
       expect([task1.agents[0].session, task1.agents[0].log]).toEqual(["sess-1", null]);
+      // The list already detailed this terminal: refreshing its session does not ask herdr again.
+      expect(gets).toBe(0);
       // A second pass sees the same session: nothing changes.
       const before = JSON.stringify(task1.agents);
       await refreshSessions({ store, task: task1, live, run, home });
@@ -1874,6 +1880,31 @@ describe("ported list", () => {
       const result = await list(root, folder, { all: true });
       expect(result.ok && result.groups.map((group: Json) => group.folder)).toEqual([folder, second]);
       expect(result.ok && result.groups[1].tasks).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a queued todo reuses the running task's live projection instead of asking herdr again", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, {
+        version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3,
+        tasks: [
+          task({ id: 1, state: "running", started_at: 1_600_000_000_000 }),
+          task({ id: 2, queued_at: 1_700_000_000_000 }),
+        ],
+      });
+      const key = `${slugOf(root, folder)}#1`;
+      const terminals = [{ address: "t1", state: "live", status: { state: "working" }, foreground: { name: "claude" }, labels: { "herdr.task": key } }];
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        return args[0] === "ls" ? JSON.stringify({ terminals }) : "{}";
+      };
+      const result = await listTasks({ root, folder, now: 1_700_000_000_000, run });
+      expect(result.ok).toBe(true);
+      // One read for the running task's agents and one for its helpers; the queued todo's wait
+      // reason reads that same projection instead of asking herdr once per running task.
+      expect(calls.filter((args) => args[0] === "ls").length).toBe(2);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -10,7 +10,7 @@ import type { StatusReader } from "../../kernel/task-status.ts";
 import { logReader } from "../../plugins/agent/words.ts";
 import { agentRunning, detail, liveOfTask, subagentView } from "../../plugins/herdr/agents.ts";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
-import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type StoreRoot, type Task } from "../../plugins/task/store.ts";
+import { isTaskList, locate, openStore, readList, storeFiles, storePath, type Json, type Loc, type StoreRoot, type Task } from "../../plugins/task/store.ts";
 import { refreshSessions } from "../../plugins/herdr/sessions.ts";
 import { waitReason } from "./task-wait.ts";
 import { retagTabs, type Window } from "../../plugins/herdr/tabs.ts";
@@ -29,12 +29,15 @@ export type ListOptions = {
 };
 export type ListResult = { ok: true; groups: Json[] } | { ok: false; reason: string };
 
+/** What a task's live agents look like right now, as the list and show read them. */
+export type LiveProjection = { running: Json[]; helpers: Json[]; read: StatusReader };
+
 /** A task's live agents, the ones running, and its helpers' rows; `reason` when it cannot be projected. */
 export async function liveProjection(input: {
   task: Task; key: string; run: RuntimeRunner; now: number; always?: boolean;
   /** The list to record sessions in, and the home whose session files are read. */
   store?: Store; home?: string;
-}): Promise<{ running: Json[]; helpers: Json[]; read: StatusReader }> {
+}): Promise<LiveProjection> {
   const { task, key, run, now } = input;
   const inFlight = task.state === "running" || task.state === "ready";
   // A list only reads the agents of a task in flight; show reads them whatever its state.
@@ -64,25 +67,38 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
     ? storeFiles(root).filter(isTaskList).map((data) => (data as Json).folder as string)
     : [locate(root, options.folder ?? process.cwd()).folder];
 
-  // Decide before opening anything: opening a list corrects it.
+  // Decide before opening anything: opening a list corrects it. Locate each folder once: every
+  // lookup asks git for the checkout, and a list poll runs this on every mod's read.
+  const locs: Loc[] = [];
   for (const folder of folders) {
     if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
+    const loc = locate(root, folder);
     // A folder this root has no list for is empty: opening it corrects nothing and renames nothing.
-    if (!readList(root, storePath(root, locate(root, folder).folder).slug)) continue;
+    if (!readList(root, storePath(root, loc.folder).slug)) continue;
+    locs.push(loc);
   }
 
   const now = options.now ?? Date.now();
   const groups: Json[] = [];
-  for (const folder of folders) {
-    if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
-    const store = openStore(root, locate(root, folder));
+  for (const loc of locs) {
+    const store = openStore(root, loc);
     let committed = false;
     try {
       const archived = store.data.tasks.filter((task) => Boolean(task.archived)).length;
       const tasks: Json[] = [];
+      const projections = new Map<string, LiveProjection>();
+      const liveFor = async (task: Task) => {
+        const key = store.key(task);
+        let live = projections.get(key);
+        if (!live) {
+          live = await liveProjection({ task, key, run: options.run, now, store, home: options.home ?? process.env.HOME ?? "" });
+          projections.set(key, live);
+        }
+        return live;
+      };
       for (const task of store.data.tasks) {
         if (Boolean(task.archived) !== Boolean(options.archived)) continue;
-        const live = await liveProjection({ task, key: store.key(task), run: options.run, now, store, home: options.home ?? process.env.HOME ?? "" });
+        const live = await liveFor(task);
         let view = viewTask({
           identity: { key: store.key(task), prefix: store.prefix, ref: store.ref(task), folder: store.loc.folder },
           task, running: live.running, helpers: live.helpers, read: live.read, known: true, now,
@@ -92,7 +108,10 @@ export async function listTasks(options: ListOptions): Promise<ListResult> {
         if (task.state === "todo" && task.queued_at && !task.scheduled_for) {
           let reason: string | null;
           try {
-            reason = await waitReason({ root: options.root, settings: options.settings ?? {}, store, task, now, run: options.run });
+            reason = await waitReason({
+              root: options.root, settings: options.settings ?? {}, store, task, now, run: options.run,
+              anyRunning: async (other) => (await liveFor(other)).running.length > 0,
+            });
           } catch (error) {
             return { ok: false, reason: error instanceof Error ? error.message : String(error) };
           }

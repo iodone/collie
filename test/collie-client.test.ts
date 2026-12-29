@@ -79,6 +79,16 @@ describe("the client a mod talks to the service through", () => {
     ]);
   });
 
+  test("Herdr's own exec budget is a timeout, not an unreachable bridge", async () => {
+    const exec = async () => {
+      throw new Error("`herdr.exec`: /app/bin/collie took longer than 30 s and was stopped");
+    };
+    const error = await api(exec).inboxChanged("h1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CollieError);
+    expect((error as CollieError).kind).toBe("timeout");
+    expect((error as CollieError).message).toBe("inbox list --if-changed h1 timed out after 30000 ms");
+  });
+
   test("a timeout is told apart from a refusal, and an idempotent call is retried", async () => {
     let writes = 0;
     const { exec } = bridge((argv) => {

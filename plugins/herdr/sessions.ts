@@ -5,22 +5,35 @@
 
 import { existsSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { agentRunning, detail } from "./agents.ts";
 import type { Json, RuntimeRunner } from "../runtime/runner.ts";
 import type { Store } from "../task/store.ts";
 
+const execFileAsync = promisify(execFile);
 const ROLLOUT = /\/rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 
-/** A process and its descendants, as pgrep finds them. */
-export function kids(pid: number | string): string[] {
-  const found = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL" });
-  if (found.status !== 0) return [];
-  return found.stdout.split(/\s+/).filter(Boolean).flatMap((child) => [child, ...kids(child)]);
+/** stdout of a bounded probe: "" when the process is gone or the probe fails. */
+async function probe(file: string, args: string[], timeout: number): Promise<string> {
+  try {
+    return (await execFileAsync(file, args, { encoding: "utf8", timeout, killSignal: "SIGKILL" })).stdout;
+  } catch {
+    return "";
+  }
+}
+
+/** A process and its descendants, as pgrep finds them. Async: session reads run on the list and
+ *  watch paths, where a synchronous probe would hold the service's event loop. */
+export async function kids(pid: number | string): Promise<string[]> {
+  const out = await probe("pgrep", ["-P", String(pid)], 1_000);
+  const found: string[] = [];
+  for (const child of out.split(/\s+/).filter(Boolean)) found.push(child, ...await kids(child));
+  return found;
 }
 
 /** The files a process holds open: /proc where there is one, else lsof. */
-export function openFiles(pid: number | string): string[] {
+export async function openFiles(pid: number | string): Promise<string[]> {
   const fd = `/proc/${pid}/fd`;
   if (existsSync(fd)) {
     const out: string[] = [];
@@ -29,28 +42,33 @@ export function openFiles(pid: number | string): string[] {
     }
     return out;
   }
-  const listed = spawnSync("lsof", ["-p", String(pid), "-Fn"], { encoding: "utf8", timeout: 2_000, killSignal: "SIGKILL" });
-  if (listed.status !== 0) return [];
-  return listed.stdout.split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1));
+  const out = await probe("lsof", ["-p", String(pid), "-Fn"], 2_000);
+  return out.split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1));
+}
+
+/** The session named for a process in Claude Code's sessions folder, or null. */
+function namedSession(pid: string, home: string): { session: string; log: string | null } | null {
+  const named = join(home, ".claude", "sessions", `${pid}.json`);
+  if (!existsSync(named)) return null;
+  let session: string | undefined;
+  try { session = JSON.parse(readFileSync(named, "utf8")).sessionId; } catch { session = undefined; }
+  if (!session) return null;
+  const base = join(home, ".claude", "projects");
+  const log = existsSync(base)
+    ? readdirSync(base).map((dir) => join(base, dir, `${session}.jsonl`)).find((path) => existsSync(path)) ?? null
+    : null;
+  return { session, log };
 }
 
 /** (session id, log path) of an agent process or one of its children, or null. Claude Code names
  *  its session in ~/.claude/sessions/<pid>.json; Codex holds its rollout open. */
-export function sessionOf(pid: number | string, home: string): { session: string; log: string | null } | null {
-  for (const p of [String(pid), ...kids(pid)]) {
-    const named = join(home, ".claude", "sessions", `${p}.json`);
-    if (existsSync(named)) {
-      let session: string | undefined;
-      try { session = JSON.parse(readFileSync(named, "utf8")).sessionId; } catch { session = undefined; }
-      if (session) {
-        const base = join(home, ".claude", "projects");
-        const log = existsSync(base)
-          ? readdirSync(base).map((dir) => join(base, dir, `${session}.jsonl`)).find((path) => existsSync(path)) ?? null
-          : null;
-        return { session, log };
-      }
-    }
-    for (const file of openFiles(p)) {
+export async function sessionOf(pid: number | string, home: string): Promise<{ session: string; log: string | null } | null> {
+  const direct = namedSession(String(pid), home);
+  if (direct) return direct;
+  for (const p of [String(pid), ...await kids(pid)]) {
+    const named = p === String(pid) ? null : namedSession(p, home);
+    if (named) return named;
+    for (const file of await openFiles(p)) {
       const rollout = ROLLOUT.exec(file);
       if (rollout) return { session: rollout[1], log: file };
     }
@@ -169,11 +187,13 @@ export async function refreshSessions(input: {
   store: Store; task: Json; live: Json[]; run: RuntimeRunner; home: string;
 }): Promise<void> {
   for (const agent of input.live) {
-    const terminal = await detail(input.run, agent);
+    // A caller that already detailed its agents (the list projection does) hands over the merged
+    // row; only a raw hc ls row needs another read.
+    const terminal = agent.foreground ? agent : await detail(input.run, agent);
     const pid = terminal.foreground?.pid;
     const record = (input.task.agents ?? []).find((item: Json) => item.address === terminal.address);
     if (!pid || !record || !agentRunning(terminal)) continue;
-    const found = sessionOf(pid, input.home);
+    const found = await sessionOf(pid, input.home);
     if (!found) continue;
     if ((record.session ?? null) === found.session && (record.log ?? null) === found.log) continue;
     record.session = found.session;
