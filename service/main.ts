@@ -485,7 +485,9 @@ export class CollieService {
   }
 
   #queueFacts(): Json {
-    return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
+    return queueFacts({
+      ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at(), taskObjects: loadObjects(this.db),
+    });
   }
 
   /** The immutable payload a question's context_ref names, or null. */
@@ -503,6 +505,7 @@ export class CollieService {
       deliveries: this.ledger.deliveries,
       decisions: this.ledger.decisions,
       context: this.#contextOf(askDecision),
+      taskObjects: loadObjects(this.db),
     };
   }
 
@@ -2739,15 +2742,6 @@ export class CollieService {
     const receiptInput = input.receipt_ref ? this.ledger.factOf("input", input.receipt_ref) : null;
     const receipt = receiptInput ? receiptOf(receiptInput) : null;
     if (input.receipt_ref && !receipt) throw new Error(`unknown receipt: ${input.receipt_ref}`);
-    const taskRef = input.task_ref ?? askOf(request)?.task_ref ?? receipt?.task?.id ?? null;
-    if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
-    if (askOf(request)?.task_ref && taskRef !== askOf(request)!.task_ref) throw new Error("reply task_ref does not match the ask");
-    if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
-    if (input.receipt_ref && askOf(request)?.receipt_ref && input.receipt_ref !== askOf(request)!.receipt_ref) throw new Error("reply receipt_ref does not match the ask");
-    const linked = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) ?? null : null;
-    const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
-    if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
-    if (request && request.space !== space) throw new Error("reply space does not match Request");
     const question = askOf(request);
     const questionAnswer = question?.kind === "question";
     const questionContext = questionAnswer ? this.#contextOf(request) : null;
@@ -2760,10 +2754,36 @@ export class CollieService {
     const selectedTask = structuredQuestion
       ? choices.find((choice) => choice.option === input.option)?.task_ref ?? null
       : null;
+    // A structured answer that selects a Task is about that Task, so the Reply and the Decision it
+    // writes name the same Task the question's other surfaces point at.
+    const taskRef = input.task_ref ?? question?.task_ref ?? selectedTask ?? receipt?.task?.id ?? null;
+    if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
+    if (question?.task_ref && taskRef !== question.task_ref) throw new Error("reply task_ref does not match the ask");
+    if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
+    if (input.receipt_ref && question?.receipt_ref && input.receipt_ref !== question.receipt_ref) throw new Error("reply receipt_ref does not match the ask");
+    const linked = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) ?? null : null;
+    const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
+    if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
+    if (request && request.space !== space) throw new Error("reply space does not match Request");
     const directTaskReply = input.option === "archive" || input.option === "drop"
       || (input.option === "accept" && question?.kind !== "approval");
-    if (input.option === "accept" && question?.kind !== "approval" && taskRef && !receipt) {
+    if (input.option === "accept" && question?.kind !== "approval" && !receipt) {
       throw new Error("accept requires receipt_ref");
+    }
+    // A selected candidate must still be startable before anything is recorded: a stale choice
+    // must not settle the Request and then fail to continue its Task. A reply to a Request that
+    // already ended is history only and is never validated against the Task it can no longer start.
+    if (selectedTask && !previous && request
+      && pendingAsk(request, this.ledger.asks, this.ledger.withReply("input"), this.#at(), this.#askOptions(request))) {
+      const fallback = linked ?? { space, run: { task_ref: selectedTask } };
+      let current: Json | null = null;
+      try {
+        current = await this.#showTask(selectedTask, await this.#taskFolder(fallback));
+      } catch { current = null; }
+      const state = typeof current?.state === "string" ? current.state : null;
+      if (!state || !["todo", "running", "ready"].includes(state)) {
+        throw new Error(`cannot continue ${selectedTask}: task is ${state ?? "unavailable"}`);
+      }
     }
     const reply = {
       request_id: input.request_id ?? null,
@@ -2817,7 +2837,7 @@ export class CollieService {
       if (settled?.state !== "done") {
         await this.#taskCommand(taskDecision, input.option === "accept" ? "accept" : "done", "human");
       }
-      this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done" });
+      this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done", done_at: this.#at() });
       this.#closeLane(linked ? this.#laneKeyOf(linked) : null);
       this.#projectIngress();
     } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending && !answered) {

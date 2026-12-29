@@ -72,7 +72,7 @@ Inbox 条目按以下优先级投影：
 
 只有 `working / blocked` 是活跃 agent 状态。terminal 虽然打开但已经 `idle / done`，不算正在工作。`ready + 必需 role 仍在工作` 仍显示 Working。
 
-终结 Task 不会自动回答或替代任何 Request。只有携带匹配 `request_id` 的最终 Reply 能回答该 Request；其他 pending Request 必须保留，并优先于 Task done 显示 Needs you。Delivery 只记录外部动作结果，不改变 Request 的 pending 推导。
+终结 Task 不会代替人写 Reply；只有携带匹配 `request_id` 且带非 `later` 结构化 option 的最终 Reply 才能结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。question 的 pending 状态是读时推导的：绑定 Task 全部到 `done`，或对象（context 对象或绑定 Task 覆盖的对象）最新状态为 `closed` / `merged` 时，关联 question 标为 moot、不再 pending，迟到回复只作历史。未 moot 的 pending Request 必须保留，并优先于 Task done 显示 Needs you；approval ask 不因 Task 终结或对象结束而 moot。Delivery 只记录外部动作结果，不改变 ask 的 pending 推导。
 
 Settled 可以显示由 Reply、Task done 或 Delivery 事实推导的二级标签，例如 Accepted / Closed / Dropped。Superseded 只描述被替代的历史，不形成当前 Inbox 条目。评论、合并等具体业务动作保留在 Delivery history，不增加固定 Task 状态。
 

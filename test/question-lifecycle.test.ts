@@ -157,10 +157,13 @@ describe("question context payload and structured answers", () => {
       request_id: requestId, option: "continue:T-2", message: "", turn_id: "turn-continue-t2",
     });
     expect(replied.result).not.toBeNull();
+    expect(replied.reply.reply).toMatchObject({ request_id: requestId, option: "continue:T-2", task_ref: "T-2" });
+    expect(replied.reply.object).toEqual({ kind: "task", id: "T-2" });
     const continuation = service.ledger.decisions.find((decision) =>
       decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-2");
     expect(continuation).toBeTruthy();
     expect(continuation).toMatchObject({ origin: "human", actions: [], run: { task_ref: "T-2" } });
+    expect(continuation!.occurrence).toMatchObject({ object_key: "task:T-2", kind: "task" });
     const after = await service.inboxSnapshot();
     expect(after.requests).toEqual([]);
     expect(after.decisions.some((decision: Json) =>
@@ -211,6 +214,11 @@ describe("question context payload and structured answers", () => {
     const asked = await service.chatTurn({ space: "collie", turn_id: "turn-independent", message: "Which branch?" });
     const ask = askOf(asked.request)!;
     expect(ask).toMatchObject({ kind: "question", task_ref: null, context_ref: null });
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([asked.request!.id]);
+
+    await expect(service.reply({
+      request_id: asked.request!.id, option: "accept", message: "", turn_id: "turn-independent-accept",
+    })).rejects.toThrow("accept requires receipt_ref");
     expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([asked.request!.id]);
 
     const decisions = service.ledger.decisions.length;
@@ -271,11 +279,13 @@ describe("question lifecycle", () => {
     expect(inbox.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
     expect(inbox.moot_requests[0].status).toBe("moot");
 
-    // A late answer is history only: no continuation, no Task start.
+    // A late answer is history only: no continuation, no Task start, and the row stays moot.
     const decisions = service.ledger.decisions.length;
     await service.reply({ request_id: requestId, option: "continue:T-1", message: "", turn_id: "turn-late-t1" });
     expect(service.ledger.decisions.length).toBe(decisions);
-    expect((await service.inboxSnapshot()).requests).toEqual([]);
+    const after = await service.inboxSnapshot();
+    expect(after.requests).toEqual([]);
+    expect(after.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
   });
 
   test("a closed object makes its question moot even when no Task is done", async () => {
@@ -296,6 +306,9 @@ describe("question lifecycle", () => {
     const decisions = service.ledger.decisions.length;
     await service.reply({ request_id: requestId, option: "continue:T-1", message: "", turn_id: "turn-late-closed" });
     expect(service.ledger.decisions.length).toBe(decisions);
+    const after = await service.inboxSnapshot();
+    expect(after.requests).toEqual([]);
+    expect(after.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
   });
 
   test("a merged Delivery for the same object makes its question moot", async () => {
@@ -317,5 +330,63 @@ describe("question lifecycle", () => {
     const inbox = await service.inboxSnapshot();
     expect(inbox.requests).toEqual([]);
     expect(inbox.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+  });
+
+  test("a task-scoped question without context is moot when its Task's object closes", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-9", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ]);
+    seedList(scratchRoot(dir), dir, {
+      prefix: "T", next: 10,
+      tasks: [{ id: 9, title: "Needs a decision", space: "collie", state: "running", status: "needs", needs: "question", started_at: 1, created_at: 1 }],
+    });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-9?", { task_ref: "T-9" })),
+    });
+    await service.inboxAdopt({ space: "collie", task_ref: "T-9", title: "Needs a decision", object: { kind: "mr", id: "mr!97" } });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t9-question", message: "What next?" });
+    expect(askOf(asked.request)).toMatchObject({ kind: "question", task_ref: "T-9", context_ref: null });
+    const requestId = asked.request!.id;
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+
+    service.ledger.append("input", {
+      ...structuredClone(event),
+      id: "ev_closed0000097", key: "mr!97@closed", source: "gitlab",
+      object: { kind: "mr", id: "mr!97", url: event.object.url },
+      state: "closed", revision: { kind: "git", value: "closed" },
+      space_candidates: ["collie"], received_at: "2026-12-03T10:05:00Z",
+    });
+    const inbox = await service.inboxSnapshot();
+    expect(inbox.requests).toEqual([]);
+    expect(inbox.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+  });
+
+  test("selecting a candidate whose Task already ended is refused without settling the Request", async () => {
+    const dir = scratch();
+    const { agent, service, asked } = await twoBoundTasks(dir, "mr!96");
+    const requestId = asked.request!.id;
+    agent.tasks.set("T-1", { ...agent.tasks.get("T-1")!, state: "done", done_at: Date.now() });
+
+    const decisions = service.ledger.decisions.length;
+    await expect(service.reply({
+      request_id: requestId, option: "continue:T-1", message: "", turn_id: "turn-stale-candidate",
+    })).rejects.toThrow("cannot continue T-1: task is done");
+    expect(service.ledger.inputs.some((input) => input.reply?.turn_id === "turn-stale-candidate")).toBe(false);
+    expect(service.ledger.decisions.length).toBe(decisions);
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+
+    // The same turn id can now answer with an active candidate: the refused attempt recorded nothing.
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-2", message: "", turn_id: "turn-stale-candidate",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(service.ledger.decisions.some((decision) =>
+      decision.decided_by === "system" && decision.run?.task_ref === "T-2")).toBe(true);
+    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toContain("T-2");
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
   });
 });

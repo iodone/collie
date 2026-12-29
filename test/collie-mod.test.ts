@@ -147,6 +147,19 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
       .toEqual(["continue:T-1", "continue:T-2", "reply", "drop", "archive"]);
     expect(workSuggestions(work).find((suggestion) => suggestion.option === "continue:T-2"))
       .toMatchObject({ task_ref: "T-2", state: "running", label: "继续 T-2" });
+
+    // The projection's current candidate states filter a Task that already ended.
+    const contextWithStates = (states: Record<string, string>) => [
+      projectWork({ requests: [makeRequest("dc_bound", {
+        context_ref: "collie:fact:context:ctx_1", context, candidate_states: states,
+      })] }),
+    ][0];
+    const [stale] = contextWithStates({ "T-1": "done", "T-2": "running" });
+    expect(workSuggestions(stale).map((suggestion) => suggestion.option))
+      .toEqual(["continue:T-2", "reply", "drop", "archive"]);
+    const [ended] = contextWithStates({ "T-1": "done", "T-2": "done" });
+    expect(workSuggestions(ended).map((suggestion) => suggestion.option))
+      .toEqual(["reply", "drop", "archive"]);
   });
 
   test("Task lifecycle and live agents implement the fixed four-stage priority", () => {

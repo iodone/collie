@@ -141,12 +141,12 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 - Task 是唯一执行生命周期，只有 `todo / running / ready / done`。Driver 只能把 Task 推进到 `ready` 并提交 summary / details / proof。普通 ready Task + Receipt 直接提供 Accept / Reply / Close suggestions，无需问人；review 的 `collie task ready --verdict fail` 由 service 直接收成 `done`，不产生 Inbox 条目；Accept 执行 `ready → done`，Close 将非 done Task 终结为 `done`。
 - 所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices，如 `continue:<task_ref>`）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract；人始终可以发送自由文本或 `--comment`，但它只记人消息、不结算。
 - 匹配 `request_id` 且携带非 `later` 结构化 `option` 的 Reply 才是 final Reply；无 option 或 `--comment` 只记人消息，不结算；`later` 只记录 snooze。一条 ask 是否待答复由它和 Reply 事实推导：没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代、未 moot，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）时才待答复。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在；UI 展开或本地关闭只是视图状态。
-- 结构化回答 question 的 `continue:<task_ref>` 在同一轮结算并在该 Task 上执行 `running → needs-you → running`；`accept` 要求 `receipt_ref`，`drop` / `archive` 结算请求但不续接。绑定 Task 全部 done，或对象最新状态 closed / merged（来自同对象 input 的 `state` / `merge_status`，或同对象 merged / closed Delivery）后，关联 question 标为 moot、不再 pending；moot 后的迟到回复只作历史。
+- 结构化回答 question 的 `continue:<task_ref>` 在同一轮结算并在该 Task 上执行 `running → needs-you → running`；`accept` 要求 `receipt_ref`，`drop` / `archive` 结算请求但不续接。绑定 Task 全部 done，或对象（context 对象或绑定 Task 覆盖的对象）最新状态 closed / merged（来自同对象 input 的 `state` / `merge_status`，或同对象 merged / closed Delivery）后，关联 question 标为 moot、不再 pending；moot 后的迟到回复只作历史，也不把 moot 变回已结算。
 - Inbox active items 只来自 Task 和 pending ask Decisions。pending Assistant invocation、noop 判断、内部 invocation failure 和已被取代的历史不创建 活跃条目；orphan Task 与没有 Task 的有效 question ask 仍保持可见。
 - Inbox 条目的 Todo / Working / Needs you / Settled 是 Task、pending ask Decision、Reply、Receipt、Delivery、live agent 与 UI Suggestions 的只读投影，不写回 Ledger 或 task store。精确规则见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)；running 且 live agent 明确 `needs/stopped` 时为 Needs you，idle terminal 不算活跃工作。
 - Inbox 是 Ledger 与 task 库的用户态读时投影（`kernel/projection.ts`），包含 Task 和 pending ask Decisions，**不是**内部调用记录或全部 Decision 的镜像；Todo / Working 也不是等待 Decision 的队列。
 - Inbox 右上角 space 菜单列出 `All` 和全部 space，当前项带对勾；选择具体 space 与左侧一样直接切换当前 space，选择 `All` 则展示全部 条目。
-- Settled 必须同时满足 Task `done` 和没有 current pending ask；Task done 但仍有 pending ask 时不投影 Settled。Accept / Close 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
+- Settled 必须同时满足 Task `done` 和没有 current pending ask；Task done 但仍有 pending ask 时不投影 Settled。Accept / Close 由 human Reply + Task `done` facts 保存，不创建 Decision。Task finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 或显式 superseding ask Decision 才能结算。绑定 Task 全部 done 或对象 closed / merged 后 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 pending ask 仍优先于 Task done。打开或展开 Card 的 `ack` 不等于回复、验收或授权。
 - 条目 默认打开最左侧 Detail，展示 Task 元信息、pending ask / 等待原因、Decision / Reply / Delivery history 和紧凑交付摘要；每条时间线记录可进入对应 Receipt。Receipts 是独立 tab，展示完整交付列表和回执详情。Terminal 指向 driver，reviewer / verifier / custom role 使用详情内的 Role / Agent tabs，不自动创建主页面 Herdr tab。Proof 通过现有 viewer 展示，不从日志或时间窗口推断。
 - Task 动作可由 Assistant 写 `Decision.run.kind = build | review | verify` 作为可选的不可变元数据；Inbox 只显示统一 Working，不从 role 或 playbook 推断二级阶段。
 - 用户 policy 在 Settings › Incoming 里写（Everywhere 或某个 Space），由 service 存进 `~/.config/collie/settings.json` 的 policy 层，assistant 只读。
@@ -157,9 +157,13 @@ app key：`collie api POST /app '{"name":"<name>","space":"<id>"}'` 打印一次
 ask 回复、普通验收与选择通过不可变 Reply 和 Task facts 完成，不经过 shepherdr 原生 Accept，也不修改 Card：
 
 ```bash
-# 自由文本回答一条 question ask（--request-id 就是那条 ask Decision 的 id）。
-collie question answer --request-id dc_xxx \
-  --message "采用方案 B，并保留现有接口" --turn-id turn-201
+# 结构化回答一条 question ask（--request-id 就是那条 ask Decision 的 id）；
+# 选项由 context payload 在 render 时派生，如 continue:<task_ref>。
+collie reply --request-id dc_xxx --option continue:COLL-42 --turn-id turn-201
+
+# 只是评论或补充信息：只记人消息，不结算请求。
+collie reply --request-id dc_xxx \
+  --message "采用方案 B，并保留现有接口" --comment --turn-id turn-201b
 
 # 高风险授权必须精确匹配 approval ask。
 collie question answer --request-id dc_xxx --option accept --turn-id turn-202
@@ -179,7 +183,7 @@ collie question answer --task COLL-42 --receipt rc_xxx \
 - Reply 是不可变的人类 Message，可携带 `request_id`、Task / Receipt refs、option、message 和 `snooze_until`，并以 `turn_id` 幂等。回答一条 ask 时携带 `request_id`（= 那条 ask Decision 的 id）；普通 Task steering 不需要。点击 Reply 或 Suggestion 本身不创建 Decision。
 - 所有 Suggestions 仅是 render-time 提示，不持久化，不是固定 options 或执行凭证。自由文本 / `--comment` 始终可以发送，但只记人消息、不结算 question；approval ask 则由 service 校验结构化 final Reply，不能靠自然语言或 Suggestion 放行。
 - 对 `ready` Task 选择 Accept 时，service 写入 human Reply 并自己执行 accept，只执行 `ready → done`。Task ready + Receipt 直接产生 Accept / Reply / Close suggestions，不要求先问人或先有 Assistant Decision；Accept 不创建 PR，也不以 merge / comment / close 或其他 delivery 为前提。
-- Inbox 选择 Close（`option: "archive"`）时，service 写入 human Reply 并将关联的非 done Task 推进到 `done`，保留全部交付证据。Accept / Close 不写 Decision，也不要求后续 Assistant invocation。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Settled = Task `done` 且没有 current pending ask。
+- Inbox 选择 Close（`option: "archive"`）时，service 写入 human Reply 并将关联的非 done Task 推进到 `done`，保留全部交付证据。Accept / Close 不写 Decision，也不要求后续 Assistant invocation。finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 或显式 superseding ask Decision 才能结算。绑定 Task 全部 done 或对象 closed / merged 后 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 ask 继续 pending。Settled = Task `done` 且没有 current pending ask。
 - 选择返工或继续执行时，Reply 本身仍只是 Message；Assistant 判断需要继续后才追加引用同一 Task 的新 Decision，可带 `supersedes_ref`，service 再对同一 Task 执行 start，形成 `ready → running`。terminal 已移除的 stopped-running Task 也通过 `start` 原地恢复，不换 Task ref，不生成同 ID Decision revision。
 - service guard 为需要高风险授权的 Decision action 追加一条 approval ask Decision，并以不可变 `action_ref` 链接该精确 action。只有那条 ask 仍 current、unsuperseded、未 snooze 且有效，并通过 `request_id + action_ref` 校验的结构化 final Reply 才能授权 delivery。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不执行 guarded action。失败可用 `collie decision deliver --decision <id>` 重试同一已授权 `emit_command`，重试时重新确认授权仍有效。这条授权路径与 Task accept 分离，delivery 不改变 Task state；merged / commented 等状态来自 Delivery facts。
 - 一条 ask 是否 pending 只看 final Reply、`supersedes_ref`、是否 moot 与最新 `snooze_until`。final Reply 是匹配 `request_id` 且携带非 `later` 结构化 `option` 的 Reply；无 option / `--comment` 只记人消息，`later` 只 snooze。最新 snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在；绑定 Task 全部 done 或对象 closed / merged 时 question 标为 moot、不再 pending；打开、展开或本地关闭 Card 只是 UI view state，不写入 Reply、不结案，也不构成授权。

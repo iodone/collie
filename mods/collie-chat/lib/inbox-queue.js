@@ -147,24 +147,34 @@ export function replySuggestion(work, live = {}) {
 }
 
 // Descriptors are created at render time and never persisted. Structured options are Replies.
-export function questionChoices(context, taskRef = null) {
+export function questionChoices(context, taskRef = null, states = null) {
+  // states is what each candidate's Task is now (the projection's candidate_states); the payload's
+  // own state is when the question was asked. A candidate whose Task already ended is not offered.
+  const stateOf = (ref, fallback) => {
+    const current = states && typeof states === "object" ? states[ref] : null;
+    return current ?? fallback ?? null;
+  };
   const candidates = Array.isArray(context?.candidates) ? context.candidates : [];
-  const choices = candidates.flatMap((candidate) => {
-    if (!candidate || typeof candidate.task_ref !== "string" || !candidate.task_ref) return [];
+  const valid = candidates.filter((candidate) => candidate && typeof candidate.task_ref === "string" && candidate.task_ref);
+  const choices = valid.flatMap((candidate) => {
+    const state = stateOf(candidate.task_ref, candidate.state);
+    if (state === "done") return [];
     const effect = candidate.effect ?? null;
     const summary = effect?.summary ?? effect?.description
-      ?? `继续 ${candidate.task_ref}${candidate.state ? `（${candidate.state}）` : ""}`;
+      ?? `继续 ${candidate.task_ref}${state ? `（${state}）` : ""}`;
     return [{
       option: `continue:${candidate.task_ref}`,
       task_ref: candidate.task_ref,
-      state: candidate.state ?? null,
+      state,
       effect,
       label: summary,
       description: effect?.summary ?? effect?.description ?? null,
     }];
   });
   if (choices.length) return choices;
+  if (valid.length) return [];
   if (typeof taskRef !== "string" || !taskRef) return [];
+  if (stateOf(taskRef, null) === "done") return [];
   return [{
     option: `continue:${taskRef}`,
     task_ref: taskRef,
@@ -181,7 +191,9 @@ export function workSuggestions(work, live = {}) {
   if (stage === "needs" && canAccept(work)) {
     out.push({ option: "accept", label: work?.request?.kind === "approval" ? "Approve" : "Accept" });
   }
-  if (work?.request?.kind === "question") out.push(...questionChoices(work.request.context, work.request.task_ref));
+  if (work?.request?.kind === "question") {
+    out.push(...questionChoices(work.request.context, work.request.task_ref, work.request.candidate_states ?? null));
+  }
   out.push({ option: "reply", label: "Reply", message: replySuggestion(work, live) });
   if (stage !== "settled" && work?.request) out.push({ option: "drop", label: work.request.kind === "approval" ? "Reject" : "Drop" });
   if (stage !== "settled") out.push({ option: "archive", label: "Close" });

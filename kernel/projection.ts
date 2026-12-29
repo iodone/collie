@@ -24,26 +24,44 @@ export function originInfo(ledger: Ledger, fact: Json): Json | null {
 }
 
 /** The queue document: the Tasks the service knows, the Decisions that still mean something, and the asks still waiting for a person. */
-export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: string }): Json {
-  const { ledger, at } = input;
+export function queueFacts(input: {
+  ledger: Ledger; tasks: Iterable<Json>; at: string; taskObjects?: Record<string, Json>;
+}): Json {
+  const { ledger, at, taskObjects } = input;
   const taskList = [...input.tasks];
   const replies = ledger.withReply("input");
-  const requests = ledger.pendingAsks(at, { tasks: taskList });
+  const requests = ledger.pendingAsks(at, { tasks: taskList, taskObjects: taskObjects ?? {} });
   const superseded = new Set(ledger.superseding("decision"));
   const asked = new Set(requests.map((ask) => ask.id));
+  // The history is read once for every ask that looks at its object, never once per ask.
+  let facts: { inputs: Json[]; deliveries: Json[]; decisions: Json[] } | null = null;
+  const factsOf = () => (facts ??= {
+    inputs: ledger.inputs, deliveries: ledger.deliveries, decisions: ledger.decisions,
+  });
   // An ask whose subject ended is moot: not pending, not answered, and replaced only by history.
-  const moot = ledger.asks.filter((ask) => !asked.has(ask.id)
-    && !superseded.has(ask.id)
-    && !replies.some((message) => message.source === "human"
-      && message.reply?.request_id === ask.id && isFinalReply(message))
-    && mootAsk(ask, {
+  // A final reply settles an ask only while it was pending; after the subject already ended it is
+  // history, and the ask stays moot.
+  const moot = ledger.asks.filter((ask) => {
+    if (asked.has(ask.id) || superseded.has(ask.id)) return false;
+    const question = askOf(ask);
+    const finals = replies.filter((message) => message.source === "human"
+      && message.reply?.request_id === ask.id && isFinalReply(message));
+    const context = ledger.contextOf(question?.context_ref);
+    const loaded = facts ?? (question?.context_ref || question?.task_ref || finals.length
+      ? factsOf()
+      : { inputs: [], deliveries: [], decisions: [] });
+    const before = finals[0]?.received_at;
+    return mootAsk(ask, {
       tasks: taskList,
-      inputs: ledger.inputs,
-      deliveries: ledger.deliveries,
-      decisions: ledger.decisions,
+      inputs: loaded.inputs,
+      deliveries: loaded.deliveries,
+      decisions: loaded.decisions,
       replies,
-      context: ledger.contextOf(askOf(ask)?.context_ref),
-    }));
+      context,
+      taskObjects: taskObjects ?? {},
+      ...(before ? { before } : {}),
+    });
+  });
   const approvalIds = requests.map((ask) => askOf(ask)?.action_ref?.split(":")[0]).filter((id): id is string => Boolean(id));
   // What still means something is the Decisions that bound a Task and the ones a pending approval
   // names. The history answers that with a query, so this projection never reads a whole kind.
@@ -54,9 +72,15 @@ export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: s
   const inputs = new Map(ledger.allOf("input", [...new Set([...kept, ...requests, ...moot].map((fact) => fact.input_ref).filter(Boolean))])
     .map((entry) => [entry.id, entry]));
   const decisions = kept.map((decision) => ({ ...decision, origin_info: originInfoOf(inputs.get(decision.input_ref) ?? null, decision) }));
+  const currentState = (ref: string) => taskList.find((task) => task?.ref === ref)?.state ?? null;
   const projectRequest = (ask: Json, status: "pending" | "moot") => {
     const question = askOf(ask)!;
     const context = ledger.contextOf(question.context_ref);
+    const refs = new Set<string>();
+    for (const candidate of Array.isArray(context?.candidates) ? context.candidates : []) {
+      if (typeof candidate?.task_ref === "string" && candidate.task_ref) refs.add(candidate.task_ref);
+    }
+    if (typeof question.task_ref === "string" && question.task_ref) refs.add(question.task_ref);
     return {
       request_id: ask.id,
       space: ask.space,
@@ -64,6 +88,9 @@ export function queueFacts(input: { ledger: Ledger; tasks: Iterable<Json>; at: s
       prompt: question.prompt,
       context_ref: question.context_ref,
       context,
+      // What each candidate's Task is now: render derives choices from the immutable payload and
+      // drops a candidate whose Task has already ended.
+      candidate_states: Object.fromEntries([...refs].map((ref) => [ref, currentState(ref)])),
       task_ref: question.task_ref,
       receipt_ref: question.receipt_ref,
       action_ref: question.action_ref,

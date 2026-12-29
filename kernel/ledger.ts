@@ -257,15 +257,16 @@ export class Ledger {
       decisions: options.decisions ?? this.decisions,
     });
     return asks.filter((ask) => {
-      const context = this.contextOf(askOf(ask)?.context_ref);
-      const object = context?.object;
-      const loaded = object?.kind && object?.id ? objectFacts() : null;
+      const question = askOf(ask);
+      const context = this.contextOf(question?.context_ref);
+      const loaded = facts ?? (question?.context_ref || question?.task_ref ? objectFacts() : null);
       return pendingAsk(ask, asks, replies, now, {
         tasks,
         inputs: loaded?.inputs ?? [],
         deliveries: loaded?.deliveries ?? [],
         decisions: loaded?.decisions ?? [],
         context,
+        taskObjects: options.taskObjects ?? {},
       });
     });
   }

@@ -46,24 +46,34 @@ export function questionOptionId(taskRef) {
  * 从不可变 question context payload 在 render/校验时派生 choices。
  * payload 只带候选与续接效果；这里不读取、也不写回任何持久 options。
  */
-export function questionChoices(context, taskRef = null) {
+export function questionChoices(context, taskRef = null, states = null) {
+  // states is what each candidate's Task is now (the projection's candidate_states); the payload's
+  // own state is when the question was asked. A candidate whose Task already ended is not offered.
+  const stateOf = (ref, fallback) => {
+    const current = states && typeof states === "object" ? states[ref] : null;
+    return current ?? fallback ?? null;
+  };
   const candidates = Array.isArray(context?.candidates) ? context.candidates : [];
-  const choices = candidates.flatMap((candidate) => {
-    if (!candidate || typeof candidate.task_ref !== "string" || !candidate.task_ref) return [];
+  const valid = candidates.filter((candidate) => candidate && typeof candidate.task_ref === "string" && candidate.task_ref);
+  const choices = valid.flatMap((candidate) => {
+    const state = stateOf(candidate.task_ref, candidate.state);
+    if (state === "done") return [];
     const effect = candidate.effect ?? null;
     const summary = effect?.summary ?? effect?.description
-      ?? `继续 ${candidate.task_ref}${candidate.state ? `（${candidate.state}）` : ""}`;
+      ?? `继续 ${candidate.task_ref}${state ? `（${state}）` : ""}`;
     return [{
       option: questionOptionId(candidate.task_ref),
       task_ref: candidate.task_ref,
-      state: candidate.state ?? null,
+      state,
       effect,
       label: summary,
       description: effect?.summary ?? effect?.description ?? null,
     }];
   });
   if (choices.length) return choices;
+  if (valid.length) return [];
   if (typeof taskRef !== "string" || !taskRef) return [];
+  if (stateOf(taskRef, null) === "done") return [];
   return [{
     option: questionOptionId(taskRef),
     task_ref: taskRef,
@@ -85,58 +95,99 @@ function sameObject(a, b) {
   return Boolean(a && b && a.kind === b.kind && a.id === b.id);
 }
 
+/** 同对象 input / Delivery 是否把对象带到 closed / merged；返回结束时间（没有时间来源时为空串），
+ *  未结束返回 null。给定 before 时只看那一刻及之前的事实。 */
+function objectEndedAt(object, options, before = null) {
+  if (!object || typeof object.kind !== "string" || typeof object.id !== "string") return null;
+  const events = [];
+  for (const input of Array.isArray(options.inputs) ? options.inputs : []) {
+    if (!sameObject(input?.object, object)) continue;
+    // What the source said about the object's state; a message that says nothing about it
+    // (for example a comment on the same object) must not un-end a closed or merged object.
+    if (typeof input?.state !== "string" && typeof input?.merge_status !== "string") continue;
+    events.push({ at: String(input.received_at ?? input.at ?? ""), ended: endedInput(input) });
+  }
+  const decisions = Array.isArray(options.decisions) ? options.decisions : [];
+  const objectKey = `${object.kind}:${object.id}`;
+  for (const delivery of Array.isArray(options.deliveries) ? options.deliveries : []) {
+    const outcome = String(delivery?.outcome ?? "").toLowerCase();
+    if (!["merged", "closed"].includes(outcome)) continue;
+    const source = decisions.find((item) => item?.id === delivery?.decision_ref);
+    if (source?.occurrence?.object_key !== objectKey) continue;
+    events.push({ at: String(delivery?.delivered_at ?? ""), ended: true });
+  }
+  const known = before === null ? events : events.filter((event) => !event.at || event.at <= before);
+  if (!known.length) return null;
+  known.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return known.at(-1).ended ? known.at(-1).at : null;
+}
+
+/** 一条 question ask 指向哪些对象：context 的对象，否则是提问来源的对象，以及绑定 Task 覆盖的对象。 */
+function objectsOfAsk(decision, ask, context, options) {
+  const objects = [];
+  const add = (object) => {
+    if (!object || typeof object.kind !== "string" || typeof object.id !== "string") return;
+    if (object.kind === "none" || !object.id) return;
+    if (!objects.some((item) => sameObject(item, object))) objects.push({ kind: object.kind, id: object.id });
+  };
+  add(context?.object);
+  if (objects.length) return objects;
+  const inputs = Array.isArray(options.inputs) ? options.inputs : [];
+  add(inputs.find((input) => input && input.id === decision?.input_ref)?.object);
+  if (typeof ask.task_ref === "string" && ask.task_ref) {
+    add(options.taskObjects?.[ask.task_ref]);
+    const bound = (Array.isArray(options.decisions) ? options.decisions : [])
+      .filter((item) => item?.run?.task_ref === ask.task_ref)
+      .sort((a, b) => String(a.decided_at ?? "").localeCompare(String(b.decided_at ?? "")))
+      .at(-1);
+    const key = typeof bound?.occurrence?.object_key === "string" ? bound.occurrence.object_key : "";
+    const index = key.indexOf(":");
+    if (index > 0) add({ kind: key.slice(0, index), id: key.slice(index + 1) });
+  }
+  return objects;
+}
+
 /**
  * 一个 question ask 是否已经 moot：绑定的 Task 已 done，或它指向的对象 closed / merged。
  * 投影只读事实；moot 不写回 Decision，只让 Request 不再 pending。
+ * 给定 before 时只认那一刻及之前已经成立的 moot：此后的回复是迟到历史，不把 moot 变回已结算。
  */
 export function mootAsk(decision, options = {}) {
   const ask = askOf(decision);
   if (!ask || ask.kind !== "question") return false;
   const tasks = Array.isArray(options.tasks) ? options.tasks : [];
   const replies = Array.isArray(options.replies) ? options.replies : [];
-  const taskDone = (ref) => {
-    if (typeof ref !== "string" || !ref) return false;
-    if (tasks.some((item) => item?.ref === ref && item?.state === "done")) return true;
-    return replies.some((message) => {
+  const before = typeof options.before === "string" && options.before ? options.before : null;
+  const endedBy = (at) => at !== null && (!before || !at || at <= before);
+  // When the Task first became done: its done_at, or the reply that finalized it.
+  const taskDoneAt = (ref) => {
+    if (typeof ref !== "string" || !ref) return null;
+    const times = [];
+    for (const item of tasks) {
+      if (item?.ref !== ref || item?.state !== "done") continue;
+      times.push(typeof item.done_at === "number"
+        ? new Date(item.done_at).toISOString()
+        : typeof item.done_at === "string" ? item.done_at : "");
+    }
+    for (const message of replies) {
       const reply = message?.reply;
-      if (!reply || message.source !== "human" || reply.task_ref !== ref) return false;
-      if (reply.option === "archive" || reply.option === "drop") return true;
-      return reply.option === "accept" && typeof reply.receipt_ref === "string" && reply.receipt_ref !== "";
-    });
+      if (!reply || message.source !== "human" || reply.task_ref !== ref) continue;
+      const closed = reply.option === "archive" || reply.option === "drop"
+        || (reply.option === "accept" && typeof reply.receipt_ref === "string" && reply.receipt_ref !== "");
+      if (closed) times.push(String(message.received_at ?? ""));
+    }
+    if (!times.length) return null;
+    return times.sort()[0];
   };
-  if (typeof ask.task_ref === "string" && ask.task_ref) {
-    if (taskDone(ask.task_ref)) return true;
-  }
+  const taskDone = (ref) => endedBy(taskDoneAt(ref));
+  if (typeof ask.task_ref === "string" && ask.task_ref && taskDone(ask.task_ref)) return true;
   const context = options.context ?? null;
   if (context) {
     const candidates = Array.isArray(context.candidates) ? context.candidates : [];
-    if (candidates.length) {
-      if (candidates.every((candidate) => taskDone(candidate?.task_ref))) return true;
-    }
-    const object = context.object ?? null;
-    if (object && typeof object.kind === "string" && typeof object.id === "string") {
-      const events = [];
-      for (const input of Array.isArray(options.inputs) ? options.inputs : []) {
-        if (!sameObject(input?.object, object)) continue;
-        // What the source said about the object's state; a message that says nothing about it
-        // (for example a comment on the same object) must not un-end a closed or merged object.
-        if (typeof input?.state !== "string" && typeof input?.merge_status !== "string") continue;
-        events.push({ at: String(input.received_at ?? input.at ?? ""), ended: endedInput(input) });
-      }
-      const decisions = Array.isArray(options.decisions) ? options.decisions : [];
-      const objectKey = `${object.kind}:${object.id}`;
-      for (const delivery of Array.isArray(options.deliveries) ? options.deliveries : []) {
-        const outcome = String(delivery?.outcome ?? "").toLowerCase();
-        if (!["merged", "closed"].includes(outcome)) continue;
-        const source = decisions.find((item) => item?.id === delivery?.decision_ref);
-        if (source?.occurrence?.object_key !== objectKey) continue;
-        events.push({ at: String(delivery?.delivered_at ?? ""), ended: true });
-      }
-      if (events.length) {
-        events.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-        if (events.at(-1).ended) return true;
-      }
-    }
+    if (candidates.length && candidates.every((candidate) => taskDone(candidate?.task_ref))) return true;
+  }
+  for (const object of objectsOfAsk(decision, ask, context, options)) {
+    if (endedBy(objectEndedAt(object, options, before))) return true;
   }
   return false;
 }

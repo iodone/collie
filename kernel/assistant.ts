@@ -45,7 +45,10 @@ const assertValid = (value: unknown, urn: string) => {
 };
 const inputOf = (dispatch: Dispatch): Json => dispatch.input;
 
-function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
+function activeItems(
+  ledger: Ledger, space: string, rawTasks: Json[], at: string,
+  taskObjects: Record<string, Json> = {},
+): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
     const decision = ledger.ofTask("decision", task.ref).findLast((item) => item.space === space);
@@ -62,7 +65,7 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
-  const activeRequests = ledger.pendingAsks(at, { tasks: rawTasks })
+  const activeRequests = ledger.pendingAsks(at, { tasks: rawTasks, taskObjects })
     .filter((ask) => ask.space === space)
     .sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at)) || String(a.id).localeCompare(String(b.id)))
     .map((ask) => {
@@ -321,7 +324,7 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   }));
   // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
   // a Task past the cap stops refusing a second one beside it.
-  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
+  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at, options.taskObjects ?? {});
   // An event starts a new round. While the previous round's Task is still running this one is not
   // dispatched at all: two agents on one object is never what an event asked for. A receipt is
   // not an event about an object — it reports work under way and continues it.
