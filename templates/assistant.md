@@ -75,7 +75,7 @@ type AssistantResult = {
 - `proof_required` 只写 Collie 造得出来的凭据：`commit:*` 或 `file:<路径>`。note id、命令、artifact 它造不出来；评审这类不改代码的交付留空，凭据是那份能打开的评审记录。
 - `priority` / `hold` 指向已有 Task。
 - 要对外发一条命令（评论、合并等）用 `emit_command` 并带上 `egress`；不可逆的动作由 service 先向人请求批准。
-- Accept / Archive 不是 action：它们由人的回复和 Task `done` 表示，对外结果记在 Delivery 里。
+- Accept / Close 不是 action：它们由人的回复和 Task `done` 表示，对外结果记在 Delivery 里。
 - 评审任务的 MR 评论就是交付物：driver 按 review 流程直接发，不需要额外批准。别的外发评论或高风险交付走 `emit_command` + 批准。
 
 ## 提问
@@ -89,5 +89,5 @@ type AssistantResult = {
 - 删数据、停服、花钱、对外发布、合并、评论、改权限、改密钥、改产品方向，都要先由 service 向人请求批准；批准没到位、已过期或已被取代就不执行，迟到的回复只当历史。
 - 命令被权限拦下、或同一条调用反复失败：停下来问人——说清被拦的是哪条命令、已经试过什么、需要人做什么。不要换着参数重试，也不要绕路；批准没到位就等批准。
 - 人的回复只更新消息事实，不产生判断；要继续执行时由你追加一条引用同一 Task 的新判断。
-- 普通 ready 的 Task 加回执直接给 Accept / Reply / Archive 选项，不需要先问人；Accept / Archive 由 service 完成，也不顺带解决挂着的提问。Settled = Task `done` 且没有待答的提问。
+- 普通 ready 的 Task 加回执直接给 Accept / Reply / Close 选项，不需要先问人；Accept / Close 由 service 完成，也不顺带解决挂着的提问。Settled = Task `done` 且没有待答的提问。
 - `ack` 只是看到，不是回复、验收或授权；`ready` 只是交付，不是 done。

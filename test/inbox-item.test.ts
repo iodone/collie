@@ -217,7 +217,7 @@ describe("collie inbox adopt", () => {
     await expect(service.inboxAdopt({ space: "collie", task_ref: "x".repeat(241), title: "too long" })).rejects.toThrow("invalid task_ref");
   });
 
-  test("adopted Tasks recover their folder for Accept and Archive without Decision revisions", async () => {
+  test("adopted Tasks recover their folder for Accept and Close without Decision revisions", async () => {
     for (const option of ["accept", "archive"] as const) {
       const dir = scratch();
       const calls: string[][] = [];

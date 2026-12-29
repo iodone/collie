@@ -5,7 +5,7 @@
 
 > Decision、Receipt 和 Delivery 是不可变事实；Task 记录执行状态。
 > 待确认的 Decision（代码里仍是 `request` 事实，见 ARCHITECTURE §2.9）与人的回复（一条 human Message）是输入，不是判断。
-> Inbox 条目、Attention 和 Card 是只读投影。人的统一动作是 **Accept / Reply / Archive / Drop**。
+> Inbox 条目、Attention 和 Card 是只读投影。人的统一动作是 **Accept / Reply / Close / Drop**。
 
 ## 1. 对象与写入边界
 
@@ -74,7 +74,7 @@ Inbox 条目按以下优先级投影：
 
 终结 Task 不会自动回答或替代任何 Request。只有携带匹配 `request_id` 的最终 Reply 能回答该 Request；其他 pending Request 必须保留，并优先于 Task done 显示 Needs you。Delivery 只记录外部动作结果，不改变 Request 的 pending 推导。
 
-Settled 可以显示由 Reply、Task done 或 Delivery 事实推导的二级标签，例如 Accepted / Archived / Dropped。Superseded 只描述被替代的历史，不形成当前 Inbox 条目。评论、合并等具体业务动作保留在 Delivery history，不增加固定 Task 状态。
+Settled 可以显示由 Reply、Task done 或 Delivery 事实推导的二级标签，例如 Accepted / Closed / Dropped。Superseded 只描述被替代的历史，不形成当前 Inbox 条目。评论、合并等具体业务动作保留在 Delivery history，不增加固定 Task 状态。
 
 `Decision.run.kind` 只是当前动作元数据，不生成 Reviewing / Verifying 状态。
 
@@ -84,7 +84,7 @@ Needs you 是注意力分组，不是新的持久状态。下表的 **Decision**
 
 | Attention reason | 底层事实 | 含义 |
 |---|---|---|
-| **Ready** | Task ready，存在当前轮次交付 | 等待 Accept / Reply / Archive |
+| **Ready** | Task ready，存在当前轮次交付 | 等待 Accept / Reply / Close |
 | **Blocked** | 任意 driver 或 role agent 被问题、权限、认证阻塞 | 等待回答或调整方案 |
 | **Decision** | 存在当前 pending Request | 等待 Request 所表达的选择或授权 |
 | **Interrupted** | Task running，当前轮未 ready，但 driver 异常退出或 terminal 丢失 | 等待恢复或放弃 |
@@ -102,22 +102,22 @@ Task 执行失败不增加 `failed` 状态。需要人恢复时保留 Task 事�
 
 ## 5. 统一状态与动作表
 
-人的全局动作是 Accept / Reply / Archive / Drop（`option: "drop"`，UI 上 approval Request 显示为 Reject）。Rework、Resume、Run now、Answer 都不是固定按钮，而是 Reply 的上下文意图。
+人的全局动作是 Accept / Reply / Close / Drop（Close 在线上 protocol 里仍是 `option: "archive"`；`option: "drop"` 在 UI 上 approval Request 显示为 Reject）。Rework、Resume、Run now、Answer 都不是固定按钮，而是 Reply 的上下文意图。
 
 | Inbox 条目 | 二级显示 | 底层事实 | 可用动作 | 回复建议文案 |
 |---|---|---|---|---|
-| **Todo** | Todo | Task `todo`，含依赖或调度等待 | Reply、Archive | “立即执行这个任务” / “调整任务范围：…” |
-| **Working** | Working | Task `running`，任意 driver / role 正在工作 | Reply、Archive | “调整当前方向：…” / “先说明当前进展” |
-| **Needs you** | **Ready** | Task `ready` | **Accept**、Reply、Archive | “继续修改：…” / “再检查一遍当前结果” / “解释这次交付” |
-| **Needs you** | **Blocked** | live agent 被阻塞 | Reply、Archive | “回答问题：…” / “换一种不需要该权限的方案” |
-| **Needs you** | **Decision** | pending Request，Task 可选 | Reply、Archive；ready 交付时可 Accept | “回答这个选择：…” / “补充约束：…” |
-| **Needs you** | **Interrupted** | Task `running`，当前轮未 ready 且异常停止 | Reply、Archive | “从当前进度继续” / “换一种方式恢复执行” |
+| **Todo** | Todo | Task `todo`，含依赖或调度等待 | Reply、Close | “立即执行这个任务” / “调整任务范围：…” |
+| **Working** | Working | Task `running`，任意 driver / role 正在工作 | Reply、Close | “调整当前方向：…” / “先说明当前进展” |
+| **Needs you** | **Ready** | Task `ready` | **Accept**、Reply、Close | “继续修改：…” / “再检查一遍当前结果” / “解释这次交付” |
+| **Needs you** | **Blocked** | live agent 被阻塞 | Reply、Close | “回答问题：…” / “换一种不需要该权限的方案” |
+| **Needs you** | **Decision** | pending Request，Task 可选 | Reply、Close；ready 交付时可 Accept | “回答这个选择：…” / “补充约束：…” |
+| **Needs you** | **Interrupted** | Task `running`，当前轮未 ready 且异常停止 | Reply、Close | “从当前进度继续” / “换一种方式恢复执行” |
 | **Settled** | Settled | Task `done`，且没有当前 pending Request | Reply（后续工作） | “基于这个结果继续：…” / “解释其中一点：…” |
 
 补充约束：
 
 - Accept 只在存在可验收交付时显示，并引用对应 Receipt。
-- Archive 对所有非 Settled 条目可用，Settled 后隐藏。
+- Close 对所有非 Settled 条目可用，Settled 后隐藏。
 - Ready 后的 Reply 如果需要继续执行，必须先 `ready → running`。
 - Interrupted 后的恢复是 `running → running`，不是 Rework。
 - 仅询问交付内容时，Assistant 直接回答，不启动 driver。
@@ -142,7 +142,7 @@ type Request = {
 
 - `question` 用于缺少信息、Space / branch 选择或需要人作业务判断的场景，可以没有 Task，也可以没有 Decision。
 - `approval` 用于 merge、close、push、policy 等授权。service guard 让它通过 `action_ref` 指向原 Decision 的精确动作；不能由 UI 提交另一份参数。
-- Request 不保存回复选项。Inbox 根据 Task、Request `kind / prompt / context_ref` 和 Receipt 动态生成 Suggestions，例如 ready 时的 Accept / Reply / Archive；Suggestions 不是 Decision，也不持久化。
+- Request 不保存回复选项。Inbox 根据 Task、Request `kind / prompt / context_ref` 和 Receipt 动态生成 Suggestions，例如 ready 时的 Accept / Reply / Close；Suggestions 不是 Decision，也不持久化。
 - 普通 ready 验收不需要 Request，Task `ready` + Receipt 就足以生成验收界面。
 
 Reply 是不可变的人类 Message。普通 steering 可以不回答 Request；结构化回答携带 `request_id`：
@@ -177,7 +177,7 @@ Pending Request = Request 已写入
 
 **点击 Reply 不会自然生成 Decision。** Reply 只记录人的答复或后续指令。自由文本进入 Assistant 后，只有 Assistant 决定投递、续接或 delivery 时才另外写入 Decision；仅解释或回答问题时不需要 Decision。
 
-普通条目的回复通过原生 `collie-chat.request` 预填 Decision / Task / Receipt 上下文，不直接写 agent terminal。Accept、Archive 和高风险授权等结构化选项由 service 校验 Reply 引用后执行。
+普通条目的回复通过原生 `collie-chat.request` 预填 Decision / Task / Receipt 上下文，不直接写 agent terminal。Accept、Close 和高风险授权等结构化选项由 service 校验 Reply 引用后执行。
 
 **授权边界：**自然语言可以表达意愿，但高风险动作必须同时满足：Approval Request 仍是 current、未被替代且未处于 snooze；结构化 Reply 匹配其 `request_id` 且为最终 accept；`action_ref` 仍指向原不可变 guarded action。迟到 Reply 可以保留为历史，但不得触发已被替代或已失效 Request 的动作。
 
@@ -208,19 +208,19 @@ Reply
   → Working
 ```
 
-## 8. Accept / Archive：终结与资源清理
+## 8. Accept / Close：终结与资源清理
 
-Accept 与 Archive 使用同一套资源清理，区别只在人的裁决事实：
+Accept 与 Close 使用同一套资源清理，区别只在人的裁决事实：
 
 | 动作 | Task | 持久事实 | 含义 |
 |---|---|---|---|
 | Accept | `ready → done` | 引用 Task + Receipt 的 Accept Reply | 接受交付 |
-| Archive | `todo / running / ready → done` | Archive Reply | 不再继续，归档结束 |
+| Close | `todo / running / ready → done` | Close Reply（`option: "archive"`） | 不再继续，关闭并保留证据，进入 Settled |
 
 终结流程：
 
 ```text
-Accept / Archive
+Accept / Close
   → worktree 安全预检
   → 停止 driver 与全部 role agents
   → 关闭 terminals / 动态 Role / Agent tabs
@@ -247,13 +247,13 @@ Dirty worktree 不得静默丢弃：
 1. 停止 agent 前检查未提交和未跟踪内容。
 2. 停止后再次检查，避免预检后的写入。
 3. dirty 或删除失败时显示错误，不能伪装成 done / Settled。
-4. dirty worktree 一律报错、Task 保持未终结；不存在 force 清理路径，要归档必须先提交或删除改动。
+4. dirty worktree 一律报错、Task 保持未终结；不存在 force 清理路径，要 Close 必须先提交或删除改动。
 
-Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制，并单独记录 Delivery 事实。
+Accept / Close 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制，并单独记录 Delivery 事实。
 
 ### 8.1 无主终端回收
 
-ready / Accept / Archive 之外仍有终端活着，只有两种来源：store 在 service 之外被删掉，或 Receipt 落账后的 `release` 失败（§7 只记录错误）。两者都让 live 终端失去唯一的主人。
+ready / Accept / Close 之外仍有终端活着，只有两种来源：store 在 service 之外被删掉，或 Receipt 落账后的 `release` 失败（§7 只记录错误）。两者都让 live 终端失去唯一的主人。
 
 - service 在 tick 里判定归属：live 终端的 `herdr.task`（`<store>#<id>`）在任何 store（含 archived）都找不到对应 Task，即为无主。
 - 无主终端直接 `hc kill`；判定归属是 service 的职责，Herdr 只执行。
@@ -269,7 +269,7 @@ Task ready
   → Receipt { summary, details, proof.refs }
   → Proof / commits / files / comments / logs / URLs
 
-Accept / Archive
+Accept / Close
   → 不再产生 Receipt
   → 已存在 Receipt 与 Proof 全部保留
 ```
@@ -292,9 +292,9 @@ stateDiagram-v2
   running --> ready: ready + Receipt
   ready --> running: Reply / rework
   running --> running: Reply / interrupted recovery
-  ready --> done: Accept / Archive
-  todo --> done: Archive
-  running --> done: Archive
+  ready --> done: Accept / Close
+  todo --> done: Close
+  running --> done: Close
   done --> [*]
 ```
 
@@ -314,7 +314,7 @@ sequenceDiagram
   S->>D: release terminals after commit
   S->>C: task.ready
   C-->>H: Needs you · Ready
-  H->>S: Accept / Archive Reply with Task + Receipt refs
+  H->>S: Accept / Close Reply with Task + Receipt refs
   S->>D: stop agents
   S->>T: cleanup worktree + done
   S-->>H: Settled from Task + Reply facts
@@ -329,8 +329,8 @@ sequenceDiagram
 - Pending Request 只能由 Request + Reply 事实推导，不能由 Card `state` 推导。
 - 一个 Task 只有一个当前 live driver；接管后被接管的 driver terminal 必须关闭。
 - ready 后 driver 是否存活不改变 Ready 语义。
-- Accept 只能接受 ready 交付；Archive 可终结任何非 Settled Inbox 条目。
+- Accept 只能接受 ready 交付；Close 可终结任何非 Settled Inbox 条目。
 - 所有资源清理由 service 执行，UI 不直接杀进程或删 worktree。
 - Receipt 只能来自真实 ready，不能从 chat、日志或时间窗口推断。
 - 非推进 Receipt 不得关闭已有验收 Inbox 条目。
-- Accept / Archive 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制。
+- Accept / Close 不隐式 merge、comment 或 close；delivery 仍由 playbook / Decision 控制。

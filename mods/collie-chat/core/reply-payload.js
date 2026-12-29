@@ -1,7 +1,7 @@
 // What one Inbox answer sends to `/reply`. Mod-local: not a shared copy (see lib/COPIES).
 //
 // `message` is always a string. The service refuses a Reply whose message is not one
-// ("reply message must be a string"), and every Inbox option button — Accept, Archive, Drop,
+// ("reply message must be a string"), and every Inbox option button — Accept, Close, Drop,
 // Later, Rework — used to leave it out, so all of them failed.
 export function replyPayload({ work, target, receipt, option = null, message = "" }) {
   const payload = {};

@@ -267,7 +267,7 @@ function stateChip(t, work, target) {
     .text_size(11).font_medium().text_color(color).child(workLabel(work, live));
 }
 
-// The person's actions are Accept / Reply / Archive. Reply focuses Assistant and fills a draft
+// The person's actions are Accept / Reply / Close. Reply focuses Assistant and fills a draft
 // with the current Task, expected action and references; it never sends automatically.
 function assistantChat(spaceId) {
   const all = spaces();
@@ -991,7 +991,7 @@ export default class Inbox extends View {
         if (!option && !message.trim()) throw new Error("Reply message is empty.");
         await apiClient().reply(payload);
         backToInbox();
-        const title = { accept: "Accepted", archive: "Archived", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
+        const title = { accept: "Accepted", archive: "Closed", drop: "Dropped", later: "Deferred", rework: "Rework started" }[option] ?? "Reply sent";
         toast({ title, body: ["accept", "archive"].includes(option) ? "Receipt and proof remain available." : "Reply recorded.", level: "success" });
       } catch (error) {
         const name = option ?? "reply";

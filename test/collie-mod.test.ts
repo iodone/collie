@@ -97,6 +97,7 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
     expect(workLabel(work)).toBe("Needs you · Ready");
     expect(availableActions(work)).toEqual(["accept", "reply", "archive"]);
     expect(workSuggestions(work).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "archive"]);
+    expect(workSuggestions(work).find((suggestion) => suggestion.option === "archive")?.label).toBe("Close");
     expect(replySuggestion(work)).toBe("继续修改：");
     expect(replyAction(work)).toBe("继续修改或再次执行（ready → running）");
   });
@@ -154,7 +155,7 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
   });
 
   test("Settled secondary labels come from final human Replies, never Delivery outcomes", () => {
-    for (const [option, label] of [["accept", "Accepted"], ["archive", "Archived"], ["drop", "Dropped"]]) {
+    for (const [option, label] of [["accept", "Accepted"], ["archive", "Closed"], ["drop", "Dropped"]]) {
       const [work] = projectWork({
         tasks: [makeTask("COLL-1", "done")],
         replies: [{ received_at: "2026-11-13T12:01:00Z", reply: { task_ref: "COLL-1", option } }],

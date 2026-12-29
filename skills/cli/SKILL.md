@@ -55,11 +55,11 @@ type AssistantResult = {
 
 The service runs you and appends what you return: a valid Decision and / or an ask, and dispatches only Decision actions. An event always starts a new round — `spawn_task` with an empty `run.task_ref`; continuing a Task is for a person naming it, and an event that continues one is refused. Both headless Event and interactive Chat support `decision=null` with an independent ask; neither may fabricate an acting Decision just to ask. Natural-language `message` is Chat-only and must be null for Event. Interactive Chat does not judge: it hands the person's words to the service with `collie chat turn`, and the service runs the judge.
 
-A Decision is an immutable judgment about dispatching or continuing work, delivery, noop — or asking the person: an ask Decision carries exactly one `ask` action and is what the envelope's `request` field holds. A Decision has no lifecycle state and never contains a Card, Accept / Archive / drop / finalization, or other human outcome. Accept / Archive use human Reply + Task `done`; external outcomes use Delivery facts.
+A Decision is an immutable judgment about dispatching or continuing work, delivery, noop — or asking the person: an ask Decision carries exactly one `ask` action and is what the envelope's `request` field holds. A Decision has no lifecycle state and never contains a Card, Accept / Close / drop / finalization, or other human outcome. Accept / Close use human Reply + Task `done`; external outcomes use Delivery facts.
 
 An ask Decision's `ask` carries `kind: question | approval`, `prompt`, optional `context_ref`, Task / Receipt refs and `action_ref`; a question ask may exist without a Task. A service guard appends an approval ask Decision for an exact Decision action and links it with immutable `action_ref`.
 
-An ask never persists reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Archive and custom choices, exist only at render time and are not Decisions or an executable choice contract.
+An ask never persists reply options or Suggestions. `context_ref` points to immutable source facts used by the UI to derive choices. All Suggestions, including Accept / Reply / Close and custom choices, exist only at render time and are not Decisions or an executable choice contract.
 
 ## Read the registry
 
@@ -179,7 +179,7 @@ collie question answer --request-id <approval_request_id> --option accept --turn
 collie question answer --request-id <request_id> --option later --snooze <timestamp> --turn-id <id>
 ```
 
-An ordinary ready Task needs no ask. Accept its Receipt, archive it, or send steering directly:
+An ordinary ready Task needs no ask. Accept its Receipt, close it, or send steering directly:
 
 ```sh
 collie question answer --task <task_ref> --receipt <receipt_ref> --option accept --turn-id <id>
@@ -187,8 +187,10 @@ collie question answer --task <task_ref> --option archive --turn-id <id>
 collie question answer --task <task_ref> --receipt <receipt_ref> --message "<steering>" --turn-id <id>
 ```
 
+On the wire, Close is still `option: "archive"`; auto-archiving (`archived`, hidden from Inbox) is a separate store flag controlled by `tasks.archive_after`.
+
 - An answer is an immutable human Message. Answering an ask uses its `request_id` (the ask Decision's id); ordinary Task steering does not need one.
-- Task ready + Receipt directly yields Accept / Reply / Archive render-time Suggestions. Accept and Archive require no prior ask or new Decision; service writes human Reply + Task `done`.
+- Task ready + Receipt directly yields Accept / Reply / Close render-time Suggestions. Accept and Close require no prior ask or new Decision; service writes human Reply + Task `done`.
 - Task finalization never implicitly resolves or supersedes linked asks. Only an explicit final non-`later` answer resolves an ask, or an explicit later ask Decision supersedes it with `supersedes_ref`. Otherwise linked asks remain pending; Settled = Task `done` AND no current pending ask.
 - Clicking Reply or a Suggestion does not inherently create a Decision. Only a subsequent Assistant judgment to dispatch, continue, or deliver does.
 - A final answer matches `request_id` and has a non-`later` option or a substantive text. `later` only snoozes. Inbox active items derive from Tasks and pending ask Decisions: no final answer, not superseded, and the current time is later than the latest `snooze_until` across all `later` answers (immediately pending when none exists). Expiry makes the same ask pending again despite the retained later answer.
