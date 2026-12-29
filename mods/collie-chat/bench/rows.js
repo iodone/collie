@@ -13,7 +13,7 @@ mock.module("herdr", () => ({
 mock.module("gpui-kit", () => ({ View: class {}, div: element, svg: noop, image: noop }));
 mock.module("gpui-base", () => ({
   v_flex: element, h_flex: noop, TextareaState: class {}, Textarea: noop, Scrollbar: noop,
-  VirtualListScrollHandle: class {}, TextView: noop, v_virtual_list: noop, InputState: class {}, Input: noop,
+  ScrollHandle: class {}, VirtualListScrollHandle: class {}, TextView: noop, v_virtual_list: noop, InputState: class {}, Input: noop,
 }));
 const { default: Chat } = await import("../main.js");
 const { Conversation } = await import("../core/chat-log.js");

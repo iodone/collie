@@ -50,7 +50,7 @@ for (const [name, module] of [
     "terminals", "theme", "updates", "watchFolder", "window", "writeTextFile"]],
   ["gpui-kit", ["View", "div", "svg", "image"]],
   ["gpui-base", ["v_flex", "h_flex", "Scrollbar", "InputState", "Input", "TextareaState", "Textarea",
-    "VirtualListScrollHandle", "TextView", "v_virtual_list"]],
+    "ScrollHandle", "VirtualListScrollHandle", "TextView", "v_virtual_list"]],
 ] as const) {
   const stub = () => ({});
   // The explicit mocks above win: only the names they leave out get a stub.
