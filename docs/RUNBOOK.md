@@ -66,10 +66,18 @@ bun "$HOME/.local/share/collie/service/main.ts"
 
 ```sh
 collie service enable      # 写 unit 并启动（真实 HOME）
-collie service health       # GET /health: pid/uptime/state
+collie service health       # GET /health: pid/uptime/state/task；task lane 降级时退出非零
 collie service stop
 collie service disable
 ```
+
+`/health` 的 `task` 记录 `/task` 看门狗状态：`ok`、`in_flight`，以及失败时的 `error` / `verb` / `at`。正常命令应在约 1 秒内返回；卡住时服务端看门狗默认 10 秒后返回 504，CLI 侧 15 秒后放弃（比服务端多 5 秒，让 504 先到），`collie service health` 以非零退出。超时之后新发起的命令一旦成功，health 即恢复为 `ok: true`，即使那个卡住的 handler 仍未落地（`in_flight` 会继续计数）。超时可用 `COLLIE_TASK_TIMEOUT_MS`（毫秒）同时配置服务端与 CLI。
+
+### /task 卡死与 assistant 队列冻结的根因
+
+- `/task` 在 service 的单线程事件循环里执行，路径上有大量同步子进程（git、pgrep、lsof、herdr-app、hc 等）和没有上限的异步子进程（runtime runner、artifact spawn）。任何一条挂住都会阻塞整个事件循环或让 handler 永不返回；看门狗定时器在同步阻塞期间也无法触发。修复是给这些调用统一加有界超时（同步子进程用 SIGKILL，避免忽略 SIGTERM 的子进程拖住事件循环），并让超时的命令把 task lane 标成 degraded；同步超时通过错误文案识别并同样标脏。
+- assistant 队列冻结有三层原因：runner 自己忽略 `timeoutMs` 时外层没有强制取消；Claude `--output-format json` 的单条 `type:"result"` 没被当作完成信号，子进程一直等到自己退出；超时只发 SIGTERM。现在 per-turn 超时会 SIGKILL 子进程、释放同 space 队列，失败的 lane 以 owed 状态关闭，下一轮 cooldown 后重试。
+- 已安装的 `collie-install` 在自身旁边没有 `addons.json` 时把源码目录解析成 `~/.local`，导致 `service install` 找不到源码 checkout。现在回退到 manifest 记录的 source；两者都没有时明确报缺 `addons.json` 与 source checkout。`service start` 在 unit 未安装时提示先跑 `service enable`，unit 存在但 launcher 失败时保留 launcher 的退出码和输出。
 
 隔离 root 的 `service enable` 只写 unit，不调用 launchctl/systemctl。
 

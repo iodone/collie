@@ -42,12 +42,12 @@ export function privateWords(home: string): string[] {
     out.add(info.username);
   } catch { /* no passwd entry */ }
   try {
-    const full = process.platform === "darwin" ? execFileSync("id", ["-F"], { encoding: "utf8", timeout: 3000 }).trim() : "";
+    const full = process.platform === "darwin" ? execFileSync("id", ["-F"], { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL" }).trim() : "";
     if (full) out.add(full.split(",")[0].trim());
   } catch { /* not macOS, or no name */ }
   out.add(basename(home.replace(/\/+$/, "")));
   try {
-    out.add(execFileSync("git", ["config", "--global", "user.name"], { encoding: "utf8", timeout: 3000 }).trim());
+    out.add(execFileSync("git", ["config", "--global", "user.name"], { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL" }).trim());
   } catch { /* no global git name */ }
   const host = hostname();
   out.add(host);
@@ -71,7 +71,7 @@ function collieVersion(appHome: string): string {
 
 function osWords(): string {
   if (osType() === "Darwin") {
-    const version = spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8", timeout: 3000 }).stdout?.trim() ?? "";
+    const version = spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL" }).stdout?.trim() ?? "";
     return `macOS ${version} (${process.arch})`.replace(/ {2,}/g, " ");
   }
   let name: string | null = null;
@@ -86,7 +86,7 @@ function osWords(): string {
 function cliVersion(agent: string | null): string {
   if (agent !== "claude" && agent !== "codex") return "";
   try {
-    const answer = spawnSync(agent, ["--version"], { encoding: "utf8", timeout: 5000 });
+    const answer = spawnSync(agent, ["--version"], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
     return answer.status === 0 ? oneLine((answer.stdout ?? "").split("\n")[0], 60) : "";
   } catch {
     return "";

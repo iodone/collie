@@ -64,7 +64,10 @@ function hasCompletedResult(output: string): boolean {
   const events = output.trim().split("\n").flatMap((line) => {
     try { return [JSON.parse(line)]; } catch { return []; }
   });
-  if (!events.some((event) => event.type === "item.completed" && event.item?.type === "agent_message")) return false;
+  const complete = events.some((event) =>
+    (event.type === "item.completed" && event.item?.type === "agent_message")
+    || event.type === "result");
+  if (!complete) return false;
   try { parseOutput(output); return true; } catch { return false; }
 }
 
@@ -79,7 +82,7 @@ export const defaultRunner: AssistantRunner = ({ command, args, input, timeoutMs
   };
   const timer = setTimeout(() => {
     if (!finish()) return;
-    child.kill();
+    child.kill("SIGKILL");
     const diagnostic = (stderr.trim() || stdout.trim()).slice(-500);
     const error = new Error(`assistant timed out after ${timeoutMs}ms${diagnostic ? `: ${diagnostic}` : ""}`);
     console.error(error.message);
@@ -202,9 +205,24 @@ export function validateAssistantResult(
 
 /** One-shot Assistant runs still serialize decisions within each space. */
 const queues = new Map<string, Promise<unknown>>();
-export function enqueueAssistantJob<T>(space: string, task: () => Promise<T>): Promise<T> {
+export function enqueueAssistantJob<T>(space: string, task: () => Promise<T>, timeoutMs?: number): Promise<T> {
   const previous = queues.get(space) ?? Promise.resolve();
-  const next = previous.then(task, task);
+  const run = async (): Promise<T> => {
+    if (!timeoutMs) return await task();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        task(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`assistant job timed out after ${timeoutMs}ms`)), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const next = previous.then(run, run);
   queues.set(space, next.catch(() => {}));
   return next;
 }
@@ -214,14 +232,27 @@ export async function runAssistant(
   config: AssistantConfig,
   options: { run?: AssistantRunner; now?: () => Date; timeoutMs?: number; cwd?: string } = {},
 ): Promise<{ result: AssistantResult; session: string | null }> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
   const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n${skillBlock(job.instruction.cli_skill_ref)}只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
-  const output = await (options.run ?? defaultRunner)({
-    command: config.cli,
-    args: assistantCliArgs(config),
-    input: prompt,
-    timeoutMs: options.timeoutMs ?? 120_000,
-    cwd: options.cwd,
-  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let output: string;
+  try {
+    output = await Promise.race([
+      (options.run ?? defaultRunner)({
+        command: config.cli,
+        args: assistantCliArgs(config),
+        input: prompt,
+        timeoutMs,
+        cwd: options.cwd,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`assistant timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const parsed = parseOutput(output);
   const at = (options.now ?? (() => new Date()))().toISOString();
   return {

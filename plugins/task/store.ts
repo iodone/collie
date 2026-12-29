@@ -32,8 +32,12 @@ export function locate(root: StoreRoot, path: string): Loc {
   if (!existsSync(real) || !statSync(real).isDirectory()) throw new Error(`No such folder: ${real}`);
   let lines: string[] = [];
   try {
-    lines = execFileSync("git", ["-C", real, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
-  } catch {}
+    lines = execFileSync("git", ["-C", real, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, killSignal: "SIGKILL" }).trim().split("\n");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT") {
+      throw new Error(`git rev-parse in ${real} timed out after 5000ms`);
+    }
+  }
   if (lines.length === 2) {
     const [common, top] = lines;
     const main = common.endsWith("/.git") ? common.slice(0, -5) : top;

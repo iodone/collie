@@ -101,6 +101,18 @@ async function runCli(args: string[], options: { source?: string; expected?: num
   return result;
 }
 
+/** The installed `collie` in this scratch root, not the source checkout's entry. */
+const runInstalled = (args: string[], options: { input?: string; path?: string; env?: Record<string, string> } = {}): Promise<Result> =>
+  spawn([BUN, join(root, ".local/bin/collie"), ...args], {
+    input: options.input,
+    env: {
+      HOME: home,
+      XDG_CACHE_HOME: join(base, "cache"),
+      PATH: options.path ?? sandboxPath(),
+      ...(options.env ?? {}),
+    },
+  });
+
 const install = (extra: string[] = [], options: { expected?: number; path?: string } = {}): Promise<Result> =>
   runCli(["service", "install", "--root", root, "--yes", ...extra], options);
 
@@ -223,6 +235,48 @@ describe("the installer", () => {
     await install();
     const result = await runCli(["service", "start", "--root", root]);
     expect(result.err).toContain("belongs to");
+  }, 30_000);
+
+  test("the installed collie's service install works without addons.json beside the installer", async () => {
+    await install();
+    const result = await runInstalled(["service", "install", "--root", root, "--yes"]);
+    expect({ code: result.code, err: result.err }).toEqual({ code: 0, err: "" });
+    expect(result.out).toContain("doctor: all checks passed");
+  }, 30_000);
+
+  test("the installed collie's service install says what is missing when the source checkout is gone", async () => {
+    await install();
+    rmSync(source, { recursive: true, force: true });
+    const result = await runInstalled(["service", "install", "--root", root, "--yes"]);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain("addons.json");
+    expect(result.err).toContain("source checkout");
+  }, 30_000);
+
+  test("service start says when the background unit is not installed", async () => {
+    await install();
+    mkdirSync(home, { recursive: true });
+    const result = await runInstalled(["service", "start", "--root", home], { env: { HOME: home } });
+    expect(result.code).toBe(2);
+    expect(result.err).toContain("service unit");
+    expect(result.err).toContain("collie service enable");
+  }, 30_000);
+
+  test("service start keeps the launcher's failure when the unit exists", async () => {
+    await install();
+    for (const relative of ["Library/LaunchAgents/dev.collie.service.plist", ".config/systemd/user/collie.service"]) {
+      const unit = join(home, relative);
+      mkdirSync(dirname(unit), { recursive: true });
+      writeFileSync(unit, "");
+    }
+    for (const name of ["launchctl", "systemctl"]) {
+      writeFileSync(join(fakeBin, name), "#!/bin/sh\necho 'Could not start service' >&2\nexit 1\n");
+      chmodSync(join(fakeBin, name), 0o755);
+    }
+    const result = await runInstalled(["service", "start", "--root", home], { env: { HOME: home } });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("Could not start service");
+    expect(result.err).not.toContain("collie service enable");
   }, 30_000);
 
   test("the installed background service starts", async () => {

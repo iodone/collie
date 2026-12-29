@@ -147,6 +147,63 @@ describe("one-shot Assistant", () => {
     await Promise.all([first, second]);
     expect(order).toEqual(["a1", "a2", "b"]);
   });
+
+  test("runner 不遵守 timeoutMs 时 runAssistant 仍按 per-turn 超时失败", async () => {
+    const hanging = new Promise<string>(() => {});
+    const pending = runAssistant(job, { cli: "codex" }, { timeoutMs: 50, run: () => hanging });
+    const outcome = await Promise.race([
+      pending.then(() => "resolved", (error: Error) => `rejected:${error.message}`),
+      Bun.sleep(400).then(() => "still-hanging"),
+    ]);
+    expect(outcome).toContain("rejected");
+    expect(outcome).toContain("timed out");
+  });
+
+  test("一个挂起的 assistant run 不阻塞同 space 后面的 job", async () => {
+    const order: string[] = [];
+    const hanging = new Promise<string>(() => {});
+    const first = enqueueAssistantJob("queue-hang", () =>
+      runAssistant(job, { cli: "codex" }, { timeoutMs: 50, run: () => hanging }));
+    const second = enqueueAssistantJob("queue-hang", async () => { order.push("second"); });
+    const outcome = await Promise.race([
+      Promise.all([
+        first.then(() => "resolved", () => "rejected"),
+        second.then(() => "done"),
+      ]).then(([state]) => state),
+      Bun.sleep(500).then(() => "blocked"),
+    ]);
+    expect(outcome).toBe("rejected");
+    expect(order).toEqual(["second"]);
+  });
+
+  test("enqueueAssistantJob 的 per-turn 超时会释放队列", async () => {
+    const order: string[] = [];
+    const first = enqueueAssistantJob("queue-timeout", () => new Promise<void>(() => {}), 50);
+    const second = enqueueAssistantJob("queue-timeout", async () => { order.push("second"); });
+    const outcome = await Promise.race([
+      Promise.all([
+        first.then(() => "resolved", () => "rejected"),
+        second.then(() => "done"),
+      ]).then(([state]) => state),
+      Bun.sleep(500).then(() => "blocked"),
+    ]);
+    expect(outcome).toBe("rejected");
+    expect(order).toEqual(["second"]);
+  });
+
+  test("Claude 的单条 result JSON 输出后立即完成，不等待卡住的进程退出", async () => {
+    const body = JSON.stringify({ type: "result", subtype: "success", result: JSON.stringify(noop), session_id: "session-claude" });
+    const output = await runAssistant(job, { cli: "claude" }, {
+      timeoutMs: 1_000,
+      run: (input) => defaultRunner({
+        ...input,
+        command: process.execPath,
+        args: ["-e", `process.stdout.write(${JSON.stringify(body)}); setTimeout(() => {}, 10_000)`],
+      }),
+    });
+    expect(output.result).toEqual(noop);
+    expect(output.session).toBe("session-claude");
+  });
 });
 
 describe("AssistantResult validation", () => {

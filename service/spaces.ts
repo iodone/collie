@@ -43,14 +43,24 @@ export async function herdrSpaces(): Promise<Json[] | null> {
   return await new Promise((resolve) => {
     const child = spawn("hc", ["connect"], { stdio: ["pipe", "pipe", "ignore"] });
     let out = "";
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: Json[] | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => { child.kill("SIGKILL"); finish(null); }, 5_000);
+    timer.unref?.();
     child.stdout.on("data", (chunk) => { out += chunk; });
-    child.on("error", () => resolve(null));
+    child.on("error", () => finish(null));
     child.on("close", () => {
       try {
         const line = out.trim().split("\n").filter(Boolean).pop() ?? "";
         const spaces = JSON.parse(line)?.result?.value?.spaces;
-        resolve(Array.isArray(spaces) ? spaces : null);
-      } catch { resolve(null); }
+        finish(Array.isArray(spaces) ? spaces : null);
+      } catch { finish(null); }
     });
     child.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "doc.get", params: { name: "herdr-app" } })}\n`);
   });

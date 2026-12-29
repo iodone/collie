@@ -341,7 +341,7 @@ collie intake event \
 collie service install          # 装 Collie 的文件
 collie service enable           # 写后台 unit 并启动
 collie service status           # service、Herdr core、app、Assistant 概览
-collie service health           # 只读 /health：ok、service、pid、uptime_ms、state_dir
+collie service health           # 只读 /health：ok、service、pid、uptime_ms、state_dir、task；降级时退出非零
 collie service stop
 collie service start
 collie service disable          # 撤 unit
