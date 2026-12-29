@@ -90,7 +90,7 @@ export function questionChoices(context, taskRef = null, states = null) {
     task_ref: null,
     state: null,
     effect: null,
-    label: "Answer",
+    label: "回答",
     description: "回答这个问题",
   }];
 }
@@ -147,11 +147,19 @@ function objectsOfAsk(decision, ask, context, options) {
     add(options.taskObjects?.[ask.task_ref]);
     const bound = (Array.isArray(options.decisions) ? options.decisions : [])
       .filter((item) => item?.run?.task_ref === ask.task_ref)
-      .sort((a, b) => String(a.decided_at ?? "").localeCompare(String(b.decided_at ?? "")))
+      .map((item) => {
+        const key = typeof item?.occurrence?.object_key === "string" ? item.occurrence.object_key : "";
+        const index = key.indexOf(":");
+        return index > 0
+          ? { at: String(item.decided_at ?? ""), kind: key.slice(0, index), id: key.slice(index + 1) }
+          : null;
+      })
+      // A continuation Decision answers a Reply whose object is the Task itself (`task:<ref>`):
+      // that key names the Task, not the object the Task works on.
+      .filter((item) => item && item.id && item.kind !== "task" && item.kind !== "none")
+      .sort((a, b) => a.at.localeCompare(b.at))
       .at(-1);
-    const key = typeof bound?.occurrence?.object_key === "string" ? bound.occurrence.object_key : "";
-    const index = key.indexOf(":");
-    if (index > 0) add({ kind: key.slice(0, index), id: key.slice(index + 1) });
+    if (bound) add({ kind: bound.kind, id: bound.id });
     if (objects.length) return objects;
   }
   const inputs = Array.isArray(options.inputs) ? options.inputs : [];
@@ -254,7 +262,14 @@ export function pendingAsk(decision, asks, replies, now, options = {}) {
     && message.source === "human"
     && message.reply
     && message.reply.request_id === decision.id);
-  if (matching.some(isFinalReply)) return false;
+  // A final reply that arrived while the ask was already moot is history only: it never settles
+  // the ask, so reopening the object or the Task makes the same ask pending again.
+  const settled = matching.some((message) => {
+    if (!isFinalReply(message)) return false;
+    const at = typeof message.received_at === "string" && message.received_at ? message.received_at : null;
+    return !at || !mootAsk(decision, { ...options, replies: replies || [], before: at });
+  });
+  if (settled) return false;
 
   const snoozes = matching
     .filter((message) => message.reply.option === "later" && message.reply.snooze_until)

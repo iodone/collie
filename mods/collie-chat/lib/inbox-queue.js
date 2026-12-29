@@ -135,7 +135,7 @@ export function replySuggestion(work, live = {}) {
   switch (attentionReason(work, live)) {
     case "ready": return "继续修改：";
     case "blocked": return "回答问题：";
-    case "decision": return work?.request?.kind === "approval" ? "补充授权约束：" : "回答这个选择：";
+    case "decision": return work?.request?.kind === "approval" ? "补充授权约束：" : "补充说明：";
     case "interrupted": return "从当前进度继续";
     default:
       switch (itemStage(work, live)) {
@@ -191,7 +191,7 @@ export function questionChoices(context, taskRef = null, states = null) {
     task_ref: null,
     state: null,
     effect: null,
-    label: "Answer",
+    label: "回答",
     description: "回答这个问题",
   }];
 }

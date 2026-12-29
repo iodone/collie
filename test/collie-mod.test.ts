@@ -129,7 +129,7 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
     expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["answer", "reply", "drop", "archive"]);
     expect(workSuggestions(question).find((suggestion) => suggestion.option === "answer")?.task_ref ?? null).toBeNull();
     expect(workSuggestions(question).some((suggestion) => suggestion.option === "later")).toBe(false);
-    expect(replySuggestion(question)).toBe("回答这个选择：");
+    expect(replySuggestion(question)).toBe("补充说明：");
   });
 
   test("a question context payload derives continuation choices at render time, never persisted", () => {

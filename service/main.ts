@@ -26,7 +26,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { approvalError, askOf, isFinalReply, pendingAsk, questionChoices } from "../protocol/invariants.mjs";
+import { applyGuard, approvalError, askOf, isFinalReply, pendingAsk, questionChoices } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import { argValue } from "../kernel/args.ts";
@@ -101,6 +101,14 @@ import {
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
+
+/** Whether a Task view shows a live agent at work on it: `start` refuses such a Task, and the task
+ *  layer's `switch` replaces that agent instead. A stopped or unattended Task can start again. */
+function agentAtWork(view: Json | null): boolean {
+  if (!view || view.state !== "running") return false;
+  if (view.status === "working") return true;
+  return view.status === "needs" && !["stopped", "attention"].includes(String(view.needs ?? ""));
+}
 
 // The states a Task keeps no terminals in: its work has been reported, or finalized.
 const RELEASED = new Set(["ready", "done"]);
@@ -1438,6 +1446,7 @@ export class CollieService {
     const stopped = current.state === "running"
       && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
+    else if (agentAtWork(current) && current.status === "needs") await this.#taskCommand(decision, "switch", undefined, folder);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
       previousState: "running",
@@ -1576,11 +1585,14 @@ export class CollieService {
         return { ...result, decision };
       }
       const folder = await this.#taskFolder(decision);
-      await this.#taskCommand(decision, "start");
+      const current = await this.#showTask(decision.run.task_ref, folder).catch(() => null);
+      // A Task whose live agent is at work refuses a start; the task layer's switch replaces that
+      // agent instead, so a needs-you Task goes back to running.
+      await this.#taskCommand(decision, agentAtWork(current) ? "switch" : "start");
       if (awaitReceipt) {
         const receipt = await waitForHerdrReceipt({
           ref: decision.run.task_ref, folder, space: decision.space,
-          previousState: "ready",
+          previousState: current?.state ?? "ready",
         }, decision, this.#agentOptions());
         const completed = await this.acceptReceipt(decision.id, receipt, folder);
         decision = completed.decision ?? decision;
@@ -2685,16 +2697,16 @@ export class CollieService {
     return { ok: true, folder: target };
   }
 
-  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "assistant" | "human", folderOverride?: string): Promise<Json> {
+  async #taskCommand(decision: Json, command: "accept" | "done" | "start" | "switch", doneBy?: "assistant" | "human", folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
-      ...(command === "start" ? ["--space", decision.space] : []), "--json"];
+      ...(command === "start" || command === "switch" ? ["--space", decision.space] : []), "--json"];
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#runner();
     try {
-      if (command !== "start" && this.#options.taskStore) {
+      if (command !== "start" && command !== "switch" && this.#options.taskStore) {
         const ported = await completeTask({
           root: storeRoot(this.#options.taskStore.dir, this.db),
           folder,
@@ -2708,7 +2720,7 @@ export class CollieService {
       }
       return await run(args);
     } catch (error) {
-      if (command === "start") throw error;
+      if (command === "start" || command === "switch") throw error;
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
         const task = await this.#showTask(taskRef, folder);
@@ -2863,15 +2875,21 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (questionAnswer && wasPending && selectedTask && !answered) {
-      const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
-      const lane = sourceInput
-        ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
-        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-      const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
-      const decision = this.#replyContinuation(saved, space, selectedTask, input.option!);
-      this.ledger.append("decision", decision);
-      result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous));
+    } else if (questionAnswer && wasPending && selectedTask && !input.record_only) {
+      // A retried turn reuses the continuation Decision it already wrote, so a failure after the
+      // append recovers instead of leaving the Reply settled without its Task.
+      const persisted = this.ledger.pointingAt("decision", savedIdentity)
+        .find((item) => item.run?.task_ref === selectedTask && !askOf(item)) ?? null;
+      if (persisted || !answered) {
+        const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
+        const lane = sourceInput
+          ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
+          : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
+        const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+        const decision = persisted ?? this.#replyContinuation(saved, space, selectedTask, input.option!);
+        if (!persisted) this.ledger.append("decision", decision);
+        result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous));
+      }
     } else if (!input.record_only && !comment && !request && input.option !== "later"
       && (this.#options.decide || this.#options.assistant)) {
       const sourceLane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
@@ -2907,7 +2925,7 @@ export class CollieService {
    *  immutable Decision. Every surface reads run.task_ref from that Decision. */
   #replyContinuation(saved: Json, space: string, taskRef: string, option: string): Json {
     const linked = this.ledger.ofTask("decision", taskRef).filter((item) => !askOf(item)).at(-1) ?? null;
-    const decision = {
+    const candidate = {
       id: ledgerId("dc"),
       key: saved.source === "human" ? saved.key : `${saved.source}:${saved.key}`,
       space,
@@ -2927,6 +2945,9 @@ export class CollieService {
       risk: { tags: [], requires_approval: false },
       run: { kind: linked?.run?.kind ?? "build", task_ref: taskRef },
     };
+    const decision = applyGuard(candidate, this.#options.ruleset, {
+      authoritative: { hops: candidate.occurrence.hops },
+    }).decision;
     const validation = protocol.validate(decision, "urn:collie:decision:v2");
     if (!validation.valid) throw new Error(`invalid continuation decision: ${JSON.stringify(validation.errors)}`);
     return decision;

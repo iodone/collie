@@ -1504,7 +1504,7 @@ with it. Nothing follows the operation but its flags, and the one object the ope
 
 Collie's surface — the assistant's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
-  reply        answer a Question or send a comment on one
+  reply        answer a Question with an option, or comment on one
   question     answer
   decision     retry deliver
   chat         turn

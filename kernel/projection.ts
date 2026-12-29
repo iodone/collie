@@ -48,8 +48,7 @@ export function queueFacts(input: {
       && message.reply?.request_id === ask.id && isFinalReply(message));
     const context = ledger.contextOf(question?.context_ref);
     const loaded = factsOf();
-    const before = finals[0]?.received_at;
-    return mootAsk(ask, {
+    const options = {
       tasks: taskList,
       inputs: loaded.inputs,
       deliveries: loaded.deliveries,
@@ -57,8 +56,14 @@ export function queueFacts(input: {
       replies,
       context,
       taskObjects: taskObjects ?? {},
-      ...(before ? { before } : {}),
-    });
+    };
+    // The cutoff is the first final reply that arrived while the ask was still open; a reply that
+    // arrived after it was already moot is history and never settles it.
+    const before = finals.find((message) => {
+      const at = String(message.received_at ?? "");
+      return at && !mootAsk(ask, { ...options, before: at });
+    })?.received_at;
+    return mootAsk(ask, { ...options, ...(before ? { before } : {}) });
   });
   const approvalIds = requests.map((ask) => askOf(ask)?.action_ref?.split(":")[0]).filter((id): id is string => Boolean(id));
   // What still means something is the Decisions that bound a Task and the ones a pending approval

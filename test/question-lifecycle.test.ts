@@ -17,10 +17,14 @@ const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-question
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
 /** A task layer with several existing Tasks. `show` reports ready with verifiable evidence. */
-function taskRunner(initial: Json[], options: { runningOnce?: boolean } = {}) {
+function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitchOnce?: boolean } = {}) {
   const tasks = new Map<string, Json>(initial.map((task) => [task.ref, { ...task }]));
   const calls: string[][] = [];
-  const shownWhileRunning = new Set<string>();
+  const switched = new Set<string>();
+  let failSwitch = Boolean(options.failSwitchOnce);
+  const agentAtWork = (task: Json) => task.state === "running"
+    && (task.status === "working"
+      || (task.status === "needs" && !["stopped", "attention"].includes(String(task.needs ?? ""))));
   let round = 0;
   const run = async (args: string[]) => {
     if (args[0] !== "list") calls.push([...args]);
@@ -36,17 +40,29 @@ function taskRunner(initial: Json[], options: { runningOnce?: boolean } = {}) {
     }
     if (args[0] === "start") {
       const task = tasks.get(ref)!;
+      if (agentAtWork(task)) throw new Error(`${ref} is already running (t1live). Use switch to replace it.`);
+      switched.add(ref);
       tasks.set(ref, { ...task, state: "running", status: null, needs: null });
+      return tasks.get(ref);
+    }
+    if (args[0] === "switch") {
+      const task = tasks.get(ref)!;
+      if (failSwitch) {
+        failSwitch = false;
+        throw new Error(`switch failed for ${ref}`);
+      }
+      if (task.state !== "running" && task.state !== "ready") {
+        throw new Error(`${ref} is ${task.state}; only running or ready tasks can switch agents.`);
+      }
+      switched.add(ref);
+      tasks.set(ref, { ...task, state: "running", status: "working", needs: null });
       return tasks.get(ref);
     }
     if (args[0] === "show") {
       const task = tasks.get(ref);
       if (!task) throw new Error(`No task ${ref}`);
       if (task.state === "ready" || task.state === "done") return task;
-      if (options.runningOnce && !shownWhileRunning.has(ref)) {
-        shownWhileRunning.add(ref);
-        return { ...task, state: "running" };
-      }
+      if (options.runningOnce && !switched.has(ref)) return { ...task, state: "running" };
       round += 1;
       const ready = {
         ...task, state: "ready", ready_at: round + 1, started_at: task.started_at ?? 1,
@@ -206,8 +222,84 @@ describe("question context payload and structured answers", () => {
     const continuation = service.ledger.decisions.find((decision) =>
       decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-9");
     expect(continuation).toBeTruthy();
-    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toContain("T-9");
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-9"]);
+    expect(agent.calls.filter((call) => call[0] === "start")).toEqual([]);
     expect(agent.calls.filter((call) => call[0] === "add")).toEqual([]);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a single bound needs-you Task is continued with switch instead of start", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-7", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ], { runningOnce: true });
+    seedList(scratchRoot(dir), dir, {
+      prefix: "T", next: 8,
+      tasks: [{ id: 7, title: "Needs a decision", space: "collie", state: "running", status: "needs", needs: "question", started_at: 1, created_at: 1 }],
+    });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => reviewSpawn({ kind: "mr", id: "mr!94" })),
+    });
+    await service.inboxAdopt({ space: "collie", task_ref: "T-7", title: "Needs a decision", object: { kind: "mr", id: "mr!94" } });
+
+    const result = await service.chatTurn({ space: "collie", turn_id: "turn-gate-switch", message: "Review mr!94" });
+    expect(result.request).toBeNull();
+    const continuation = service.ledger.decisions.find((decision) =>
+      decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-7");
+    expect(continuation).toBeTruthy();
+    expect(continuation?.why).toContain("T-7");
+    expect(result.decision?.run?.task_ref).toBe("T-7");
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-7"]);
+    expect(agent.calls.filter((call) => call[0] === "start")).toEqual([]);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a structured continuation on a needs-you Task retries through switch without a second Decision", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-9", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ], { runningOnce: true, failSwitchOnce: true });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-9?", { task_ref: "T-9" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t9-retry", message: "What next?" });
+    const requestId = asked.request!.id;
+
+    await expect(service.reply({
+      request_id: requestId, option: "continue:T-9", message: "", turn_id: "turn-t9-retry-answer",
+    })).rejects.toThrow("switch failed for T-9");
+    const continuations = () => service.ledger.decisions.filter((decision) =>
+      decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-9");
+    expect(continuations()).toHaveLength(1);
+
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-9", message: "", turn_id: "turn-t9-retry-answer",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(continuations()).toHaveLength(1);
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-9", "T-9"]);
+    expect(agent.calls.filter((call) => call[0] === "start")).toEqual([]);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a record_only structured answer writes no continuation Decision and runs nothing", async () => {
+    const dir = scratch();
+    const { agent, service, asked } = await twoBoundTasks(dir, "mr!98");
+    const requestId = asked.request!.id;
+    const decisions = service.ledger.decisions.length;
+
+    const recorded = await service.reply({
+      request_id: requestId, option: "continue:T-2", message: "", record_only: true, turn_id: "turn-record-only",
+    });
+    expect(recorded.reply.reply).toMatchObject({ request_id: requestId, option: "continue:T-2", task_ref: "T-2" });
+    expect(service.ledger.decisions.length).toBe(decisions);
+    expect(agent.calls.filter((call) => call[0] === "start" || call[0] === "switch")).toEqual([]);
     expect((await service.inboxSnapshot()).requests).toEqual([]);
   });
 
