@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRecord, fingerprintOf, normalizeError, normalizeMessage, stripAnsi } from "../core/log.js";
 import {
   appendRecord, crashGroups, createLogger, installCrashHandlers, mergeIncoming, readRecords, rotateLogs, writeIncoming,
 } from "../service/log.ts";
-import { CollieService } from "../service/main.ts";
+import { CollieService, resolveStateDir } from "../service/main.ts";
 import { serveApi } from "./support/api.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -107,6 +107,10 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("open C:\\users\\alice\\app.js")).toBe("open app.js");
     expect(normalizeMessage("failed at /Users/John Smith")).toBe("failed at ~");
     expect(normalizeMessage("failed at C:\\Users\\John Smith")).toBe("failed at ~");
+    expect(normalizeMessage("cannot read /Users/alice because it is gone")).toBe("cannot read ~ because it is gone");
+    expect(normalizeMessage("failed at /Users/John Smith while loading")).toBe("failed at ~ while loading");
+    expect(normalizeMessage("see /var/www/Home/index.html")).toBe("see index.html");
+    expect(normalizeMessage("failed /var/home/alice/app.js")).toBe("failed app.js");
     expect(normalizeMessage("open \\\\server\\share\\file.js")).toBe("open file.js");
     expect(normalizeMessage("open '/Users/a/x.js','/Users/b/y.js'")).toBe("open 'x.js','y.js'");
     const unc = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (\\\\server\\share\\file.js:1:2)" });
@@ -122,6 +126,15 @@ describe("the one log record shape", () => {
     const exactHome = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/alice:1:2)" });
     expect(exactHome.stack).not.toContain("alice");
     expect(exactHome.stack).toContain("(<home>:1:2)".replace("<home>", "~"));
+    const spacedLocation = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/John Smith:1:2)" });
+    expect(spacedLocation.stack).not.toContain("Smith");
+    expect(spacedLocation.frames[0]).toBe("f@~");
+    const relativeHome = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (Home/index.html:1:2)" });
+    expect(relativeHome.stack).toContain("at f (Home/index.html:1:2)");
+    expect(relativeHome.frames[0]).toBe("f@index.html");
+    const nestedHome = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/var/www/Home/index.html:1:2)" });
+    expect(nestedHome.stack).not.toContain("~");
+    expect(nestedHome.frames[0]).toBe("f@index.html");
 
     const windows = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (C:\\Users\\Alice\\My App\\main.js:4:2)" });
     expect(windows.stack).not.toContain("Alice");
@@ -480,6 +493,10 @@ describe("collie log", () => {
       },
       { source: "crash", event: "second", error: "TypeError: boom", msg: "failed open('/Users/a/x.js','/Users/b/y.js')" },
       { source: "service", event: "third", ts: 1767225600000, msg: "open \\\\server\\share\\file.js" },
+      { source: "  crash  ", event: "", stack: "\n  TypeError: boom\n    at run (/Users/alice/app.js:1:2)" },
+      { source: "crash", event: "sixth", error_class: "  RangeError  ", error_message: "bad 123 /Users/alice/My Documents/x.js" },
+      { source: "service", event: "seventh", error: null, msg: "after null" },
+      { source: "service", event: "eighth", msg: "" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -488,8 +505,14 @@ describe("collie log", () => {
     const written = readdirSync(incoming).sort().map((name) => lines(readFileSync(join(incoming, name), "utf8"))[0]);
     const byEvent = new Map(written.map((record) => [record.event, record]));
     for (const input of inputs) {
-      const record = byEvent.get(input.event);
+      const probe = buildRecord(input, { source: input.source, surface: "cli", version: "unknown", pid: null, os: process.platform });
+      const record = byEvent.get(probe.event);
+      expect(record).toBeTruthy();
       const expected = buildRecord(input, { source: input.source, surface: "cli", version: record.version, pid: record.pid, os: process.platform });
+      expect(record.event).toBe(expected.event);
+      expect(record.source).toBe(expected.source);
+      expect(record.component).toBe(expected.component);
+      expect(record.version).toBe(expected.version);
       expect(record.error_class).toBe(expected.error_class);
       expect(record.stack).toBe(expected.stack);
       expect(record.msg).toBe(expected.msg);
@@ -502,5 +525,16 @@ describe("collie log", () => {
     expect(byEvent.get("second").msg).toBe("failed open('x.js','y.js')");
     expect(byEvent.get("third").msg).toBe("open file.js");
     expect(byEvent.get("third").ts).toBe("2026-01-01T00:00:00.000Z");
+    expect(byEvent.get("error")).toMatchObject({ source: "crash", error_class: "TypeError", component: "cli" });
+    expect(byEvent.get("sixth")).toMatchObject({ error_class: "RangeError", msg: "bad 123 x.js" });
+    expect(byEvent.get("seventh")).toMatchObject({ error_class: "Error", stack: "Error", msg: "after null" });
+    expect(byEvent.get("eighth").msg).toBeUndefined();
+  });
+
+  test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
+    expect(resolveStateDir({ COLLIE_STATE_DIR: "", HERDR_INBOX_STATE: "/tmp/alt-state" })).toBe(resolve("/tmp/alt-state"));
+    expect(resolveStateDir({ COLLIE_STATE_DIR: "~/custom-state", HERDR_INBOX_STATE: "/tmp/alt-state" }))
+      .toBe(resolve(join(homedir(), "custom-state")));
+    expect(resolveStateDir({})).toBe(resolve(join(homedir(), ".local", "state", "collie")));
   });
 });

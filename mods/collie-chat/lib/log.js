@@ -31,12 +31,13 @@ const INCOMING_MAX = 500;
 const stateHome = () => {
   const env = typeof process !== "undefined" ? process.env : undefined;
   const chosen = env?.COLLIE_STATE_DIR || env?.HERDR_INBOX_STATE;
+  const home = homeDir().replace(/\/+$/, "");
   if (chosen) {
     const value = String(chosen);
-    const expanded = value.startsWith("~") ? `${homeDir().replace(/\/+$/, "")}${value.slice(1)}` : value;
+    const expanded = value === "~" ? home : value.startsWith("~/") ? `${home}${value.slice(1)}` : value;
     return expanded.replace(/\/+$/, "");
   }
-  return `${homeDir().replace(/\/+$/, "")}/.local/state/collie`;
+  return `${home}/.local/state/collie`;
 };
 const INCOMING = () => `${stateHome()}/logs/incoming`;
 const execFile = (...args) => {

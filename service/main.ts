@@ -3001,8 +3001,16 @@ export class CollieService {
   }
 }
 
+/** The state directory in force: a non-blank COLLIE_STATE_DIR/HERDR_INBOX_STATE with `~` expanded. */
+export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
+  const chosen = env.COLLIE_STATE_DIR || env.HERDR_INBOX_STATE;
+  if (!chosen) return join(homedir(), ".local", "state", "collie");
+  const expanded = chosen === "~" ? homedir() : chosen.startsWith("~/") ? join(homedir(), chosen.slice(2)) : chosen;
+  return resolve(expanded);
+}
+
 if (import.meta.main) {
-  const stateDir = process.env.COLLIE_STATE_DIR ?? process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
+  const stateDir = resolveStateDir();
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
   const assistantPath = join(configDir, "assistant.json");

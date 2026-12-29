@@ -36,15 +36,20 @@ export function hashHex(text) {
   return left + right;
 }
 
+function homeIndex(parts) {
+  const first = (parts[0] ?? "").toLowerCase();
+  if (first === "users" || first === "home") return 0;
+  if (first === "var" && parts.length > 2 && (parts[1] ?? "").toLowerCase() === "home") return 1;
+  return -1;
+}
+
 /** Last two path segments after the home directory, so user names never reach a record. */
 export function shortPath(raw) {
   const clean = stripAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
   let parts = clean.split(/[\\/]+/).filter(Boolean);
   if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
-  const home = parts.findIndex((part) => {
-    const lower = part.toLowerCase();
-    return lower === "users" || lower === "home";
-  });
+  const absolute = /^[\\/]/.test(clean) || /^[A-Za-z]:[\\/]/.test(clean);
+  const home = absolute ? homeIndex(parts) : -1;
   if (home >= 0 && home + 1 < parts.length) {
     const rest = parts.slice(home + 2);
     if (!rest.length) return "~";
@@ -56,17 +61,47 @@ export function shortPath(raw) {
   return parts.slice(-2).join("/");
 }
 
-const HOME_PREFIX_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:users|home)[\\/][^\\/\n'"`()\[\],;:]+/gi;
+const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|home)[\\/]/gi;
+const HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
 
-/** Replace a home prefix (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, with spaces in the
- *  name, case-insensitively) with `~` before tokenizing, so a home directory is not split at a space. */
+/** Replace a home prefix (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, case-insensitive)
+ *  with `~` before tokenizing. Spaces join the name only when the home path continues into a
+ *  subpath, or when the extra words are capitalized name parts; ordinary prose after a home path
+ *  is kept. */
 function maskHomePrefixes(text) {
-  return text.replace(HOME_PREFIX_RE, (match, offset, whole) => {
-    const before = whole.slice(0, offset);
-    if (/[A-Za-z0-9_]$/.test(before)) return match;
-    if (!/^file:\/\//i.test(match) && (/:\/$/.test(before) || /:\/\/$/.test(before))) return match;
-    return "~";
-  });
+  let out = "";
+  let cursor = 0;
+  const startRe = new RegExp(HOME_START_RE.source, "gi");
+  let match;
+  while ((match = startRe.exec(text))) {
+    const start = match.index;
+    const before = text.slice(0, start);
+    if (/[A-Za-z0-9_]$/.test(before)) continue;
+    if (!/^file:\/\//i.test(match[0]) && (/:\/$/.test(before) || /:\/\/$/.test(before))) continue;
+    const pos = start + match[0].length;
+    let runEnd = pos;
+    while (runEnd < text.length && !HOME_DELIM_RE.test(text[runEnd])) runEnd += 1;
+    const run = text.slice(pos, runEnd);
+    const first = /^[^\s]+/.exec(run);
+    if (!first) { startRe.lastIndex = pos; continue; }
+    let nameEnd = pos + first[0].length;
+    const slash = run.search(/[\\/]/);
+    if (slash >= 0) {
+      nameEnd = pos + slash;
+    } else {
+      let rest = text.slice(nameEnd, runEnd);
+      while (/^[ \t]+[A-Z]/.test(rest)) {
+        const word = /^[ \t]+[^\s]+/.exec(rest);
+        if (!word) break;
+        nameEnd += word[0].length;
+        rest = text.slice(nameEnd, runEnd);
+      }
+    }
+    out += text.slice(cursor, start) + "~";
+    cursor = nameEnd;
+    startRe.lastIndex = nameEnd;
+  }
+  return out + text.slice(cursor);
 }
 
 /** Index of an absolute path start inside a token (`/x`, `C:\x`, `file:///x`, `cwd=/x`, `open(/x)`),
@@ -168,14 +203,15 @@ function normalizeLocation(location) {
   const loc = stripAnsi(location).trim();
   const suffix = /(:\d+(?::\d+)?)$/.exec(loc)?.[1] ?? "";
   const bare = suffix ? loc.slice(0, -suffix.length) : loc;
-  const start = pathStartIndex(bare);
+  const masked = maskHomePrefixes(bare);
+  const start = pathStartIndex(masked);
   if (start === 0) {
-    const short = shortPath(bare);
+    const short = shortPath(masked);
     if (short) return short + suffix;
   } else if (start > 0) {
-    return maskPaths(bare, false) + suffix;
+    return maskPaths(masked, false) + suffix;
   }
-  return bare + suffix;
+  return masked + suffix;
 }
 
 function normalizeStackLine(line) {
@@ -237,7 +273,8 @@ export function stackFrames(stack) {
       location = body.slice(split + 2, -1).trim();
     }
     location = location.replace(/:\d+:\d+$/, "").replace(/:\d+$/, "");
-    const base = shortPath(location).split("/").pop() || shortPath(location);
+    const short = shortPath(maskHomePrefixes(location.trim()));
+    const base = short.split("/").pop() || short;
     const cleanFn = fn.replace(/^(?:async|new)\s+/, "")
       .replace(UUID_RE, "#").replace(HEX_ID_RE, "#").replace(/\d+/g, "#")
       .replace(/[<>\s]+/g, "").trim();
