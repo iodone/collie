@@ -101,6 +101,11 @@ describe("the one log record shape", () => {
     expect(invalidA.msg).toBe("failed to open ~ Invalid argument");
     expect(invalidB.msg).toBe("failed to open ~ Invalid argument");
     expect(invalidA.fingerprint).toBe(invalidB.fingerprint);
+    const bergA = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/John Read van der Berg/app.js" }, FIXED);
+    const bergB = buildRecord({ source: "crash", event: "open", error_class: "Error", error_message: "failed at /Users/Alice Smith van der Berg/app.js" }, FIXED);
+    expect(bergA.msg).toBe("failed at app.js");
+    expect(bergB.msg).toBe("failed at app.js");
+    expect(bergA.fingerprint).toBe(bergB.fingerprint);
   });
 
   test("paths with spaces and home folders never leak user names into a record", () => {
@@ -168,6 +173,11 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("open /Users/John Read - ENOENT")).toBe("open ~ - ENOENT");
     expect(normalizeMessage("open '/Users/John Read Invalid'")).toBe("open '~ Invalid'");
     expect(normalizeMessage("open /Users/John Read timeout")).toBe("open ~ timeout");
+    expect(normalizeMessage("failed at /Users/John Read van der Berg/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/John Read de la Cruz")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/John Do smith")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/An de Vries")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/John Read bin Ali")).toBe("failed at ~");
     expect(normalizeMessage("open /Users/alice Write timeout")).toBe("open ~ Write timeout");
     expect(normalizeMessage("open /Users/alice Copy failed")).toBe("open ~ Copy failed");
     expect(normalizeMessage("open /Users/alice Move failed")).toBe("open ~ Move failed");
@@ -609,6 +619,12 @@ describe("collie log", () => {
       { source: "service", event: "twentieth", msg: "ENOENT: no such file or directory, open '/Users/John Read'" },
       { source: "service", event: "twenty-first", msg: "failed to open /Users/John Read for reading" },
       { source: "service", event: "twenty-second", msg: "failed to open /Users/John Read Invalid argument" },
+      { source: "service", event: "twenty-third", msg: "failed at /Users/John Read van der Berg/app.js" },
+      { source: "service", event: "twenty-fourth", msg: "failed at /Users/John Read de la Cruz" },
+      { source: "service", event: "twenty-fifth", msg: "failed at /Users/John Do smith" },
+      { source: "service", event: "twenty-sixth", msg: "failed at /Users/An de Vries" },
+      { source: "service", event: "twenty-seventh", msg: "failed at /Users/John Read bin Ali" },
+      { source: "service", event: "twenty-eighth", msg: "open /Users/John Read timeout" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -655,6 +671,12 @@ describe("collie log", () => {
     expect(byEvent.get("twentieth").msg).toBe("ENOENT: no such file or directory, open '~'");
     expect(byEvent.get("twenty-first").msg).toBe("failed to open ~ for reading");
     expect(byEvent.get("twenty-second").msg).toBe("failed to open ~ Invalid argument");
+    expect(byEvent.get("twenty-third").msg).toBe("failed at app.js");
+    expect(byEvent.get("twenty-fourth").msg).toBe("failed at ~");
+    expect(byEvent.get("twenty-fifth").msg).toBe("failed at ~");
+    expect(byEvent.get("twenty-sixth").msg).toBe("failed at ~");
+    expect(byEvent.get("twenty-seventh").msg).toBe("failed at ~");
+    expect(byEvent.get("twenty-eighth").msg).toBe("open ~ timeout");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
