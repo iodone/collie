@@ -139,7 +139,7 @@ const envOf = (terminal: Json): Record<string, string> => {
 };
 
 /** How to start the running agent in `terminal` again on its own session, or null. */
-function recordOf(terminal: Json, home: string): Json | null {
+async function recordOf(terminal: Json, home: string): Promise<Json | null> {
   const foreground = terminal.foreground ?? {};
   const pid = foreground.pid;
   if (!pid) return null;
@@ -154,7 +154,7 @@ function recordOf(terminal: Json, home: string): Json | null {
     if (fromProcess && processArgv) { finalKind = fromProcess; finalArgv = processArgv; finalArgv[0] = fromProcess; }
   }
   if (!finalKind || !finalArgv) return null;
-  const found = sessionOf(pid, home);
+  const found = await sessionOf(pid, home);
   if (!found) return null;
   return {
     kind: finalKind, session: found.session, log: found.log, argv: finalArgv,
@@ -269,7 +269,7 @@ export async function revivePass(options: ReviveOptions): Promise<Json> {
   for (const terminal of terminals) {
     const record = readRecord(terminal);
     if (agentRunning(terminal)) {
-      const fresh = recordOf(terminal, options.home);
+      const fresh = await recordOf(terminal, options.home);
       if (fresh) {
         running.add(String(fresh.session));
         const kept = Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !["how", "sent"].includes(key)));

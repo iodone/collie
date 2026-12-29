@@ -83,6 +83,9 @@ export async function dependencyStates(input: {
 /** Why this task's start waits, or null when nothing the task layer sees holds it. */
 export async function waitReason(input: {
   root: StoreRoot; settings: Json; store: Store; task: Json; now: number; run: RuntimeRunner;
+  /** Whether one of a task's live agents is at work; a list passes its own projection so a queued
+   *  todo does not ask herdr again for every running task it counts. */
+  anyRunning?: (task: Json) => Promise<boolean>;
 }): Promise<string | null> {
   const { store, task, now } = input;
   const states = await dependencyStates({ root: input.root, store, task, run: input.run, now });
@@ -93,7 +96,9 @@ export async function waitReason(input: {
   for (const other of pending.length > 0 ? [] : store.data.tasks) {
     // Only a running task can be at work, and herdr is asked only for one that did not just start.
     if (other === task || other.state !== "running") continue;
-    const anyRunning = startedMomentsAgo(other, now) ? false : await anyAgentRunning(input.run, store.key(other), other.created_at);
+    const anyRunning = startedMomentsAgo(other, now)
+      ? false
+      : await (input.anyRunning ? input.anyRunning(other) : anyAgentRunning(input.run, store.key(other), other.created_at));
     if (atWork({ task: other, now, anyRunning })) running += 1;
   }
 

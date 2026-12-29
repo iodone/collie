@@ -2960,7 +2960,16 @@ if (import.meta.main) {
   };
   await drain();
   await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
-  setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
+  // A pass slower than its interval must finish before the next one starts: two ticks open the
+  // same stores and fight over their writes instead of making progress.
+  let ticking = false;
+  const tick = () => {
+    if (ticking) return;
+    ticking = true;
+    void service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`))
+      .finally(() => { ticking = false; });
+  };
+  setInterval(tick, 15_000);
   // Herdr is the source of Spaces; keep Collie's mirror in step without a restart.
   setInterval(() => { service.refreshSpaces().catch((error) => console.error(`collie spaces refresh failed: ${error instanceof Error ? error.message : error}`)); }, 15_000);
   // External events are read, never pushed: a source that is due is polled on the service's own
@@ -2975,7 +2984,14 @@ if (import.meta.main) {
   };
   poll();
   setInterval(poll, 15_000);
-  setInterval(() => { service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`)); }, 3_000);
+  let watching = false;
+  const watch = () => {
+    if (watching) return;
+    watching = true;
+    void service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`))
+      .finally(() => { watching = false; });
+  };
+  setInterval(watch, 3_000);
   setInterval(drain, 1000);
   console.error(`collie service ready: ${incoming}`);
 }

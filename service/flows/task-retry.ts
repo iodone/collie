@@ -262,7 +262,7 @@ export async function retryPass(options: RetryOptions): Promise<Json> {
     if (!agentRunning(terminal) || statusWord(terminal) === "blocked") continue;
     const pid = terminal.foreground?.pid;
     const was = old[terminal.address] ?? {};
-    const log = was.pid === pid && was.log ? was.log : (pid ? sessionOf(pid, home)?.log ?? null : null);
+    const log = was.pid === pid && was.log ? was.log : (pid ? (await sessionOf(pid, home))?.log ?? null : null);
     const row = await retryOne({ row: was || null, terminal, log, report, now, run, home, ...(options.screen ? { screen: options.screen } : {}) });
     if (row) rows[terminal.address] = { ...row, pid };
     else if (pid && log) rows[terminal.address] = { address: terminal.address, pid, log };

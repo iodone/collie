@@ -74,7 +74,7 @@ export async function newsRead(input: { quiet: Json; run: RuntimeRunner; home: s
     delete quiet[address];
     if (String(terminal.labels?.[LABELS.chatRead]) !== String(held.turn)) continue; // read since, or changed by someone else
     const pid = terminal.foreground?.pid;
-    const log = pid ? sessionOf(pid, home)?.log ?? null : null;
+    const log = pid ? (await sessionOf(pid, home))?.log ?? null : null;
     for (const entry of [...logTail(log, 65_536)].reverse()) {
       if (fromPerson(entry) !== null) break;
       const text = said(entry);
