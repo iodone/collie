@@ -294,6 +294,10 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at /Users/An de.Vries SIGMUND")).toBe("failed at ~");
     expect(normalizeMessage("failed at /Users/An de.Vries EIO")).toBe("failed at ~ EIO");
     expect(normalizeMessage("failed at /Users/An de.Vries EOF")).toBe("failed at ~ EOF");
+    expect(normalizeMessage("failed at /Users/An de.Vries EAI_AGAIN")).toBe("failed at ~ EAI_AGAIN");
+    expect(normalizeMessage("failed at /Users/An de.Vries EAI_NONAME")).toBe("failed at ~ EAI_NONAME");
+    expect(normalizeMessage("failed at /Users/An de.Vries EAI_SYSTEM")).toBe("failed at ~ EAI_SYSTEM");
+    expect(normalizeMessage("failed at /Users/An de.Vries EDEADLOCK")).toBe("failed at ~ EDEADLOCK");
     expect(normalizeMessage("failed at /Users/An de.Vries app.js config.xyz! de.Vries")).toBe("failed at ~ app.js config.xyz!");
     expect(normalizeMessage("failed at /Users/An de.Vries app.js v1.2? de.Vries")).toBe("failed at ~ app.js v#.#?");
     expect(normalizeMessage("failed at /Users/An de.Vries app.js JOHN SMITH")).toBe("failed at ~ app.js");
@@ -781,6 +785,8 @@ describe("collie log", () => {
       { source: "service", event: "fifty-first", msg: "failed at /Users/An de.Vries app.js la.tex de.Vries" },
       { source: "service", event: "fifty-second", msg: "cannot read /Users/John Read config.json de.Vries." },
       { source: "service", event: "fifty-third", msg: "failed at /Users/Mary de.Vries!" },
+      { source: "service", event: "fifty-fourth", msg: "failed at /Users/An de.Vries EAI_AGAIN" },
+      { source: "service", event: "fifty-fifth", msg: "failed at /Users/alice app.js.map EACCES de.Vries" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -858,6 +864,8 @@ describe("collie log", () => {
     expect(byEvent.get("fifty-first").msg).toBe("failed at ~ app.js la.tex");
     expect(byEvent.get("fifty-second").msg).toBe("cannot read ~ config.json");
     expect(byEvent.get("fifty-third").msg).toBe("failed at ~");
+    expect(byEvent.get("fifty-fourth").msg).toBe("failed at ~ EAI_AGAIN");
+    expect(byEvent.get("fifty-fifth").msg).toBe("failed at ~ EACCES");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
