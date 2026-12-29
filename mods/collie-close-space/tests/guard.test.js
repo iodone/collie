@@ -123,9 +123,9 @@ describe("the shared mod log guard", () => {
     view.init();
     expect(view.ready).toBe(true);
 
-    const original = FakeElement.prototype.on_click;
+    const guardedOnClick = FakeElement.prototype.on_click;
     view.render();
-    expect(FakeElement.prototype.on_click).toBe(original);
+    expect(FakeElement.prototype.on_click).toBe(guardedOnClick);
     expect(() => state.element.handler({}, {})).not.toThrow();
     await settle();
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "render.on_click" });
@@ -175,6 +175,68 @@ describe("the shared mod log guard", () => {
     await settle();
     expect(state.execs).toHaveLength(1);
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "spawnVia.spawn" });
+  });
+
+  test("callbacks registered inside cx.spawn, after await and after render are guarded", async () => {
+    state.execs = [];
+    class Late extends Object {
+      init() { this.ready = true; }
+      render() { return new FakeElement(); }
+      start(cx) {
+        return cx.spawn(async () => {
+          const immediate = new FakeElement();
+          immediate.on_click(() => { throw new Error("spawn registration 1"); });
+          state.immediateElement = immediate;
+          await Promise.resolve();
+          const later = new FakeElement();
+          later.on_click(() => { throw new Error("post-await registration 2"); });
+          state.laterElement = later;
+        });
+      }
+    }
+    const Guarded = guardView(Late, "collie-demo");
+    const view = new Guarded();
+    view.render();
+    const cx = { spawn(body) { return body({ notify() {} }); }, notify() {} };
+    await view.start(cx);
+    await settle();
+
+    expect(() => state.immediateElement.handler({}, {})).not.toThrow();
+    await settle();
+    expect(() => state.laterElement.handler({}, {})).not.toThrow();
+    await settle();
+    const records = state.execs.map((exec) => submitted(exec));
+    expect(records).toHaveLength(2);
+    expect(records.map((record) => record.error_class)).toEqual(["Error", "Error"]);
+    expect(records[0].msg).toContain("spawn registration");
+    expect(records[1].msg).toContain("post-await registration");
+
+    state.execs = [];
+    const afterRender = new FakeElement();
+    afterRender.on_click(() => { throw new Error("registration after render 3"); });
+    expect(() => afterRender.handler({}, {})).not.toThrow();
+    await settle();
+    expect(submitted(state.execs[0]).msg).toContain("registration after render");
+  });
+
+  test("function fields assigned after construction are guarded with their cx argument", async () => {
+    state.execs = [];
+    class LateField extends Object {
+      init() {
+        this.run = (cx) => cx.spawn(async () => { throw new Error("late field spawn 4"); });
+      }
+      render() { return new FakeElement(); }
+    }
+    const Guarded = guardView(LateField, "collie-demo");
+    const view = new Guarded();
+    view.init();
+    const cx = { spawn(body) { return body({ notify() {} }); }, notify() {} };
+    await view.run(cx).catch(() => {});
+    await settle();
+    expect(state.execs).toHaveLength(1);
+    const record = submitted(state.execs[0]);
+    expect(record).toMatchObject({ source: "crash", error_class: "Error", event: "run.spawn" });
+    expect(record.msg).toContain("late field spawn");
   });
 
   test("InputState and TextareaState .on handlers are guarded, including their cx", async () => {

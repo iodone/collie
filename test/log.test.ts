@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildRecord, fingerprintOf, normalizeError, stripAnsi } from "../core/log.js";
+import { buildRecord, fingerprintOf, normalizeError, normalizeMessage, stripAnsi } from "../core/log.js";
 import {
   appendRecord, crashGroups, createLogger, installCrashHandlers, mergeIncoming, readRecords, rotateLogs, writeIncoming,
 } from "../service/log.ts";
@@ -86,6 +86,32 @@ describe("the one log record shape", () => {
     expect(other.fingerprint).not.toBe(first.fingerprint);
     expect(fingerprintOf({ error_class: "RangeError", message: "bad id 12345", source: "service" }))
       .toBe(fingerprintOf({ error_class: "RangeError", message: "bad id 67890", source: "service" }));
+  });
+
+  test("paths with spaces and home folders never leak user names into a record", () => {
+    const spaced = normalizeError(stackError(
+      "failed reading /Users/alice/My Documents/app/main.js",
+      "/Users/alice/My Documents/app/main.js",
+      10,
+    ));
+    expect(spaced.stack).not.toContain("alice");
+    expect(spaced.stack).not.toContain("My Documents");
+    expect(spaced.stack).toContain("at runTask (app/main.js:10:13)");
+    expect(spaced.frames[0]).toBe("runTask@main.js");
+    expect(normalizeMessage("ENOENT: open '/Users/alice/My Documents/app.js'")).toBe("ENOENT: open 'app.js'");
+    expect(normalizeMessage("failed to open /Users/alice/My Documents/app.js for reading")).toBe("failed to open app.js for reading");
+
+    const shallow = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/alice/app.js:1:2)" });
+    expect(shallow.stack).not.toContain("alice");
+    expect(shallow.frames[0]).toBe("f@app.js");
+
+    const windows = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (C:\\Users\\Alice\\My App\\main.js:4:2)" });
+    expect(windows.stack).not.toContain("Alice");
+
+    const first = normalizeError(stackError("boom", "/Users/alice/My Documents/app/main.js", 3));
+    const second = normalizeError(stackError("boom", "/Users/bob/Other Checkout/app/main.js", 91));
+    expect(fingerprintOf({ error_class: "Error", frames: second.frames, source: "crash" }))
+      .toBe(fingerprintOf({ error_class: "Error", frames: first.frames, source: "crash" }));
   });
 });
 
@@ -307,6 +333,31 @@ describe("collie log", () => {
     const read = await cli(["log", "--since", "15m", "--json"], { HOME: base });
     expect(read.code).toBe(0);
     expect(lines(read.out).map((item) => item.event)).toEqual(["files.open"]);
+  });
+
+  test("the CLI fallback normalizes spaced paths like core/log.js and honors HERDR_INBOX_STATE", async () => {
+    const base = scratch();
+    const stateDir = join(base, "from-service");
+    mkdirSync(stateDir, { recursive: true });
+    const stack = "Error: boom 7\n    at runTask (/Users/alice/My Documents/app/main.js:10:13)";
+    const result = await cli(["log", "write", "--json", JSON.stringify({
+      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "boom 7",
+    })], { HOME: join(base, "empty-home"), HERDR_INBOX_STATE: stateDir });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ written: 1, destination: "incoming" });
+    const incoming = readdirSync(join(stateDir, "logs", "incoming"));
+    const record = lines(readFileSync(join(stateDir, "logs", "incoming", incoming[0]), "utf8"))[0];
+    expect(record.stack).not.toContain("alice");
+    expect(record.stack).not.toContain("My Documents");
+    const expected = buildRecord({
+      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "boom 7",
+    }, { version: "unknown", pid: null, os: null, surface: "cli" });
+    expect(record.fingerprint).toBe(expected.fingerprint);
+    expect(record.stack).toBe(expected.stack);
+
+    const read = await cli(["log", "--since", "15m", "--json"], { HOME: join(base, "empty-home"), HERDR_INBOX_STATE: stateDir });
+    expect(read.code).toBe(0);
+    expect(lines(read.out).map((item) => item.event)).toEqual(["unhandledRejection"]);
   });
 
   test("write --json/jsonl, read --since, --crashes and --pretty against a running service", async () => {

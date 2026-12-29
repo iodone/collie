@@ -179,7 +179,8 @@ export function mergeIncoming(stateDir: string): number {
     }
     let remove = true;
     const items = Array.isArray(raw) ? raw : [raw];
-    for (const item of items) {
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const source = typeof item.source === "string" && item.source ? item.source : "service";
       try {
@@ -187,6 +188,14 @@ export function mergeIncoming(stateDir: string): number {
         merged += 1;
       } catch {
         remove = false;
+        // Keep only the records that were not written, so a retry cannot duplicate the prefix.
+        const remaining = items.slice(index);
+        try {
+          const tmp = join(dir, `.${name}.tmp`);
+          writeFileSync(tmp, `${JSON.stringify(remaining)}\n`, { mode: 0o644 });
+          renameSync(tmp, path);
+        } catch { /* the original spool file stays as it was */ }
+        break;
       }
     }
     if (remove) rmSync(path, { force: true });

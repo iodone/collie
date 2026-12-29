@@ -33,9 +33,27 @@ const execFile = (...args) => {
   return herdr.exec(...args);
 };
 const cxProxies = new WeakMap();
+const cxContexts = new WeakMap();
+const proxyTargets = new WeakMap();
 const guardedProxies = new WeakSet();
 const reportedErrors = new WeakSet();
-let defaultContext = { mod: "unknown" };
+
+// One guard state per JS realm: generated copies (one per mod) share the active context stack and
+// install the element callback guard on the host prototype only once.
+const guardState = (() => {
+  const key = Symbol.for("collie.log.guardState");
+  const root = typeof globalThis !== "undefined" ? globalThis : {};
+  let shared = root[key];
+  if (!shared) {
+    shared = { stack: [], fallback: { mod: "unknown" }, proto: null, installed: false };
+    try {
+      Object.defineProperty(root, key, { value: shared, configurable: true, writable: true });
+    } catch {
+      try { root[key] = shared; } catch { /* a private global keeps a local state */ }
+    }
+  }
+  return shared;
+})();
 
 let dropped = 0;
 
@@ -149,11 +167,18 @@ export function guard(fn, context = {}, options = {}) {
   const report = !(options && options.report === false);
   return function guarded(...args) {
     if (isChecking()) return fn.apply(this, args);
+    if (ctx.mod !== "unknown") guardState.fallback = ctx;
     const wrappedArgs = args.map((arg) => (looksLikeCx(arg) ? guardCx(arg, ctx) : arg));
+    const settleFields = () => { guardOwnFields(this, ctx); };
     try {
-      const result = fn.apply(this, wrappedArgs);
+      const result = withElementGuard(ctx, () => fn.apply(this, wrappedArgs));
+      settleFields();
       if (result && typeof result.then === "function") {
-        return result.then(undefined, (error) => {
+        return result.then((value) => {
+          settleFields();
+          return value;
+        }, (error) => {
+          settleFields();
           if (report && claimError(error)) void reportCrash(error, ctx);
           if (rethrow) throw error;
           return undefined;
@@ -161,6 +186,7 @@ export function guard(fn, context = {}, options = {}) {
       }
       return result;
     } catch (error) {
+      settleFields();
       if (report && claimError(error)) void reportCrash(error, ctx);
       if (rethrow) throw error;
       return undefined;
@@ -176,17 +202,19 @@ function looksLikeCx(value) {
 /** Guard a Herdr cx: every cx.spawn body and cx.timer callback runs inside guard(). */
 export function guardCx(cx, context = {}) {
   if (!cx || (typeof cx !== "object" && typeof cx !== "function")) return cx;
-  if (guardedProxies.has(cx)) return cx;
-  if (cxProxies.has(cx)) return cxProxies.get(cx);
   const mod = typeof context === "string" ? context : context?.mod ?? "unknown";
   const ctx = contextOf(mod, context);
+  cxContexts.set(proxyTargets.get(cx) ?? cx, ctx);
+  if (guardedProxies.has(cx)) return cx;
+  if (cxProxies.has(cx)) return cxProxies.get(cx);
   const proxy = new Proxy(cx, {
     get(target, prop) {
+      const active = cxContexts.get(target) ?? ctx;
       if (prop === "spawn") {
         const spawn = Reflect.get(target, prop, target);
         if (typeof spawn === "function") {
-          const event = ctx.event ? `${ctx.event}.spawn` : "spawn";
-          return (body, ...rest) => spawn.call(target, guard(body, { ...ctx, event }), ...rest);
+          const event = active.event ? `${active.event}.spawn` : "spawn";
+          return (body, ...rest) => spawn.call(target, guard(body, { ...active, event }), ...rest);
         }
       }
       if (prop === "timer") {
@@ -196,8 +224,9 @@ export function guardCx(cx, context = {}) {
           get(t, p) {
             const fn = Reflect.get(t, p, t);
             if (["every", "after", "once", "interval"].includes(String(p)) && typeof fn === "function") {
-              const event = ctx.event ? `${ctx.event}.${String(p)}` : `timer.${String(p)}`;
-              return (ms, callback, ...rest) => fn.call(t, ms, guard(callback, { ...ctx, event }), ...rest);
+              const current = cxContexts.get(target) ?? active;
+              const event = current.event ? `${current.event}.${String(p)}` : `timer.${String(p)}`;
+              return (ms, callback, ...rest) => fn.call(t, ms, guard(callback, { ...current, event }), ...rest);
             }
             return typeof fn === "function" ? fn.bind(t) : fn;
           },
@@ -207,9 +236,28 @@ export function guardCx(cx, context = {}) {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+  proxyTargets.set(proxy, cx);
   cxProxies.set(cx, proxy);
   guardedProxies.add(proxy);
   return proxy;
+}
+
+const FIELD_GUARDED = Symbol.for("collie.log.fieldGuarded");
+const viewInstances = new WeakSet();
+
+/** Wrap every own function property (including ones a mod assigns after construction). */
+function guardOwnFields(target, context) {
+  if (!target || (typeof target !== "object" && typeof target !== "function")) return;
+  if (!viewInstances.has(target)) return;
+  for (const key of Object.getOwnPropertyNames(target)) {
+    if (key === "constructor") continue;
+    let descriptor;
+    try { descriptor = Object.getOwnPropertyDescriptor(target, key); } catch { continue; }
+    if (!descriptor || typeof descriptor.value !== "function" || descriptor.value[FIELD_GUARDED]) continue;
+    const wrapped = guard(descriptor.value, { ...context, event: key }, { rethrow: true, report: false });
+    try { wrapped[FIELD_GUARDED] = true; } catch { /* ignore */ }
+    try { Object.defineProperty(target, key, { ...descriptor, value: wrapped }); } catch { /* frozen instance */ }
+  }
 }
 
 // Every gpui-kit element shares one prototype whose methods register callbacks with the host
@@ -224,8 +272,7 @@ const HANDLER_METHODS = [
   "on_selection_change",
 ];
 const SYNC_CALLBACK_METHODS = ["when", "hover"];
-const guardStack = [];
-let builderProto = { proto: null, originals: new Map() };
+const ELEMENT_GUARDED = Symbol.for("collie.log.elementGuarded");
 
 // InputState / TextareaState / EditorState in gpui-base register callbacks with `.on(event, fn)`
 // on each instance (there is no shared prototype to patch). Wrap the constructor once per script
@@ -246,7 +293,7 @@ function wrapStateCtor(ctor) {
           writable: true,
           value: function guardedStateOn(event, handler) {
             if (typeof handler !== "function") return originalOn.call(this, event, handler);
-            const base = guardStack[guardStack.length - 1] ?? defaultContext;
+            const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
             const ctx = { ...base, event: `${base.event ?? "input"}.on:${String(event)}` };
             return originalOn.call(this, event, guard(handler, ctx));
           },
@@ -261,60 +308,66 @@ function wrapStateCtor(ctor) {
 for (const name of ["InputState", "TextareaState", "EditorState"]) wrapStateCtor(gpuiBase?.[name]);
 
 function elementProto() {
-  if (builderProto.proto) return builderProto.proto;
+  if (guardState.proto) return guardState.proto;
   try {
     const make = gpuiKit.div;
     const node = typeof make === "function" ? make() : null;
     const proto = node && typeof node === "object" ? Object.getPrototypeOf(node) : null;
     const usable = proto && proto !== Object.prototype && proto !== Function.prototype
       && HANDLER_METHODS.some((name) => typeof proto[name] === "function");
-    if (usable) builderProto.proto = proto;
+    if (usable) guardState.proto = proto;
   } catch { /* no builder prototype in this runtime or test mock */ }
-  return builderProto.proto;
+  return guardState.proto;
 }
 
-/** Run `fn` with the gpui-kit builder prototype's callback methods guarded for `context`. */
-function withElementGuard(context, fn) {
+/** Patch the gpui-kit builder prototype once: every callback registered through it, now or in a
+ *  later async turn, is wrapped with guard() using the active (or last known) mod context. */
+function installElementGuard() {
+  if (guardState.installed) return guardState.proto;
   const proto = elementProto();
-  if (!proto) return fn();
-  const top = guardStack.length === 0;
-  if (top) {
-    for (const name of HANDLER_METHODS) {
-      const original = proto[name];
-      if (typeof original !== "function") continue;
-      builderProto.originals.set(name, original);
-      proto[name] = function guardedHandler(...args) {
-        const ctx = guardStack[guardStack.length - 1] ?? context;
-        const wrapped = args.map((arg) => typeof arg === "function"
-          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` })
-          : arg);
-        return original.apply(this, wrapped);
-      };
-    }
-    for (const name of SYNC_CALLBACK_METHODS) {
-      const original = proto[name];
-      if (typeof original !== "function") continue;
-      builderProto.originals.set(name, original);
-      proto[name] = function guardedSyncCallback(...args) {
-        const ctx = guardStack[guardStack.length - 1] ?? context;
-        const wrapped = args.map((arg) => typeof arg === "function"
-          ? guard(arg, { ...ctx, event: `${ctx.event ?? "render"}.${name}` }, { rethrow: true, report: false })
-          : arg);
-        return original.apply(this, wrapped);
-      };
-    }
+  if (!proto) return null;
+  guardState.installed = true;
+  for (const name of HANDLER_METHODS) {
+    const original = proto[name];
+    if (typeof original !== "function" || original[ELEMENT_GUARDED]) continue;
+    const wrapped = function guardedHandler(...args) {
+      const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
+      const ctx = { ...base, event: `${base.event ?? "callback"}.${name}` };
+      const wrappedArgs = args.map((arg) => typeof arg === "function" ? guard(arg, ctx) : arg);
+      return original.apply(this, wrappedArgs);
+    };
+    wrapped[ELEMENT_GUARDED] = true;
+    proto[name] = wrapped;
   }
-  guardStack.push(context);
+  for (const name of SYNC_CALLBACK_METHODS) {
+    const original = proto[name];
+    if (typeof original !== "function" || original[ELEMENT_GUARDED]) continue;
+    const wrapped = function guardedSyncCallback(...args) {
+      const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
+      const ctx = { ...base, event: `${base.event ?? "callback"}.${name}` };
+      const wrappedArgs = args.map((arg) => typeof arg === "function"
+        ? guard(arg, ctx, { rethrow: true, report: false })
+        : arg);
+      return original.apply(this, wrappedArgs);
+    };
+    wrapped[ELEMENT_GUARDED] = true;
+    proto[name] = wrapped;
+  }
+  return proto;
+}
+
+/** Run `fn` with `context` at the top of the guard stack. */
+function withElementGuard(context, fn) {
+  installElementGuard();
+  guardState.stack.push(context);
   try {
     return fn();
   } finally {
-    guardStack.pop();
-    if (guardStack.length === 0) {
-      for (const [name, original] of builderProto.originals) proto[name] = original;
-      builderProto.originals.clear();
-    }
+    guardState.stack.pop();
   }
 }
+
+installElementGuard();
 
 /**
  * Wrap a mod's exported View class. Host entry points (init, update, render, cleanup, close) report
@@ -325,19 +378,14 @@ function withElementGuard(context, fn) {
  */
 export function guardView(Base, mod, extra = {}) {
   const context = { mod, ...extra };
-  defaultContext = context;
+  guardState.fallback = context;
+  installElementGuard();
   class Guarded extends Base {
     constructor(...args) {
       super(...args);
-      for (const key of Object.getOwnPropertyNames(this)) {
-        if (key === "constructor") continue;
-        const descriptor = Object.getOwnPropertyDescriptor(this, key);
-        if (!descriptor || typeof descriptor.value !== "function") continue;
-        const guardedOriginal = guard(descriptor.value, { ...context, event: key }, { rethrow: true, report: false });
-        this[key] = function guardedField(...callArgs) {
-          return withElementGuard({ ...context, event: key }, () => guardedOriginal.apply(this, callArgs));
-        };
-      }
+      guardState.fallback = context;
+      viewInstances.add(this);
+      guardOwnFields(this, context);
     }
   }
   const lifecycle = ["init", "update", "render", "cleanup", "close"];

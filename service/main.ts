@@ -3002,7 +3002,7 @@ export class CollieService {
 }
 
 if (import.meta.main) {
-  const stateDir = process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
+  const stateDir = process.env.COLLIE_STATE_DIR ?? process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
   const assistantPath = join(configDir, "assistant.json");

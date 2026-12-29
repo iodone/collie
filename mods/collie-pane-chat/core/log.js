@@ -12,7 +12,6 @@ export const ID_KEYS = ["space", "task_ref", "decision_ref", "receipt_ref", "tur
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const HEX_ID_RE = /0x[0-9a-f]+|\b[0-9a-f]{16,}\b/gi;
 const LONG_NUMBER_RE = /\b\d{5,}\b/g;
-const PATH_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:[^\s():\\/]+[\\/])+[^\s():\\/]+/g;
 const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
 
 /** Strip terminal control sequences from text bound for a record. */
@@ -37,11 +36,85 @@ export function hashHex(text) {
   return left + right;
 }
 
-/** Last two path segments, so user names, checkouts and temp folders never reach a record. */
+/** Last two path segments after the home directory, so user names never reach a record. */
 export function shortPath(raw) {
   const clean = stripAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
-  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  let parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
+  const home = parts.findIndex((part) => part === "Users" || part === "home");
+  if (home >= 0 && home + 1 < parts.length) parts = parts.slice(home + 2);
   return parts.slice(-2).join("/");
+}
+
+const PATH_START_RE = /^(?:file:\/\/)?(?:[A-Za-z]:)?[\\/]/;
+const looksLikePathStart = (token) => PATH_START_RE.test(token.replace(/^[("'`[]+/, ""));
+const pathComplete = (text) => {
+  const core = text.replace(/[)\],;'"]+$/, "");
+  if (/[\\/]$/.test(core)) return true;
+  const last = core.split(/[\\/]/).pop() || "";
+  return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
+};
+
+/** Rewrite absolute paths inside free text, allowing spaces inside path segments: either the
+ *  last two segments (stack lines) or only the file name (messages and fingerprints). */
+function maskPaths(text, keepDir) {
+  const replacePath = (raw) => {
+    const match = /^([\s\S]*?)([)\],;'"]*)$/.exec(raw);
+    const body = match[1];
+    const tail = match[2];
+    const short = shortPath(body);
+    if (!short) return raw;
+    return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
+  };
+  let out = text.replace(/(["'`])([^"'`\n]*[\\/][^"'`\n]*)\1/g, (all, quote, inner) => (
+    quote + replacePath(inner) + quote
+  ));
+  const parts = out.split(/(\s+)/);
+  const result = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const token = parts[index];
+    if (/^\s*$/.test(token) || !looksLikePathStart(token)) { result.push(token); continue; }
+    let combined = token;
+    while (!pathComplete(combined)) {
+      const sep = parts[index + 1];
+      const next = parts[index + 2];
+      if (!next || looksLikePathStart(next) || !/(?:[\\/.]|:\d)/.test(next)) break;
+      combined += sep + next;
+      index += 2;
+    }
+    result.push(replacePath(combined));
+  }
+  return result.join("");
+}
+
+function normalizeLocation(location) {
+  const loc = stripAnsi(location).trim();
+  const suffix = /(:\d+(?::\d+)?)$/.exec(loc)?.[1] ?? "";
+  const bare = suffix ? loc.slice(0, -suffix.length) : loc;
+  if (/[\\/]/.test(bare)) {
+    const short = shortPath(bare);
+    if (short) return short + suffix;
+  }
+  return bare + suffix;
+}
+
+function normalizeStackLine(line) {
+  const text = line.replace(/\s+$/, "");
+  const trimmed = text.trim();
+  let out;
+  if (trimmed.startsWith("at ")) {
+    if (trimmed.endsWith(")") && trimmed.lastIndexOf(" (") > 2) {
+      const split = trimmed.lastIndexOf(" (");
+      out = `${trimmed.slice(0, split)} (${normalizeLocation(trimmed.slice(split + 2, -1))})`;
+    } else {
+      const match = /^at\s+(?:(async|new)\s+)?(.*)$/.exec(trimmed);
+      out = match ? `at ${match[1] ? `${match[1]} ` : ""}${normalizeLocation(match[2])}` : normalizeLocation(trimmed);
+    }
+  } else {
+    out = maskPaths(trimmed, true);
+  }
+  return out.replace(UUID_RE, "<id>").replace(HEX_ID_RE, "<id>").replace(LONG_NUMBER_RE, "<id>")
+    .replace(/[ \t]+/g, " ").trim();
 }
 
 export function errorClassOf(error) {
@@ -57,19 +130,13 @@ export function errorClassOf(error) {
 export function normalizeStack(stack) {
   const raw = stripAnsi(stack).replace(/\r\n?/g, "\n").trim();
   if (!raw) return "";
-  const lines = raw.split("\n").slice(0, 40).map((line) => {
-    let text = line.replace(/\s+$/, "");
-    text = text.replace(PATH_RE, (match) => shortPath(match));
-    text = text.replace(UUID_RE, "<id>").replace(HEX_ID_RE, "<id>").replace(LONG_NUMBER_RE, "<id>");
-    return text.replace(/[ \t]+/g, " ").trim();
-  });
-  return lines.join("\n").slice(0, 4000);
+  return raw.split("\n").slice(0, 40).map(normalizeStackLine).join("\n").slice(0, 4000);
 }
 
 /** Message with paths, ids and numbers masked: used when an error has no usable stack. */
 export function normalizeMessage(message) {
   let text = stripAnsi(message).replace(/\r\n?/g, " ").replace(/\s+/g, " ").trim();
-  text = text.replace(PATH_RE, (match) => shortPath(match).split("/").pop() || "file");
+  text = maskPaths(text, false);
   text = text.replace(UUID_RE, "<id>").replace(HEX_ID_RE, "<id>").replace(LONG_NUMBER_RE, "<id>");
   return text.replace(/\d+/g, "#").slice(0, 240);
 }
