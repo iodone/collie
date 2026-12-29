@@ -86,6 +86,11 @@ describe("the one log record shape", () => {
     expect(other.fingerprint).not.toBe(first.fingerprint);
     expect(fingerprintOf({ error_class: "RangeError", message: "bad id 12345", source: "service" }))
       .toBe(fingerprintOf({ error_class: "RangeError", message: "bad id 67890", source: "service" }));
+    const readA = buildRecord({ source: "crash", event: "enoent", error_class: "Error", error_message: "ENOENT: no such file or directory, open '/Users/John Read'" }, FIXED);
+    const readB = buildRecord({ source: "crash", event: "enoent", error_class: "Error", error_message: "ENOENT: no such file or directory, open '/Users/Bob Write'" }, FIXED);
+    expect(readA.msg).toBe("ENOENT: no such file or directory, open '~'");
+    expect(readB.msg).toBe("ENOENT: no such file or directory, open '~'");
+    expect(readA.fingerprint).toBe(readB.fingerprint);
   });
 
   test("paths with spaces and home folders never leak user names into a record", () => {
@@ -135,7 +140,12 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("cannot read /Users/alice Error: no such file")).toBe("cannot read ~ Error: no such file");
     expect(normalizeMessage("cannot read /Users/alice Invalid: no such file")).toBe("cannot read ~ Invalid: no such file");
     expect(normalizeMessage("failed at /Users/alice Error, retry later")).toBe("failed at ~ Error, retry later");
-    expect(normalizeMessage("open(/Users/alice Read)")).toBe("open(~ Read)");
+    expect(normalizeMessage("open(/Users/alice Read)")).toBe("open(~)");
+    expect(normalizeMessage("ENOENT: no such file or directory, open '/Users/John Read'")).toBe("ENOENT: no such file or directory, open '~'");
+    expect(normalizeMessage("EACCES: permission denied, scandir '/Users/Ann Close'")).toBe("EACCES: permission denied, scandir '~'");
+    expect(normalizeMessage("EPERM: operation not permitted, mkdir '/Users/Mary Save'")).toBe("EPERM: operation not permitted, mkdir '~'");
+    expect(normalizeMessage("cannot access /Users/John Read: EACCES")).toBe("cannot access ~: EACCES");
+    expect(normalizeMessage('open "/Users/John Read"')).toBe('open "~"');
     expect(normalizeMessage("open /Users/alice Write timeout")).toBe("open ~ Write timeout");
     expect(normalizeMessage("open /Users/alice Copy failed")).toBe("open ~ Copy failed");
     expect(normalizeMessage("open /Users/alice Move failed")).toBe("open ~ Move failed");
@@ -574,6 +584,7 @@ describe("collie log", () => {
       { source: "service", event: "seventeenth", msg: "open /Users/alice to/from foo/bar.js" },
       { source: "service", event: "eighteenth", msg: "open /Users/alice Read: timeout" },
       { source: "service", event: "nineteenth", msg: "open /Users/alice Write timeout" },
+      { source: "service", event: "twentieth", msg: "ENOENT: no such file or directory, open '/Users/John Read'" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -617,6 +628,7 @@ describe("collie log", () => {
     expect(byEvent.get("seventeenth").msg).toBe("open ~ to/from foo/bar.js");
     expect(byEvent.get("eighteenth").msg).toBe("open ~ Read: timeout");
     expect(byEvent.get("nineteenth").msg).toBe("open ~ Write timeout");
+    expect(byEvent.get("twentieth").msg).toBe("ENOENT: no such file or directory, open '~'");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {

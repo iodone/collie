@@ -75,12 +75,15 @@ function isHomeNamePart(value) {
   return HOME_NAME_RE.test(value);
 }
 
-function isNameWord(tokens, index, delimiterAfter) {
+function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const token = tokens[index];
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   const next = tokens[index + 1];
-  if (!next) return !delimiterAfter;
+  if (!next) {
+    if (!delimiterAfter || pathClosed) return true;
+    return tokens.every((entry) => !/^\p{Ll}/u.test(entry.value));
+  }
   return isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value);
 }
 
@@ -97,6 +100,16 @@ function pathShapedAt(tokens, index) {
     if (pathShapedToken(next.value)) return true;
     if (!isHomeNamePart(next.value)) break;
   }
+  return false;
+}
+
+function closesWrappedPath(text, start, runEnd) {
+  if (runEnd >= text.length) return false;
+  const delimiter = text[runEnd];
+  const before = text.slice(0, start).trimEnd();
+  if (delimiter === "'" || delimiter === '"' || delimiter === "`") return before.endsWith(delimiter);
+  if (delimiter === ")") return before.endsWith("(");
+  if (delimiter === "]") return before.endsWith("[");
   return false;
 }
 
@@ -156,7 +169,8 @@ function maskHomePrefixes(text) {
             }
             break;
           }
-          if (slash === 0 || !isNameWord(tokens, index, runEnd < text.length)) break;
+          const delimiterAfter = runEnd < text.length;
+          if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, closesWrappedPath(text, start, runEnd))) break;
           contiguousEnd = index;
         }
         if (attachedEnd >= 0) {

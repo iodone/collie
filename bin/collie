@@ -911,12 +911,15 @@ const logIsHomeNamePart = (value: string): boolean => {
   if (!value || LOG_HOME_PATH_START_RE.test(value) || LOG_HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
   return LOG_HOME_NAME_RE.test(value);
 };
-const logIsNameWord = (tokens: { start: number; end: number; value: string }[], index: number, delimiterAfter: boolean): boolean => {
+const logIsNameWord = (tokens: { start: number; end: number; value: string }[], index: number, delimiterAfter: boolean, pathClosed: boolean): boolean => {
   const token = tokens[index];
   if (logIsHomeNamePart(token.value)) return true;
   if (!LOG_HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   const next = tokens[index + 1];
-  if (!next) return !delimiterAfter;
+  if (!next) {
+    if (!delimiterAfter || pathClosed) return true;
+    return tokens.every((entry) => !/^\p{Ll}/u.test(entry.value));
+  }
   return logIsHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value);
 };
 const logPathShapedToken = (value: string): boolean => {
@@ -931,6 +934,15 @@ const logPathShapedAt = (tokens: { start: number; end: number; value: string }[]
     if (logPathShapedToken(next.value)) return true;
     if (!logIsHomeNamePart(next.value)) break;
   }
+  return false;
+};
+const logClosesWrappedPath = (text: string, start: number, runEnd: number): boolean => {
+  if (runEnd >= text.length) return false;
+  const delimiter = text[runEnd];
+  const before = text.slice(0, start).trimEnd();
+  if (delimiter === "'" || delimiter === '"' || delimiter === "`") return before.endsWith(delimiter);
+  if (delimiter === ")") return before.endsWith("(");
+  if (delimiter === "]") return before.endsWith("[");
   return false;
 };
 const logMaskHomePrefixes = (text: string): string => {
@@ -986,7 +998,8 @@ const logMaskHomePrefixes = (text: string): string => {
             }
             break;
           }
-          if (slash === 0 || !logIsNameWord(tokens, index, runEnd < text.length)) break;
+          const delimiterAfter = runEnd < text.length;
+          if (slash === 0 || !logIsNameWord(tokens, index, delimiterAfter, logClosesWrappedPath(text, start, runEnd))) break;
           contiguousEnd = index;
         }
         if (attachedEnd >= 0) {
