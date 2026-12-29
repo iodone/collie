@@ -153,16 +153,41 @@ export function guide(modDir: string): string {
 
 /** A command's bytes and its exit code, without blocking the service while it runs. */
 export async function spawn(file: string, args: string[], options: {
-  env?: Record<string, string | undefined>; stdin?: Uint8Array;
+  env?: Record<string, string | undefined>; stdin?: Uint8Array; timeoutMs?: number;
 } = {}): Promise<{ code: number; stdout: Buffer; stderr: Buffer }> {
+  const timeoutMs = options.timeoutMs ?? 60_000;
   const child = Bun.spawn([file, ...args], {
     stdout: "pipe", stderr: "pipe", stdin: options.stdin ?? "ignore",
     env: { ...process.env, ...(options.env ?? {}) },
   });
-  const [out, err, code] = await Promise.all([
-    new Response(child.stdout).arrayBuffer(), new Response(child.stderr).arrayBuffer(), child.exited,
-  ]);
-  return { code: code ?? 1, stdout: Buffer.from(out), stderr: Buffer.from(err) };
+  const outReader = child.stdout.getReader();
+  const errReader = child.stderr.getReader();
+  const readAll = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Buffer> => {
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(value);
+    }
+    return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const completed = Promise.all([readAll(outReader), readAll(errReader), child.exited]);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        void outReader.cancel().catch(() => {});
+        void errReader.cancel().catch(() => {});
+        reject(new Error(`command ${file} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const [out, err, code] = await Promise.race([completed, timeout]);
+    return { code: code ?? 1, stdout: out, stderr: err };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // ---- writing the library ------------------------------------------------------------------------

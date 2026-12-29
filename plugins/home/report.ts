@@ -29,7 +29,7 @@ export function secs(text: string): number {
 export function processes(): Json[] {
   let out = "";
   try {
-    out = spawnSync("ps", ["-axo", "pid=,uid=,etime=,time=,pcpu=,rss=,args="], { encoding: "utf8", timeout: 10_000 }).stdout ?? "";
+    out = spawnSync("ps", ["-axo", "pid=,uid=,etime=,time=,pcpu=,rss=,args="], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" }).stdout ?? "";
   } catch {
     return [];
   }
@@ -75,7 +75,7 @@ export function leftoverWorktrees(input: { root: StoreRoot; worktrees: string; h
           if (input.now - Math.floor(statSync(path).mtimeMs) < LEFTOVER_MS) continue;
         } catch { continue; }
       }
-      const status = spawnSync("git", ["-C", path, "status", "--porcelain"], { encoding: "utf8" });
+      const status = spawnSync("git", ["-C", path, "status", "--porcelain"], { encoding: "utf8", timeout: 3_000, killSignal: "SIGKILL" });
       out.push({
         path: path.replace(input.home, "~"), task: ref, state: task?.state ?? null,
         days: task ? Math.floor((input.now - (task.done_at ?? input.now)) / 86_400_000) : null,

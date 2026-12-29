@@ -4,10 +4,23 @@ import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
 
 const MAX_BODY = 1_048_576;
+/** How long one /task command may run before the watchdog fails it and marks /health degraded. */
+const DEFAULT_TASK_TIMEOUT_MS = 10_000;
+export type ApiOptions = { taskTimeoutMs?: number };
 /** What `collie service restore` may carry: a dump of the whole database. */
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
 type Answer = (input: Json, query: URLSearchParams) => unknown;
+/** The task lane's health, owned by the API that enforces its watchdog. */
+type TaskHealth = { ok: boolean; in_flight: number; error?: string; verb?: string; at?: number };
+/** The lane plus the sequence numbers that let a command started after a timeout clear it. */
+type TaskLane = { health: TaskHealth; seq: number; failureSeq: number };
+
+function taskTimeoutMsOf(options: ApiOptions): number {
+  if (options.taskTimeoutMs !== undefined) return options.taskTimeoutMs;
+  const configured = Number(process.env.COLLIE_TASK_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TASK_TIMEOUT_MS;
+}
 
 function send(response: ServerResponse, status: number, value: unknown): void {
   if (response.headersSent) return response.end();
@@ -37,19 +50,20 @@ function callerOf(input: Json): { cwd?: string; me?: string; space?: string } {
   };
 }
 
-function health(service: CollieService, startedAt: number): Json {
+function health(service: CollieService, startedAt: number, task: TaskHealth): Json {
   return {
-    ok: true, service: "collie", pid: process.pid,
+    ok: task.ok !== false, service: "collie", pid: process.pid,
     uptime_ms: Date.now() - startedAt, state_dir: service.stateDir,
     decisions: service.ledger.count("decision"),
+    task,
   };
 }
 
 /** The command routes, one table: a path that is not in it is not a route, whatever the method. */
-function commandRoutes(service: CollieService, startedAt: number): { get: Map<string, Answer>; post: Map<string, Answer> } {
+function commandRoutes(service: CollieService, startedAt: number, taskHealth: TaskHealth): { get: Map<string, Answer>; post: Map<string, Answer> } {
   return {
     get: new Map<string, Answer>([
-      ["/health", () => health(service, startedAt)],
+      ["/health", () => health(service, startedAt, taskHealth)],
       ["/v1/collaboration", () => service.collaboration.snapshot()],
       ["/spaces", () => ({ spaces: service.spaceList() })],
       ["/apps", () => service.appList()],
@@ -124,10 +138,75 @@ function hostAllowed(request: IncomingMessage): boolean {
   return LOOPBACK.has(name) && LOOPBACK.has(local);
 }
 
+/** Runs one /task command under a watchdog so a stuck handler answers and /health says why. */
+async function taskRoute(
+  lane: TaskLane, answer: Answer, input: Json, query: URLSearchParams, response: ServerResponse, timeoutMs: number,
+): Promise<void> {
+  const taskHealth = lane.health;
+  const verb = Array.isArray(input.argv) && typeof input.argv[0] === "string" ? input.argv[0] : "";
+  const seq = ++lane.seq;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const markDegraded = (message: string): void => {
+    taskHealth.ok = false;
+    taskHealth.error = message;
+    taskHealth.verb = verb;
+    taskHealth.at = Date.now();
+    lane.failureSeq = seq;
+  };
+  taskHealth.in_flight += 1;
+  const work = Promise.resolve().then(() => answer(input, query));
+  // Track the underlying command even after the watchdog answers: it may still be running, and its
+  // settle is what lets health clear. A timed-out command never clears the failure by itself.
+  void work.then(
+    (result) => {
+      taskHealth.in_flight = Math.max(0, taskHealth.in_flight - 1);
+      // A command started after the timeout may clear health even if the stuck handler never settles.
+      if (result !== undefined && !timedOut && seq > lane.failureSeq) {
+        taskHealth.ok = true;
+        delete taskHealth.error;
+        delete taskHealth.verb;
+        delete taskHealth.at;
+      }
+    },
+    (error) => {
+      taskHealth.in_flight = Math.max(0, taskHealth.in_flight - 1);
+      const message = error instanceof Error ? error.message : String(error);
+      // A synchronous subprocess timeout surfaces as a normal command error, not a watchdog 504.
+      // A command the watchdog already failed must not re-degrade health when it rejects later.
+      if (!timedOut && seq > lane.failureSeq && /timed out|ETIMEDOUT/i.test(message)) markDegraded(message);
+    },
+  );
+  try {
+    const result = await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const error = new Error(`collie task ${verb || "command"} timed out after ${timeoutMs}ms`);
+          markDegraded(error.message);
+          reject(error);
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (result === undefined) return send(response, 404, { error: "not found" });
+    send(response, 200, result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!timedOut && seq > lane.failureSeq && /timed out|ETIMEDOUT/i.test(message)) markDegraded(message);
+    send(response, timedOut ? 504 : 400, { error: message });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** One HTTP API: the CLI's command routes, plus the ingress route that needs an app key. */
-export function apiHandler(service: CollieService) {
+export function apiHandler(service: CollieService, options: ApiOptions = {}) {
   const startedAt = Date.now();
-  const routes = commandRoutes(service, startedAt);
+  const taskLane: TaskLane = { health: { ok: true, in_flight: 0 }, seq: 0, failureSeq: 0 };
+  const routes = commandRoutes(service, startedAt, taskLane.health);
+  const taskTimeoutMs = taskTimeoutMsOf(options);
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
@@ -139,6 +218,7 @@ export function apiHandler(service: CollieService) {
       if (!answer) return send(response, 404, { error: "not found" });
       // A state dump is the whole database: it is the one body that is not a command's words.
       const input = request.method === "POST" ? JSON.parse((await readBody(request, MAX_BODY)) || "{}") : {};
+      if (request.method === "POST" && url === "/task") return await taskRoute(taskLane, answer, input, query, response, taskTimeoutMs);
       const result = await answer(input, query);
       // A route that found nothing (an event nobody filed) answers the same way as no route at all.
       if (result === undefined) return send(response, 404, { error: "not found" });
@@ -175,6 +255,6 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
 }
 
 /** The one server: HTTP, always on. */
-export function startApiServer(service: CollieService, port: number, host = "127.0.0.1") {
-  return createServer(apiHandler(service)).listen(port, host);
+export function startApiServer(service: CollieService, port: number, host = "127.0.0.1", options: ApiOptions = {}) {
+  return createServer(apiHandler(service, options)).listen(port, host);
 }

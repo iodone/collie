@@ -59,14 +59,23 @@ function apiBase(root: string, flag?: string): string {
 
 async function request(root: string, method: "POST" | "GET", route: string, state: string | undefined, payload?: unknown, headers?: Record<string, string>): Promise<any> {
   const base = apiBase(root, state);
+  const configured = Number(process.env.COLLIE_TASK_TIMEOUT_MS);
+  const timeoutMs = route === "/task"
+    ? (Number.isFinite(configured) && configured > 0 ? configured + 5_000 : 15_000)
+    : undefined;
   let response: Response;
   try {
     response = await fetch(`${base}${route}`, {
       method,
       headers: { connection: "close", ...(method === "POST" ? { "content-type": "application/json" } : {}), ...(headers ?? {}) },
       ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch (error) {
+    const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+    if (timeoutMs && (name === "TimeoutError" || name === "AbortError")) {
+      throw new InstallError(`collie task timed out after ${timeoutMs}ms`);
+    }
     throw new InstallError(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
   }
   const raw = await response.text();
@@ -404,6 +413,11 @@ async function serviceCommand(root: string, state: string | undefined, args: str
       return 1;
     }
     say(`${sortedJson(health)}\n`);
+    if (health && typeof health === "object" && (health as any).ok === false) {
+      const detail = (health as any)?.task?.error ?? "service reported unhealthy";
+      process.stderr.write(`collie service health failed: ${detail}\n`);
+      return 1;
+    }
     return 0;
   }
   // This machine's own data: a snapshot now, the text a person diffs, the spaces a backup would

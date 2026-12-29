@@ -76,7 +76,7 @@ export function agentRunning(terminal: Json): boolean {
     // A wrapping shell can hide the real agent, and a bare shell can keep a stale working status.
     const pid = terminal.foreground?.pid;
     if (pid) {
-      const children = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" });
+      const children = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL" });
       if (children.status === 0 && children.stdout.trim()) return true;
     }
     if (working && !pid) return true;

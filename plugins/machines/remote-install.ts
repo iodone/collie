@@ -63,7 +63,7 @@ for (const f of x.files) {
       // The bytes are the manifest's, or nothing is swapped in.
       if (sha(tmp) !== f.sha) throw new Error("its bytes are not the ones the manifest names");
       if (f.test) {
-        const t = spawnSync(process.execPath, [tmp, ...f.test], { timeout: 60_000 });
+        const t = spawnSync(process.execPath, [tmp, ...f.test], { timeout: 60_000, killSignal: "SIGKILL" });
         if (t.status !== 0) throw new Error(`its test failed: ${(t.stderr?.toString() || t.stdout?.toString() || "").trim().slice(-300)}`);
       }
       if (isFile(p)) copyFileSync(p, `${p}.bak`);

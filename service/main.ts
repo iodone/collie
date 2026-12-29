@@ -1628,15 +1628,17 @@ export class CollieService {
   async #decideWithAssistant(job: Json, space: string): Promise<AssistantResult> {
     const config = assistantConfig(this.#assistantSettings(), space);
     const folder = this.spaces.get(space)?.folder;
+    // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
+    // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the
+    // lane open, so the budget is generous on purpose. The queue enforces the same budget even if
+    // the runner itself ignores it, so one stuck run cannot freeze the space's later decisions.
+    const timeoutMs = this.#options.assistant?.timeoutMs ?? 1_200_000;
     const { result } = await enqueueAssistantJob(space, () => runAssistant(job, config, {
       ...(this.#options.assistant?.run ? { run: this.#options.assistant.run } : {}),
-      // One judgment is a one-shot run over the whole snapshot: a slow model at a high effort can
-      // take minutes on a full queue. Cutting it short leaves the Case without a Decision, and the
-      // lane open, so the budget is generous on purpose.
-      timeoutMs: this.#options.assistant?.timeoutMs ?? 1_200_000,
+      timeoutMs,
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(folder ? { cwd: folder } : {}),
-    }));
+    }), timeoutMs);
     return {
       decision: result.decision ?? null,
       request: result.request ?? null,
@@ -1673,12 +1675,21 @@ export class CollieService {
           message: null,
         })
         : this.#judge(dispatch.space ?? "").decide;
-      const result = await this.#coordinate(dispatch, {
-        ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
-        policy: this.#policy(dispatch.space ?? ""),
-        ...(this.#options.now ? { now: this.#options.now } : {}),
-        ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
-      });
+      let result: AssistantResult;
+      try {
+        result = await this.#coordinate(dispatch, {
+          ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(), decide,
+          policy: this.#policy(dispatch.space ?? ""),
+          ...(this.#options.now ? { now: this.#options.now } : {}),
+          ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
+        });
+      } catch (error) {
+        // A judgment that failed (an assistant timeout, say) left the lane open with nothing working
+        // on it: close it as owed so the next tick retries instead of merging every later update.
+        try { this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS, true); } catch {}
+        this.#projectIngress();
+        throw error;
+      }
       const executed = await this.#executeResult(result, dispatch);
       if (executed.decision?.actions?.every((action: Json) => action.kind === "noop") && !executed.decision.run?.task_ref) {
         this.ingress.completeLane(dispatch.laneKey, this.#at(), LANE_COOLDOWN_MS);

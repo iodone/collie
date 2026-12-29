@@ -175,6 +175,26 @@ describe("AssistantResult service cutover", () => {
     expect(notifications(dir)).toEqual([]);
   });
 
+  test("a failed assistant judgment closes its lane as owed so a later tick retries", async () => {
+    const dir = scratch();
+    let now = Date.parse("2026-01-02T03:04:05Z");
+    let calls = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      now: () => new Date(now),
+      decide: () => {
+        calls += 1;
+        if (calls === 1) throw new Error("assistant timed out after 50ms");
+        return noop();
+      },
+    });
+    await expect(service.process(event)).rejects.toThrow("timed out");
+    now += 6 * 60 * 1000;
+    expect(await service.tickTasks()).toMatchObject({ rejudged: 1 });
+    expect(calls).toBe(2);
+    expect(service.ledger.decisions.filter((item) => !askOf(item))).toHaveLength(1);
+  });
+
   test("spawn persists an immutable original plus a new atomic Task-binding continuation", async () => {
     const dir = scratch();
     const agent = worker();

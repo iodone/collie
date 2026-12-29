@@ -255,16 +255,28 @@ describe("the installer", () => {
 
   test("service start says when the background unit is not installed", async () => {
     await install();
-    // A fake launchctl/systemctl keeps this test from touching the real machine's service.
-    for (const name of ["launchctl", "systemctl"]) {
-      writeFileSync(join(fakeBin, name), "#!/bin/sh\necho 'Could not find service' >&2\nexit 1\n");
-      chmodSync(join(fakeBin, name), 0o755);
-    }
     mkdirSync(home, { recursive: true });
     const result = await runInstalled(["service", "start", "--root", home], { env: { HOME: home } });
     expect(result.code).toBe(2);
     expect(result.err).toContain("service unit");
     expect(result.err).toContain("collie service enable");
+  }, 30_000);
+
+  test("service start keeps the launcher's failure when the unit exists", async () => {
+    await install();
+    for (const relative of ["Library/LaunchAgents/dev.collie.service.plist", ".config/systemd/user/collie.service"]) {
+      const unit = join(home, relative);
+      mkdirSync(dirname(unit), { recursive: true });
+      writeFileSync(unit, "");
+    }
+    for (const name of ["launchctl", "systemctl"]) {
+      writeFileSync(join(fakeBin, name), "#!/bin/sh\necho 'Could not start service' >&2\nexit 1\n");
+      chmodSync(join(fakeBin, name), 0o755);
+    }
+    const result = await runInstalled(["service", "start", "--root", home], { env: { HOME: home } });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("Could not start service");
+    expect(result.err).not.toContain("collie service enable");
   }, 30_000);
 
   test("the installed background service starts", async () => {

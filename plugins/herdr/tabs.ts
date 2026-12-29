@@ -25,20 +25,22 @@ const parse = (text: string): Json | null => {
 };
 
 /** The window on this machine: it names a tab with `herdr-app do tab.rename`, and keeps trying
- *  for a few seconds, because a tab appears only once its agent's labels are read. */
+ *  for a couple of seconds, because a tab appears only once its agent's labels are read. */
 export const realWindow: Window = {
   has: () => Boolean(Bun.which("herdr-app")),
   tabs: () => {
     const names = new Map<string, string>();
-    const listed = parse(Bun.spawnSync(["herdr-app", "ls"]).stdout?.toString() ?? "");
+    const listed = parse(Bun.spawnSync(["herdr-app", "ls"], { timeout: 2_000, killSignal: "SIGKILL" }).stdout?.toString() ?? "");
     for (const space of listed?.spaces ?? []) {
       for (const tab of space.tabs ?? []) names.set(bare(String(tab.id)), String(tab.name ?? ""));
     }
     return names;
   },
   rename: (tab, name) => {
-    for (let attempt = 0; attempt < 60; attempt++) {
-      if (Bun.spawnSync(["herdr-app", "do", "tab.rename", "--id", tab, "--name", name]).exitCode === 0) return true;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const result = Bun.spawnSync(["herdr-app", "do", "tab.rename", "--id", tab, "--name", name], { timeout: 1_000, killSignal: "SIGKILL" });
+      if (result.exitCode === 0) return true;
+      if (result.exitCode === null) return false;
       Bun.sleepSync(100);
     }
     return false;

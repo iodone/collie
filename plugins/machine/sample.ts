@@ -10,7 +10,7 @@ const MAC = process.platform === "darwin";
 
 const run = (argv: string[]): string => {
   try {
-    return spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 10_000 }).stdout ?? "";
+    return spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" }).stdout ?? "";
   } catch {
     return "";
   }

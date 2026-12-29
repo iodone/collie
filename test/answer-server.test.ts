@@ -202,6 +202,7 @@ describe("Collie service health", () => {
     const pending: Array<() => void> = [];
     const service = {
       stateDir: dir,
+      ledger: { count: () => 0 },
       taskCommand: (argv: string[]) => mode === "hang"
         ? new Promise((resolve) => { pending.push(() => resolve({ argv })); })
         : Promise.resolve({ argv }),
@@ -232,6 +233,8 @@ describe("Collie service health", () => {
     expect(degraded.body.ok).toBe(false);
     expect(degraded.body.task).toMatchObject({ ok: false });
     expect(degraded.body.task.error).toContain("timed out");
+    // The handler is still running after the watchdog answered, so health keeps counting it.
+    expect(degraded.body.task.in_flight).toBe(1);
 
     // The CLI reports the same failure instead of hanging.
     const cli = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "service", "health"], {
@@ -243,8 +246,114 @@ describe("Collie service health", () => {
     // A later successful command clears the failure.
     mode = "ok";
     while (pending.length) pending.shift()!();
+    expect((await get(base, "/health")).body.task).toMatchObject({ ok: false, in_flight: 0 });
     expect((await post(base, { argv: ["list", "--json"] }, "/task")).status).toBe(200);
     expect((await get(base, "/health")).body.ok).toBe(true);
+  });
+
+  test("a synchronous command timeout marks health degraded", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-sync-timeout-"));
+    paths.push(dir);
+    let fail = true;
+    const service = {
+      stateDir: dir,
+      ledger: { count: () => 0 },
+      taskCommand: async (argv: string[]) => {
+        if (fail) throw new Error("git rev-parse timed out after 5000ms");
+        return { argv };
+      },
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service, { taskTimeoutMs: 500 });
+    servers.push(server);
+
+    const failed = await post(base, { argv: ["show", "MIER-1", "--json"] }, "/task");
+    expect(failed.status).toBe(400);
+    expect(failed.body.error).toContain("timed out");
+    const degraded = await get(base, "/health");
+    expect(degraded.body.ok).toBe(false);
+    expect(degraded.body.task.error).toContain("timed out");
+
+    fail = false;
+    expect((await post(base, { argv: ["list", "--json"] }, "/task")).status).toBe(200);
+    expect((await get(base, "/health")).body.ok).toBe(true);
+  });
+
+  test("a later successful command clears health even when the timed-out handler never settles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-never-settles-"));
+    paths.push(dir);
+    let calls = 0;
+    const service = {
+      stateDir: dir,
+      ledger: { count: () => 0 },
+      taskCommand: (argv: string[]) => {
+        calls += 1;
+        return calls === 1 ? new Promise(() => {}) : Promise.resolve({ argv });
+      },
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service, { taskTimeoutMs: 80 });
+    servers.push(server);
+
+    expect((await post(base, { argv: ["show", "MIER-1", "--json"] }, "/task")).status).toBe(504);
+    const degraded = await get(base, "/health");
+    expect(degraded.body.ok).toBe(false);
+    expect(degraded.body.task.in_flight).toBe(1);
+
+    expect((await post(base, { argv: ["list", "--json"] }, "/task")).status).toBe(200);
+    const recovered = await get(base, "/health");
+    expect(recovered.body.ok).toBe(true);
+    expect(recovered.body.task.in_flight).toBe(1);
+  });
+
+  test("a timed-out handler's late rejection does not re-degrade recovered health", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-task-late-reject-"));
+    paths.push(dir);
+    let rejectFirst: ((error: Error) => void) | undefined;
+    let calls = 0;
+    const service = {
+      stateDir: dir,
+      ledger: { count: () => 0 },
+      taskCommand: (argv: string[]) => {
+        calls += 1;
+        return calls === 1
+          ? new Promise((_, reject) => { rejectFirst = reject as (error: Error) => void; })
+          : Promise.resolve({ argv });
+      },
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service, { taskTimeoutMs: 80 });
+    servers.push(server);
+
+    expect((await post(base, { argv: ["slow"] }, "/task")).status).toBe(504);
+    expect((await post(base, { argv: ["list", "--json"] }, "/task")).status).toBe(200);
+    expect((await get(base, "/health")).body.ok).toBe(true);
+
+    rejectFirst!(new Error("assistant timed out after 50ms"));
+    await Bun.sleep(10);
+    const health = await get(base, "/health");
+    expect(health.body.ok).toBe(true);
+    expect(health.body.task.in_flight).toBe(0);
+  });
+
+  test("COLLIE_TASK_TIMEOUT_MS configures the watchdog without ApiOptions", async () => {
+    const previous = process.env.COLLIE_TASK_TIMEOUT_MS;
+    process.env.COLLIE_TASK_TIMEOUT_MS = "80";
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "collie-task-env-timeout-"));
+      paths.push(dir);
+      const service = {
+        stateDir: dir,
+        ledger: { count: () => 0 },
+        taskCommand: () => new Promise(() => {}),
+      } as unknown as CollieService;
+      const { base, server } = await serveApi(service);
+      servers.push(server);
+      const started = Date.now();
+      const response = await post(base, { argv: ["list", "--json"] }, "/task");
+      expect(response.status).toBe(504);
+      expect(Date.now() - started).toBeLessThan(900);
+    } finally {
+      if (previous === undefined) delete process.env.COLLIE_TASK_TIMEOUT_MS;
+      else process.env.COLLIE_TASK_TIMEOUT_MS = previous;
+    }
   });
 
   test("collie task fails fast when /task is stuck", async () => {
@@ -252,6 +361,7 @@ describe("Collie service health", () => {
     paths.push(dir);
     const service = {
       stateDir: dir,
+      ledger: { count: () => 0 },
       taskCommand: () => new Promise(() => {}),
     } as unknown as CollieService;
     const { base, server } = await serveApi(service, { taskTimeoutMs: 80 });

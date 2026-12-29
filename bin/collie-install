@@ -85,6 +85,23 @@ function loadManifest(root: string, required = false): any {
   return data;
 }
 
+/** The checkout holding addons.json: the one this installer runs from, or the one the installed
+ *  manifest remembers. An installed copy beside no checkout says what is missing. */
+function resolveSource(root: string, override?: string): string {
+  if (override) return resolve(override);
+  const candidates: string[] = [];
+  if (isFile(join(SOURCE, "addons.json"))) candidates.push(SOURCE);
+  try {
+    const manifest = loadManifest(root);
+    if (typeof manifest?.source === "string" && manifest.source) candidates.push(resolve(manifest.source));
+  } catch { /* a broken manifest is reported when the plan is built */ }
+  for (const candidate of candidates) {
+    if (isDir(candidate) && isFile(join(candidate, "addons.json"))) return candidate;
+  }
+  const looked = candidates.length ? candidates.join(", ") : SOURCE;
+  throw new InstallError(`cannot find addons.json in a source checkout (looked in ${looked}); run the installer from a checkout that contains addons.json`);
+}
+
 /** A file gpui-shell generates: it rewrites every `gpui-kit.d.ts` on each run, in every directory
  *  that imports one of its modules, from the runtime about to execute the script — the file says so
  *  itself ("a committed copy could only ever be the stale one"). Collie never installs, checks,
@@ -216,7 +233,12 @@ function dependencyErrors(root: string, source: string): string[] {
     if (!Bun.which(command)) errors.push(`missing dependency \`${command}\`; install bun and git first`);
   }
   if (!isFile(join(source, "bin/collie"))) errors.push(`missing dependency \`collie\`; no entry at ${join(source, "bin/collie")}`);
-  const addons = readJson(join(source, "addons.json"));
+  const addonsPath = join(source, "addons.json");
+  if (!isFile(addonsPath)) {
+    errors.push(`missing dependency \`addons.json\`: the source checkout at ${source} has none; run from a checkout that contains addons.json`);
+    return errors;
+  }
+  const addons = readJson(addonsPath);
   let needs = addons.needs ?? {};
   if (Array.isArray(needs)) needs = Object.fromEntries(needs.map((name: string) => [name, ""]));
   if (!needs || typeof needs !== "object") throw new InstallError("addons.json `needs` must be an object or list");
@@ -558,7 +580,7 @@ function unitPath(root: string): string {
   return targetPath(root, serviceUnit(root, Bun.which("bun") ?? "bun", targetPath(root, `${RUNTIME}/service/main.ts`)).path);
 }
 
-async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }> {
+async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {}): Promise<{ ok: boolean; result: any }> {
   const apiPath = targetPath(root, `${STATE}/api.json`);
   if (!existsSync(apiPath)) return { ok: false, result: { error: `collie service is not running (no api.json at ${apiPath})` } };
   let api: { host?: string; port?: number };
@@ -581,6 +603,9 @@ async function serviceHealth(root: string): Promise<{ ok: boolean; result: any }
   if (result?.state_dir !== own) {
     return { ok: false, result: { error: `the collie service at ${api.host}:${api.port} serves ${result?.state_dir}, not ${own}` } };
   }
+  if (result?.ok === false && !options.ignoreTask) {
+    return { ok: false, result: { ...result, error: result?.task?.error ?? "collie service reports unhealthy" } };
+  }
   return { ok: true, result };
 }
 
@@ -596,7 +621,7 @@ const realRoot = (root: string): string => {
 async function install(args: Args, sourceOverride?: string): Promise<number> {
   const root = realRoot(args.root);
   validateRoot(root);
-  const source = resolve(sourceOverride ?? SOURCE);
+  const source = resolveSource(root, sourceOverride);
   const errors = dependencyErrors(root, source);
   if (errors.length) throw new InstallError(`dependency check failed:\n  ${errors.join("\n  ")}`);
   const { old, plans } = buildPlan(root, source, args.adopt);
@@ -761,7 +786,7 @@ async function doctor(args: Args): Promise<number> {
   // The service runs the code it loaded when it started. An install that replaced the entry leaves
   // it answering from the code before that, so say so: nothing else would.
   const apiPath = targetPath(root, `${STATE}/api.json`);
-  if (existsSync(apiPath) && (await serviceHealth(root)).ok) {
+  if (existsSync(apiPath) && (await serviceHealth(root, { ignoreTask: true })).ok) {
     let loaded = 0;
     try { loaded = Number(readJson(apiPath).code_mtime ?? 0); } catch { /* an unreadable address is not a staleness answer */ }
     const installed = statSync(targetPath(root, `${RUNTIME}/service/main.ts`)).mtimeMs;
@@ -888,18 +913,21 @@ async function serviceUninstall(args: Args): Promise<number> {
 
 async function serviceStart(args: Args): Promise<number> {
   const root = realRoot(args.root);
+  if (root === homedir() && !existsSync(unitPath(root))) {
+    throw new InstallError("collie service unit is not installed; run `collie service enable` first");
+  }
   const result = await serviceControl(root, "start");
   if (result) return result;
   if (root !== homedir()) return 0;
   const deadline = Date.now() + 10_000;
-  let health = await serviceHealth(root);
+  let health = await serviceHealth(root, { ignoreTask: true });
   while (!health.ok && Date.now() < deadline) {
     await Bun.sleep(200);
-    health = await serviceHealth(root);
+    health = await serviceHealth(root, { ignoreTask: true });
   }
   if (!health.ok) throw new InstallError(`service did not become ready: ${health.result?.error}`);
   const entry = targetPath(root, `${HELPERS}/collie`);
-  const completed = Bun.spawnSync([entry, "task", "--root", root, "list", "--json"], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const completed = Bun.spawnSync([entry, "task", "--root", root, "list", "--json"], { stdout: "pipe", stderr: "pipe", timeout: 20_000, killSignal: "SIGKILL" });
   if (completed.exitCode) {
     throw new InstallError(`installed collie task list --json failed: ${completed.stderr.toString().trim() || completed.stdout.toString().trim()}`);
   }

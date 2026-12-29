@@ -14,7 +14,7 @@ const ROLLOUT = /\/rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 
 /** A process and its descendants, as pgrep finds them. */
 export function kids(pid: number | string): string[] {
-  const found = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" });
+  const found = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL" });
   if (found.status !== 0) return [];
   return found.stdout.split(/\s+/).filter(Boolean).flatMap((child) => [child, ...kids(child)]);
 }
@@ -29,7 +29,7 @@ export function openFiles(pid: number | string): string[] {
     }
     return out;
   }
-  const listed = spawnSync("lsof", ["-p", String(pid), "-Fn"], { encoding: "utf8" });
+  const listed = spawnSync("lsof", ["-p", String(pid), "-Fn"], { encoding: "utf8", timeout: 2_000, killSignal: "SIGKILL" });
   if (listed.status !== 0) return [];
   return listed.stdout.split("\n").filter((line) => line.startsWith("n")).map((line) => line.slice(1));
 }

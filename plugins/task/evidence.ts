@@ -3,7 +3,7 @@
 
 import { findProof, type Json } from "../../kernel/task-proof.ts";
 import { artifactsOf } from "./artifacts.ts";
-import { git as defaultGit, type GitRunner } from "./worktree.ts";
+import { git as defaultGit, type GitResult, type GitRunner } from "./worktree.ts";
 import type { Store, StoreRoot } from "./store.ts";
 
 const FEW = 3;
@@ -37,6 +37,11 @@ export function evidenceOf(input: {
 }): Json {
   const { store, task } = input;
   const run = input.run ?? defaultGit;
+  const checked = (cwd: string, args: string[]): GitResult => {
+    const result = run(cwd, args);
+    if (result.timedOut) throw new Error(`git ${args[0] ?? ""} timed out`);
+    return result;
+  };
   const main = store.loc.folder;
   const proof = task.proof || findProof(artifactsOf(input.root, main, input.artifactsDir), store.ref(task));
   const out: Json = {
@@ -54,14 +59,14 @@ export function evidenceOf(input: {
   let files: Map<string, [number, number]> | null = new Map();
   if (task.mode === "worktree" && task.branch) {
     // Its branch past where it meets its base: exactly what Accept merges.
-    const tip = run(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]);
+    const tip = checked(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]);
     const tipRef = tip.ok && tip.out ? tip.out : task.head;
     const base = task.base || "main";
-    const since = run(main, ["rev-parse", "--verify", "--quiet", base]).ok ? base : task.start;
+    const since = checked(main, ["rev-parse", "--verify", "--quiet", base]).ok ? base : task.start;
     if (tipRef && since) {
-      const log = run(main, ["log", FORMAT, `${since}..${tipRef}`]);
+      const log = checked(main, ["log", FORMAT, `${since}..${tipRef}`]);
       commits = log.ok ? log.out.split("\n").filter((line) => line.includes("\t")).map((line) => line.split("\t", 2) as [string, string]) : [];
-      const diff = run(main, ["diff", "--numstat", `${since}...${tipRef}`]);
+      const diff = checked(main, ["diff", "--numstat", `${since}...${tipRef}`]);
       if (diff.ok) numstat(diff.out, files);
       else files = null;
     }
@@ -72,9 +77,9 @@ export function evidenceOf(input: {
     const start = Math.floor((task.started_at || 0) / 1000);
     const end = Math.floor((task.ready_at || 0) / 1000) + 60 || null;
     const range = [`--since=@${start}`, ...(end ? [`--until=@${end}`] : [])];
-    const log = run(main, ["log", FORMAT, ...range]);
+    const log = checked(main, ["log", FORMAT, ...range]);
     commits = log.ok ? log.out.split("\n").filter((line) => line.includes("\t")).map((line) => line.split("\t", 2) as [string, string]) : [];
-    const diff = run(main, ["log", "--numstat", "--format=", ...range]);
+    const diff = checked(main, ["log", "--numstat", "--format=", ...range]);
     if (diff.ok) numstat(diff.out, files);
     else files = null;
     out.scope = "committed here while it worked";

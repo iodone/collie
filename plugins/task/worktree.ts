@@ -10,7 +10,7 @@ import type { Json } from "../runtime/runner.ts";
 
 export const BRANCH_PATTERN = "task/{n}-{slug}";
 
-export type GitResult = { ok: boolean; out: string; err: string };
+export type GitResult = { ok: boolean; out: string; err: string; timedOut?: boolean };
 /** git in a folder; `quick` may reach the network and gives up instead of hanging. */
 export type GitRunner = (cwd: string, args: string[], options?: { quick?: boolean; timeout?: number }) => GitResult;
 
@@ -24,16 +24,17 @@ export const git: GitRunner = (cwd, args, options = {}) => {
   try {
     const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
       stdin: "ignore", stdout: "pipe", stderr: "pipe", env,
-      ...(options.timeout ? { timeout: options.timeout } : {}),
+      timeout: options.timeout ?? 15_000,
+      killSignal: "SIGKILL",
     });
     const out = new TextDecoder().decode(result.stdout).trim();
     const err = new TextDecoder().decode(result.stderr).trim();
     if (result.exitCode === 0) return { ok: true, out, err };
-    // A call that may reach the network and did not answer in time is not a failure to report.
-    if (options.quick && result.exitCode === null) return { ok: false, out, err: "timed out" };
+    // A call that did not answer in time is not a failure to report.
+    if (result.exitCode === null) return { ok: false, out, err: err || "timed out", timedOut: true };
     return { ok: false, out, err };
   } catch {
-    return { ok: false, out: "", err: "timed out" };
+    return { ok: false, out: "", err: "timed out", timedOut: true };
   }
 };
 

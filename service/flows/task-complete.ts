@@ -25,8 +25,11 @@ export type CompleteResult = { ok: true; view: Json } | { ok: false; reason: str
 
 const git = (cwd: string, ...args: string[]): { ok: boolean; out: string; err: string } => {
   try {
-    return { ok: true, out: execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(), err: "" };
+    return { ok: true, out: execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, killSignal: "SIGKILL" }).trim(), err: "" };
   } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT") {
+      return { ok: false, out: "", err: `git ${args[0] ?? ""} in ${cwd} timed out after 10000ms` };
+    }
     const err = error && typeof error === "object" && "stderr" in error ? String(error.stderr ?? "").trim() : "";
     return { ok: false, out: "", err };
   }

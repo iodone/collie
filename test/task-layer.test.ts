@@ -18,6 +18,7 @@ import { readyTask } from "../service/flows/task-ready.ts";
 import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
+import { evidenceOf } from "../plugins/task/evidence.ts";
 import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
 import { noWindow, retagTabs } from "../plugins/herdr/tabs.ts";
@@ -1467,6 +1468,17 @@ describe("what an Accept card shows", () => {
       expect(shown.ok).toBe(true);
       if (!shown.ok) return;
       expect(shown.view.evidence.scope).toBe("committed here while it worked");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an evidence git timeout fails instead of looking like an empty card", () => {
+    const { dir, main } = repo();
+    try {
+      const store = { loc: { folder: main, kind: "repo" }, ref: () => "FOLD-1" } as any;
+      const timedOut = () => ({ ok: false, out: "", err: "timed out", timedOut: true });
+      expect(() => evidenceOf({
+        store, task: { mode: "here", branch: null, started_at: 1, ready_at: 2 }, root: scratchRoot(dir), run: timedOut,
+      })).toThrow(/timed out/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -30,8 +30,13 @@ export type ReadyOptions = {
 export type ReadyResult = { ok: true; view: Json } | { ok: false; reason: string };
 
 const git = (cwd: string, ...args: string[]): { ok: boolean; out: string } => {
-  try { return { ok: true, out: execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() }; }
-  catch { return { ok: false, out: "" }; }
+  try { return { ok: true, out: execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, killSignal: "SIGKILL" }).trim() }; }
+  catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT") {
+      throw new Error(`git ${args[0] ?? ""} in ${cwd} timed out after 10000ms`);
+    }
+    return { ok: false, out: "" };
+  }
 };
 
 export async function readyTask(options: ReadyOptions): Promise<ReadyResult> {
