@@ -1,0 +1,122 @@
+import { describe, expect, mock, test } from "bun:test";
+
+// The shared mod log module: guard() turns a thrown error into a crash record, through the
+// installed `collie log write` when the service is up and logs/incoming/ when it is down.
+const state = { execs: [], mode: "up" };
+
+mock.module("herdr", () => ({
+  appHome: () => "/app",
+  home: () => "/home/tester",
+  checking: () => false,
+  exec: async (command, args = []) => {
+    state.execs.push([command, ...args]);
+    return state.mode === "up" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "service down" };
+  },
+  props: () => ({}), closeOverlay: () => {}, run: () => {}, theme: () => ({}),
+  settings: () => ({}), notify: () => {}, spaces: () => [],
+}));
+mock.module("gpui-kit", () => ({ View: class {}, div: () => ({}) }));
+mock.module("gpui-base", () => ({ v_flex: () => ({}) }));
+
+const { guard, guardView, modLog } = await import("../lib/log.js");
+mock.restore();
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const submitted = (exec) => JSON.parse(exec[4]);
+
+describe("the shared mod log guard", () => {
+  test("a guarded sync throw becomes one crash record through the service", async () => {
+    state.mode = "up";
+    state.execs = [];
+    const guarded = guard(() => { throw new TypeError("bad option 123 at /tmp/x/y.js"); }, {
+      mod: "collie-demo", event: "render", space: "sp1", task_ref: "COLL-6",
+    });
+    expect(guarded()).toBeUndefined();
+    await settle();
+    expect(state.execs).toHaveLength(1);
+    expect(state.execs[0].slice(0, 4)).toEqual(["/app/bin/collie", "log", "write", "--json"]);
+    const record = submitted(state.execs[0]);
+    expect(record).toMatchObject({
+      source: "crash", component: "mod:collie-demo", event: "render", level: "error",
+      error_class: "TypeError", space: "sp1", task_ref: "COLL-6", surface: "window",
+    });
+    expect(record.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(record.stack).not.toContain("/tmp/x");
+    expect(record.pid).toBe(process.pid);
+    expect(record.os).toBe(process.platform);
+  });
+
+  test("when the service is down the record is spooled as one file in logs/incoming", async () => {
+    state.mode = "down";
+    state.execs = [];
+    guard(() => { throw new Error("offline 55"); }, { mod: "collie-demo", event: "tick" })();
+    await settle();
+    expect(state.execs).toHaveLength(2);
+    expect(state.execs[0].slice(0, 2)).toEqual(["/app/bin/collie", "log"]);
+    const spool = state.execs[1];
+    expect(spool.slice(0, 2)).toEqual(["sh", "-c"]);
+    expect(spool[4]).toBe("/home/tester/.local/state/collie/logs/incoming");
+    expect(JSON.parse(spool[5])).toEqual(submitted(state.execs[0]));
+    expect(spool[5]).not.toContain("\n");
+    expect(JSON.parse(spool[5])).toMatchObject({ source: "crash", error_class: "Error", event: "tick" });
+    state.mode = "up";
+  });
+
+  test("async rejections are caught, and rethrow keeps the caller's throw", async () => {
+    state.mode = "up";
+    state.execs = [];
+    const asyncGuarded = guard(async () => { throw new RangeError("async boom 9"); }, "collie-demo");
+    expect(await asyncGuarded()).toBeUndefined();
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "RangeError", event: "mod.guard" });
+
+    state.execs = [];
+    const strict = guard(() => { throw new Error("strict boom"); }, { mod: "collie-demo", event: "strict" }, { rethrow: true });
+    expect(() => strict()).toThrow("strict boom");
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "strict" });
+  });
+
+  test("modLog writes a plain mod record with the shared keys", async () => {
+    state.execs = [];
+    await modLog("collie-demo", "files.open", { level: "info", space: "sp2", msg: "\u001b[32mopened\u001b[0m" });
+    expect(state.execs).toHaveLength(1);
+    const record = submitted(state.execs[0]);
+    expect(record).toMatchObject({
+      source: "mod:collie-demo", component: "mod:collie-demo", event: "files.open", level: "info",
+      space: "sp2", msg: "opened", surface: "window",
+    });
+    expect(record.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  test("guardView wraps lifecycle methods, render handlers and cx callbacks", async () => {
+    state.execs = [];
+    class Demo extends Object {
+      init() { this.ready = true; }
+      render() { return { on_click(fn) { state.click = fn; return this; } }; }
+      boom() { throw new RangeError("method boom 3"); }
+      spawnThrough(cx) { return cx.spawn(async () => { throw new Error("spawn boom 4"); }); }
+    }
+    const Guarded = guardView(Demo, "collie-demo");
+    const view = new Guarded();
+    view.init();
+    expect(view.ready).toBe(true);
+
+    expect(() => view.boom()).toThrow("method boom 3");
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "RangeError", event: "boom" });
+
+    state.execs = [];
+    const element = view.render();
+    element.on_click(() => { throw new Error("click boom 5"); });
+    expect(() => state.click({}, {})).not.toThrow();
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "render.on_click" });
+
+    state.execs = [];
+    const cx = { spawn(body) { return body({}); }, notify() {} };
+    await view.spawnThrough(cx);
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "spawnThrough.spawn" });
+  });
+});

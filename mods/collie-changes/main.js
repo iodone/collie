@@ -84,7 +84,9 @@ function diffRows(lines) {
   });
 }
 
-export default class Changes extends View {
+import { guardView } from "./lib/log.js";
+
+class Changes extends View {
   init(_props, cx) {
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Commit message" });
@@ -325,3 +327,5 @@ export default class Changes extends View {
         .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
   }
 }
+
+export default guardView(Changes, "collie-changes");

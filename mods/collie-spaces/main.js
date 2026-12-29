@@ -66,7 +66,9 @@ export function tone(t, status) {
   return t[status] ?? t.unknown;
 }
 
-export default class Spaces extends View {
+import { guardView } from "./lib/log.js";
+
+class Spaces extends View {
   init(_props, cx) {
     this.git = {}; // where() -> { name, branch, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
@@ -594,3 +596,5 @@ export default class Spaces extends View {
         .children(list));
   }
 }
+
+export default guardView(Spaces, "collie-spaces");

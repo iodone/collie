@@ -4153,7 +4153,9 @@ class Chat extends View {
 
 /** One mod, two shells: the Inbox workbench (a layout block with props.view) and the chat itself.
  *  The chat is this class; an Inbox block is answered by the Inbox view it holds. */
-export default class Collie extends Chat {
+import { guardView } from "./lib/log.js";
+
+class Collie extends Chat {
   init(_props, cx) {
     if (!(_props?.view ?? props()?.view)) return super.init(_props, cx);
     this.inbox = new Inbox();
@@ -4164,3 +4166,5 @@ export default class Collie extends Chat {
     return this.inbox ? this.inbox.render(cx) : super.render(cx);
   }
 }
+
+export default guardView(Collie, "collie-chat");

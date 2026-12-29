@@ -35,7 +35,9 @@ async function directory(path, on) {
   return out;
 }
 
-export default class Files extends View {
+import { guardView } from "./lib/log.js";
+
+class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
@@ -207,3 +209,5 @@ export default class Files extends View {
       .when(Boolean(this.file), el => el.child(this.body(t)));
   }
 }
+
+export default guardView(Files, "collie-files");

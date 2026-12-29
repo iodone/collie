@@ -21,7 +21,9 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-export default class WorkspaceChrome extends View {
+import { guardView } from "./lib/log.js";
+
+class WorkspaceChrome extends View {
   button(id, label, action) {
     const t = theme();
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -52,3 +54,5 @@ export default class WorkspaceChrome extends View {
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/collie-chrome/sidebar.svg").size(15), toggleSidebar)));
   }
 }
+
+export default guardView(WorkspaceChrome, "collie-chrome");

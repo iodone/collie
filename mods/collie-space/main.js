@@ -18,7 +18,9 @@ const K = { pad: 18, title: 20, label: 16, gap: 4, field: 32, row: 31, buttons: 
 const SHOWN = 5;
 const REQ = "collie.spacereq";
 
-export default class NewSpace extends View {
+import { guardView } from "./lib/log.js";
+
+class NewSpace extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.machine = p.machine ?? null; // null: this computer
@@ -216,3 +218,5 @@ export default class NewSpace extends View {
 const base = (p) => p.replace(/\/+$/, "").split("/").pop() ?? p;
 const tilde = (p, at) => (!p ? "" : p === at ? "~" : p.startsWith(at + "/") ? "~" + p.slice(at.length) : p);
 const pathOf = (text, at) => (text === "~" ? at : text.startsWith("~/") ? at + text.slice(1) : text);
+
+export default guardView(NewSpace, "collie-space");

@@ -134,7 +134,9 @@ function segmented(id, options, value, onPick) {
     }));
 }
 
-export default class Pane extends View {
+import { guardView } from "./lib/log.js";
+
+class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     this.busy = false;
@@ -321,3 +323,5 @@ export default class Pane extends View {
         (cx) => (lazy && !agentOf(pane) ? setShared("collie-chat.startreq", { pane, at: Date.now() }) : this.toTerminal(pane, cx)))));
   }
 }
+
+export default guardView(Pane, "collie-pane-chat");

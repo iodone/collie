@@ -31,7 +31,9 @@ import { choiceFor } from "./lib/model-choice.js";
 
 /** Text a person can select and copy. Every label on these pages goes through it. */
 
-export default class InboxSettings extends View {
+import { guardView } from "./lib/log.js";
+
+class InboxSettings extends View {
   init(_props, cx) {
     this.appKeys = {};
     this.rotateApp = null;
@@ -1081,3 +1083,5 @@ export default class InboxSettings extends View {
       .when(this.confirmDelete, (el) => el.child(this.deleteConfirm(t, _cx)));
   }
 }
+
+export default guardView(InboxSettings, "collie-settings");

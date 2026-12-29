@@ -735,6 +735,7 @@ async function doctor(args: Args): Promise<number> {
   const source: string = manifest.source ?? "";
   check(isDir(source), `source checkout exists: ${source}`);
   check(isDir(join(root, STATE)), `state directory exists: ${join(root, STATE)}`);
+  out(`logs: ${targetPath(root, `${STATE}/logs/service.jsonl`)}`);
   check(isFile(targetPath(root, `${RUNTIME}/service/main.ts`)), "background service entry is installed");
   try {
     readJson(targetPath(root, `${STATE}/ruleset.json`));

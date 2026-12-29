@@ -1,0 +1,309 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { buildRecord, fingerprintOf, normalizeError, stripAnsi } from "../core/log.js";
+import {
+  appendRecord, crashGroups, createLogger, installCrashHandlers, mergeIncoming, readRecords, rotateLogs, writeIncoming,
+} from "../service/log.ts";
+import { CollieService } from "../service/main.ts";
+import { serveApi } from "./support/api.ts";
+
+const REPO = resolve(import.meta.dir, "..");
+const CLI = join(REPO, "bin", "collie");
+const ruleset = await Bun.file(join(REPO, "protocol/fixtures/ruleset.json")).json();
+
+const paths: string[] = [];
+const scratch = (): string => {
+  const path = mkdtempSync(join(tmpdir(), "collie-log-"));
+  paths.push(path);
+  return path;
+};
+afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
+
+const FIXED = { source: "service", component: "service", version: "1.2.3", pid: 4242, os: "linux", surface: "service" };
+
+function stackError(message: string, file: string, line: number, fn = "runTask"): Error {
+  const error = new Error(message);
+  error.stack = `Error: ${message}\n    at ${fn} (${file}:${line}:${line + 3})\n    at handler (/Users/other/checkout/main.js:${line + 9}:2)`;
+  return error;
+}
+
+async function cli(args: string[], env: Record<string, string> = {}, cwd = REPO): Promise<{ code: number; out: string; err: string }> {
+  const child = Bun.spawn([process.execPath, CLI, ...args], {
+    cwd,
+    env: { ...process.env, ...env },
+    stdout: "pipe", stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  return { code, out, err };
+}
+
+const lines = (text: string): any[] => text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+describe("the one log record shape", () => {
+  test("fixed keys, ids, environment and ANSI-free text", () => {
+    const record = buildRecord({
+      event: "chat.opened", level: "info", space: "sp1", task_ref: "COLL-6", decision_ref: "dc_1",
+      receipt_ref: "rc_1", turn_id: "tu_1", machine: "laptop", msg: "\u001b[31mopened\u001b[0m",
+    }, { ...FIXED, now: new Date("2026-01-02T03:04:05.000Z") });
+    expect(record).toMatchObject({
+      ts: "2026-01-02T03:04:05.000Z", level: "info", event: "chat.opened", source: "service",
+      version: "1.2.3", pid: 4242, space: "sp1", task_ref: "COLL-6", decision_ref: "dc_1",
+      receipt_ref: "rc_1", turn_id: "tu_1", machine: "laptop", os: "linux", surface: "service",
+    });
+    expect(record.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(record.msg).toBe("opened");
+    expect(stripAnsi("\u001b[32mok\u001b[0m \u001b]0;title\u0007done")).toBe("ok done");
+  });
+
+  test("errors carry error_class and a normalized stack", () => {
+    const normalized = normalizeError(stackError("boom 12345", "/Users/alice/repo/app.js", 12));
+    expect(normalized.error_class).toBe("Error");
+    expect(normalized.stack).not.toContain("/Users/alice");
+    expect(normalized.stack).toContain("app.js");
+    expect(normalized.frames[0]).toBe("runTask@app.js");
+    expect(normalized.frames[1]).toBe("handler@main.js");
+  });
+
+  test("fingerprints collapse repeats across paths, numbers and ids", () => {
+    const first = buildRecord({
+      error: stackError("job 111 failed for /var/tmp/run-111/a.js", "/Users/alice/one/worker.js", 7),
+      event: "tick.failed",
+    }, FIXED);
+    const second = buildRecord({
+      error: stackError("job 999 failed for /var/tmp/run-999/b.js", "/Users/bob/two/worker.js", 71),
+      event: "tick.failed",
+    }, FIXED);
+    expect(first.error_class).toBe("Error");
+    expect(first.stack).not.toContain("/Users/alice");
+    expect(first.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(second.fingerprint).toBe(first.fingerprint);
+
+    const other = buildRecord({ error: new TypeError("job 111 failed"), event: "tick.failed" }, FIXED);
+    expect(other.fingerprint).not.toBe(first.fingerprint);
+    expect(fingerprintOf({ error_class: "RangeError", message: "bad id 12345", source: "service" }))
+      .toBe(fingerprintOf({ error_class: "RangeError", message: "bad id 67890", source: "service" }));
+  });
+});
+
+describe("the service log sink", () => {
+  test("routes service, mod and crash records to their files", () => {
+    const stateDir = scratch();
+    const log = createLogger(stateDir, { ...FIXED, now: () => new Date("2026-02-01T00:00:00.000Z") });
+    log.info("service.started", { msg: "\u001b[33mup\u001b[0m" });
+    log.record({ source: "mod:collie-chat", event: "chat.opened", space: "sp1" });
+    log.crash("uncaughtException", stackError("kaboom", "/srv/collie/service/main.ts", 9));
+
+    const dir = join(stateDir, "logs");
+    expect(readdirSync(dir).sort()).toEqual(["crashes.jsonl", "mod-collie-chat.jsonl", "service.jsonl"]);
+    const service = lines(readFileSync(join(dir, "service.jsonl"), "utf8"));
+    expect(service[0]).toMatchObject({ source: "service", event: "service.started", level: "info", msg: "up" });
+    const mod = lines(readFileSync(join(dir, "mod-collie-chat.jsonl"), "utf8"));
+    expect(mod[0]).toMatchObject({ source: "mod:collie-chat", event: "chat.opened", space: "sp1", os: "linux", surface: "service" });
+    const crash = lines(readFileSync(join(dir, "crashes.jsonl"), "utf8"));
+    expect(crash[0]).toMatchObject({ source: "crash", event: "uncaughtException", level: "error", error_class: "Error" });
+    expect(crash[0].stack).not.toContain("/srv/collie");
+    expect(readRecords(stateDir)).toHaveLength(3);
+  });
+
+  test("incoming spool files merge into the sink", () => {
+    const stateDir = scratch();
+    const file = writeIncoming(stateDir, { source: "mod:collie-files", event: "files.open", msg: "\u001b[32mopen\u001b[0m" });
+    expect(existsSync(file)).toBe(true);
+    expect(readdirSync(join(stateDir, "logs", "incoming"))).toHaveLength(1);
+    const dir = join(stateDir, "logs");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "mod-collie-files.jsonl"), "{\"ts\":\"2026-01-01T00:00:00.000Z\",\"event\":\"files.start\",\"source\":\"mod:collie-files\"}\n");
+
+    expect(mergeIncoming(stateDir)).toBe(1);
+    expect(readdirSync(join(stateDir, "logs", "incoming"))).toEqual([]);
+    const records = readRecords(stateDir);
+    expect(records.map((record) => record.event)).toEqual(["files.start", "files.open"]);
+    expect(records[1].msg).toBe("open");
+  });
+
+  test("a file over the size cap rotates and rotated records stay readable", () => {
+    const stateDir = scratch();
+    const log = createLogger(stateDir, FIXED);
+    for (let index = 0; index < 6; index += 1) log.info(`event.${index}`, { msg: "x".repeat(80) });
+    expect(rotateLogs(stateDir, 120)).toEqual(["service.jsonl"]);
+    expect(existsSync(join(stateDir, "logs", "service.jsonl.1"))).toBe(true);
+    const records = readRecords(stateDir);
+    expect(records.map((record) => record.event)).toEqual(["event.0", "event.1", "event.2", "event.3", "event.4", "event.5"]);
+    expect(readRecords(stateDir, { since: Date.parse("2100-01-01T00:00:00Z") })).toEqual([]);
+  });
+
+  test("crash groups dedupe by fingerprint and report count, first_seen and last_seen", () => {
+    const stateDir = scratch();
+    const at = (iso: string) => createLogger(stateDir, { ...FIXED, now: () => new Date(iso) });
+    at("2026-03-01T10:00:00.000Z").crash("unhandledRejection", stackError("boom 1", "/a/worker.js", 10));
+    at("2026-03-01T10:05:00.000Z").crash("unhandledRejection", stackError("boom 2", "/b/worker.js", 20));
+    at("2026-03-01T10:02:00.000Z").crash("unhandledRejection", new RangeError("other 7"));
+    at("2026-03-01T10:03:00.000Z").info("tick.ok");
+
+    const groups = crashGroups(readRecords(stateDir));
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({
+      count: 2, first_seen: "2026-03-01T10:00:00.000Z", last_seen: "2026-03-01T10:05:00.000Z",
+      error_class: "Error", component: "service",
+    });
+    expect(groups[1]).toMatchObject({ count: 1, error_class: "RangeError" });
+    expect(groups[1].first_seen).toBe("2026-03-01T10:02:00.000Z");
+  });
+
+  test("uncaughtException and unhandledRejection become crash records", () => {
+    const stateDir = scratch();
+    const handlers: Record<string, (...args: any[]) => void> = {};
+    const proc = {
+      exited: null as number | null,
+      on(event: string, listener: (...args: any[]) => void) { handlers[event] = listener; },
+      off(event: string) { delete handlers[event]; },
+      exit(code: number) { proc.exited = code; },
+    };
+    const log = createLogger(stateDir, { ...FIXED, now: () => new Date("2026-04-01T00:00:00.000Z") });
+    const dispose = installCrashHandlers(log, { proc, exitOnUncaught: true });
+    handlers.uncaughtException(stackError("uncaught 42", "/a/main.ts", 4, "uncaughtFn"));
+    expect(proc.exited).toBe(1);
+    handlers.unhandledRejection(stackError("rejected 43", "/b/main.ts", 8, "rejectedFn"));
+    handlers.unhandledRejection(stackError("rejected 44", "/c/main.ts", 12, "rejectedFn"));
+    dispose();
+    expect(Object.keys(handlers)).toEqual([]);
+
+    const crashes = readRecords(stateDir);
+    expect(crashes.map((record) => record.event)).toEqual(["uncaughtException", "unhandledRejection", "unhandledRejection"]);
+    expect(crashes[0]).toMatchObject({ source: "crash", level: "fatal", error_class: "Error" });
+    const groups = crashGroups(crashes);
+    expect(groups.find((group) => group.event === "unhandledRejection")?.count).toBe(2);
+  });
+});
+
+describe("CollieService log integration", () => {
+  test("writeLog normalizes and appends; selfCheck converts herdr-app errors into crashes", async () => {
+    const stateDir = scratch();
+    const service = new CollieService({
+      stateDir, ruleset,
+      agent: { run: async () => [] },
+      runtime: {
+        run: async (file, args) => {
+          if (file === "herdr-app" && args[0] === "status") {
+            return JSON.stringify({
+              errors: [
+                "mod collie-broken failed to load: cannot find module",
+                { message: "render exploded 77", stack: "Error: render exploded 77\n    at render (/tmp/checkout/mods/collie-broken/main.js:12:3)" },
+              ],
+            });
+          }
+          return "{}";
+        },
+      },
+    });
+    expect(service.writeLog({ records: [
+      { source: "mod:collie-chat", event: "chat.opened", space: "sp1", msg: "\u001b[31mhi\u001b[0m" },
+      { event: "service.ping" },
+    ] })).toEqual({ written: 2, files: ["mod-collie-chat.jsonl", "service.jsonl"] });
+    expect((await service.status()).logs).toBe(join(stateDir, "logs", "service.jsonl"));
+
+    expect(await service.selfCheck()).toEqual({ errors: 2, recorded: 2 });
+    expect(await service.selfCheck()).toEqual({ errors: 2, recorded: 2 });
+    const crashes = readRecords(stateDir).filter((record) => record.source === "crash");
+    expect(crashes).toHaveLength(4);
+    expect(crashes[0]).toMatchObject({ event: "herdr-app.mod_error", component: "herdr-app", error_class: "Error" });
+    expect(crashes[0].fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    const groups = crashGroups(crashes);
+    expect(groups.map((group) => group.count).sort()).toEqual([2, 2]);
+    expect(groups.every((group) => group.first_seen && group.last_seen)).toBe(true);
+  });
+
+  test("the service tick merges incoming files and rotates over the cap", async () => {
+    const stateDir = scratch();
+    const service = new CollieService({
+      stateDir, ruleset, log: { maxBytes: 200 },
+      agent: { run: async () => [] },
+      runtime: { run: async () => "{}" },
+    });
+    mkdirSync(join(stateDir, "logs"), { recursive: true });
+    writeFileSync(join(stateDir, "logs", "service.jsonl"), `${JSON.stringify({ ts: "2026-01-01T00:00:00.000Z", level: "info", event: "old", source: "service", msg: "y".repeat(300) })}\n`);
+    writeIncoming(stateDir, { source: "mod:collie-files", event: "files.open", version: "1.2.3" });
+
+    await service.tickTasks();
+
+    expect(existsSync(join(stateDir, "logs", "service.jsonl.1"))).toBe(true);
+    expect(readdirSync(join(stateDir, "logs", "incoming"))).toEqual([]);
+    expect(readRecords(stateDir).some((record) => record.source === "mod:collie-files" && record.event === "files.open")).toBe(true);
+  });
+});
+
+describe("collie log", () => {
+  test("write --json falls back to incoming when the service is down", async () => {
+    const base = scratch();
+    const stateDir = join(base, ".local", "state", "collie");
+    mkdirSync(stateDir, { recursive: true });
+    const result = await cli(["log", "write", "--json", JSON.stringify({ source: "mod:collie-files", event: "files.open", msg: "\u001b[31mopen\u001b[0m" })], {
+      HOME: base,
+    });
+    expect(result.code).toBe(0);
+    expect(result.err).toBe("");
+    const written = JSON.parse(result.out);
+    expect(written).toMatchObject({ written: 1, destination: "incoming" });
+    const incoming = readdirSync(join(stateDir, "logs", "incoming"));
+    expect(incoming).toHaveLength(1);
+    const record = lines(readFileSync(join(stateDir, "logs", "incoming", incoming[0]), "utf8"))[0];
+    expect(record).toMatchObject({ source: "mod:collie-files", event: "files.open", msg: "open" });
+    expect(record.ts && record.level === "info" && record.fingerprint && record.version && record.pid).toBeTruthy();
+  });
+
+  test("write --json/jsonl, read --since, --crashes and --pretty against a running service", async () => {
+    const base = scratch();
+    const stateDir = join(base, ".local", "state", "collie");
+    mkdirSync(stateDir, { recursive: true });
+    const service = new CollieService({ stateDir, ruleset, agent: { run: async () => [] }, runtime: { run: async () => "{}" } });
+    const { base: apiUrl, server } = await serveApi(service);
+    try {
+      const env = { HOME: base, COLLIE_API_URL: apiUrl };
+      const first = await cli(["log", "write", "--json", JSON.stringify({ source: "mod:collie-chat", event: "chat.opened", msg: "hello" })], env);
+      expect(first.code).toBe(0);
+      expect(JSON.parse(first.out)).toMatchObject({ written: 1, destination: "service" });
+
+      const jsonl = join(base, "records.jsonl");
+      writeFileSync(jsonl, [
+        JSON.stringify({ source: "service", event: "service.ping", level: "info" }),
+        JSON.stringify({ source: "crash", error_class: "TypeError", stack: "TypeError: bad 12\n    at run (/a/app.js:4:2)", event: "unhandledRejection", level: "error" }),
+        JSON.stringify({ source: "crash", error_class: "TypeError", stack: "TypeError: bad 99\n    at run (/b/app.js:44:2)", event: "unhandledRejection", level: "error" }),
+      ].join("\n") + "\n");
+      const batch = await cli(["log", "write", "--jsonl", jsonl], env);
+      expect(batch.code).toBe(0);
+      expect(JSON.parse(batch.out)).toMatchObject({ written: 3, destination: "service" });
+
+      // A record older than the window belongs in the sink but not in `--since 15m`.
+      appendRecord(stateDir, buildRecord({ event: "service.old", level: "info", ts: "2020-01-01T00:00:00.000Z" }, FIXED));
+
+      const read = await cli(["log", "--since", "15m", "--json"], env);
+      expect(read.code).toBe(0);
+      expect(read.err).toBe("");
+      const records = lines(read.out);
+      expect(records.some((record) => record.event === "service.old")).toBe(false);
+      expect(records.some((record) => record.source === "mod:collie-chat" && record.event === "chat.opened")).toBe(true);
+      expect(records.some((record) => record.source === "crash" && record.event === "unhandledRejection")).toBe(true);
+      expect(records.every((record) => record.ts && record.fingerprint && record.source && record.version !== undefined && record.pid !== undefined)).toBe(true);
+
+      const crashes = await cli(["log", "--crashes", "--since", "15m", "--json"], env);
+      expect(crashes.code).toBe(0);
+      const groups = lines(crashes.out);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toMatchObject({ count: 2, error_class: "TypeError" });
+      expect(Number.isFinite(Date.parse(groups[0].first_seen)) && Date.parse(groups[0].first_seen) <= Date.parse(groups[0].last_seen)).toBe(true);
+      expect(groups[0].first_seen).not.toBe("2020-01-01T00:00:00.000Z");
+
+      const pretty = await cli(["log", "--crashes", "--since", "15m", "--pretty"], env);
+      expect(pretty.code).toBe(0);
+      expect(pretty.out).toContain("x2");
+      expect(pretty.out).toContain("TypeError");
+      expect(pretty.out).not.toContain("\u001b[");
+    } finally {
+      server.close();
+    }
+  });
+});

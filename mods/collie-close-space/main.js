@@ -4,7 +4,9 @@ import { props, closeOverlay, exec, run, theme } from "herdr";
 import { dialogFooter } from "./lib/ui.js";
 import { parseWorktreeList, removeWorktrees } from "./core/worktrees.js";
 
-export default class CloseSpace extends View {
+import { guardView } from "./lib/log.js";
+
+class CloseSpace extends View {
   init() { this.busy = false; this.error = ""; }
 
   async cleanup() {
@@ -64,3 +66,5 @@ export default class CloseSpace extends View {
       } }));
   }
 }
+
+export default guardView(CloseSpace, "collie-close-space");

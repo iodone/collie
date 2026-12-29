@@ -30,3 +30,5 @@ core/worktree-context.js: collie-spaces collie-worktree collie-files collie-new-
 worktree-tabs.js: collie-files collie-changes
 core/terminal-status.js: collie-agents collie-chat collie-pane-chat
 core/labels.js: collie-agents collie-artifacts collie-chat collie-chat-image collie-chrome collie-close-space collie-pane-chat collie-settings collie-space collie-tabs collie-worktree
+log.js: collie-artifacts collie-chat collie-chat-image collie-chat-models collie-chat-react collie-pane-chat collie-tabs collie-chrome collie-settings collie-files collie-changes collie-space collie-spaces collie-agents collie-space-menu collie-close-space collie-new-menu collie-worktree collie-menu
+core/log.js: collie-artifacts collie-chat collie-chat-image collie-chat-models collie-chat-react collie-pane-chat collie-tabs collie-chrome collie-settings collie-files collie-changes collie-space collie-spaces collie-agents collie-space-menu collie-close-space collie-new-menu collie-worktree collie-menu

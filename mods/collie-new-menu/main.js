@@ -24,7 +24,9 @@ function shortcut(name) {
   }).join(" ");
 }
 
-export default class NewMenu extends View {
+import { guardView } from "./lib/log.js";
+
+class NewMenu extends View {
   init(_props, cx) {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
@@ -73,3 +75,5 @@ export default class NewMenu extends View {
       .child(this.row("worktree-open", svg("mods/collie-chrome/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "collie-worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
   }
 }
+
+export default guardView(NewMenu, "collie-new-menu");
