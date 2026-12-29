@@ -59,11 +59,11 @@ describe("playbook verify", () => {
       workspaces: { verify: { folder: dir } },
     });
     await service.inboxCreate({ space: "verify", title: "runner task", brief: "check", kind: "build" });
-    // Nothing from an external system: the item is a person's input, the ready one the task layer's.
+    // Nothing from an external system: the item is a person's input, and nothing else is written
+    // before the Task itself reports ready.
     expect(service.ledger.inputs.filter((input) => !["human", "collie"].includes(input.source))).toHaveLength(0);
-    expect(service.ledger.inputs).toHaveLength(2);
+    expect(service.ledger.inputs).toHaveLength(1);
     expect(service.ledger.inputs[0].source).toBe("human");
-    expect(service.ledger.inputs[1].source).toBe("collie");
     expect(agent.calls[0]).toContain("--agent");
     expect(agent.calls[0]).toContain("codex");
     expect(agent.calls[0]).toContain("--model");

@@ -76,14 +76,17 @@ describe("collie inbox create", () => {
     expect(response.status).toBe(200);
     expect(response.body.decision_id).toMatch(/^dc_[0-9a-z]{8,32}$/);
     expect(response.body.item_ref).toBe("HAT-42");
-    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start", "show"]);
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start"]);
     const original = service.ledger.decisions.find((decision) => decision.actions.some((action: Json) => action.kind === "spawn_task"))!;
     const binding = service.ledger.decisions.find((decision) => decision.supersedes_ref === original.id)!;
     expect(original).toMatchObject({ origin: "human", run: { kind: "review", task_ref: null } });
     expect(original.playbook).toEqual({ name: "review", version: service.collaboration.playbook("review").version });
     expect(original.actions[0].spawn).toMatchObject({ title: "实现 collie item", base: "current", access: "read" });
     expect(binding).toMatchObject({ run: { kind: "review", task_ref: "HAT-42" }, supersedes_ref: original.id });
-    expect(service.ledger.receipts[0].decision_ref).toBe(binding.id);
+    expect(response.body.decision_id).toBe(binding.id);
+    // The Task's delivery is collected from the task lifecycle; creation does not hold the caller
+    // open until the Task reaches ready.
+    expect(service.ledger.receipts).toHaveLength(0);
     expect(new Set(service.ledger.decisions.map((decision) => decision.id)).size).toBe(service.ledger.decisions.length);
     for (const decision of service.ledger.decisions) {
       expect(decision).not.toHaveProperty("state");
@@ -95,9 +98,29 @@ describe("collie inbox create", () => {
     expect(existsSync(join(dir, "items"))).toBe(false);
     expect(service.ledger.inputs.find((message) => message.key.startsWith("human:item:"))).toMatchObject({ content: brief });
     const queue = await service.inboxSnapshot();
-    expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "ready" });
+    expect(queue.tasks[0]).toMatchObject({ ref: "HAT-42", state: "running" });
     expect(queue.requests).toEqual([]);
     expect(queue.decisions).toEqual([]);
+  });
+
+  test("inbox create builds the spawn Decision without waking the headless judge", async () => {
+    const dir = scratch();
+    const agent = fakeAgent();
+    let judged = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: agent.run }, workspaces: { collie: { folder: "/repo/collie" } },
+      decide: async () => {
+        judged += 1;
+        throw new Error("inbox create must not wake the judge");
+      },
+    });
+    const created = await service.inboxCreate({ space: "collie", title: "No judge", brief: "体", kind: "build" });
+    expect(judged).toBe(0);
+    expect(created.item_ref).toBe("HAT-42");
+    const decision = service.ledger.decisions.find((item) => item.id === created.decision_id)!;
+    expect(decision).toMatchObject({ decided_by: "system", run: { kind: "build", task_ref: "HAT-42" } });
+    expect(agent.calls.map((call) => call[0])).toEqual(["add", "start"]);
+    expect(service.ledger.receipts).toHaveLength(0);
   });
 
   test("invalid item input is rejected without spawning or writing Decisions", async () => {
@@ -173,7 +196,7 @@ describe("collie inbox create", () => {
       const [shownOut, shownCode] = await Promise.all([new Response(shown.stdout).text(), shown.exited]);
       expect(shownCode).toBe(0);
       expect(JSON.parse(shownOut)).toMatchObject({
-        decision_id: result.decision_id, item_ref: "HAT-42", task_ref: "HAT-42", task_state: "ready",
+        decision_id: result.decision_id, item_ref: "HAT-42", task_ref: "HAT-42", task_state: "running",
         kind: "build", decided_by: "system",
       });
       expect(JSON.parse(shownOut)).not.toHaveProperty("state");

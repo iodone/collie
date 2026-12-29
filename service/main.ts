@@ -1241,13 +1241,13 @@ export class CollieService {
     return completed.decision ?? decision;
   }
 
-  async #executeSpawn(decision: Json, dispatch: Dispatch, folder: string): Promise<Json> {
+  async #executeSpawn(decision: Json, dispatch: Dispatch, folder: string, awaitReceipt = true): Promise<Json> {
     const spawns = decision.actions.filter((action: Json) => action.kind === "spawn_task");
     if (!spawns.length) return decision;
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
     const existing = this.ledger.supersededBy("decision", decision.id).findLast((item) => item.run?.task_ref);
     if (existing) {
-      return this.#recoverTaskDecision(existing);
+      return awaitReceipt ? this.#recoverTaskDecision(existing) : existing;
     }
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
@@ -1326,12 +1326,16 @@ export class CollieService {
     });
     if (!bound) throw new Error("spawn completed without a Task binding");
     this.#tasks.set(spawned.ref, { ref: spawned.ref, space: spawned.space, folder: spawned.folder, state: "running" });
+    // Waiting for the Task to reach ready here held an interactive create open for the whole
+    // Task run (and timed out every client). The Receipt comes back through the task layer;
+    // a tick reconciles it when there is no caller left to hand it to.
+    if (!awaitReceipt) return bound;
     const receipt = await waitForHerdrReceipt(spawned, bound, this.#agentOptions());
     const completed = await this.acceptReceipt(bound.id, receipt, spawned.folder);
     return completed.decision ?? bound;
   }
 
-  async #executeResult(result: AssistantResult, dispatch: Dispatch, authorized = false, recovery = false): Promise<AssistantResult> {
+  async #executeResult(result: AssistantResult, dispatch: Dispatch, authorized = false, recovery = false, awaitReceipt = true): Promise<AssistantResult> {
     this.#notifyResult(result);
     if (result.dismissed) {
       // "This does not belong on the work surface": the lane closes, nothing is spawned, and the
@@ -1359,7 +1363,7 @@ export class CollieService {
         this.#projectIngress();
         return asked;
       }
-      decision = await this.#executeSpawn(decision, dispatch, located.folder);
+      decision = await this.#executeSpawn(decision, dispatch, located.folder, awaitReceipt);
     } else if (decision.run?.task_ref && decision.actions.length === 0) {
       const persistedReceipt = this.ledger.pointingAt("input", decision.id).at(-1) ?? null;
       if (persistedReceipt || recovery) {
@@ -1368,20 +1372,23 @@ export class CollieService {
       }
       const folder = await this.#taskFolder(decision);
       await this.#taskCommand(decision, "start");
-      const receipt = await waitForHerdrReceipt({
-        ref: decision.run.task_ref, folder, space: decision.space,
-        previousState: "ready",
-      }, decision, this.#agentOptions());
-      const completed = await this.acceptReceipt(decision.id, receipt, folder);
-      decision = completed.decision ?? decision;
+      if (awaitReceipt) {
+        const receipt = await waitForHerdrReceipt({
+          ref: decision.run.task_ref, folder, space: decision.space,
+          previousState: "ready",
+        }, decision, this.#agentOptions());
+        const completed = await this.acceptReceipt(decision.id, receipt, folder);
+        decision = completed.decision ?? decision;
+      }
     }
     return { ...result, decision };
   }
 
   /**
-   * Narrow item entry: a human (or its assistant) names space/title/brief and the
-   * kernel builds the Decision itself. No second LLM round, so a human message cannot
-   * double-judge; the Decision still goes through `coordinate` for schema + guard checks.
+   * Narrow item entry: a human (or its assistant) names space/title/brief/kind/playbook and
+   * the kernel's own rule builds the spawn Decision. No second LLM round — an explicit task
+   * creation must not wait on the headless Assistant — and the request returns once the Task
+   * is created and started: its Receipt is reconciled from the task lifecycle, not held here.
    */
   async inboxCreate(input: { space?: string; repodir?: string; title?: string; brief?: string; kind?: string; playbook?: string; key?: string }): Promise<Json> {
     const space = input.space;
@@ -1417,17 +1424,16 @@ export class CollieService {
     });
     this.ledger.append("input", message);
     const dispatch: Dispatch = { kind: "assistant", laneKey: laneKeyFor(message.object), space, input: message };
-    const judge = this.#judge(space);
     const result = await this.#coordinate(dispatch, {
       ledger: this.ledger, ruleset: this.#options.ruleset, catalog: this.collaboration.catalog(),
-      origin: "human", decided_by: judge.decided_by, policy: this.#policy(space),
+      origin: "human", decided_by: "system", policy: this.#policy(space),
       spaceNote: `新建 item：${title}`,
       playbook: { name: playbook.name, version: playbook.version },
-      decide: judge.decide,
+      decide: async (job: Json) => this.#fallback(job),
       ...(this.#options.now ? { now: this.#options.now } : {}),
       ...(this.#options.rolePromptRef ? { rolePromptRef: this.#options.rolePromptRef } : {}),
     });
-    const executed = await this.#executeResult(result, dispatch);
+    const executed = await this.#executeResult(result, dispatch, false, false, false);
     const ended = this.#settled(executed.decision);
     const outcome = { decision_id: ended?.id ?? null, item_ref: ended?.run?.task_ref ?? null };
     return outcome;
