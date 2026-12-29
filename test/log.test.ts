@@ -131,6 +131,14 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at /Users/o'brien/Documents/app.js")).toBe("failed at app.js");
     expect(normalizeMessage("cannot read /Users/o'brien because it is gone")).toBe("cannot read ~ because it is gone");
     expect(normalizeMessage("open '/Users/o'brien/Documents/app.js'")).toBe("open 'app.js'");
+    expect(normalizeMessage("failed at /Users/john Do/Documents/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/john Read/Documents")).toBe("failed at Documents");
+    expect(normalizeMessage("failed at /Users/john Do")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/john Do Smith")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/josé garcía/Documents/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/josé garcía")).toBe("failed at ~");
+    const unicode = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/josé garcía/Documents/app.js:1:2)" });
+    expect(unicode.frames[0]).toBe("f@app.js");
     expect(normalizeMessage("see /var/www/Home/index.html")).toBe("see index.html");
     expect(normalizeMessage("failed /var/home/alice/app.js")).toBe("failed app.js");
     expect(normalizeMessage("open \\\\server\\share\\file.js")).toBe("open file.js");
@@ -542,6 +550,8 @@ describe("collie log", () => {
         error: { name: "Error", message: "failed at /Users/john smith and then", stack: "Error: failed at /Users/john smith and then\n    at f (/Users/john smith/Documents/app.js:1:2)" },
       },
       { source: "service", event: "thirteenth", msg: "open '/Users/o'brien/Documents/app.js'" },
+      { source: "service", event: "fourteenth", msg: "failed at /Users/john Do/Documents/app.js" },
+      { source: "service", event: "fifteenth", msg: "failed at /Users/josé garcía/Documents/app.js" },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -579,6 +589,8 @@ describe("collie log", () => {
     expect(byEvent.get("twelfth").msg).toBe("failed at ~ and then");
     expect(byEvent.get("twelfth").stack).toContain("at f (Documents/app.js:1:2)");
     expect(byEvent.get("thirteenth").msg).toBe("open 'app.js'");
+    expect(byEvent.get("fourteenth").msg).toBe("failed at app.js");
+    expect(byEvent.get("fifteenth").msg).toBe("failed at app.js");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {

@@ -93,8 +93,9 @@ function currentGuardContext() {
   if (asyncContext) return asyncContext;
   if (guardState.pending.length) {
     const mods = new Set(guardState.pending.map((entry) => entry?.mod));
-    if (mods.size === 1) return guardState.pending[guardState.pending.length - 1];
-    return { mod: "unknown" };
+    if (mods.size !== 1) return { mod: "unknown" };
+    if (guardState.pending.length > 1) return { mod: guardState.pending[0].mod };
+    return guardState.pending[0];
   }
   return guardState.fallback;
 }

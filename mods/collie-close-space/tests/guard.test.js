@@ -330,10 +330,16 @@ describe("the shared mod log guard", () => {
     try {
       let releaseA;
       let releaseB;
+      let releaseOne;
+      let releaseTwo;
       const gateA = new Promise((resolve) => { releaseA = resolve; });
       const gateB = new Promise((resolve) => { releaseB = resolve; });
+      const gateOne = new Promise((resolve) => { releaseOne = resolve; });
+      const gateTwo = new Promise((resolve) => { releaseTwo = resolve; });
       const waitA = () => gateA.then(() => undefined);
       const waitB = () => gateB.then(() => undefined);
+      const waitOne = () => gateOne.then(() => undefined);
+      const waitTwo = () => gateTwo.then(() => undefined);
       const firstA = guard(waitA, { mod: "collie-a", event: "loop" })();
       const secondA = guard(waitA, { mod: "collie-a", event: "loop" })();
       const otherB = otherMod.guard(waitB, { mod: "collie-b", event: "loop" })();
@@ -357,6 +363,22 @@ describe("the shared mod log guard", () => {
 
       releaseB();
       await otherB;
+      expect(shared.pending).toHaveLength(0);
+
+      const one = guard(waitOne, { mod: "collie-a", event: "one", task_ref: "COLL-1" })();
+      const two = guard(waitTwo, { mod: "collie-a", event: "two", task_ref: "COLL-2" })();
+      expect(shared.pending).toHaveLength(2);
+      state.execs = [];
+      const sameMod = new FakeElement();
+      sameMod.on_click(() => { throw new Error("same mod pending boom"); });
+      expect(() => sameMod.handler({}, {})).not.toThrow();
+      await settle();
+      expect(submitted(state.execs[0])).toMatchObject({
+        component: "mod:collie-a", event: "callback.on_click", task_ref: null,
+      });
+      releaseOne();
+      releaseTwo();
+      await Promise.all([one, two]);
       expect(shared.pending).toHaveLength(0);
     } finally {
       shared.als = savedAls;
