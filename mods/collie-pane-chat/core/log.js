@@ -42,18 +42,39 @@ export function shortPath(raw) {
   let parts = clean.split(/[\\/]+/).filter(Boolean);
   if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
   const home = parts.findIndex((part) => part === "Users" || part === "home");
-  if (home >= 0 && home + 1 < parts.length) parts = parts.slice(home + 2);
+  if (home >= 0 && home + 1 < parts.length) {
+    const rest = parts.slice(home + 2);
+    if (!rest.length) return "~";
+    parts = rest;
+  }
   return parts.slice(-2).join("/");
 }
 
-const PATH_START_RE = /^(?:file:\/\/)?(?:[A-Za-z]:)?[\\/]/;
-const looksLikePathStart = (token) => PATH_START_RE.test(token.replace(/^[("'`[]+/, ""));
+/** Index of an absolute path start inside a token (`/x`, `C:\x`, `file:///x`, `cwd=/x`, `open(/x)`),
+ *  skipping URL schemes like `https://host/path`. -1 when the token has none. */
+function pathStartIndex(token) {
+  for (let index = 0; index < token.length; index += 1) {
+    const rest = token.slice(index);
+    if (/^file:\/\/(?:[A-Za-z]:[\\/]|[\\/])/i.test(rest)) return index;
+    if (/^[A-Za-z]:[\\/]/.test(rest) && (index === 0 || !/[A-Za-z0-9_]$/.test(token.slice(0, index)))) return index;
+    if (rest[0] !== "/" && rest[0] !== "\\") continue;
+    if (rest[1] === "/" || rest[1] === "\\") continue;
+    const before = token.slice(0, index);
+    if (/[A-Za-z0-9_]$/.test(before)) continue;
+    if (/[\\/]$/.test(before)) continue;
+    if (/:\/$/.test(before)) continue;
+    return index;
+  }
+  return -1;
+}
+
 const pathComplete = (text) => {
   const core = text.replace(/[)\],;'"]+$/, "");
   if (/[\\/]$/.test(core)) return true;
   const last = core.split(/[\\/]/).pop() || "";
   return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
 };
+const quotesOpen = (text) => ["\"", "'", "`"].some((quote) => (text.split(quote).length - 1) % 2 === 1);
 
 /** Rewrite absolute paths inside free text, allowing spaces inside path segments: either the
  *  last two segments (stack lines) or only the file name (messages and fingerprints). */
@@ -66,23 +87,26 @@ function maskPaths(text, keepDir) {
     if (!short) return raw;
     return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
   };
-  let out = text.replace(/(["'`])([^"'`\n]*[\\/][^"'`\n]*)\1/g, (all, quote, inner) => (
-    quote + replacePath(inner) + quote
-  ));
-  const parts = out.split(/(\s+)/);
+  const parts = text.split(/(\s+)/);
   const result = [];
   for (let index = 0; index < parts.length; index += 1) {
     const token = parts[index];
-    if (/^\s*$/.test(token) || !looksLikePathStart(token)) { result.push(token); continue; }
+    if (/^\s*$/.test(token)) { result.push(token); continue; }
+    const start = pathStartIndex(token);
+    if (start < 0) { result.push(token); continue; }
+    const prefix = token.slice(0, start);
     let combined = token;
-    while (!pathComplete(combined)) {
+    while (!pathComplete(combined) || quotesOpen(combined)) {
       const sep = parts[index + 1];
       const next = parts[index + 2];
-      if (!next || looksLikePathStart(next) || !/(?:[\\/.]|:\d)/.test(next)) break;
+      if (!next) break;
+      if (!quotesOpen(combined)) {
+        if (pathStartIndex(next) >= 0 || !/(?:[\\/.]|:\d)/.test(next)) break;
+      }
       combined += sep + next;
       index += 2;
     }
-    result.push(replacePath(combined));
+    result.push(prefix + replacePath(combined.slice(start)));
   }
   return result.join("");
 }
@@ -91,9 +115,12 @@ function normalizeLocation(location) {
   const loc = stripAnsi(location).trim();
   const suffix = /(:\d+(?::\d+)?)$/.exec(loc)?.[1] ?? "";
   const bare = suffix ? loc.slice(0, -suffix.length) : loc;
-  if (/[\\/]/.test(bare)) {
+  const start = pathStartIndex(bare);
+  if (start === 0) {
     const short = shortPath(bare);
     if (short) return short + suffix;
+  } else if (start > 0) {
+    return maskPaths(bare, false) + suffix;
   }
   return bare + suffix;
 }

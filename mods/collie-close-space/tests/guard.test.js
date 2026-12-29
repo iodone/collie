@@ -74,8 +74,19 @@ describe("the shared mod log guard", () => {
     expect(spool.slice(0, 2)).toEqual(["sh", "-c"]);
     expect(spool[4]).toBe("/home/tester/.local/state/collie/logs/incoming");
     expect(JSON.parse(spool[5])).toEqual(submitted(state.execs[0]));
+    expect(spool[6]).toMatch(/\.json$/);
+    expect(spool[7]).toBe("500");
     expect(spool[5]).not.toContain("\n");
     expect(JSON.parse(spool[5])).toMatchObject({ source: "crash", error_class: "Error", event: "tick" });
+
+    const previous = process.env.COLLIE_STATE_DIR;
+    process.env.COLLIE_STATE_DIR = "/tmp/custom-collie-state";
+    state.execs = [];
+    guard(() => { throw new Error("custom state 56"); }, { mod: "collie-demo", event: "tick" })();
+    await settle();
+    expect(state.execs[1][4]).toBe("/tmp/custom-collie-state/logs/incoming");
+    if (previous === undefined) delete process.env.COLLIE_STATE_DIR;
+    else process.env.COLLIE_STATE_DIR = previous;
     state.mode = "up";
   });
 
@@ -237,6 +248,21 @@ describe("the shared mod log guard", () => {
     const record = submitted(state.execs[0]);
     expect(record).toMatchObject({ source: "crash", error_class: "Error", event: "run.spawn" });
     expect(record.msg).toContain("late field spawn");
+  });
+
+  test("lifecycle methods inherited from a base class are guarded", async () => {
+    state.execs = [];
+    class BaseView extends Object {
+      update() { throw new Error("inherited update 8"); }
+    }
+    class ChildView extends BaseView {
+      render() { return new FakeElement(); }
+    }
+    const Guarded = guardView(ChildView, "collie-demo");
+    const view = new Guarded();
+    expect(() => view.update()).toThrow("inherited update 8");
+    await settle();
+    expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "update" });
   });
 
   test("InputState and TextareaState .on handlers are guarded, including their cx", async () => {

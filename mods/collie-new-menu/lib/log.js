@@ -27,7 +27,18 @@ const CLI = () => {
   const base = app || `${homeDir().replace(/\/+$/, "")}/.config/herdr-app`;
   return `${base}/bin/collie`;
 };
-const INCOMING = () => `${homeDir().replace(/\/+$/, "")}/.local/state/collie/logs/incoming`;
+const INCOMING_MAX = 500;
+const stateHome = () => {
+  const env = typeof process !== "undefined" ? process.env : undefined;
+  const chosen = env?.COLLIE_STATE_DIR || env?.HERDR_INBOX_STATE;
+  if (chosen) {
+    const value = String(chosen);
+    const expanded = value.startsWith("~") ? `${homeDir().replace(/\/+$/, "")}${value.slice(1)}` : value;
+    return expanded.replace(/\/+$/, "");
+  }
+  return `${homeDir().replace(/\/+$/, "")}/.local/state/collie`;
+};
+const INCOMING = () => `${stateHome()}/logs/incoming`;
 const execFile = (...args) => {
   if (typeof herdr.exec !== "function") throw new Error("herdr exec is unavailable");
   return herdr.exec(...args);
@@ -122,7 +133,8 @@ export async function deliver(record) {
     const name = `${Date.now()}-${Math.floor(Math.random() * 1e9).toString(36)}-${Math.random().toString(16).slice(2, 10)}.json`;
     // Write a temp file in the same folder and rename it, so the service's merge never sees a
     // half-written record.
-    const result = await execFile("sh", ["-c", 'mkdir -p "$1" && printf "%s\\n" "$2" > "$1/.tmp-$3" && mv -f "$1/.tmp-$3" "$1/$3"', "x", dir, payload, name]);
+    const script = 'mkdir -p "$1" && [ "$(ls -A "$1" 2>/dev/null | wc -l | tr -d " ")" -lt "$4" ] && printf "%s\\n" "$2" > "$1/.tmp-$3" && mv -f "$1/.tmp-$3" "$1/$3"';
+    const result = await execFile("sh", ["-c", script, "x", dir, payload, name, String(INCOMING_MAX)]);
     if (result && result.code === 0) return true;
   } catch {
     /* count the drop below */
@@ -268,6 +280,7 @@ const HANDLER_METHODS = [
   "on_key_down", "on_key_up", "on_modifiers_changed", "on_mouse_down", "on_mouse_up",
   "on_window_mouse_up", "on_mouse_down_out", "on_drop", "on_scroll_wheel", "on_pinch",
   "on_action", "on_item_click", "on_item_mouse_down", "on_change", "on_step", "on_open_change",
+  "on_item_secondary_click",
   "on_confirm", "on_dismiss", "on_resize", "on_token_click", "on_token_hover", "on_link_click",
   "on_selection_change",
 ];
@@ -279,6 +292,7 @@ const ELEMENT_GUARDED = Symbol.for("collie.log.elementGuarded");
 // build so every state that comes back registers its handlers inside guard() — with the cx
 // argument guarded too — attributed to the context that created it.
 const STATE_NEW_ORIGINAL = Symbol.for("collie.log.stateNewOriginal");
+const stateContexts = new WeakMap();
 function wrapStateCtor(ctor) {
   if (!ctor || typeof ctor.new !== "function") return;
   const original = ctor.new[STATE_NEW_ORIGINAL] ?? ctor.new;
@@ -287,13 +301,14 @@ function wrapStateCtor(ctor) {
     const state = original.apply(this, args);
     try {
       if (state && (typeof state === "object" || typeof state === "function") && typeof state.on === "function") {
+        stateContexts.set(state, guardState.stack[guardState.stack.length - 1] ?? guardState.fallback);
         const originalOn = state.on;
         Object.defineProperty(state, "on", {
           configurable: true,
           writable: true,
           value: function guardedStateOn(event, handler) {
             if (typeof handler !== "function") return originalOn.call(this, event, handler);
-            const base = guardState.stack[guardState.stack.length - 1] ?? guardState.fallback;
+            const base = guardState.stack[guardState.stack.length - 1] ?? stateContexts.get(this) ?? guardState.fallback;
             const ctx = { ...base, event: `${base.event ?? "input"}.on:${String(event)}` };
             return originalOn.call(this, event, guard(handler, ctx));
           },
@@ -305,7 +320,11 @@ function wrapStateCtor(ctor) {
   wrapped[STATE_NEW_ORIGINAL] = original;
   try { ctor.new = wrapped; } catch { /* a frozen host export keeps its own constructor */ }
 }
-for (const name of ["InputState", "TextareaState", "EditorState"]) wrapStateCtor(gpuiBase?.[name]);
+for (const state of [gpuiBase, gpuiKit]) {
+  for (const name of ["InputState", "TextareaState", "EditorState", "CalendarState", "SliderState", "OtpState", "DockArea"]) {
+    wrapStateCtor(state?.[name]);
+  }
+}
 
 function elementProto() {
   if (guardState.proto) return guardState.proto;
@@ -326,7 +345,7 @@ function installElementGuard() {
   if (guardState.installed) return guardState.proto;
   const proto = elementProto();
   if (!proto) return null;
-  guardState.installed = true;
+  let patched = 0;
   for (const name of HANDLER_METHODS) {
     const original = proto[name];
     if (typeof original !== "function" || original[ELEMENT_GUARDED]) continue;
@@ -337,7 +356,7 @@ function installElementGuard() {
       return original.apply(this, wrappedArgs);
     };
     wrapped[ELEMENT_GUARDED] = true;
-    proto[name] = wrapped;
+    try { proto[name] = wrapped; patched += 1; } catch { /* a frozen host prototype keeps its method */ }
   }
   for (const name of SYNC_CALLBACK_METHODS) {
     const original = proto[name];
@@ -351,8 +370,9 @@ function installElementGuard() {
       return original.apply(this, wrappedArgs);
     };
     wrapped[ELEMENT_GUARDED] = true;
-    proto[name] = wrapped;
+    try { proto[name] = wrapped; patched += 1; } catch { /* a frozen host prototype keeps its method */ }
   }
+  guardState.installed = patched > 0 || HANDLER_METHODS.every((name) => typeof proto[name] === "function" && proto[name][ELEMENT_GUARDED]);
   return proto;
 }
 
@@ -390,7 +410,13 @@ export function guardView(Base, mod, extra = {}) {
   }
   const lifecycle = ["init", "update", "render", "cleanup", "close"];
   for (const name of lifecycle) {
-    const original = Base.prototype[name];
+    let original = null;
+    for (let proto = Base.prototype; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+      if (Object.prototype.hasOwnProperty.call(proto, name) && typeof proto[name] === "function") {
+        original = proto[name];
+        break;
+      }
+    }
     if (typeof original !== "function") continue;
     const guardedOriginal = guard(original, { ...context, event: name }, { rethrow: true });
     Object.defineProperty(Guarded.prototype, name, {

@@ -100,10 +100,17 @@ describe("the one log record shape", () => {
     expect(spaced.frames[0]).toBe("runTask@main.js");
     expect(normalizeMessage("ENOENT: open '/Users/alice/My Documents/app.js'")).toBe("ENOENT: open 'app.js'");
     expect(normalizeMessage("failed to open /Users/alice/My Documents/app.js for reading")).toBe("failed to open app.js for reading");
+    expect(normalizeMessage("failed cwd=/Users/alice/proj")).toBe("failed cwd=proj");
+    expect(normalizeMessage("spawn --root=/Users/alice")).toBe("spawn --root=~");
+    expect(normalizeMessage("failed open(/Users/alice/My Documents/app.js)")).toBe("failed open(app.js)");
+    expect(normalizeMessage("see https://example.com/users/alice/app.js")).toBe("see https://example.com/users/alice/app.js");
 
     const shallow = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/alice/app.js:1:2)" });
     expect(shallow.stack).not.toContain("alice");
     expect(shallow.frames[0]).toBe("f@app.js");
+    const exactHome = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (/Users/alice:1:2)" });
+    expect(exactHome.stack).not.toContain("alice");
+    expect(exactHome.stack).toContain("(<home>:1:2)".replace("<home>", "~"));
 
     const windows = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at f (C:\\Users\\Alice\\My App\\main.js:4:2)" });
     expect(windows.stack).not.toContain("Alice");
@@ -112,6 +119,8 @@ describe("the one log record shape", () => {
     const second = normalizeError(stackError("boom", "/Users/bob/Other Checkout/app/main.js", 91));
     expect(fingerprintOf({ error_class: "Error", frames: second.frames, source: "crash" }))
       .toBe(fingerprintOf({ error_class: "Error", frames: first.frames, source: "crash" }));
+    expect(fingerprintOf({ error_class: "Error", message: "failed cwd=/Users/alice/My Documents/app.js", source: "crash" }))
+      .toBe(fingerprintOf({ error_class: "Error", message: "failed cwd=/home/bob/Other/app.js", source: "crash" }));
   });
 });
 
@@ -339,18 +348,20 @@ describe("collie log", () => {
     const base = scratch();
     const stateDir = join(base, "from-service");
     mkdirSync(stateDir, { recursive: true });
-    const stack = "Error: boom 7\n    at runTask (/Users/alice/My Documents/app/main.js:10:13)";
+    const stack = "Error: failed cwd=/Users/alice/proj\n    at runTask (/Users/alice/My Documents/app/main.js:10:13)\n    at /Users/alice:2:1";
     const result = await cli(["log", "write", "--json", JSON.stringify({
-      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "boom 7",
+      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "failed open(/Users/alice/My Documents/app.js)",
     })], { HOME: join(base, "empty-home"), HERDR_INBOX_STATE: stateDir });
     expect(result.code).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ written: 1, destination: "incoming" });
     const incoming = readdirSync(join(stateDir, "logs", "incoming"));
     const record = lines(readFileSync(join(stateDir, "logs", "incoming", incoming[0]), "utf8"))[0];
     expect(record.stack).not.toContain("alice");
-    expect(record.stack).not.toContain("My Documents");
+    expect(record.stack).not.toContain("/Users");
+    expect(record.stack).toContain("cwd=proj");
+    expect(record.stack).toContain("at ~:2:1");
     const expected = buildRecord({
-      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "boom 7",
+      source: "crash", event: "unhandledRejection", level: "error", error_class: "Error", stack, msg: "failed open(/Users/alice/My Documents/app.js)",
     }, { version: "unknown", pid: null, os: null, surface: "cli" });
     expect(record.fingerprint).toBe(expected.fingerprint);
     expect(record.stack).toBe(expected.stack);

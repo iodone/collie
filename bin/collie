@@ -818,17 +818,35 @@ const logShortPath = (raw: string): string => {
   let parts = clean.split(/[\\/]+/).filter(Boolean);
   if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
   const home = parts.findIndex((part) => part === "Users" || part === "home");
-  if (home >= 0 && home + 1 < parts.length) parts = parts.slice(home + 2);
+  if (home >= 0 && home + 1 < parts.length) {
+    const rest = parts.slice(home + 2);
+    if (!rest.length) return "~";
+    parts = rest;
+  }
   return parts.slice(-2).join("/");
 };
-const LOG_PATH_START_RE = /^(?:file:\/\/)?(?:[A-Za-z]:)?[\\/]/;
-const logLooksLikePathStart = (token: string): boolean => LOG_PATH_START_RE.test(token.replace(/^[("'`[]+/, ""));
+const logPathStartIndex = (token: string): number => {
+  for (let index = 0; index < token.length; index += 1) {
+    const rest = token.slice(index);
+    if (/^file:\/\/(?:[A-Za-z]:[\\/]|[\\/])/i.test(rest)) return index;
+    if (/^[A-Za-z]:[\\/]/.test(rest) && (index === 0 || !/[A-Za-z0-9_]$/.test(token.slice(0, index)))) return index;
+    if (rest[0] !== "/" && rest[0] !== "\\") continue;
+    if (rest[1] === "/" || rest[1] === "\\") continue;
+    const before = token.slice(0, index);
+    if (/[A-Za-z0-9_]$/.test(before)) continue;
+    if (/[\\/]$/.test(before)) continue;
+    if (/:\/$/.test(before)) continue;
+    return index;
+  }
+  return -1;
+};
 const logPathComplete = (text: string): boolean => {
   const core = text.replace(/[)\],;'"]+$/, "");
   if (/[\\/]$/.test(core)) return true;
   const last = core.split(/[\\/]/).pop() || "";
   return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
 };
+const logQuotesOpen = (text: string): boolean => ["\"", "'", "`"].some((quote) => (text.split(quote).length - 1) % 2 === 1);
 const logMaskPaths = (text: string, keepDir: boolean): string => {
   const replacePath = (raw: string): string => {
     const match = /^([\s\S]*?)([)\],;'"]*)$/.exec(raw)!;
@@ -838,23 +856,26 @@ const logMaskPaths = (text: string, keepDir: boolean): string => {
     if (!short) return raw;
     return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
   };
-  const quoted = text.replace(/(["'`])([^"'`\n]*[\\/][^"'`\n]*)\1/g, (_all, quote: string, inner: string) => (
-    quote + replacePath(inner) + quote
-  ));
-  const parts = quoted.split(/(\s+)/);
+  const parts = text.split(/(\s+)/);
   const result: string[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     const token = parts[index];
-    if (/^\s*$/.test(token) || !logLooksLikePathStart(token)) { result.push(token); continue; }
+    if (/^\s*$/.test(token)) { result.push(token); continue; }
+    const start = logPathStartIndex(token);
+    if (start < 0) { result.push(token); continue; }
+    const prefix = token.slice(0, start);
     let combined = token;
-    while (!logPathComplete(combined)) {
+    while (!logPathComplete(combined) || logQuotesOpen(combined)) {
       const sep = parts[index + 1];
       const next = parts[index + 2];
-      if (!next || logLooksLikePathStart(next) || !/(?:[\\/.]|:\d)/.test(next)) break;
+      if (!next) break;
+      if (!logQuotesOpen(combined)) {
+        if (logPathStartIndex(next) >= 0 || !/(?:[\\/.]|:\d)/.test(next)) break;
+      }
       combined += sep + next;
       index += 2;
     }
-    result.push(replacePath(combined));
+    result.push(prefix + replacePath(combined.slice(start)));
   }
   return result.join("");
 };
@@ -862,9 +883,12 @@ const logNormalizeLocation = (location: string): string => {
   const loc = noAnsi(location).trim();
   const suffix = /(:\d+(?::\d+)?)$/.exec(loc)?.[1] ?? "";
   const bare = suffix ? loc.slice(0, -suffix.length) : loc;
-  if (/[\\/]/.test(bare)) {
+  const start = logPathStartIndex(bare);
+  if (start === 0) {
     const short = logShortPath(bare);
     if (short) return short + suffix;
+  } else if (start > 0) {
+    return logMaskPaths(bare, false) + suffix;
   }
   return bare + suffix;
 };
