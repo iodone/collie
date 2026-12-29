@@ -2830,6 +2830,9 @@ class Chat extends View {
     this.currentIndexes = new Map(keys.map((key, index) => [key, index]));
     this.sizes = new Array(rows.length);
     this.rowOffsets = new Array(rows.length + 1);
+    // Offsets are cumulative from zero; leaving index 0 undefined turns every offset into NaN,
+    // so rowAt() falls back to row 0 while the window is pinned to the bottom and nothing shows.
+    this.rowOffsets[0] = 0;
     for (let i = 0; i < rows.length; i++) {
       const measured = this.measuredHeight(keys[i], this.estimates?.get(keys[i]));
       const guess = this.guess(rows[i]);
