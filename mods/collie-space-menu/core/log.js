@@ -77,16 +77,19 @@ function isHomeNamePart(value) {
 
 function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const token = tokens[index];
+  const prev = tokens[index - 1];
+  const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
+  if (prevProse && (/^\p{Ll}/u.test(token.value) || /^\p{N}/u.test(token.value))) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
+  if (prevProse) return false;
   const next = tokens[index + 1];
   if (!next) {
     if (!delimiterAfter || pathClosed) return true;
     return tokens.every((entry) => !/^\p{Ll}/u.test(entry.value));
   }
   if (isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value)) return true;
-  if (!tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value))) return false;
-  return /^\p{Ll}/u.test(next.value) && !HOME_PATH_START_RE.test(next.value);
+  return tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value));
 }
 
 function pathShapedToken(value) {
