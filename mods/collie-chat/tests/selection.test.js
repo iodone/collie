@@ -14,13 +14,14 @@ mock.module("herdr", () => ({
 
 // A chainable element that keeps its children, so a row's rendered tree can be walked.
 function node(kind = "div", meta = {}) {
+  const kids = [];
   const el = {
-    kind, meta, children: [], calls: {},
-    id(value) { el.meta.id = value; return el; },
-    child(c) { if (c !== undefined && c !== null) el.children.push(c); return el; },
-    children(list) { for (const c of list ?? []) if (c !== undefined && c !== null) el.children.push(c); return el; },
+    kind, meta, kids, calls: {},
+    id(value) { el.meta.id = value; return proxy; },
+    child(c) { if (c !== undefined && c !== null) kids.push(c); return proxy; },
+    children(list) { for (const c of list ?? []) if (c !== undefined && c !== null) kids.push(c); return proxy; },
   };
-  return new Proxy(el, {
+  const proxy = new Proxy(el, {
     get(target, prop) {
       if (prop in target) return target[prop];
       if (prop === "then") return undefined;
@@ -30,11 +31,12 @@ function node(kind = "div", meta = {}) {
         if (prop === "on_selection_change") target.meta.onSelectionChange = args[0];
         if (prop === "on_click") target.meta.onClick = args[0];
         if (prop === "on_mouse_down") target.meta.onMouseDown = args[0];
-        if (prop === "when") { const [cond, fn] = args; if (cond) return fn(target) ?? target; }
-        return target;
+        if (prop === "when") { const [cond, fn] = args; if (cond) return fn(proxy) ?? proxy; }
+        return proxy;
       };
     },
   });
+  return proxy;
 }
 
 const TextView = {
@@ -60,7 +62,7 @@ mock.restore();
 function textViews(value, out = []) {
   if (!value || typeof value !== "object") return out;
   if (value.kind === "textview") out.push(value);
-  for (const child of value.children ?? []) textViews(child, out);
+  for (const child of value.kids ?? []) textViews(child, out);
   return out;
 }
 
@@ -70,7 +72,8 @@ function chatFor(rows = [], extra = {}) {
   return Object.assign(Object.create(Chat.prototype), {
     width: 600, sizes: rows.map(() => 100), rowOffsets: offsets, offsetPrefix: rows.length,
     totalHeight: rows.length * 100, currentRows: rows, scrollTop: null, scrollTarget: null,
-    wheelAt: 0, pinned: false, listH: 400, selection: null, opened: new Set(), results: new Map(),
+    wheelAt: 0, pinned: false, listH: 400, selection: null, lastSelection: null, revealTried: null,
+    press: null, opened: new Set(), results: new Map(),
     scroll: { offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 600, height: 400 }) },
     loadResults: noop, hitBar: () => null, findMark: (text) => text, mentionsIn: (text) => text,
     ...extra,
@@ -81,7 +84,7 @@ describe("text selection in the transcript", () => {
   test("a row's settled selection is remembered; null clears only its own", () => {
     const chat = chatFor();
     chat.noteSelection("a:0", { text: "hello", range: { start: 0, end: 5 } });
-    expect(chat.selection).toEqual({ rowId: "a:0", text: "hello", range: { start: 0, end: 5 } });
+    expect(chat.selection).toEqual({ rowId: "a:0", text: "hello" });
     chat.noteSelection("a:0", null);
     expect(chat.selection).toBeNull();
     chat.noteSelection("a:0", { text: "hello" });
@@ -95,7 +98,7 @@ describe("text selection in the transcript", () => {
     const chat = chatFor();
     chat.noteSelection("a:0", { text: "first" });
     chat.noteSelection("a:1", { text: "second" });
-    expect(chat.selection).toEqual({ rowId: "a:1", text: "second", range: null });
+    expect(chat.selection).toEqual({ rowId: "a:1", text: "second" });
   });
 
   test("code blocks render as selectable TextViews with selection handlers", () => {
@@ -108,9 +111,15 @@ describe("text selection in the transcript", () => {
     expect(views[0].meta.markdown).toContain("const y = 2;");
     expect(typeof views[0].meta.onSelectionChange).toBe("function");
     views[0].meta.onSelectionChange({ text: "const y = 2;", range: { start: 31, end: 43 } }, {});
-    expect(chat.selection).toEqual({ rowId: "a:c0", text: "const y = 2;", range: { start: 31, end: 43 } });
+    expect(chat.selection).toEqual({ rowId: "a:c0", text: "const y = 2;" });
     views[0].meta.onSelectionChange(null, {});
     expect(chat.selection).toBeNull();
+  });
+
+  test("code fences keep an odd info string inside the fence", () => {
+    const chat = chatFor();
+    const views = textViews(chat.rowBare({ kind: "code", id: "a:c0", lang: "js`\nmore", code: "x" }, {}, "v1-"));
+    expect(views[0].meta.markdown.startsWith("```jsmore\n")).toBe(true);
   });
 
   test("measuring copies stay selectable without registering handlers", () => {
@@ -146,14 +155,57 @@ describe("text selection in the transcript", () => {
     expect(written[2]).toBe("const x = 1;\nconst y = 2;");
   });
 
+  test("a right-click still copies the selection if the view cleared it on press", () => {
+    const rows = [{ kind: "agent", id: "a:0", text: "whole message" }];
+    const written = [];
+    const cx = { write_to_clipboard: (text) => written.push(text), timer: { after: noop }, notify: noop };
+    const chat = chatFor(rows);
+    chat.noteSelection("a:0", { text: "selected words" });
+    chat.noteSelection("a:0", null);
+    expect(chat.selection).toBeNull();
+    chat.copyRow("a:0", rows, cx);
+    expect(written).toEqual(["selected words"]);
+    chat.lastSelection = null;
+    chat.copyRow("a:0", rows, cx);
+    expect(written[1]).toBe("whole message");
+  });
+
+  test("a settled selection marks the current press as a drag", () => {
+    const chat = chatFor();
+    chat.press = { x: 0, y: 0, dragged: false };
+    chat.noteSelection("a:0", { text: "picked" });
+    expect(chat.press.dragged).toBe(true);
+    chat.press.dragged = false;
+    chat.noteSelection("a:0", { text: "picked" });
+    expect(chat.press.dragged).toBe(false);
+  });
+
   test("a drag over text does not count as a row click", () => {
+    const rows = [{ kind: "brief", id: "b1", text: "hello" }];
+    const cx = { notify: noop };
+    const chat = chatFor(rows, { opened: new Set(["b1"]) });
+    chat.press = { x: 10, y: 10, dragged: true };
+    chat.clickRow("b1", rows, cx, [100]);
+    expect(chat.opened.has("b1")).toBe(true);
+    chat.press = { x: 10, y: 10, dragged: false };
+    chat.clickRow("b1", rows, cx, [100]);
+    expect(chat.opened.has("b1")).toBe(false);
+  });
+
+  test("a slightly moved press still toggles a collapsed brief", () => {
+    const rows = [{ kind: "brief", id: "b1", text: "hello" }];
+    const cx = { notify: noop };
+    const chat = chatFor(rows);
+    chat.press = { x: 10, y: 10, dragged: true };
+    chat.clickRow("b1", rows, cx, [100]);
+    expect(chat.opened.has("b1")).toBe(true);
+  });
+
+  test("a slightly moved press still activates a control row", () => {
     const rows = [{ kind: "tools", id: "t1", steps: [{ id: "s", line: "Ran" }] }];
     const cx = { notify: noop };
     const chat = chatFor(rows);
     chat.press = { x: 10, y: 10, dragged: true };
-    chat.clickRow("t1", rows, cx, [100]);
-    expect(chat.opened.has("t1")).toBe(false);
-    chat.press = { x: 10, y: 10, dragged: false };
     chat.clickRow("t1", rows, cx, [100]);
     expect(chat.opened.has("t1")).toBe(true);
   });
@@ -187,16 +239,42 @@ describe("the transcript's visible window", () => {
     expect(win.exact).toBe(false);
   });
 
+  test("a reveal the scroll area refuses falls back to the buffered window", () => {
+    const chat = chatFor(rows, { scrollTarget: { id: "r5", center: true } });
+    let win = chat.transcriptWindow(rows, 300);
+    expect(win.exact).toBe(true);
+    // The native offset did not move: scroll_to_item() left it where it was.
+    win = chat.transcriptWindow(rows, 300);
+    expect(win.exact).toBe(false);
+    expect(win).toMatchObject({ start: 0, end: 3, renderStart: 0, renderEnd: 10, top: 0, height: 1000 });
+    expect(chat.scrollTarget).toBeNull();
+  });
+
+  test("a fresh request retries a refused reveal, while pinned following does not loop", () => {
+    const chat = chatFor(rows, { scrollTarget: { id: "r5", center: true, fresh: true } });
+    expect(chat.transcriptWindow(rows, 300).exact).toBe(true);
+    expect(chat.transcriptWindow(rows, 300).exact).toBe(false);
+    chat.scrollTarget = { id: "r5", center: true, fresh: true };
+    expect(chat.transcriptWindow(rows, 300).exact).toBe(true);
+    expect(chat.transcriptWindow(rows, 300).exact).toBe(false);
+
+    const pinned = chatFor(rows, { pinned: true, stick: true });
+    pinned.follow_bottom(rows);
+    expect(pinned.transcriptWindow(rows, 300).exact).toBe(true);
+    expect(pinned.transcriptWindow(rows, 300).exact).toBe(false);
+    expect(pinned.transcriptWindow(rows, 300).exact).toBe(false);
+  });
+
   test("following the newest or an anchor targets the row, not a stale index", () => {
     const chat = chatFor(rows, { pinned: true, stick: true });
     chat.follow_bottom(rows);
-    expect(chat.scrollTarget).toEqual({ bottom: true });
+    expect(chat.scrollTarget).toEqual({ bottom: true, fresh: true });
     let win = chat.transcriptWindow(rows, 300);
     expect(win).toMatchObject({ top: 700, height: 300, start: 7, end: 10, exact: true });
 
     const anchored = chatFor(rows, { reanchor: true, anchor: { id: "r3", until: Date.now() + 1000 } });
     anchored.follow_bottom(rows);
-    expect(anchored.scrollTarget).toEqual({ id: "r3" });
+    expect(anchored.scrollTarget).toEqual({ id: "r3", fresh: true });
     win = anchored.transcriptWindow(rows, 300);
     expect(win).toMatchObject({ top: 300, height: 300, start: 3, end: 6, exact: true });
   });

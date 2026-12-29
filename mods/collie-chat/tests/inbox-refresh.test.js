@@ -17,7 +17,7 @@ mock.module("herdr", () => ({
   closeOverlay: noop, layout: () => ({}), checking: () => false,
 }));
 mock.module("gpui-kit", () => ({ View: class {}, div: noop, svg: noop, image: noop }));
-mock.module("gpui-base", () => ({ v_flex: noop, h_flex: noop, TextareaState: class {}, Textarea: noop, Scrollbar: noop, VirtualListScrollHandle: class {}, TextView: { markdown: noop }, v_virtual_list: noop, InputState: class {}, Input: noop }));
+mock.module("gpui-base", () => ({ v_flex: noop, h_flex: noop, TextareaState: class {}, Textarea: noop, Scrollbar: noop, ScrollHandle: class {}, VirtualListScrollHandle: class {}, TextView: { markdown: noop }, v_virtual_list: noop, InputState: class {}, Input: noop }));
 
 const { default: Inbox } = await import("../inbox.js");
 mock.restore();

@@ -23,7 +23,7 @@
 // a day's line (Today, Yesterday, ...) goes where a new day starts.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, ScrollHandle, TextView, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
 import { client } from "./lib/collie-client.js";
@@ -76,7 +76,11 @@ const PAGE = 80;
 const KEEP = 2000;
 // The conversation's width at most, in px: lines stay readable in a wide pane.
 const COLUMN = 760;
+// Extra transcript rows drawn above and below the viewport, so the window follows a scroll.
+const TRANSCRIPT_PAD = 600;
 const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex" };
+// Rows whose own text can be drag-selected: a drag over them is not a row click.
+const TEXT_ROWS = new Set(["user", "pending", "agent", "brief", "think", "code", "ask"]);
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 // The role templates' folder on the machine a command runs on (sh -c prefix: $dir).
 const TEMPLATE = 'dir="$HOME/.config/herdr-core/templates"; ';
@@ -264,7 +268,14 @@ class Chat extends View {
     // whose height came out the same at the new width then stayed on its guess (squeezed).
     this.measureGen = 0;
     this.range = null;
-    this.scroll = VirtualListScrollHandle.new();
+    this.scroll = ScrollHandle.new();
+    this.scrollTop = 0;
+    this.scrollSeen = 0;
+    this.scrollTarget = null;
+    this.revealTried = null;
+    this.wheelAt = 0;
+    this.selection = null;
+    this.lastSelection = null;
     // Its placeholder is drawn by composer(): it changes while a card asks ("Reply instead…").
     this.box = TextareaState.new({ placeholder: "" });
     this.box.set_rows(1);
@@ -2000,7 +2011,7 @@ class Chat extends View {
     this.pinned = false;
     // A jump into a folded reply opens it.
     if (target.blk) this.unfolded.add(target.blk);
-    this.scroll.scroll_to_item(rows.indexOf(target), "center");
+    this.scrollTarget = { id: target.id, center: true, fresh: true };
     this.flash = { id: target.id, on: true };
   }
 
@@ -2376,15 +2387,88 @@ class Chat extends View {
   }
 
   // Keeps the newest row in view, once this render's rows (and their measured heights) are in.
+  // The next layout's transcriptWindow() turns this request into an exact scroll offset.
   follow_bottom(rows) {
     if (this.reanchor) {
       this.reanchor = false;
-      const i = this.anchor && Date.now() < this.anchor.until ? rows.findIndex((r) => r.id === this.anchor.id) : -1;
-      if (i >= 0) this.scroll.scroll_to_item(i, "top");
+      const id = this.anchor && Date.now() < this.anchor.until ? this.anchor.id : null;
+      if (id && rows.some((r) => r.id === id)) this.scrollTarget = { id, fresh: true };
     }
     if (!this.stick) return;
     this.stick = false;
-    if (this.pinned) this.scroll.scroll_to_bottom();
+    if (this.pinned) this.scrollTarget = { bottom: true, fresh: true };
+  }
+
+  // The row whose vertical extent contains `y`.
+  rowAt(y, count = this.currentRows?.length ?? 0) {
+    if (!count) return 0;
+    let lo = 0, hi = count - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.offsetAt(mid) <= y) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  // Where the transcript is scrolled to and the rows to draw: the visible range, the wider drawn
+  // window around it, and the exact top when a reveal was asked for. The plain scroll area draws
+  // only this window, so TextViews (and their selection handlers) live in a normal render pass.
+  transcriptWindow(rows, viewH) {
+    const count = rows.length;
+    const contentH = Math.max(0, this.totalHeight);
+    this.offsetAt(count);
+    const maxScroll = Math.max(0, contentH - viewH);
+    const native = Math.max(0, this.scroll?.offset?.().y ?? 0);
+    if (this.pinned && this.listH && !this.scrollTarget) this.scrollTarget = { bottom: true };
+    if (this.scrollTarget) {
+      const target = this.scrollTarget;
+      if (target.fresh) { this.revealTried = null; target.fresh = false; }
+      const want = target.bottom ? maxScroll : (() => {
+        const index = rows.findIndex((row) => row.id === target.id);
+        if (index < 0) return null;
+        const top = this.offsetAt(index);
+        return target.center
+          ? Math.max(0, Math.min(maxScroll, top + (this.sizes[index] ?? 0) / 2 - viewH / 2))
+          : Math.max(0, Math.min(maxScroll, top));
+      })();
+      if (want == null || Math.abs(native - want) <= 1) {
+        this.scrollTarget = null;
+        this.revealTried = null;
+      } else {
+        const key = `${target.bottom ? "bottom" : target.id}:${target.center ? "center" : "top"}@${Math.round(want)}`;
+        // scroll_to_item() leaves a fully visible child where it is. If the scroll area did not
+        // move to the requested offset, drop the reveal and draw the normal buffered window
+        // around where it actually is instead of pinning one viewport forever.
+        if (this.revealTried?.key === key && Math.abs(this.revealTried.native - native) <= 1) {
+          this.scrollTarget = null;
+          this.scrollTop = native;
+        } else {
+          this.revealTried = { key, native };
+          const height = Math.max(0, Math.min(viewH, contentH - want));
+          const start = count ? this.rowAt(want, count) : 0;
+          const end = count ? Math.min(count, this.rowAt(Math.max(0, Math.min(contentH - 1, want + viewH - 1)), count) + 1) : 0;
+          this.scrollTop = want;
+          this.scrollSeen = native;
+          this.range = { start, end };
+          return { start, end, renderStart: start, renderEnd: end, top: want, height, exact: true };
+        }
+      }
+    }
+    const now = Date.now();
+    if (this.scrollTop == null || now - (this.wheelAt ?? 0) > 150 || Math.abs(native - this.scrollTop) > viewH) this.scrollTop = native;
+    this.scrollTop = Math.max(0, Math.min(maxScroll, this.scrollTop));
+    this.scrollSeen = native;
+    const current = this.scrollTop;
+    const lo = Math.max(0, Math.min(current, native) - TRANSCRIPT_PAD);
+    const hi = Math.min(contentH, Math.max(current, native) + viewH + TRANSCRIPT_PAD);
+    const start = count ? this.rowAt(current, count) : 0;
+    const end = count ? Math.min(count, this.rowAt(Math.max(0, Math.min(contentH - 1, current + viewH - 1)), count) + 1) : 0;
+    const renderStart = count ? this.rowAt(lo, count) : 0;
+    const renderEnd = count ? Math.max(end, Math.min(count, this.rowAt(Math.max(0, Math.min(contentH - 1, hi)), count) + 1)) : 0;
+    this.range = { start, end };
+    const top = renderStart < count ? this.offsetAt(renderStart) : contentH;
+    const bottom = renderEnd < count ? this.offsetAt(renderEnd) : contentH;
+    return { start, end, renderStart, renderEnd, top, height: Math.max(0, bottom - top), exact: false };
   }
 
   // A full-size message instead of the conversation: finding it, not found, ended.
@@ -2597,7 +2681,7 @@ class Chat extends View {
     if (!this.unfolded.has(row.of)) { this.unfolded.add(row.of); return; }
     this.unfolded.delete(row.of);
     const i = rows.findIndex((r) => r.blk === row.of && r.kind !== "replyref");
-    if (i >= 0 && i <= (this.range?.start ?? 0)) this.scroll.scroll_to_item(i, "top");
+    if (i >= 0 && i <= (this.range?.start ?? 0) && rows[i]) this.scrollTarget = { id: rows[i].id, fresh: true };
   }
 
   // One even rhythm (DECISIONS, Chat > Spacing). Rows of one block sit as they are; at a
@@ -2851,12 +2935,12 @@ class Chat extends View {
       // accent's own text color on the full accent was too faint on light accents).
       div().max_w(most).px(12).py(8).rounded(12).bg(t.accent + "33").border_1().border_color(t.accent + "4d")
         .text_color(t.foreground).when(faded, (el) => el.opacity(0.55))
-        .child(TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(typed(this.mentionsIn(text))) || " ").selectable(true)));
+        .child(this.selectableMarkdown(`${pre}chat-md-${x.id}`, this.findMark(typed(this.mentionsIn(text))) || " ", x.id, pre)));
     const theirs = (text) => h_flex().w_full().justify_start().child(
       div().max_w(most).px(12).py(8).rounded(12).bg(t.raised).text_color(t.foreground)
         // Folded: only the lines that show (shownLines()), as their own view
-        .child(x.clip ? this.clipped(t.raised, x.clip, TextView.markdown(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))) || " ").selectable(true))
-          : TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(this.mentionsIn(text)) || " ").selectable(true)));
+        .child(x.clip ? this.clipped(t.raised, x.clip, this.selectableMarkdown(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))) || " ", x.id, pre))
+          : this.selectableMarkdown(`${pre}chat-md-${x.id}`, this.findMark(this.mentionsIn(text)) || " ", x.id, pre)));
     const fileLine = (label) => h_flex().gap(5).items_center().text_size(12).text_color(t.dim)
       .child(svg("mods/collie-chat/paperclip.svg").size(12).flex_none()).child(div().truncate().child(label));
     switch (x.kind) {
@@ -2912,7 +2996,7 @@ class Chat extends View {
               .child(div().flex_1().min_w(0).truncate().child(open ? "" : String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))
               .when(x.at > 1e12, (el) => el.child(div().flex_none().text_color(t.dim).child(clock(x.at)))))
             .when(open, (el) => el.child(h_flex().w_full().pl(26).pt(6).pb(2).child(div().max_w(most).px(12).py(8).rounded(12).bg(t.raised)
-              .text_size(13).text_color(t.foreground).child(TextView.markdown(`${pre}chat-brief-${x.id}`, x.text || " ").selectable(true))))), 12, 0);
+              .text_size(13).text_color(t.foreground).child(this.selectableMarkdown(`${pre}chat-brief-${x.id}`, x.text || " ", x.id, pre))))), 12, 0);
         }
         return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
@@ -2920,7 +3004,7 @@ class Chat extends View {
             .child(div().flex_none().text_color(t.muted).child(x.label))
             .when(!open && !x.bare, (el) => el.child(div().flex_1().min_w(0).truncate().child(String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))))
           .when(open, (el) => el.child(div().pl(18).pt(6).text_size(12.5).text_color(t.muted)
-            .child(TextView.markdown(`${pre}chat-brief-${x.id}`, literal(x.text) || " ").selectable(true)))), 12, 0);
+            .child(this.selectableMarkdown(`${pre}chat-brief-${x.id}`, literal(x.text) || " ", x.id, pre)))), 12, 0);
       }
       case "imgs":
         return col(h_flex().w_full().gap(THUMB_GAP).items_start().justify_end().when(Boolean(x.faded), (el) => el.opacity(0.55))
@@ -2934,7 +3018,7 @@ class Chat extends View {
             .child(div().flex_none().text_color(t.muted).child("Thinking"))
             .when(!open, (el) => el.child(div().flex_1().min_w(0).truncate().child(String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))))
           .when(open, (el) => el.child(div().pl(18).pt(6).text_size(12.5).text_color(t.muted)
-            .child(TextView.markdown(`${pre}chat-think-${x.id}`, x.text || " ").selectable(true)))), 12, 0);
+            .child(this.selectableMarkdown(`${pre}chat-think-${x.id}`, x.text || " ", x.id, pre)))), 12, 0);
       }
       case "agent":
         return pad(theirs(x.text));
@@ -2949,10 +3033,16 @@ class Chat extends View {
       case "code": {
         // folded, only the lines that show and one under the fade (as shownLines())
         const all = x.code.split("\n");
-        const lines = v_flex().w_full().flex_none().children((x.clip ? all.slice(0, Math.ceil(x.clip / 19) + 1) : all).map((l) => div().min_h(19).child(l || " ")));
+        const shown = (x.clip ? all.slice(0, Math.ceil(x.clip / 19) + 1) : all).join("\n");
+        // A fence longer than any backtick run in the code keeps the block intact.
+        const tick = Math.max(0, ...(shown.match(/`+/g) ?? []).map((s) => s.length));
+        const fence = "`".repeat(Math.max(3, tick + 1));
+        const info = String(x.lang || "").replace(/[`\r\n]/g, "").trim();
+        const block = this.selectableMarkdown(`${pre}chat-code-${x.id}`, `${fence}${info}\n${shown}\n${fence}`, x.id, pre)
+          .font_family(settings().font_family ?? "JetBrains Mono").text_size(12.5);
         return col(div().w_full().px(12).py(8).rounded_b(8).bg(t.surface).border_1().border_color(t.border).overflow_hidden()
           .font_family(settings().font_family ?? "JetBrains Mono").text_size(12.5).text_color(t.foreground)
-          .child(x.clip ? this.clipped(t.surface, x.clip, lines) : lines), 18, 0).pb(x.bot0 ? 0 : 6);
+          .child(x.clip ? this.clipped(t.surface, x.clip, block) : block), 18, 0).pb(x.bot0 ? 0 : 6);
       }
       case "queued":
         // In Claude Code's own queue (#662): "Queued · it reads it at its next step", and Send now (clickRow()):
@@ -3002,7 +3092,7 @@ class Chat extends View {
         return pad(v_flex().w_full().gap(4).px(12).py(10).rounded(10).border_1().border_color(t.border)
           .child(div().text_size(12).font_medium().text_color(x.closed ? t.dim : t.blocked)
             .child(x.closed === "answered" ? WORDS.askedAnswered : x.closed ? WORDS.askedClosed : WORDS.asked))
-          .child(div().text_color(x.closed ? t.muted : t.foreground).child(TextView.markdown(`${pre}chat-md-${x.id}`, x.text).selectable(true))));
+          .child(div().text_color(x.closed ? t.muted : t.foreground).child(this.selectableMarkdown(`${pre}chat-md-${x.id}`, x.text, x.id, pre))));
       case "error":
         return pad(div().w_full().text_size(12.5).text_color(t.blocked).child(x.text));
       case "tools": {
@@ -3031,15 +3121,43 @@ class Chat extends View {
       .child(v_flex().absolute().left(0).right(0).bottom(0).children(fade.map((o) => div().w_full().h(8).bg(bg).opacity(o))));
   }
 
-  // A secondary press on a row: its words to the clipboard. Rows inside the transcript's virtual
-  // list take no handlers, so a text selection cannot start there; this copies a message without
-  // hunting for its band's icon. A reply copies its whole text, a code block its code.
+  // A settled text selection in one row: remembered for right-click and for copying after the
+  // row scrolls out of the drawn window. `null` only clears the row that owned the selection.
+  noteSelection(rowId, selection) {
+    const text = typeof selection?.text === "string" ? selection.text : "";
+    if (!text.trim()) {
+      if (this.selection?.rowId === rowId) this.selection = null;
+      return;
+    }
+    const same = this.selection?.rowId === rowId && this.selection.text === text;
+    this.selection = { rowId, text };
+    // A right press may clear the view's selection before copyRow() sees it; keep the row's
+    // latest selection until the next left press or a newer selection elsewhere.
+    this.lastSelection = { rowId, text };
+    // A new settled selection means this press was a drag, not a click on the row; a view
+    // re-reporting the same selection does not consume the press.
+    if (!same && this.press) this.press.dragged = true;
+  }
+
+  // A selectable Markdown view: a settled selection names its row. The offscreen measuring
+  // copies (ids starting with m-) stay selectable but register no handler.
+  selectableMarkdown(id, markdown, rowId, pre = "") {
+    const view = TextView.markdown(id, markdown).selectable(true);
+    if (String(pre).startsWith("m-")) return view;
+    return view.on_selection_change((selection) => this.noteSelection(rowId, selection));
+  }
+
+  // A secondary press on a row: its words to the clipboard, or the text selected in it. This
+  // copies a message without hunting for its band's icon. A reply copies its whole text, a
+  // code block its code.
   copyRow(key, rows, cx) {
     const row = rows.find((r) => r.id === key);
-    const text = row?.bar?.target ?? row?.code ?? (typeof row?.text === "string" ? row.text : "");
+    const chosen = this.selection?.rowId === key ? this.selection.text
+      : this.lastSelection?.rowId === key ? this.lastSelection.text : null;
+    const text = chosen || row?.bar?.target || row?.code || (typeof row?.text === "string" ? row.text : "");
     if (!text) return;
-    this.copy(text, row.bar?.id ?? row.id, cx);
-    toast({ title: "Copied", body: `${text.split("\n").length} lines`, level: "info" });
+    this.copy(text, row?.bar?.id ?? row?.id ?? key, cx);
+    toast({ title: "Copied", body: chosen ? "Selected text" : `${text.split("\n").length} lines`, level: "info" });
     cx.notify();
   }
 
@@ -3047,6 +3165,8 @@ class Chat extends View {
   clickRow(key, rows, cx, sizes) {
     const row = rows.find((r) => r.id === key);
     if (!row) return;
+    const selectable = row.kind === "brief" || row.kind === "think" ? this.opened.has(row.id) : TEXT_ROWS.has(row.kind);
+    if (this.press?.dragged && selectable) return; // selecting text is not a click on the row
     const bar = this.hitBar(row);
     if (bar) { this.act(row.bar, bar, cx); cx.notify(); return; }
     if (row.kind === "tools") {
@@ -3784,9 +3904,19 @@ class Chat extends View {
         this.noteArea(null);
         cx.notify();
       })
-      .on_mouse_move((e) => { if (e.bounds) this.noteArea(e.bounds); })
-      // Where a press was, for the action buttons under messages (rows can't take handlers).
-      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now() }; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
+      .on_mouse_move((e, cx) => {
+        if (e.bounds) this.noteArea(e.bounds);
+        // A text drag is not a click on the row it started in.
+        if (this.press && e.pressed_button === "left" && this.pressWin) {
+          const dx = e.position.x - this.pressWin.x, dy = e.position.y - this.pressWin.y;
+          if (dx * dx + dy * dy > 64) this.press.dragged = true;
+        }
+        // A scrollbar drag moves the transcript without a wheel event; redraw its window.
+        const off = this.scroll.offset?.().y;
+        if (off != null && Math.abs(off - (this.scrollSeen ?? 0)) > 0.5) { this.scrollSeen = off; cx.notify(); }
+      })
+      // Where a press was, for the action buttons, row hit tests and drag vs click.
+      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
       // Files dropped anywhere on the chat go with the next message.
       .on_drop((e, cx) => { this.addFiles(attach.paths(e.paths ?? [])); this.saveSoon(cx); this.box.focus(); cx.notify(); });
 
@@ -3832,7 +3962,11 @@ class Chat extends View {
     // Find: the current match's row comes into view once per step.
     const found = this.finding ? this.findMatches(rows) : [];
     const current = found.length ? this.findRow(found) : null;
-    if (this.findJump && current) { this.findJump = false; this.pinned = false; this.scroll.scroll_to_item(current.index, "center"); }
+    if (this.findJump && current) {
+      this.findJump = false;
+      this.pinned = false;
+      if (rows[current.index]) this.scrollTarget = { id: rows[current.index].id, center: true, fresh: true };
+    }
     const lit = new Set(found.map((m) => m.id));
     this.needViews([...this.files.filter((f) => f.image).map((f) => f.path), ...rows.flatMap((r) => (r.kind === "imgs" ? r.paths : []))], cx);
     // What sits under the list (an ask card, the working line) changes its height: stay on the newest.
@@ -3847,8 +3981,14 @@ class Chat extends View {
     if (this.currentRows !== rows || this.sizes.length !== rows.length) this.prepareSizes(rows, keys);
     const sizes = this.sizes;
     this.follow_bottom(rows);
-    // Following the newest, the list sits at its end: the scroll position is exactly that.
-    if (this.pinned && this.listH) this.scrollTop = Math.max(0, this.totalHeight - (this.listH - 8));
+    const viewH = Math.max(1, this.scroll?.viewport_size?.().height || ((this.listH ?? 800) - 8));
+    const win = rows.length
+      ? this.transcriptWindow(rows, viewH)
+      : { start: 0, end: 0, renderStart: 0, renderEnd: 0, top: 0, height: 0, exact: false };
+    if (rows.length && (!(win.renderEnd > win.renderStart) || win.height <= 0)) this.blank = true;
+    // A reveal is exact: a viewport-tall block at the target offset, so revealing it scrolls
+    // there with only the movement needed (plain ScrollHandle has no absolute scroll).
+    if (win.exact) this.scroll.scroll_to_item(1);
     const body = rows.length === 0
       ? this.notice(t, "No messages", "Write to the agent below.")
       : v_flex().relative().flex_1().min_h(0).pt(8)
@@ -3868,35 +4008,38 @@ class Chat extends View {
         .on_hover((hovered, cx) => { if (!hovered) { this.hoverBand = null; cx.notify(); } })
         .on_scroll_wheel((e, cx) => {
           const y = e.delta?.y ?? 0;
-          // Where the list is scrolled to, as near as known (the list doesn't say): wheel moves it.
-          this.scrollTop = Math.max(0, (this.scrollTop ?? 0) - y);
+          // Where the list is scrolled to: wheel moves it before the next layout says so.
+          const kh = Math.max(1, this.scroll?.viewport_size?.().height || ((this.listH ?? 800) - 8));
+          const max = Math.max(0, this.totalHeight - kh);
+          this.wheelAt = Date.now();
+          this.scrollTarget = null;
+          this.scrollTop = Math.min(max, Math.max(0, (this.scrollTop ?? 0) - y));
           // Scrolling up to read stops following the newest; back at the bottom follows again.
           if (y > 0 && this.pinned) { this.pinned = false; cx.notify(); }
           if (y < 0 && !this.pinned && this.range && this.range.end >= rows.length) { this.pinned = true; cx.notify(); }
           if (y > 0 && (this.range?.start ?? 9) <= 1) this.loadEarlier(cx);
+          cx.notify();
         })
-        .child(v_virtual_list("chat-rows", rows.length, sizes, (i) => rows[i].id, (range) => {
-          this.range = range;
-          if (rows.length && !(range.end > range.start)) this.blank = true;
-          // The first row on screen bounds the scroll position: keep the estimate inside it.
-          const top = this.offsetAt(range.start);
-          if ((this.scrollTop ?? 0) < top || (this.scrollTop ?? 0) >= top + (sizes[range.start] ?? 0)) this.scrollTop = top;
-          return rows.slice(range.start, range.end).map((x, j) => {
-            const flash = this.flash && (x.id === this.flash.id || String(x.id).startsWith(`${this.flash.id}:`));
-            return div().relative().w_full().h(sizes[range.start + j]).when(!x.bar || x.kind === "band", (el) => el.overflow_hidden())
-              // Find: rows with matches tinted, the current one more.
-              .when(lit.has(x.id), (el) => el.child(div().absolute().inset_0().rounded(10).bg(t.accent + (current?.id === x.id ? "38" : "14"))))
-              // Ids carry the width's generation, as the measurer's do: a reply's words keep the
-              // width they were first laid out at, so after a resize (a restart's first narrow
-              // frames) they'd stay narrow and tall, spilling under the next row.
-              .child(this.row(x, t, `v${this.measureGen}-`))
-              .when(Boolean(flash), (el) => el.child(div().id(`flash-${x.id}`).absolute().inset_0().rounded(10).bg(t.accent + "26")
-                .opacity(this.flash.on ? 1 : 0).transition("opacity", { duration: 1100, easing: "ease-out" })));
-          });
-        })
-          .track_scroll(this.scroll).size_full()
-          .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes))
-          .on_item_secondary_click((key, _e, cx) => this.copyRow(key, rows, cx)))
+        .child(v_flex().id("chat-rows").w_full().flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
+          .child(div().w_full().flex_none().h(win.top))
+          .child(div().relative().w_full().flex_none().h(win.height).overflow_hidden()
+            .children(rows.slice(win.renderStart, win.renderEnd).map((x, j) => {
+              const index = win.renderStart + j;
+              const flash = this.flash && (x.id === this.flash.id || String(x.id).startsWith(`${this.flash.id}:`));
+              return div().id(`chat-row-${x.id}`).absolute().left(0).right(0).top(this.offsetAt(index) - win.top).h(sizes[index])
+                .when(!x.bar || x.kind === "band", (el) => el.overflow_hidden())
+                // Find: rows with matches tinted, the current one more.
+                .when(lit.has(x.id), (el) => el.child(div().absolute().inset_0().rounded(10).bg(t.accent + (current?.id === x.id ? "38" : "14"))))
+                // Ids carry the width's generation, as the measurer's do: a reply's words keep the
+                // width they were first laid out at, so after a resize (a restart's first narrow
+                // frames) they'd stay narrow and tall, spilling under the next row.
+                .child(this.row(x, t, `v${this.measureGen}-`))
+                .when(Boolean(flash), (el) => el.child(div().id(`flash-${x.id}`).absolute().inset_0().rounded(10).bg(t.accent + "26")
+                  .opacity(this.flash.on ? 1 : 0).transition("opacity", { duration: 1100, easing: "ease-out" })))
+                .on_click((_e, cx) => { this.clickRow(x.id, rows, cx, sizes); cx.notify(); })
+                .on_mouse_down("right", (_e, cx) => { this.copyRow(x.id, rows, cx); cx.notify(); });
+            })))
+          .child(div().w_full().flex_none().h(Math.max(0, this.totalHeight - win.top - win.height))))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
         .child(this.measurer(rows, keys, t))
         // Cards' controls measured (strips.js hit()), and where question cards' keys come in.
@@ -3911,8 +4054,8 @@ class Chat extends View {
               .bg(t.popover).border_1().border_color(t.border).shadow_md().text_size(12).text_color(t.muted)
               .hover((s) => s.text_color(t.foreground))
               .on_click((_e, cx) => {
-                if (below.length) this.scroll.scroll_to_item(below[0], "center");
-                else { this.pinned = true; this.stick = true; }
+                if (below.length && rows[below[0]]) this.scrollTarget = { id: rows[below[0]].id, center: true, fresh: true };
+                else { this.pinned = true; this.stick = true; this.scrollTarget = { bottom: true, fresh: true }; }
                 cx.notify();
               })
               .when(below.length > 0, (el) => el.child(div().size(6).flex_none().rounded(3).bg(red())))
