@@ -74,11 +74,12 @@ const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 const HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
 const HOME_SURNAME_TAIL_EXT_RE = /^app$/i;
 const HOME_SURNAME_SUFFIX_RE = /^(?:jr|sr|i{1,3}|iv)$/i;
-const HOME_ERROR_CODE_RE = /^(?:E[A-Z0-9_]{4,}|SIG[A-Z0-9]+|OOM|ERR_[A-Z0-9_]+)$/;
+const HOME_ERROR_CODE_RE = /^(?:E2BIG|EACCES|EADDRINUSE|EADDRNOTAVAIL|EAFNOSUPPORT|EAGAIN|EALREADY|EBADF|EBADMSG|EBUSY|ECANCELED|ECHILD|ECONNABORTED|ECONNREFUSED|ECONNRESET|EDEADLK|EDESTADDRREQ|EDOM|EDQUOT|EEXIST|EFAULT|EFBIG|EHOSTDOWN|EHOSTUNREACH|EIDRM|EILSEQ|EINPROGRESS|EINTR|EINVAL|EIO|EISCONN|EISDIR|ELOOP|EMFILE|EMLINK|EMSGSIZE|EMULTIHOP|ENAMETOOLONG|ENETDOWN|ENETRESET|ENETUNREACH|ENFILE|ENOBUFS|ENODATA|ENODEV|ENOENT|ENOEXEC|ENOLCK|ENOLINK|ENOMEM|ENOMSG|ENOPROTOOPT|ENOSPC|ENOSR|ENOSTR|ENOSYS|ENOTCONN|ENOTDIR|ENOTEMPTY|ENOTRECOVERABLE|ENOTSOCK|ENOTSUP|ENOTTY|ENOTFOUND|ENXIO|EOPNOTSUPP|EOVERFLOW|EOWNERDEAD|EPERM|EPIPE|EPROTO|EPROTONOSUPPORT|EPROTOTYPE|ERANGE|EROFS|ESHUTDOWN|ESOCKTNOSUPPORT|ESPIPE|ESRCH|ESTALE|ETIME|ETIMEDOUT|ETXTBSY|EWOULDBLOCK|EXDEV|SIGHUP|SIGINT|SIGQUIT|SIGILL|SIGTRAP|SIGABRT|SIGIOT|SIGBUS|SIGFPE|SIGKILL|SIGUSR1|SIGSEGV|SIGUSR2|SIGPIPE|SIGALRM|SIGTERM|SIGSTKFLT|SIGCHLD|SIGCONT|SIGSTOP|SIGTSTP|SIGTTIN|SIGTTOU|SIGURG|SIGXCPU|SIGXFSZ|SIGVTALRM|SIGPROF|SIGWINCH|SIGIO|SIGPWR|SIGSYS|SIGEMT|SIGINFO|OOM|EOF|ERR_[A-Z0-9_]+)$/;
 
 function isHomeNamePart(value) {
-  if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
-  return HOME_NAME_RE.test(value);
+  const core = trailingTokenCore(value);
+  if (!core || HOME_PATH_START_RE.test(core) || HOME_PROSE_RE.test(core) || /[=:]/.test(core)) return false;
+  return HOME_NAME_RE.test(core);
 }
 
 function isDottedSurnameTail(value) {
@@ -107,7 +108,7 @@ function isTrailingDottedName(value) {
 function isTrailingDiagnosticToken(value) {
   const core = trailingTokenCore(value);
   if (HOME_ERROR_CODE_RE.test(core) || HOME_SURNAME_TAIL_STOP_RE.test(core)) return true;
-  return value.includes(".") && HOME_NAME_RE.test(value);
+  return core.includes(".") && HOME_NAME_RE.test(core);
 }
 
 function isFilenameStop(tokens, index) {
@@ -128,7 +129,7 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const core = trailingTokenCore(token.value);
   if (HOME_ERROR_CODE_RE.test(core) || HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
   if (isHomeNamePart(token.value)) return true;
-  if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
+  if (!HOME_PROSE_RE.test(core) || !/^\p{Lu}/u.test(core)) return false;
   if (prevProse) return false;
   const next = tokens[index + 1];
   if (!next) {
@@ -146,15 +147,15 @@ function isTrailingNameToken(tokens, index, delimiterAfter, pathClosed) {
   if (HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
   if (HOME_ERROR_CODE_RE.test(core)) return false;
   if (isTrailingDottedName(value)) return true;
-  if (HOME_FILENAME_RE.test(value)) return false;
-  if (HOME_SURNAME_PARTICLE_RE.test(value) && /^\p{Ll}/u.test(value)) {
+  if (HOME_FILENAME_RE.test(core)) return false;
+  if (HOME_SURNAME_PARTICLE_RE.test(core) && /^\p{Ll}/u.test(core)) {
     return Boolean(tokens[index + 1]) && isTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
   }
-  if (isHomeNamePart(value)) return /^\p{Lu}/u.test(value) && /\p{Ll}/u.test(value);
-  if (!HOME_PROSE_RE.test(value) || !/^\p{Lu}/u.test(value)) return false;
+  if (isHomeNamePart(value)) return /^\p{Lu}/u.test(core);
+  if (!HOME_PROSE_RE.test(core) || !/^\p{Lu}/u.test(core)) return false;
   const next = tokens[index + 1];
   if (next) {
-    if (HOME_PROSE_RE.test(next.value) && /^\p{Lu}/u.test(next.value)) return false;
+    if (HOME_PROSE_RE.test(trailingTokenCore(next.value)) && /^\p{Lu}/u.test(trailingTokenCore(next.value))) return false;
     return isTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
   }
   return !delimiterAfter || pathClosed;
@@ -248,7 +249,7 @@ function maskHomePrefixes(text) {
             break;
           }
           if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, pathClosed)) {
-            if (slash !== 0 && isFilenameStop(tokens, index)) {
+            if (slash !== 0 && (isFilenameStop(tokens, index) || isTrailingDiagnosticToken(token.value))) {
               const kept = [index];
               let last = index;
               for (let ahead = index + 1; ahead < tokens.length; ahead += 1) {
