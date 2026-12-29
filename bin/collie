@@ -902,6 +902,7 @@ const logShortPath = (raw: string): string => {
 };
 const LOG_HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|home)[\\/]/gi;
 const LOG_HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
+const LOG_HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
 const logMaskHomePrefixes = (text: string): string => {
   let out = "";
   let cursor = 0;
@@ -915,25 +916,60 @@ const logMaskHomePrefixes = (text: string): string => {
     const pos = start + match[0].length;
     let runEnd = pos;
     while (runEnd < text.length && !LOG_HOME_DELIM_RE.test(text[runEnd])) runEnd += 1;
-    const run = text.slice(pos, runEnd);
-    const first = /^[^\s]+/.exec(run);
-    if (!first) { startRe.lastIndex = pos; continue; }
-    let nameEnd = pos + first[0].length;
-    const slash = run.search(/[\\/]/);
-    if (slash >= 0) {
-      nameEnd = pos + slash;
-    } else {
-      let rest = text.slice(nameEnd, runEnd);
-      while (/^[ \t]+[A-Z]/.test(rest)) {
-        const word = /^[ \t]+[^\s]+/.exec(rest);
-        if (!word) break;
-        nameEnd += word[0].length;
-        rest = text.slice(nameEnd, runEnd);
+    const tokens: { start: number; end: number; value: string }[] = [];
+    let at = pos;
+    while (at < runEnd) {
+      while (at < runEnd && /[ \t]/.test(text[at])) at += 1;
+      if (at >= runEnd) break;
+      const tokenStart = at;
+      while (at < runEnd && !/[ \t]/.test(text[at])) at += 1;
+      tokens.push({ start: tokenStart, end: at, value: text.slice(tokenStart, at) });
+    }
+    let nameEnd = pos;
+    if (tokens.length) {
+      const first = tokens[0];
+      const firstSlash = first.value.search(/[\\/]/);
+      nameEnd = first.end;
+      if (firstSlash >= 0) {
+        nameEnd = first.start + firstSlash;
+      } else {
+        const capitalized = /^[A-Z]/.test(first.value);
+        let index = 1;
+        while (index < tokens.length) {
+          const token = tokens[index];
+          if (LOG_HOME_PATH_START_RE.test(token.value)) break;
+          const slash = token.value.search(/[\\/]/);
+          if (slash >= 0) {
+            nameEnd = token.start + slash;
+            break;
+          }
+          if (capitalized && /^[A-Z]/.test(token.value)) {
+            nameEnd = token.end;
+            index += 1;
+            continue;
+          }
+          if (capitalized) {
+            let ahead = index;
+            while (ahead < tokens.length) {
+              const next = tokens[ahead];
+              if (LOG_HOME_PATH_START_RE.test(next.value)) break;
+              const nextSlash = next.value.search(/[\\/]/);
+              if (nextSlash >= 0) {
+                if (/^[A-Z]/.test(next.value)) nameEnd = next.start + nextSlash;
+                break;
+              }
+              if (!/^[a-z]/.test(next.value)) break;
+              ahead += 1;
+            }
+            break;
+          }
+          break;
+        }
       }
     }
     out += text.slice(cursor, start) + "~";
     cursor = nameEnd;
-    startRe.lastIndex = nameEnd;
+    startRe.lastIndex = Math.max(nameEnd, pos);
   }
   return out + text.slice(cursor);
 };

@@ -64,10 +64,12 @@ export function shortPath(raw) {
 const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|home)[\\/]/gi;
 const HOME_DELIM_RE = /[\n'"`()\[\],;:]/;
 
+const HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
+
 /** Replace a home prefix (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, case-insensitive)
- *  with `~` before tokenizing. Spaces join the name only when the home path continues into a
- *  subpath, or when the extra words are capitalized name parts; ordinary prose after a home path
- *  is kept. */
+ *  with `~` before tokenizing. A spaced name only extends as far as its own path token (a word
+ *  followed by `/`), capitalized name words, or a capitalized name word with a subpath; ordinary
+ *  prose and a following path are left for maskPaths. */
 function maskHomePrefixes(text) {
   let out = "";
   let cursor = 0;
@@ -81,25 +83,60 @@ function maskHomePrefixes(text) {
     const pos = start + match[0].length;
     let runEnd = pos;
     while (runEnd < text.length && !HOME_DELIM_RE.test(text[runEnd])) runEnd += 1;
-    const run = text.slice(pos, runEnd);
-    const first = /^[^\s]+/.exec(run);
-    if (!first) { startRe.lastIndex = pos; continue; }
-    let nameEnd = pos + first[0].length;
-    const slash = run.search(/[\\/]/);
-    if (slash >= 0) {
-      nameEnd = pos + slash;
-    } else {
-      let rest = text.slice(nameEnd, runEnd);
-      while (/^[ \t]+[A-Z]/.test(rest)) {
-        const word = /^[ \t]+[^\s]+/.exec(rest);
-        if (!word) break;
-        nameEnd += word[0].length;
-        rest = text.slice(nameEnd, runEnd);
+    const tokens = [];
+    let at = pos;
+    while (at < runEnd) {
+      while (at < runEnd && /[ \t]/.test(text[at])) at += 1;
+      if (at >= runEnd) break;
+      const tokenStart = at;
+      while (at < runEnd && !/[ \t]/.test(text[at])) at += 1;
+      tokens.push({ start: tokenStart, end: at, value: text.slice(tokenStart, at) });
+    }
+    let nameEnd = pos;
+    if (tokens.length) {
+      const first = tokens[0];
+      const firstSlash = first.value.search(/[\\/]/);
+      nameEnd = first.end;
+      if (firstSlash >= 0) {
+        nameEnd = first.start + firstSlash;
+      } else {
+        const capitalized = /^[A-Z]/.test(first.value);
+        let index = 1;
+        while (index < tokens.length) {
+          const token = tokens[index];
+          if (HOME_PATH_START_RE.test(token.value)) break;
+          const slash = token.value.search(/[\\/]/);
+          if (slash >= 0) {
+            nameEnd = token.start + slash;
+            break;
+          }
+          if (capitalized && /^[A-Z]/.test(token.value)) {
+            nameEnd = token.end;
+            index += 1;
+            continue;
+          }
+          if (capitalized) {
+            let ahead = index;
+            while (ahead < tokens.length) {
+              const next = tokens[ahead];
+              if (HOME_PATH_START_RE.test(next.value)) break;
+              const nextSlash = next.value.search(/[\\/]/);
+              if (nextSlash >= 0) {
+                if (/^[A-Z]/.test(next.value)) nameEnd = next.start + nextSlash;
+                break;
+              }
+              if (!/^[a-z]/.test(next.value)) break;
+              ahead += 1;
+            }
+            break;
+          }
+          break;
+        }
       }
     }
     out += text.slice(cursor, start) + "~";
     cursor = nameEnd;
-    startRe.lastIndex = nameEnd;
+    startRe.lastIndex = Math.max(nameEnd, pos);
   }
   return out + text.slice(cursor);
 }

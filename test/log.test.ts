@@ -109,6 +109,11 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at C:\\Users\\John Smith")).toBe("failed at ~");
     expect(normalizeMessage("cannot read /Users/alice because it is gone")).toBe("cannot read ~ because it is gone");
     expect(normalizeMessage("failed at /Users/John Smith while loading")).toBe("failed at ~ while loading");
+    expect(normalizeMessage("cannot read /Users/alice because /tmp/x is gone")).toBe("cannot read ~ because x is gone");
+    expect(normalizeMessage("failed to match /Users/alice with /home/bob")).toBe("failed to match ~ with ~");
+    expect(normalizeMessage("cannot read /Users/alice Permission denied")).toBe("cannot read ~ Permission denied");
+    expect(normalizeMessage("failed at /Users/john smith/app.js")).toBe("failed at app.js");
+    expect(normalizeMessage("failed at /Users/John van der Berg/app.js")).toBe("failed at app.js");
     expect(normalizeMessage("see /var/www/Home/index.html")).toBe("see index.html");
     expect(normalizeMessage("failed /var/home/alice/app.js")).toBe("failed app.js");
     expect(normalizeMessage("open \\\\server\\share\\file.js")).toBe("open file.js");
@@ -145,6 +150,8 @@ describe("the one log record shape", () => {
       .toBe(fingerprintOf({ error_class: "Error", frames: first.frames, source: "crash" }));
     expect(fingerprintOf({ error_class: "Error", message: "failed cwd=/Users/alice/My Documents/app.js", source: "crash" }))
       .toBe(fingerprintOf({ error_class: "Error", message: "failed cwd=/home/bob/Other/app.js", source: "crash" }));
+    expect(fingerprintOf({ error_class: "Error", message: "cannot read /Users/alice because permission", source: "crash" }))
+      .not.toBe(fingerprintOf({ error_class: "Error", message: "cannot read /Users/alice because missing", source: "crash" }));
   });
 });
 
