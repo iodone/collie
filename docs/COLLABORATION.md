@@ -22,7 +22,7 @@ Collie 沿用 Agent Autoloop 的循环模型：
        └──── 下一轮 Assistant 判断 ────┘
 
 Task ready + Receipt
-  → Accept / Reply / Archive suggestions / Inbox 投影
+  → Accept / Reply / Close suggestions / Inbox 投影
 ```
 
 - 默认安静，只有需要人时才显示 pending ask 或 ready 交付。
@@ -106,7 +106,7 @@ Assistant 不负责：
 - 写 task facts
 - 修改已有 Decision，或把 Reply 写成 Decision 字段
 
-Event 和 human message 共用同一 AssistantResult 契约；入口只改变输入。Assistant 拥有业务判断，service 校验 envelope、直接追加 Decision（ask Decision 也作为 Decision 追加），并只 dispatch Decision actions。guard、driver failure 分别保存为对应事实；Accept / Archive 保存 human Reply + Task `done`，外部结果保存 Delivery facts。这些系统写入不产生同 ID Decision revision，也不构成第二个 dispatcher。Driver 不写 Decision。
+Event 和 human message 共用同一 AssistantResult 契约；入口只改变输入。Assistant 拥有业务判断，service 校验 envelope、直接追加 Decision（ask Decision 也作为 Decision 追加），并只 dispatch Decision actions。guard、driver failure 分别保存为对应事实；Accept / Close 保存 human Reply + Task `done`，外部结果保存 Delivery facts。这些系统写入不产生同 ID Decision revision，也不构成第二个 dispatcher。Driver 不写 Decision。
 
 ### 2.1 Assistant context
 
@@ -336,7 +336,7 @@ Card         上述事实与 Receipt / Delivery 的无状态渲染
 
 Inbox 条目只由 Task、pending ask Decision、Reply、Receipt、Delivery、live agent 和 render-time Suggestions 投影，不写回 Ledger 或 task store。唯一规范判定表见 [`TASK-LIFECYCLE.md`](TASK-LIFECYCLE.md)。active items 来自 Task 和 pending ask Decisions；pending Assistant invocation、noop、内部 invocation failure 与被取代的历史不创建 活跃条目。orphan Task 和没有 Task 的有效 question ask 仍可见。Task running 且 live agent 明确 `needs/stopped` 时为 Needs you；idle terminal 不算活跃工作。current pending ask 优先于 Task done：Settled 必须同时满足 Task `done` 和没有 current pending ask。
 
-普通 Task ready + Receipt 直接产生 Accept / Reply / Archive suggestions，不需要问人。所有 Suggestions（包括 Accept / Reply / Archive 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。人始终可以发送自由文本 Reply。
+普通 Task ready + Receipt 直接产生 Accept / Reply / Close suggestions，不需要问人。所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。人始终可以发送自由文本 Reply。
 
 Card 不持久化 `open / answered / closed`。final Reply 是匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply；`later` 只记录 snooze。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代，且当前已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。展开或本地关闭 Card 只改变 UI view state，不回答 ask、不终结 Inbox 条目，也不授权动作。
 
@@ -363,11 +363,11 @@ phase 是读时投影；Task 的持久状态保持四态，Inbox 条目自身没
 ### 7.4 关键规则
 
 - `Task.state` 只有 `todo / running / ready / done`。
-- `ready` 只表示 driver 已交付；Task + Receipt 直接提供 Accept / Reply / Archive suggestions，无需问人。
+- `ready` 只表示 driver 已交付；Task + Receipt 直接提供 Accept / Reply / Close suggestions，无需问人。
 - role agent 完成不会自动推进 Task。
 - `ready` 不等于 `done`；打开 Card 的 `ack` 不等于 Reply、Accept 或授权。
 - Decision、Reply、Receipt 和 Delivery 写入后不可变；Task 是唯一执行生命周期。
-- Accept 只执行 `ready → done`；Archive 可将非 done Task 终结为 `done`。两者只保存 human Reply + Task `done`，不要求先问人或先有新 Decision。
+- Accept 只执行 `ready → done`；Close 可将非 done Task 终结为 `done`。两者只保存 human Reply + Task `done`，不要求先问人或先有新 Decision。
 - Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。current pending ask 优先于 Task done，未清除 pending 前不能投影 Settled。
 - 点击 Reply 不自动创建 Decision；只有后续 Assistant 判断需要 dispatch / continue / deliver 时才追加 Decision。
 - 续接创建引用同一 Task 的新 Decision，可带 `supersedes_ref`；原 Decision 不改写，Task 不重复创建。
@@ -437,7 +437,7 @@ Assistant chooses playbook
 - role agent 崩溃 / 超时 → driver 重试或升级
 - driver 无法处理且需要人补充信息 → Assistant 产生一条 question ask Decision（`request` 字段），Task 不增加 blocked 状态
 - Assistant invocation 失败或输出无效 → 不写正式 Decision（含 ask），不创建 Inbox 条目；内部重试引用来源 Message / Case
-- Assistant 读 task receipt，决定续接、返工、提问、自然语言回答或 noop；Accept / Archive 只由 human Reply + Task `done` facts 驱动，不创建 finalization Decision
+- Assistant 读 task receipt，决定续接、返工、提问、自然语言回答或 noop；Accept / Close 只由 human Reply + Task `done` facts 驱动，不创建 finalization Decision
 
 不可逆动作使用包含精确 guarded action 的 Decision。service guard 为该 action 追加一条 approval ask Decision，以它的 id 作 `request_id`、以不可变 `action_ref` 链接原 action。只有那条 ask 仍 current、unsuperseded、未 snooze 且有效，并通过原 `action_ref` 校验的结构化 final Reply 才能授权执行。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不执行 guarded action；自然语言、Suggestions 和 Card view state 也不能替代授权。delivery 失败只重试已授权的 `emit_command`，重试时重新确认授权仍有效，不重写 Decision 或 Task。
 
@@ -449,7 +449,7 @@ Assistant chooses playbook
 
 人通过 `collie inbox create` 发一条 human Message（带 brief / kind / playbook 提示），入口只写输入，Assistant 由 service 跑并落库，Driver 只用 `collie task status/ready` 记录进度和交付。headless Event 与 Chat 都能提交 `decision=null` 的 ask Decision（`request` 字段）；自然语言 message 仅用于 Chat。人通过 `collie question answer` 写入 Reply：回答一条 ask 时携带 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。Reply 本身不创建 Decision。
 
-普通 ready Task + Receipt 不要求先问人；Accept / Archive 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked asks。只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；否则 linked ask 继续 pending。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Archive / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
+普通 ready Task + Receipt 不要求先问人；Accept / Close 后由 service 写入 human Reply + Task `done`，不隐式解决或取代 linked asks。只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；否则 linked ask 继续 pending。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Close / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
 
 service 自己跑 tick / revive / scheduler，由 `collie service tick` 触发。Chat 只使用 `collie` CLI；`/inbox`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 
@@ -493,7 +493,7 @@ user config
 3. role agent 不是第二个 driver，也不是第二个 task。
 4. Playbook 是 driver 的编排 prompt。
 5. AssistantResult 至少含 decision / request / message 之一；`request` 是一条只带一个 `ask` action 的 Decision；service 直接追加 Decision（ask Decision 也作为 Decision 追加），只 dispatch Decision actions，message 仅用于 Chat。
-6. Decision 是不可变判断：dispatch / continuation / delivery / noop，或唯一的一个 `ask` action；Accept / Archive / drop / finalization 不是 Decision action。
+6. Decision 是不可变判断：dispatch / continuation / delivery / noop，或唯一的一个 `ask` action；Accept / Close / drop / finalization 不是 Decision action。
 7. 问人是一条 ask Decision，没有独立的 Request fact；所有 Suggestions 仅 render-time 存在且不持久化。
 8. Task 是唯一执行生命周期；Settled = Task `done` 且没有 current pending ask。
 9. Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。

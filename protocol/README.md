@@ -34,8 +34,8 @@ Suggestion / Card: read-only projections
 - 正式 Decision 只在完整输出通过 schema 校验后写入；CLI 失败、无效输出和超时不产生 waiting Decision。
 - Assistant 可以输出 Decision、提问或自然语言回复；service guard 可以为 Decision 动作写 Approval ask。headless Event 和交互式 Chat 都使用 AssistantResult 信封，service 把 `request` 写成一条带 `ask` 动作的 Decision，只有执行动作进入分发，message 只回到 Chat。
 - 点击 Reply 只写人类 Message。只有后续 Assistant 决定投递、续接或 delivery 时才产生新 Decision；回答问题本身不产生 Decision。
-- 普通 ready 验收不需要 ask，Task `ready` + Receipt 直接生成 Accept / Reply / Archive Suggestions。
-- Driver 只推进到 `ready`；Accept、Archive 或明确 drop 由 service 根据 Reply 终结为 `done`，rework 通过 `start` 复用同一 Task。外部 merged / commented 等结果来自 Delivery facts。
+- 普通 ready 验收不需要 ask，Task `ready` + Receipt 直接生成 Accept / Reply / Close Suggestions（Close 在 protocol 上的 option 是 `archive`）。
+- Driver 只推进到 `ready`；Accept、Close 或明确 drop 由 service 根据 Reply 终结为 `done`，rework 通过 `start` 复用同一 Task。外部 merged / commented 等结果来自 Delivery facts。
 - `failed` 不是 Task 状态。执行中断通过 Task running + stopped 事实显示 Interrupted；需要结构化选择时新增 ask。
 - Pending ask 是“ask 已写入、没有 `option != later` 的最终 Reply、未被替代且最新 snooze 已过期或不存在”。`later` 只暂停到 `snooze_until`，不是最终答复。
 - UI 展开、收起和本地关闭只是视图状态，不是 Reply，不改变 Task 或授权事实。

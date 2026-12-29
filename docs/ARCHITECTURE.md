@@ -279,7 +279,7 @@ Collie 管工作，任务层管资源：
 
 - **Assistant 调用失败**：CLI 启动失败、输出无效或超时，属于 service 内部失败。不产生 Decision，不进 Inbox；只在来源输入上标失败并提供重试。
 - **role agent / Task 失败**：执行中断通过 running + stopped 事实显示；需要结构化选择时写待确认的 Decision。
-- **人的验收**：Accept / Archive / drop 由人的回复完成；回执与历史都保留。
+- **人的验收**：Accept / Close / drop 由人的回复完成；回执与历史都保留。
 
 ### 6.3 配置
 

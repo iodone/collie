@@ -99,7 +99,7 @@ The Inbox is a read-time projection. It does not write back or show internal inv
 - Each Task has exactly one **driver**. The driver can finish the work itself or start reviewer / verifier / custom role agents according to its playbook; a role's local conclusion never rewrites Task state directly.
 - A driver can only move a Task to `ready`, with three delivery fields: `summary`, `details`, and `proof`.
 - A review round must include `--verdict`: `fail` is closed directly by the service and does not enter the acceptance queue; `pass` stays at `ready` for you.
-- From `ready` you can **Accept** (`ready → done`), **Archive** (finish and keep the evidence), or send a **Reply / steering** to continue the same Task. Rework reuses the same Task ref instead of dispatching a duplicate.
+- From `ready` you can **Accept** (`ready → done`), **Close** (finish and keep the evidence), or send a **Reply / steering** to continue the same Task. Rework reuses the same Task ref instead of dispatching a duplicate.
 - Delivery and evidence are separate: Receipts record delivery, Proof lets you verify it. Merge / comment / close are delivery actions controlled by the playbook and Decision delivery; they are neither Task states nor prerequisites for Accept.
 
 ### Receipts and Proof

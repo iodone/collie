@@ -146,7 +146,7 @@ service 会：
 - 为 Decision 中需要高风险授权的精确 action 创建 Approval ask（同样是一条带 `ask` 动作的 Decision）；
 - 对 noop 判断不创建活跃条目，也不发送通知；只有实际新 Task 或可行动的 ask 才通知。
 
-Decision 的执行动作只有 dispatch / continuation / delivery / noop；问人是它的 `ask` 动作。它不包含 Card、Accept / Archive / drop / finalization 或其状态。
+Decision 的执行动作只有 dispatch / continuation / delivery / noop；问人是它的 `ask` 动作。它不包含 Card、Accept / Close / drop / finalization 或其状态。
 
 Assistant invocation 是 CollieService 内部实现。调用等待、失败和重试都不创建 Decision、ask、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影。`--turn-id` 用于这一轮的幂等重试，同一个 turn id 只落一次。
 
@@ -172,7 +172,7 @@ collie question answer \
   --turn-id turn-126
 ```
 
-普通 ready Task 不需要 ask；可直接接受交付、归档 Task，或发送自由文本 steering：
+普通 ready Task 不需要 ask；可直接接受交付、Close Task，或发送自由文本 steering（Inbox 上的按钮叫 Close，协议里的 option 仍是 `archive`）：
 
 ```sh
 collie question answer \
@@ -201,9 +201,9 @@ Inbox active items 来自 Task 和 pending ask Decisions。匹配 `request_id` �
 
 orphan Task 和没有 Task 的有效 question ask 都保持可见；Assistant 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending ask；仅 Task done 但仍有 pending ask 时不是 Settled。
 
-所有 Suggestions（包括 Accept / Reply / Archive 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。
+所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。Inbox 上的 Close 在 protocol 里是 `option: "archive"`；自动归档是独立的 store 标记 `archived`。
 
-Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Archive suggestions，无需先问人。Accept / Archive 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。未如此处理的 linked ask 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
+Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Close suggestions，无需先问人。Accept / Close 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。未如此处理的 linked ask 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
 
 Card 只是 Task、ask Decision、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Inbox 条目。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不执行 guarded action。
 
@@ -266,7 +266,7 @@ collie inbox adopt \
 | `collie task status <task> "<progress>" [--done 40] [--left 5m]` | 更新 `running` Task 的进度，不改变状态 |
 | `collie task ready <task> --summary "..." --details "..." --proof "..." [--verdict pass\|fail]` | `running → ready`，提交通用 receipt；review 带结论：`fail` 由 service 直接收尾 |
 | `collie task accept <task>` | 仅 `ready → done`；接受交付，不执行 merge、PR 或其他 delivery |
-| `collie task done <task>` | Archive / finalization → `done`；由 service 调用 |
+| `collie task done <task>` | Close / finalization → `done`；由 service 调用 |
 | `collie task rm <task>` | 删除 Task |
 | `collie task config [--prefix X]` | list 的 id 前缀 |
 | `collie task switch <task>` | `running/ready` 换一个 agent |
@@ -289,7 +289,7 @@ collie task ready COLL-42 \
   --proof "art-login-proof-a1b2"
 ```
 
-人选择 Accept / Archive 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Archive 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Task done 但仍有 current pending ask 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
+人选择 Accept / Close 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Close 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Task done 但仍有 current pending ask 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
 Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；条目 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 

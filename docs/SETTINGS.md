@@ -75,7 +75,7 @@ User config
 - Assistant runner 写在 `assistant.json` 的 `everywhere.assistant` 与 `spaces[space].assistant`。
 - `base` 在**新建 Task 时**生效；运行中的 Task 保留创建时的快照。配置的分支在这里或 origin 上找不到时，新建 Task 直接失败并提示改设置或传 `--base`。
 - Task 在 worktree 里跑，除非 folder 不是 repo 或 `tasks.worktrees: false`；分支名按 `tasks.branch` 模式生成，缺省 `task/{n}-{slug}`。
-- Done 的 Task 在 `tasks.archive_after`（默认 7 天）后自动归档；人的 Archive Reply 只是同一件事的立即版本。
+- Done 的 Task 在 `tasks.archive_after`（默认 7 天）后自动归档（写 `archived`，从默认列表和 Inbox 隐藏）；Inbox 的 Close 只是立即把非 done Task 终结为 `done`，不立即归档，仍留在 Settled 直到自动归档到期。
 - 任务层默认值里带 `driver` / `worker` / `assistant` profile，`roleProfile` 读取它们。
 
 固定角色：

@@ -99,7 +99,7 @@ Inbox 是读时投影，不写回，也不展示内部调用记录。每个条�
 - 每个 Task 只有一个 **driver**。driver 可以自己完成工作，也可以按 playbook 启动 reviewer / verifier / 自定义 role agent；role 的局部结论不会直接改写 Task 状态。
 - driver 只能把 Task 推进到 `ready`，并提交三项交付字段：`summary`、`details`、`proof`。
 - review 轮必须带 `--verdict`：`fail` 时由 service 直接收尾，不进入验收队列；`pass` 留在 `ready` 等你处理。
-- 在 `ready` 基础上你可以直接 **Accept**（`ready → done`）、**Archive**（结束并保留证据）或发 **Reply / steering** 继续同一个 Task。返工复用同一个 Task ref，不重复派工。
+- 在 `ready` 基础上你可以直接 **Accept**（`ready → done`）、**Close**（结束并保留证据）或发 **Reply / steering** 继续同一个 Task。返工复用同一个 Task ref，不重复派工。
 - 交付和证据分离：Receipt 记录交付，Proof 用来复核；merge / comment / close 这类投递由 playbook / Decision delivery 控制，不是 Task 状态，也不是 Accept 的前置条件。
 
 ### Receipts 与 Proof

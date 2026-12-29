@@ -92,7 +92,7 @@ export function attentionReason(work, live = {}) {
   return "decision";
 }
 
-const SETTLED_WORD = { accept: "Accepted", archive: "Archived", drop: "Dropped" };
+const SETTLED_WORD = { accept: "Accepted", archive: "Closed", drop: "Dropped" };
 
 export function workLabel(work, live = {}) {
   const stage = itemStage(work, live);
@@ -155,7 +155,7 @@ export function workSuggestions(work, live = {}) {
   }
   out.push({ option: "reply", label: "Reply", message: replySuggestion(work, live) });
   if (stage !== "settled" && work?.request) out.push({ option: "drop", label: work.request.kind === "approval" ? "Reject" : "Drop" });
-  if (stage !== "settled") out.push({ option: "archive", label: "Archive" });
+  if (stage !== "settled") out.push({ option: "archive", label: "Close" });
   return out;
 }
 
