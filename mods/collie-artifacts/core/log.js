@@ -69,12 +69,12 @@ const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|beca
 const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
 const HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
 const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
-const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|map|out|err|pid|sock|shm|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff)$/i;
+const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|map|out|err|pid|sock|shm|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff|tex|latex|ltx|bib|bst|cls|sty|rst|rest|adoc|asciidoc|org|wiki|nix|tf|tfvars|hcl|nomad|tsbuildinfo|data|arff|arrow|feather|rds|rdata|mat|h5|hdf5|npz|npy|pkl|pickle|joblib|onnx|pt|pth|ckpt|safetensors|gguf|bzl|bazel|cmake|gradle|sbt|nuspec|csproj|vbproj|fsproj|sln|props|targets|xaml|razor|cshtml|vbhtml|jsp|asp|aspx|erb|haml|slim|mustache|com|net)$/i;
 const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 const HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
 const HOME_SURNAME_TAIL_EXT_RE = /^app$/i;
 const HOME_SURNAME_SUFFIX_RE = /^(?:jr|sr|i{1,3}|iv)$/i;
-const HOME_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{2,}$/;
+const HOME_ERROR_CODE_RE = /^(?:E[A-Z0-9_]{4,}|SIG[A-Z0-9]+|OOM|ERR_[A-Z0-9_]+)$/;
 
 function isHomeNamePart(value) {
   if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
@@ -89,14 +89,25 @@ function isDottedSurnameTail(value) {
     && (HOME_SURNAME_TAIL_EXT_RE.test(ext) || (/^\p{Lu}/u.test(ext) && /\p{Ll}/u.test(ext)));
 }
 
+function trailingTokenCore(value) {
+  return value.replace(/(?:['’]s|[-_][\p{L}\p{N}]{1,2}|[^\p{L}\p{N}])+$/u, "");
+}
+
 function isTrailingDottedName(value) {
-  if (isDottedSurnameTail(value)) return true;
-  if (!value.includes(".") || HOME_FILENAME_RE.test(value)) return false;
-  const parts = value.split(".");
+  const core = trailingTokenCore(value);
+  if (isDottedSurnameTail(core)) return true;
+  if (!core.includes(".") || HOME_FILENAME_RE.test(core)) return false;
+  const parts = core.split(".");
   if (parts.length !== 2) return false;
   const [first, second] = parts;
   if (!/^\p{L}+$/u.test(first) || !/^\p{L}+$/u.test(second)) return false;
   return HOME_SURNAME_PARTICLE_RE.test(first) || HOME_SURNAME_SUFFIX_RE.test(second);
+}
+
+function isTrailingDiagnosticToken(value) {
+  const core = trailingTokenCore(value);
+  if (HOME_ERROR_CODE_RE.test(core) || HOME_SURNAME_TAIL_STOP_RE.test(core)) return true;
+  return value.includes(".") && HOME_NAME_RE.test(value);
 }
 
 function isFilenameStop(tokens, index) {
@@ -104,16 +115,18 @@ function isFilenameStop(tokens, index) {
   const prev = tokens[index - 1];
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   const prevDotted = prev && prev.value.includes(".");
-  return Boolean((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value));
+  const core = trailingTokenCore(token.value);
+  return Boolean((prevProse || prevDotted) && HOME_FILENAME_RE.test(core) && !isDottedSurnameTail(core));
 }
 
 function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const token = tokens[index];
   const prev = tokens[index - 1];
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
-  if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
+  if (prevProse && /^\p{N}/u.test(token.value)) return false;
   if (isFilenameStop(tokens, index)) return false;
-  if (HOME_ERROR_CODE_RE.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value)) return false;
+  const core = trailingTokenCore(token.value);
+  if (HOME_ERROR_CODE_RE.test(core) || HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;
@@ -129,8 +142,9 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
 function isTrailingNameToken(tokens, index, delimiterAfter, pathClosed) {
   const value = tokens[index]?.value;
   if (!value || HOME_PATH_START_RE.test(value) || /[\\/]/.test(value) || /[=:]/.test(value)) return false;
-  if (HOME_SURNAME_TAIL_STOP_RE.test(value)) return false;
-  if (HOME_ERROR_CODE_RE.test(value)) return false;
+  const core = trailingTokenCore(value);
+  if (HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
+  if (HOME_ERROR_CODE_RE.test(core)) return false;
   if (isTrailingDottedName(value)) return true;
   if (HOME_FILENAME_RE.test(value)) return false;
   if (HOME_SURNAME_PARTICLE_RE.test(value) && /^\p{Ll}/u.test(value)) {
@@ -245,6 +259,11 @@ function maskHomePrefixes(text) {
                 }
                 if (HOME_FILENAME_RE.test(value) && !isTrailingDottedName(value)
                   && !HOME_PATH_START_RE.test(value) && !/[\\/]/.test(value)) {
+                  kept.push(ahead);
+                  last = ahead;
+                  continue;
+                }
+                if (isTrailingDiagnosticToken(value)) {
                   kept.push(ahead);
                   last = ahead;
                   continue;

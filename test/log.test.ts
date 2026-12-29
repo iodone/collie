@@ -266,6 +266,29 @@ describe("the one log record shape", () => {
     expect(normalizeMessage("failed at /Users/An de.Vries de.Go EACCES")).toBe("failed at ~ EACCES");
     expect(normalizeMessage("failed at /Users/An de.Vries de.Go timeout")).toBe("failed at ~ timeout");
     expect(normalizeMessage("open /Users/An de.Vries de.Vries EACCES")).toBe("open ~ EACCES");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js v1.2 de.Vries")).toBe("failed at ~ app.js v#.#");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js config.xyz de.Vries")).toBe("failed at ~ app.js config.xyz");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js example.com John Smith")).toBe("failed at ~ app.js example.com");
+    expect(normalizeMessage("failed at /Users/JOHN SMITH")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/An de.Vries README Smith")).toBe("failed at ~");
+    expect(normalizeMessage("failed at /Users/John Read app.js la.tex")).toBe("failed at ~ app.js la.tex");
+    expect(normalizeMessage("failed at /Users/John Read app.js bin.data")).toBe("failed at ~ app.js bin.data");
+    expect(normalizeMessage("failed at /Users/John Read app.js de.nix")).toBe("failed at ~ app.js de.nix");
+    expect(normalizeMessage("failed at /Users/John Read app.js st.tf")).toBe("failed at ~ app.js st.tf");
+    expect(normalizeMessage("failed at /Users/John Read app.js la.rst")).toBe("failed at ~ app.js la.rst");
+    expect(normalizeMessage("failed at /Users/An de.Vries de.Go SIGTERM")).toBe("failed at ~ SIGTERM");
+    expect(normalizeMessage("failed at /Users/An de.Vries de.Go ERR_INVALID_ARG_TYPE")).toBe("failed at ~ ERR_INVALID_ARG_TYPE");
+    expect(normalizeMessage("cannot read /Users/John Read config.json de.Vries.")).toBe("cannot read ~ config.json");
+    expect(normalizeMessage("failed at /Users/John Read app.js de.Vries..")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/John Read app.js de.Vries's")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/John Read app.js de.Vries-x")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js van.app.")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js de.Go.")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/An de.Vries app.js o.brien.")).toBe("failed at ~ app.js");
+    expect(normalizeMessage("failed at /Users/John Read app.js de.json.")).toBe("failed at ~ app.js de.json.");
+    expect(normalizeMessage("failed at /Users/John Read app.js v1.2.")).toBe("failed at ~ app.js v#.#.");
+    expect(normalizeMessage("failed at /Users/An de.Vries de.Go EACCES.")).toBe("failed at ~ EACCES.");
+    expect(normalizeMessage("failed at /Users/An de.Vries de.Go main.js.")).toBe("failed at ~ main.js.");
     const readFileStack = normalizeError({ name: "Error", message: "x", stack: "Error: x\n    at fn (/Users/John Read app.js:1:2)" });
     expect(readFileStack.stack).toContain("fn (~ app.js:1:2)");
     expect(readFileStack.frames[0]).toContain("app.js");
@@ -738,6 +761,8 @@ describe("collie log", () => {
       { source: "service", event: "forty-eighth", msg: "failed at /Users/John Read DE.JSON" },
       { source: "service", event: "forty-ninth", msg: "failed at /Users/An de.Vries build.out Read" },
       { source: "service", event: "fiftieth", msg: "failed at /Users/John Read app.js v1.2 config.xyz" },
+      { source: "service", event: "fifty-first", msg: "failed at /Users/An de.Vries app.js la.tex de.Vries" },
+      { source: "service", event: "fifty-second", msg: "cannot read /Users/John Read config.json de.Vries." },
     ];
     const result = await cli(["log", "write", "--json", JSON.stringify(inputs)], env, standalone, script);
     expect(result.code).toBe(0);
@@ -812,6 +837,8 @@ describe("collie log", () => {
     expect(byEvent.get("forty-eighth").msg).toBe("failed at ~ DE.JSON");
     expect(byEvent.get("forty-ninth").msg).toBe("failed at ~ build.out");
     expect(byEvent.get("fiftieth").msg).toBe("failed at ~ app.js v1.2 config.xyz");
+    expect(byEvent.get("fifty-first").msg).toBe("failed at ~ app.js la.tex");
+    expect(byEvent.get("fifty-second").msg).toBe("cannot read ~ config.json");
   });
 
   test("the service state dir ignores blank env vars, expands ~ and prefers COLLIE_STATE_DIR", () => {
