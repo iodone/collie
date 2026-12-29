@@ -65,10 +65,12 @@ const HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|ho
 const HOME_DELIM_RE = /[\n'"`()\[\]{}<>,;:]/;
 
 const HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
-const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|close|copy|could|create|delete|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|load|loading|missing|move|not|of|off|on|open|opened|or|our|out|over|parse|path|paths|permission|read|remove|rename|save|sync|the|their|them|then|there|these|they|this|those|through|timeout|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|write|you|your)$/i;
+const HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|close|copy|could|create|delete|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|load|loading|missing|move|not|of|off|on|open|opened|or|our|out|over|parse|path|paths|permission|read|remove|rename|save|sync|the|their|them|then|there|these|they|this|those|through|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|write|you|your)$/i;
 const HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
 const HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
 const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
+const HOME_FILENAME_RE = /\.[A-Za-z0-9_]+$/;
+const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 
 function isHomeNamePart(value) {
   if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
@@ -79,7 +81,8 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const token = tokens[index];
   const prev = tokens[index - 1];
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
-  if (prevProse && /^\p{N}/u.test(token.value)) return false;
+  if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
+  if (prevProse && /^\p{Ll}/u.test(token.value) && HOME_FILENAME_RE.test(token.value)) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;
