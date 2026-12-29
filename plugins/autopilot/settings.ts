@@ -10,7 +10,7 @@ import type { Json } from "../task/store.ts";
 export function writeAutopilot(input: { path: string; space: string | null; values: Json }): void {
   const d = readSettings(input.path);
   if (d.pushed_from) {
-    throw new Error("This machine's Shepherdr settings are a copy from the machine whose window sets them: change Autopilot in Settings there.");
+    throw new Error("This machine's Collie settings are a copy from the machine whose window sets them: change Autopilot in Settings there.");
   }
   let layer: Json;
   if (input.space) {

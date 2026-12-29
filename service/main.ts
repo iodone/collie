@@ -32,7 +32,7 @@ import publicTaskCommands from "../protocol/task-commands.json" with { type: "js
 import { argValue } from "../kernel/args.ts";
 import { isoMs } from "../kernel/time.ts";
 import { originInfo, queueFacts } from "../kernel/projection.ts";
-import { roleProfile } from "../kernel/settings.ts";
+import { bare, roleProfile } from "../kernel/settings.ts";
 import { notify, readSettings, settingsPath, takeNotifications } from "../plugins/state/files.ts";
 import { readIngress, writeLanes } from "../plugins/state/ingress.ts";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
@@ -49,7 +49,7 @@ import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, 
 import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
-import { loadSpaceRegistry, spaceList as spaceListOf, type SpaceRegistry } from "./spaces.ts";
+import { herdrSpaces, loadSpaceRegistry, spaceList as spaceListOf, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
 import { liveTerminals } from "../plugins/herdr/terminals.ts";
 import { storeFiles, storeRoot } from "../plugins/task/store.ts";
@@ -140,6 +140,8 @@ export interface CollieServiceOptions {
   now?: () => Date;
   rolePromptRef?: string;
   workspaces?: Record<string, WorkspaceConfig>;
+  /** Where live Spaces come from; Herdr unless a test hands in its own list. */
+  spacesSource?: () => Promise<Json[] | null>;
   delivery?: { gitlab?: DeliveryRunner; github?: DeliveryRunner; im?: DeliveryRunner };
   assistant?: { settings?: Json; settingsPath?: string; run?: AssistantRunner; timeoutMs?: number };
   collaboration?: CollaborationRegistry;
@@ -758,6 +760,20 @@ export class CollieService {
   /** The Spaces Collie may act in, sorted: what the page's Space picker lists. */
   spaceList(): Json[] {
     return spaceListOf(this.spaces);
+  }
+
+  /** Refresh Collie's workspaces.json from Herdr's live Spaces. An explicit option stands in for
+   *  the file, so then there is nothing to refresh. Throttled: the caller may ask every tick. */
+  async refreshSpaces(force = false): Promise<boolean> {
+    if (this.#options.workspaces) return false;
+    const now = (this.#options.now ?? (() => new Date()))().getTime();
+    if (!force && now - this.spacesAt < 60_000) return false;
+    this.spacesAt = now;
+    const list = await (this.#options.spacesSource ?? herdrSpaces)();
+    if (!list) return false;
+    const changed = writeSpaces(this.configDir, list);
+    if (changed) this.spaces = loadSpaceRegistry(this.configDir);
+    return changed;
   }
 
   /** Whether the vault holds each connection's token and whether the API takes it, and whether
@@ -1805,7 +1821,7 @@ export class CollieService {
     return { ...plan, text };
   }
 
-  /** `collie feedback send "<one line>" --details "…"`: an agent reports a problem in Shepherdr itself;
+  /** `collie feedback send "<one line>" --details "…"`: an agent reports a problem in Collie itself;
    *  its Assistant offers it to the person and files it only on yes. */
   async feedbackCommand(args: string[], caller: commands.Caller = {}): Promise<Json> { return commands.feedback(this.#commands(), args, caller); }
 
@@ -2022,6 +2038,14 @@ export class CollieService {
     if (["list", "show", "status", "edit"].includes(command)) return other ? await other(forwarded) : { error: noStore(command) };
 
     if (command === "add" && this.#options.taskStore && typeof rest[0] === "string") {
+      const requested = argValue(rest, "--space");
+      if (requested && this.spaces.size > 0) {
+        const requestedId = bare(requested);
+        if (!this.spaces.has(requestedId)) {
+          const known = spaceListOf(this.spaces).map((entry) => `${entry.id}${entry.name ? ` (${entry.name})` : ""}`).join(", ");
+          throw new Error(`unknown space ${requestedId}; Collie knows: ${known}`);
+        }
+      }
       const ported = await addTask({
         root: storeRoot(this.#options.taskStore.dir, this.db),
         settings: readSettings(settingsPath()),
@@ -2884,16 +2908,15 @@ if (import.meta.main) {
   const stateDir = process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
-  const workspacesPath = join(configDir, "workspaces.json");
   const assistantPath = join(configDir, "assistant.json");
   const service = new CollieService({
     stateDir,
     configDir,
     ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
-    ...(existsSync(workspacesPath) ? { workspaces: JSON.parse(readFileSync(workspacesPath, "utf8")) } : {}),
     assistant: { settingsPath: assistantPath },
     taskStore: { dir: process.env.COLLIE_TASK_STORE },
   });
+  await service.refreshSpaces(true).catch((error) => console.error(`collie spaces refresh failed: ${error instanceof Error ? error.message : error}`));
   // One HTTP API for everything: the CLI's command routes and the ingress route. The service
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
   // address this process does not own would send every command to whatever does.
@@ -2927,6 +2950,8 @@ if (import.meta.main) {
   await drain();
   await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
   setInterval(() => { service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`)); }, 15_000);
+  // Herdr is the source of Spaces; keep Collie's mirror in step without a restart.
+  setInterval(() => { service.refreshSpaces().catch((error) => console.error(`collie spaces refresh failed: ${error instanceof Error ? error.message : error}`)); }, 15_000);
   // External events are read, never pushed: a source that is due is polled on the service's own
   // clock, in the background — a provider that answers slowly must not hold anything else. It is
   // not part of the tick: a tick is what a test drives, and a poll reaches a provider.

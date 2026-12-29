@@ -20,7 +20,7 @@ collie artifact note <id> --text "…"     # tell the agent that made it somethi
   it. `list` shows a project's, `--all` every project's; `export` is the way to take one away.
 - **Download**: `export` copies a version's files to `DIR/<id>-v<n>` and prints the path (or
   `{"path": ...}` with `--json`); the artifact itself stays as it is.
-- **Web link**: `open` uses Shepherdr's web app when this machine is linked to one. Collie has no
+- **Web link**: `open` opens the artifact in a linked web app when this machine has one. Collie has no
   web app of its own yet, so with none it says so and succeeds: `export` is the local way to get
   the files.
 

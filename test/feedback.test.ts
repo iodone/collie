@@ -9,7 +9,7 @@ import { scratchRoot, seedList } from "./support/store.ts";
 import { feedbackCommand } from "../service/flows/feedback.ts";
 import type { RuntimeRunner } from "../plugins/runtime/runner.ts";
 
-// Feedback for Shepherdr: the kernel is compared with the answers recorded for fixed
+// Feedback for Collie: the kernel is compared with the answers recorded for fixed
 // words (test/goldens/feedback.json, captured once), then the command's paths are driven.
 // The answers for these fixed inputs, captured once in test/goldens/.
 const recorded = JSON.parse(readFileSync(new URL("./goldens/feedback.json", import.meta.url), "utf8"));
@@ -115,7 +115,7 @@ describe("the feedback command", () => {
       const options = { root, cfg: { everywhere: { agents: { feedback_repo: "o/r" } } }, now: NOW, run, home: dir, appHome: join(dir, "app"), me: "c1" };
       const offer = await feedbackCommand({ ...options, args: [LINE] });
       expect(offer.view).toMatchObject({ offer: true });
-      expect(offer.text).toContain("Leave feedback for Shepherdr about");
+      expect(offer.text).toContain("Leave feedback for Collie about");
       const twice = await feedbackCommand({ ...options, args: [LINE] });
       expect(twice.view).toMatchObject({ offer: false, why: "offered" });
       // A draft shows what would be filed, and finds the duplicate.

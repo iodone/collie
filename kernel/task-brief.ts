@@ -69,7 +69,7 @@ export function closingLine(input: {
   text += ` Only for what truly can't wait, \`collie alert send "<what, a few words>" --body "<why>"\` reaches the person at once `
     + `(a toast and a sound); a question waits in your chat instead.`;
   if (input.feedback) {
-    text += ` A problem in Shepherdr itself, not this task's code: \`collie feedback send "<one line>" --details "<goal, what was `
+    text += ` A problem in Collie itself, not this task's code: \`collie feedback send "<one line>" --details "<goal, what was `
       + `tried, what went wrong, expected, suggested fix>"\` returns at once and your Assistant offers the person to file `
       + `it; carry on.`;
   }
