@@ -72,11 +72,19 @@ const HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
 const HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|map|out|err|pid|sock|shm|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff)$/i;
 const HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
 const HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
-const HOME_SURNAME_TAIL_EXT_RE = /^(?:app|bin)$/i;
+const HOME_SURNAME_TAIL_EXT_RE = /^app$/i;
 
 function isHomeNamePart(value) {
   if (!value || HOME_PATH_START_RE.test(value) || HOME_PROSE_RE.test(value) || /[=:]/.test(value)) return false;
   return HOME_NAME_RE.test(value);
+}
+
+function isDottedSurnameTail(value) {
+  if (!HOME_FILENAME_RE.test(value)) return false;
+  const parts = value.split(".");
+  const ext = parts.pop();
+  return HOME_SURNAME_PARTICLE_RE.test(parts[0])
+    && (HOME_SURNAME_TAIL_EXT_RE.test(ext) || (/^\p{Lu}/u.test(ext) && /\p{Ll}/u.test(ext)));
 }
 
 function isNameWord(tokens, index, delimiterAfter, pathClosed) {
@@ -85,9 +93,7 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
   const prevDotted = prev && prev.value.includes(".");
   if (prevProse && (/^\p{N}/u.test(token.value) || HOME_SURNAME_TAIL_STOP_RE.test(token.value))) return false;
-  const dottedTail = HOME_FILENAME_RE.test(token.value) && HOME_SURNAME_TAIL_EXT_RE.test(token.value.split(".").pop())
-    && HOME_SURNAME_PARTICLE_RE.test(token.value.split(".")[0]);
-  if ((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !dottedTail) return false;
+  if ((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value)) return false;
   if (isHomeNamePart(token.value)) return true;
   if (!HOME_PROSE_RE.test(token.value) || !/^\p{Lu}/u.test(token.value)) return false;
   if (prevProse) return false;
@@ -98,6 +104,34 @@ function isNameWord(tokens, index, delimiterAfter, pathClosed) {
   }
   if (isHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value)) return true;
   return tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value));
+}
+
+function isFilenameStop(tokens, index) {
+  const token = tokens[index];
+  const prev = tokens[index - 1];
+  const prevProse = prev && HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
+  const prevDotted = prev && prev.value.includes(".");
+  return Boolean((prevProse || prevDotted) && HOME_FILENAME_RE.test(token.value) && !isDottedSurnameTail(token.value));
+}
+
+function isTrailingNameToken(tokens, index, delimiterAfter, pathClosed) {
+  const value = tokens[index]?.value;
+  if (!value || HOME_PATH_START_RE.test(value) || /[\\/]/.test(value) || /[=:]/.test(value)) return false;
+  if (HOME_SURNAME_TAIL_STOP_RE.test(value)) return false;
+  if (isDottedSurnameTail(value)) return true;
+  if (HOME_FILENAME_RE.test(value)) return false;
+  if (value.includes(".")) return HOME_NAME_RE.test(value) && /\p{Ll}/u.test(value);
+  if (HOME_SURNAME_PARTICLE_RE.test(value) && /^\p{Ll}/u.test(value)) {
+    return Boolean(tokens[index + 1]) && isTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
+  }
+  if (isHomeNamePart(value)) return /^\p{Lu}/u.test(value) && /\p{Ll}/u.test(value);
+  if (!HOME_PROSE_RE.test(value) || !/^\p{Lu}/u.test(value)) return false;
+  const next = tokens[index + 1];
+  if (next) {
+    if (HOME_PROSE_RE.test(next.value) && /^\p{Lu}/u.test(next.value)) return false;
+    return isTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
+  }
+  return !delimiterAfter || pathClosed;
 }
 
 function pathShapedToken(value) {
@@ -170,6 +204,7 @@ function maskHomePrefixes(text) {
       } else {
         let contiguousEnd = 0;
         let attachedEnd = -1;
+        let trailingNames = null;
         const delimiterAfter = runEnd < text.length;
         const pathClosed = closesWrappedPath(text, start, runEnd);
         for (let index = 1; index < tokens.length; index += 1) {
@@ -186,13 +221,47 @@ function maskHomePrefixes(text) {
             }
             break;
           }
-          if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, pathClosed)) break;
+          if (slash === 0 || !isNameWord(tokens, index, delimiterAfter, pathClosed)) {
+            if (slash !== 0 && isFilenameStop(tokens, index)) {
+              const kept = [index];
+              let last = index;
+              for (let ahead = index + 1; ahead < tokens.length; ahead += 1) {
+                const value = tokens[ahead].value;
+                if (isTrailingNameToken(tokens, ahead, delimiterAfter, pathClosed)) {
+                  last = ahead;
+                  continue;
+                }
+                if (HOME_FILENAME_RE.test(value) && !isDottedSurnameTail(value)
+                  && !HOME_PATH_START_RE.test(value) && !/[\\/]/.test(value)) {
+                  kept.push(ahead);
+                  last = ahead;
+                  continue;
+                }
+                break;
+              }
+              if (last > index) {
+                trailingNames = {
+                  firstFileEnd: token.end,
+                  kept: kept.map((entry) => tokens[entry].value),
+                  dropEnd: tokens[last].end,
+                };
+              }
+            }
+            break;
+          }
           contiguousEnd = index;
         }
         if (attachedEnd >= 0) {
           nameEnd = attachedEnd;
         } else if (contiguousEnd > 0) {
           nameEnd = tokens[contiguousEnd].end;
+        }
+        if (trailingNames) {
+          const rest = trailingNames.kept.slice(1).map((value) => ` ${value}`).join("");
+          out += text.slice(cursor, start) + "~" + text.slice(nameEnd, trailingNames.firstFileEnd) + rest;
+          cursor = trailingNames.dropEnd;
+          startRe.lastIndex = Math.max(trailingNames.dropEnd, pos);
+          continue;
         }
       }
     }
