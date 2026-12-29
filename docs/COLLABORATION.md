@@ -368,7 +368,7 @@ phase 是读时投影；Task 的持久状态保持四态，Inbox 条目自身没
 - `ready` 不等于 `done`；打开 Card 的 `ack` 不等于 Reply、Accept 或授权。
 - Decision、Reply、Receipt 和 Delivery 写入后不可变；Task 是唯一执行生命周期。
 - Accept 只执行 `ready → done`；Close 可将非 done Task 终结为 `done`。两者只保存 human Reply + Task `done`，不要求先问人或先有新 Decision。
-- Task finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 才结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。绑定 Task 全部 done 或对象 closed / merged 后，关联 question 标为 moot、不再 pending，迟到回复只作历史；current pending ask 优先于 Task done，未清除 pending 前不能投影 Settled。
+- Task finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 才结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。绑定 Task 全部 done 或对象（context 对象、绑定 Task 覆盖的对象，或独立 question 的来源对象）closed / merged 后，关联 question 标为 moot、不再 pending，迟到回复只作历史；current pending ask 优先于 Task done，未清除 pending 前不能投影 Settled。
 - 点击 Reply 不自动创建 Decision；只有后续 Assistant 判断需要 dispatch / continue / deliver 时才追加 Decision。
 - 续接创建引用同一 Task 的新 Decision，可带 `supersedes_ref`；原 Decision 不改写，Task 不重复创建。
 - 非推进的重复 ready Receipt 只用于去重，不得移除 ready 验收 Inbox 条目或接受 Task。
@@ -449,7 +449,7 @@ Assistant chooses playbook
 
 人通过 `collie inbox create` 发一条 human Message（带 brief / kind / playbook 提示），service 按输入的 intent 用确定性规则生成 spawn_task Decision，并创建、启动 Task 后立即返回；不唤醒 headless Assistant，也不等 Task 交付。Driver 只用 `collie task status/ready` 记录进度和交付，Receipt 之后由 task 生命周期回到 service 对账。headless Event 与 Chat 都能提交 `decision=null` 的 ask Decision（`request` 字段）；自然语言 message 仅用于 Chat。人通过 `collie question answer` 或 `collie reply` 写入 Reply：回答一条 ask 时携带 `request_id`（= 那条 ask Decision 的 id），普通 Task steering 可携带 Task / Receipt refs 而不携带 request_id。自由文本 / `--comment` 只记人消息、不结算；结构化 question 的 `continue:<task_ref>` 在同一轮结算并写入续接该 Task 的不可变 Decision；其他 Reply 本身不创建 Decision。
 
-普通 ready Task + Receipt 不要求先问人；Accept / Close 后由 service 写入 human Reply + Task `done`，不代替人写 Reply 或取代 linked asks。只有显式 final non-later 结构化 Reply 才结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；绑定 Task 全部 done，或对象 closed / merged（含同对象 Delivery）后，关联 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 linked ask 继续 pending。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Close / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
+普通 ready Task + Receipt 不要求先问人；Accept / Close 后由 service 写入 human Reply + Task `done`，不代替人写 Reply 或取代 linked asks。只有显式 final non-later 结构化 Reply 才结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代；绑定 Task 全部 done，或对象（context 对象、绑定 Task 覆盖的对象，或独立 question 的来源对象）closed / merged（含同对象 Delivery）后，关联 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 linked ask 继续 pending。返工或续接只有在 Assistant 判断需要继续后，才以新 Decision 引用同一 Task，再由 service 调 `start`；Accept / Close / drop / finalization 不生成新 Decision。公开 `collie task` 子命令只有 `add / list / show / edit / start / status / ready / accept / done / rm / config / switch`。`collie decision deliver` 只重试仍具 current valid approval ask 和精确结构化 final Reply 授权的 `emit_command`。
 
 service 自己跑 tick / revive / scheduler，由 `collie service tick` 触发。Chat 只使用 `collie` CLI；`/inbox`、`/deliver` 是 CLI 包装的本地 service 路由，不是对外 ingress。
 
@@ -496,7 +496,7 @@ user config
 6. Decision 是不可变判断：dispatch / continuation / delivery / noop，或唯一的一个 `ask` action；Accept / Close / drop / finalization 不是 Decision action。
 7. 问人是一条 ask Decision，没有独立的 Request fact；所有 Suggestions 仅 render-time 存在且不持久化。
 8. Task 是唯一执行生命周期；Settled = Task `done` 且没有 current pending ask。
-9. Task finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 或显式 superseding ask Decision 才能结算；绑定 Task 全部 done 或对象 closed / merged 时 question 标为 moot、不再 pending，迟到回复只作历史。
+9. Task finalization 不代替人写 Reply 或取代 linked asks；只有显式 final non-later 结构化 Reply 或显式 superseding ask Decision 才能结算；绑定 Task 全部 done 或对象（context 对象、绑定 Task 覆盖的对象，或独立 question 的来源对象）closed / merged 时 question 标为 moot、不再 pending，迟到回复只作历史。
 10. role agent 完成不自动推进 Task。
 11. `ready` 不是 `done`；普通 ready 验收不需要问人，Card `ack` 不是 Reply、Accept 或授权。
 12. Assistant 只看 task-level receipt。

@@ -47,9 +47,7 @@ export function queueFacts(input: {
     const finals = replies.filter((message) => message.source === "human"
       && message.reply?.request_id === ask.id && isFinalReply(message));
     const context = ledger.contextOf(question?.context_ref);
-    const loaded = facts ?? (question?.context_ref || question?.task_ref || finals.length
-      ? factsOf()
-      : { inputs: [], deliveries: [], decisions: [] });
+    const loaded = factsOf();
     const before = finals[0]?.received_at;
     return mootAsk(ask, {
       tasks: taskList,

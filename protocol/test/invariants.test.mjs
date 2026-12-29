@@ -141,8 +141,36 @@ test("moot question：绑定 Task done 或所有候选 Task done 后不再 pendi
   assert.equal(mootAsk(multi, { context, tasks: [{ ref: "T-1", state: "done" }, { ref: "T-2", state: "ready" }] }), false);
   assert.equal(mootAsk(multi, { context, tasks: [{ ref: "T-1", state: "done" }, { ref: "T-2", state: "done" }] }), true);
 
-  // Closing the bound Task through a human Reply also settles the question as moot.
-  assert.equal(mootAsk(bound, { replies: [replyWith("other", { task_ref: "T-1", option: "archive" })] }), true);
+  // Closing the bound Task through a Task-level human Reply also settles the question as moot.
+  assert.equal(mootAsk(bound, { replies: [replyWith(null, { task_ref: "T-1", option: "archive" })] }), true);
+  // A reply answering another ask never proves the Task is done on its own: a late answer is history.
+  assert.equal(mootAsk(bound, { replies: [replyWith("dc_other00000001", { task_ref: "T-1", option: "archive" })] }), false);
+});
+
+test("moot question：无 context、无 task_ref 的独立 question 随提问来源对象结束", () => {
+  const independent = askWith({ input_ref: "ev_source" });
+  const source = { id: "ev_source", object: { kind: "mr", id: "mr!93" }, received_at: "2026-11-13T10:00:00Z" };
+  const closed = { id: "ev_closed", object: { kind: "mr", id: "mr!93" }, state: "closed", received_at: "2026-11-13T11:00:00Z" };
+  assert.equal(mootAsk(independent, { inputs: [source, closed] }), true);
+  assert.equal(mootAsk(independent, { inputs: [source] }), false);
+  assert.equal(pendingAsk(independent, [independent], [], NOW, { inputs: [source, closed] }), false);
+});
+
+test("moot question：before 截止点区分已结算与 moot 后迟到回复", () => {
+  const bound = askWith({ ask: { kind: "question", task_ref: "T-1" } });
+  const doneAt = (at) => ({ ref: "T-1", state: "done", done_at: at });
+  // Done after the reply: the reply settled the ask while it was pending.
+  assert.equal(mootAsk(bound, { tasks: [doneAt("2026-11-13T12:00:01Z")], before: "2026-11-13T12:00:00Z" }), false);
+  // Done before the reply: the reply is history on an already moot ask.
+  assert.equal(mootAsk(bound, { tasks: [doneAt("2026-11-13T11:59:59Z")], before: "2026-11-13T12:00:00Z" }), true);
+  // A Task-level archive reply before the answer also moots it.
+  const archive = { ...replyWith(null, { task_ref: "T-1", option: "archive" }), received_at: "2026-11-13T11:00:00Z" };
+  assert.equal(mootAsk(bound, { replies: [archive], before: "2026-11-13T12:00:00Z" }), true);
+  // A task-scoped question answered with archive settles while pending: its own reply is not moot evidence.
+  const answer = replyWith(bound.id, { task_ref: "T-1", option: "archive", message: "" });
+  assert.equal(mootAsk(bound, {
+    replies: [answer], tasks: [doneAt("2026-11-13T12:00:01Z")], before: answer.received_at,
+  }), false);
 });
 
 
@@ -171,6 +199,15 @@ test("moot question：无 context 的 task-scoped question 随绑定 Task 的对
   const boundDecision = { ...clone(decisionFixture), id: "dc_spawn00001", run: { task_ref: "T-1", kind: "build" },
     occurrence: { ...clone(decisionFixture).occurrence, object_key: "mr:mr!93", kind: "mr" } };
   assert.equal(mootAsk(bound, { tasks, inputs: closed, decisions: [boundDecision] }), true);
+  // A Task-scoped question follows its Task's object, not a different object its source named.
+  const fromOther = askWith({ ask: { kind: "question", task_ref: "T-1" }, input_ref: "ev_other" });
+  assert.equal(mootAsk(fromOther, {
+    tasks, taskObjects,
+    inputs: [
+      { id: "ev_other", object: { kind: "mr", id: "mr!94" }, received_at: "2026-11-13T10:00:00Z" },
+      { id: "ev_other_closed", object: { kind: "mr", id: "mr!94" }, state: "closed", received_at: "2026-11-13T11:00:00Z" },
+    ],
+  }), false);
 });
 test("moot question：对象 closed/merged 后不再 pending，评论不把已结束对象改回未结束", () => {
   const context = {

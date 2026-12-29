@@ -342,6 +342,40 @@ describe("public kernel AssistantResult", () => {
     expect(ledger.history("context")).toHaveLength(0);
   });
 
+  test("stale candidates are limited to the object the message is about", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "ready", title: "B", start: "95351f8" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!91" },
+    };
+    const about = (n: number, id: string) => {
+      const dispatch = dispatchFor(n, "human");
+      dispatch.input.object = { kind: "mr", id };
+      dispatch.input.revision = { kind: "git", value: "814d388a" };
+      return dispatch;
+    };
+
+    const continued = await coordinate(about(99, "olap/sol-datum!91"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope(),
+    });
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({ decided_by: "system", actions: [], run: { task_ref: "MATE-2" } });
+
+    // Another object's stale Task does not hijack a message about an object with no stale Task.
+    const untouched = await coordinate(about(100, "olap/sol-datum!92"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope(),
+    });
+    expect(untouched.request).toBeNull();
+    expect(untouched.decision?.run?.task_ref ?? null).toBeNull();
+    expect(untouched.decision?.decided_by).not.toBe("system");
+  });
+
   test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
     const ledger = scratch();
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];

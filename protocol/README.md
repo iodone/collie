@@ -81,7 +81,7 @@ option id = "continue:<task_ref>"
 多个候选按 payload 顺序各派生一个 `continue:<task_ref>`；question 只带 `task_ref`、没有 context 候选时，从该 `task_ref` 派生一个。协议校验与服务使用 `protocol/invariants.mjs` 的 `questionOptionId` / `questionChoices`；Inbox 渲染端（`lib/inbox-queue.js` 及其 mod 副本）按同一规则派生，两者由测试对齐。队列投影为每条 request 附带 `candidate_states`（各候选 Task 当前状态）；render 时据此过滤已经 `done` 的候选，payload 本身仍不保存选项。
 
 - **回答与评论分离**：只有 `option` 非空且不是 `later` 的结构化 Reply 才结算请求。`collie reply --request-id <id> --option continue:<task_ref>` 在同一轮结算、写入该 Task 的不可变 continuation Decision（`running → needs-you → running`）并从 Inbox 移除该行；`--comment` 或无 option 的回复只记人消息，请求继续 pending。`accept` 要求 `receipt_ref`；`drop` / `archive` 结算请求但不续接。
-- **生命周期**：绑定的 Task 全部到 `done`，或对象（context 对象，或绑定 Task 覆盖的对象）最新状态为 `closed` / `merged`（来自同对象 input 的 `state` / `merge_status`，或同对象 `merged` / `closed` Delivery），关联的 question 标为 `moot`、不再 pending；moot 后的迟到回复只作历史，不续接、不执行任何动作，也不会把已经 moot 的 ask 变回已结算。
+- **生命周期**：绑定的 Task 全部到 `done`，或对象（context 对象；绑定 Task 覆盖的对象；两者都没有时，提问来源 input 的对象）最新状态为 `closed` / `merged`（来自同对象 input 的 `state` / `merge_status`，或同对象 `merged` / `closed` Delivery），关联的 question 标为 `moot`、不再 pending；moot 后的迟到回复只作历史，不续接、不执行任何动作，也不会把已经 moot 的 ask 变回已结算。
 
 ## 不变量
 

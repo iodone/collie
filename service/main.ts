@@ -2756,6 +2756,9 @@ export class CollieService {
       : null;
     // A structured answer that selects a Task is about that Task, so the Reply and the Decision it
     // writes name the same Task the question's other surfaces point at.
+    if (selectedTask && input.task_ref && input.task_ref !== selectedTask) {
+      throw new Error("reply task_ref does not match the selected option");
+    }
     const taskRef = input.task_ref ?? question?.task_ref ?? selectedTask ?? receipt?.task?.id ?? null;
     if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
     if (question?.task_ref && taskRef !== question.task_ref) throw new Error("reply task_ref does not match the ask");

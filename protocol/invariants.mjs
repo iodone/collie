@@ -122,7 +122,7 @@ function objectEndedAt(object, options, before = null) {
   return known.at(-1).ended ? known.at(-1).at : null;
 }
 
-/** 一条 question ask 指向哪些对象：context 的对象，否则是提问来源的对象，以及绑定 Task 覆盖的对象。 */
+/** 一条 question ask 指向哪些对象：context 的对象；绑定 Task 覆盖的对象；两者都没有时是提问来源的对象。 */
 function objectsOfAsk(decision, ask, context, options) {
   const objects = [];
   const add = (object) => {
@@ -132,8 +132,6 @@ function objectsOfAsk(decision, ask, context, options) {
   };
   add(context?.object);
   if (objects.length) return objects;
-  const inputs = Array.isArray(options.inputs) ? options.inputs : [];
-  add(inputs.find((input) => input && input.id === decision?.input_ref)?.object);
   if (typeof ask.task_ref === "string" && ask.task_ref) {
     add(options.taskObjects?.[ask.task_ref]);
     const bound = (Array.isArray(options.decisions) ? options.decisions : [])
@@ -143,7 +141,10 @@ function objectsOfAsk(decision, ask, context, options) {
     const key = typeof bound?.occurrence?.object_key === "string" ? bound.occurrence.object_key : "";
     const index = key.indexOf(":");
     if (index > 0) add({ kind: key.slice(0, index), id: key.slice(index + 1) });
+    if (objects.length) return objects;
   }
+  const inputs = Array.isArray(options.inputs) ? options.inputs : [];
+  add(inputs.find((input) => input && input.id === decision?.input_ref)?.object);
   return objects;
 }
 
@@ -158,28 +159,32 @@ export function mootAsk(decision, options = {}) {
   const tasks = Array.isArray(options.tasks) ? options.tasks : [];
   const replies = Array.isArray(options.replies) ? options.replies : [];
   const before = typeof options.before === "string" && options.before ? options.before : null;
-  const endedBy = (at) => at !== null && (!before || !at || at <= before);
-  // When the Task first became done: its done_at, or the reply that finalized it.
-  const taskDoneAt = (ref) => {
-    if (typeof ref !== "string" || !ref) return null;
-    const times = [];
+  // Whether a Task was already done before `before`: a Task finished by this very reply shares or
+  // follows its timestamp, and a reply that answers an ask only finalized the Task when that ask
+  // was still pending; a late answer is history and never closes the Task.
+  const taskDone = (ref) => {
+    if (typeof ref !== "string" || !ref) return false;
     for (const item of tasks) {
       if (item?.ref !== ref || item?.state !== "done") continue;
-      times.push(typeof item.done_at === "number"
+      if (!before) return true;
+      const at = typeof item.done_at === "number"
         ? new Date(item.done_at).toISOString()
-        : typeof item.done_at === "string" ? item.done_at : "");
+        : typeof item.done_at === "string" ? item.done_at : "";
+      if (at && at < before) return true;
     }
     for (const message of replies) {
       const reply = message?.reply;
       if (!reply || message.source !== "human" || reply.task_ref !== ref) continue;
+      if (reply.request_id) continue;
       const closed = reply.option === "archive" || reply.option === "drop"
         || (reply.option === "accept" && typeof reply.receipt_ref === "string" && reply.receipt_ref !== "");
-      if (closed) times.push(String(message.received_at ?? ""));
+      if (!closed) continue;
+      if (!before) return true;
+      const at = String(message.received_at ?? "");
+      if (at && at <= before) return true;
     }
-    if (!times.length) return null;
-    return times.sort()[0];
+    return false;
   };
-  const taskDone = (ref) => endedBy(taskDoneAt(ref));
   if (typeof ask.task_ref === "string" && ask.task_ref && taskDone(ask.task_ref)) return true;
   const context = options.context ?? null;
   if (context) {
@@ -187,7 +192,7 @@ export function mootAsk(decision, options = {}) {
     if (candidates.length && candidates.every((candidate) => taskDone(candidate?.task_ref))) return true;
   }
   for (const object of objectsOfAsk(decision, ask, context, options)) {
-    if (endedBy(objectEndedAt(object, options, before))) return true;
+    if (objectEndedAt(object, options, before) !== null) return true;
   }
   return false;
 }

@@ -82,7 +82,7 @@ type AssistantResult = {
 
 - 字段只有 `kind`、`prompt`，可选 `context_ref`、task / receipt 引用、`supersedes_ref`；身份和时间由 service 给。不要在里面存选项——选项只在界面 / 校验时从不可变 context payload 或 task_ref 派生为 `continue:<task_ref>`。
 - 对象上恰好一个活跃 Task 时，bound / stale gate 直接写续接该 Task 的 continuation Decision，不再发 question。多候选 question 的 `context_ref` 指向不可变 payload：对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果。
-- 只有带非「稍后」结构化 option 的回复才结算提问；`--comment` 或无 option 的回复只记人消息。「稍后」只是 snooze。绑定的 Task 全部 done，或对象（context 对象或绑定 Task 覆盖的对象）closed / merged 后，question 标为 moot、不再 pending；迟到回复只作历史。
+- 只有带非「稍后」结构化 option 的回复才结算提问；`--comment` 或无 option 的回复只记人消息。「稍后」只是 snooze。绑定的 Task 全部 done，或对象（context 对象；绑定 Task 覆盖的对象；两者都没有时，提问来源 input 的对象）closed / merged 后，question 标为 moot、不再 pending；迟到回复只作历史。
 - 批准类提问由 service 产生，不由你塞进判断。
 
 ## 护栏

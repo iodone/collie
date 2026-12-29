@@ -250,24 +250,18 @@ export class Ledger {
     if (!asks.length) return [];
     const replies = this.withReply("input");
     const tasks = Array.isArray(options.tasks) ? options.tasks : [];
-    let facts: { inputs: Json[]; deliveries: Json[]; decisions: Json[] } | null = null;
-    const objectFacts = () => (facts ??= {
+    // Object facts are read once for every ask: a question's subject can come from its context,
+    // its bound Task, or the input that raised it, so no ask may be left without them.
+    const facts = {
       inputs: options.inputs ?? this.inputs,
       deliveries: options.deliveries ?? this.deliveries,
       decisions: options.decisions ?? this.decisions,
-    });
-    return asks.filter((ask) => {
-      const question = askOf(ask);
-      const context = this.contextOf(question?.context_ref);
-      const loaded = facts ?? (question?.context_ref || question?.task_ref ? objectFacts() : null);
-      return pendingAsk(ask, asks, replies, now, {
-        tasks,
-        inputs: loaded?.inputs ?? [],
-        deliveries: loaded?.deliveries ?? [],
-        decisions: loaded?.decisions ?? [],
-        context,
-        taskObjects: options.taskObjects ?? {},
-      });
-    });
+    };
+    return asks.filter((ask) => pendingAsk(ask, asks, replies, now, {
+      tasks,
+      ...facts,
+      context: this.contextOf(askOf(ask)?.context_ref),
+      taskObjects: options.taskObjects ?? {},
+    }));
   }
 }

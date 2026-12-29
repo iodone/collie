@@ -458,8 +458,17 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       throw new Error("a receipt cannot spawn a Task; it continues the one it reports on");
     }
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
-    const staleRefs = stale.map((item) => item.task_ref);
-    const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
+    // When the message names an object and Tasks carry their objects, only that object's stale
+    // Tasks are candidates: another object's stale Task is not this message's to continue.
+    const allStaleRefs = stale.map((item) => item.task_ref);
+    const hasTaskObjects = Object.keys(options.taskObjects ?? {}).length > 0;
+    const subjectObject = input.object && typeof input.object.kind === "string" && input.object.kind !== "none"
+      ? input.object : null;
+    const staleCandidates = subjectObject && hasTaskObjects
+      ? stale.filter((item) => sameObject(options.taskObjects?.[item.task_ref], subjectObject))
+      : stale;
+    const staleRefs = staleCandidates.map((item) => item.task_ref);
+    const continuesStale = proposal.run?.task_ref != null && allStaleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
       const staleItems = activeAll.filter((item: Json) => !item.request_id && staleRefs.includes(item.task_ref));
       if (staleRefs.length === 1) {

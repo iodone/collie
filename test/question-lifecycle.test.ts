@@ -152,6 +152,12 @@ describe("question context payload and structured answers", () => {
     expect(service.ledger.decisions.length).toBe(decisions);
     expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([requestId]);
 
+    // An explicit Task that differs from the selected option is refused before anything is recorded.
+    await expect(service.reply({
+      request_id: requestId, task_ref: "T-1", option: "continue:T-2", message: "", turn_id: "turn-conflict",
+    })).rejects.toThrow("reply task_ref does not match the selected option");
+    expect(service.ledger.inputs.some((input) => input.reply?.turn_id === "turn-conflict")).toBe(false);
+
     // Choosing a candidate settles the Request in the same round and continues that Task.
     const replied = await service.reply({
       request_id: requestId, option: "continue:T-2", message: "", turn_id: "turn-continue-t2",
@@ -388,5 +394,49 @@ describe("question lifecycle", () => {
       decision.decided_by === "system" && decision.run?.task_ref === "T-2")).toBe(true);
     expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toContain("T-2");
     expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("an independent event question is moot in the projection once its object closes", async () => {
+    const dir = scratch();
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: judge(() => questionAsk("How should this be handled?")),
+    });
+    const [asked] = await service.process(event);
+    const requestId = asked.request!.id;
+    expect(askOf(asked.request)).toMatchObject({ kind: "question", task_ref: null, context_ref: null });
+    expect((await service.inboxSnapshot()).requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+
+    service.ledger.append("input", {
+      ...structuredClone(event),
+      id: "ev_closed0000098", key: "mr!93@closed-independent", source: "gitlab",
+      object: { kind: "mr", id: "mr!93", url: event.object.url },
+      state: "closed", revision: { kind: "git", value: "closed" },
+      space_candidates: ["collie"], received_at: "2026-12-03T10:05:00Z",
+    });
+    const inbox = await service.inboxSnapshot();
+    expect(inbox.requests).toEqual([]);
+    expect(inbox.moot_requests.map((item: Json) => item.request_id)).toEqual([requestId]);
+    expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
+  });
+
+  test("a task-scoped question answered with drop is settled, not moot", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-9", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ], { runningOnce: true });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-9?", { task_ref: "T-9" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t9-drop", message: "What next?" });
+    const requestId = asked.request!.id;
+    await service.reply({ request_id: requestId, option: "drop", message: "", turn_id: "turn-t9-drop-answer" });
+    const inbox = await service.inboxSnapshot();
+    expect(inbox.requests).toEqual([]);
+    expect(inbox.moot_requests).toEqual([]);
+    expect(inbox.tasks.find((task: Json) => task.ref === "T-9")?.state).toBe("done");
   });
 });
