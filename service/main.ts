@@ -110,6 +110,15 @@ function agentAtWork(view: Json | null): boolean {
   return view.status === "needs" && !["stopped", "attention"].includes(String(view.needs ?? ""));
 }
 
+/** When the Task's latest start or switch happened (ms), or null when its view carries none. */
+function taskRunStartedAt(view: Json | null): number | null {
+  if (!view) return null;
+  const agents = Array.isArray(view.agents) ? view.agents : [];
+  const times = [view.started_at, ...agents.map((agent: Json) => agent?.at)]
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return times.length ? Math.max(...times) : null;
+}
+
 // The states a Task keeps no terminals in: its work has been reported, or finalized.
 const RELEASED = new Set(["ready", "done"]);
 // How long a Reply the Inbox recorded for the pane's Assistant to judge waits before the service
@@ -1433,7 +1442,29 @@ export class CollieService {
     });
   }
 
-  async #recoverTaskDecision(decision: Json): Promise<Json> {
+  /** A continuation Decision puts its Task back to work and collects its Receipt. On recovery the
+   *  command is re-decided from the Task's current state, unless the Task already started or
+   *  switched after this Decision was written — then only the Receipt is awaited. */
+  async #continueTask(decision: Json, folder: string, current: Json | null, recovery: boolean, awaitReceipt = true): Promise<Json> {
+    const taskRef = decision.run.task_ref;
+    const decidedAt = Date.parse(String(decision.decided_at ?? ""));
+    const runAt = taskRunStartedAt(current);
+    const alreadyStarted = recovery && Number.isFinite(decidedAt) && runAt !== null && runAt >= decidedAt;
+    if (!alreadyStarted) {
+      // A Task whose live agent is at work refuses a start; the task layer's switch replaces that
+      // agent instead, so a needs-you Task goes back to running. A ready Task starts again.
+      await this.#taskCommand(decision, agentAtWork(current) ? "switch" : "start", undefined, folder);
+    }
+    if (!awaitReceipt) return decision;
+    const receipt = await waitForHerdrReceipt({
+      ref: taskRef, folder, space: decision.space,
+      previousState: alreadyStarted ? "running" : current?.state ?? "ready",
+    }, decision, this.#agentOptions());
+    const completed = await this.acceptReceipt(decision.id, receipt, folder);
+    return completed.decision ?? decision;
+  }
+
+  async #recoverTaskDecision(decision: Json, spawn = false): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("recovery requires Decision.run.task_ref");
     const folder = await this.#taskFolder(decision);
@@ -1443,10 +1474,12 @@ export class CollieService {
       return completed.decision ?? decision;
     }
     const current = await this.#showTask(taskRef, folder);
+    if (!spawn) return this.#continueTask(decision, folder, current, true);
+    // A spawn retry only starts a Task that never started; one already running or ready is waited
+    // for, never restarted or switched.
     const stopped = current.state === "running"
       && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
-    else if (agentAtWork(current) && current.status === "needs") await this.#taskCommand(decision, "switch", undefined, folder);
     const receipt = await waitForHerdrReceipt({
       ref: taskRef, folder, space: decision.space,
       previousState: "running",
@@ -1461,7 +1494,7 @@ export class CollieService {
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
     const existing = this.ledger.supersededBy("decision", decision.id).findLast((item) => item.run?.task_ref);
     if (existing) {
-      return awaitReceipt ? this.#recoverTaskDecision(existing) : existing;
+      return awaitReceipt ? this.#recoverTaskDecision(existing, true) : existing;
     }
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
@@ -1586,17 +1619,7 @@ export class CollieService {
       }
       const folder = await this.#taskFolder(decision);
       const current = await this.#showTask(decision.run.task_ref, folder).catch(() => null);
-      // A Task whose live agent is at work refuses a start; the task layer's switch replaces that
-      // agent instead, so a needs-you Task goes back to running.
-      await this.#taskCommand(decision, agentAtWork(current) ? "switch" : "start");
-      if (awaitReceipt) {
-        const receipt = await waitForHerdrReceipt({
-          ref: decision.run.task_ref, folder, space: decision.space,
-          previousState: current?.state ?? "ready",
-        }, decision, this.#agentOptions());
-        const completed = await this.acceptReceipt(decision.id, receipt, folder);
-        decision = completed.decision ?? decision;
-      }
+      decision = await this.#continueTask(decision, folder, current, false, awaitReceipt);
     }
     return { ...result, decision };
   }

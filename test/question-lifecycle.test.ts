@@ -17,11 +17,15 @@ const scratch = () => { const path = mkdtempSync(join(tmpdir(), "collie-question
 afterEach(() => { while (paths.length) rmSync(paths.pop()!, { recursive: true, force: true }); });
 
 /** A task layer with several existing Tasks. `show` reports ready with verifiable evidence. */
-function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitchOnce?: boolean; live?: string[] } = {}) {
+function taskRunner(initial: Json[], options: {
+  runningOnce?: boolean; failStartOnce?: boolean; failSwitchOnce?: boolean; failShowOnce?: boolean; live?: string[];
+} = {}) {
   const tasks = new Map<string, Json>(initial.map((task) => [task.ref, { ...task }]));
   const calls: string[][] = [];
   const switched = new Set<string>();
+  let failStart = Boolean(options.failStartOnce);
   let failSwitch = Boolean(options.failSwitchOnce);
+  let failShow = Boolean(options.failShowOnce);
   const agentAtWork = (task: Json) => task.state === "running"
     && (task.status === "working"
       || (task.status === "needs" && !["stopped", "attention"].includes(String(task.needs ?? ""))));
@@ -40,11 +44,15 @@ function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitc
     }
     if (args[0] === "start") {
       const task = tasks.get(ref)!;
+      if (failStart) {
+        failStart = false;
+        throw new Error(`start failed for ${ref}`);
+      }
       if (agentAtWork(task) || (options.live ?? []).includes(ref)) {
         throw new Error(`${ref} is already running (t1live). Use switch to replace it.`);
       }
       switched.add(ref);
-      tasks.set(ref, { ...task, state: "running", status: null, needs: null });
+      tasks.set(ref, { ...task, state: "running", status: null, needs: null, started_at: Date.now() });
       return tasks.get(ref);
     }
     if (args[0] === "switch") {
@@ -57,13 +65,17 @@ function taskRunner(initial: Json[], options: { runningOnce?: boolean; failSwitc
         throw new Error(`${ref} is ${task.state}; only running or ready tasks can switch agents.`);
       }
       switched.add(ref);
-      tasks.set(ref, { ...task, state: "running", status: "working", needs: null });
+      tasks.set(ref, { ...task, state: "running", status: "working", needs: null, started_at: Date.now() });
       return tasks.get(ref);
     }
     if (args[0] === "show") {
       const task = tasks.get(ref);
       if (!task) throw new Error(`No task ${ref}`);
       if (task.state === "ready" || task.state === "done") return task;
+      if (failShow && args.includes("--evidence")) {
+        failShow = false;
+        throw new Error(`show failed for ${ref}`);
+      }
       if (options.runningOnce && !switched.has(ref)) return { ...task, state: "running" };
       round += 1;
       const ready = {
@@ -310,6 +322,95 @@ describe("question context payload and structured answers", () => {
     expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-6"]);
     expect(service.ledger.decisions.some((decision) =>
       decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-6")).toBe(true);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a structured continuation retries start on a ready Task after a failed start", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-10", title: "Ready again", space: "collie", folder: dir, state: "ready", started_at: 1, ready_at: 1 },
+    ], { failStartOnce: true });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-10?", { task_ref: "T-10" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t10-retry", message: "What next?" });
+    const requestId = asked.request!.id;
+
+    await expect(service.reply({
+      request_id: requestId, option: "continue:T-10", message: "", turn_id: "turn-t10-retry-answer",
+    })).rejects.toThrow("start failed for T-10");
+    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toEqual(["T-10"]);
+    expect(agent.tasks.get("T-10")?.state).toBe("ready");
+
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-10", message: "", turn_id: "turn-t10-retry-answer",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(agent.calls.filter((call) => call[0] === "start").map((call) => call[1])).toEqual(["T-10", "T-10"]);
+    expect(agent.tasks.get("T-10")?.state).toBe("ready");
+    const continuation = service.ledger.decisions.find((decision) =>
+      decision.decided_by === "system" && decision.actions.length === 0 && decision.run?.task_ref === "T-10");
+    expect(service.ledger.receipts.at(-1)?.decision_ref).toBe(continuation?.id);
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a structured continuation retries switch on a needs-attention Task after a failed switch", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-11", title: "Waiting for attention", space: "collie", folder: dir, state: "running", status: "needs", needs: "attention", started_at: 1 },
+    ], { runningOnce: true, failSwitchOnce: true, live: ["T-11"] });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-11?", { task_ref: "T-11" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t11-retry", message: "What next?" });
+    const requestId = asked.request!.id;
+
+    await expect(service.reply({
+      request_id: requestId, option: "continue:T-11", message: "", turn_id: "turn-t11-retry-answer",
+    })).rejects.toThrow("switch failed for T-11");
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-11"]);
+    expect(agent.tasks.get("T-11")?.state).toBe("running");
+
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-11", message: "", turn_id: "turn-t11-retry-answer",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-11", "T-11"]);
+    expect(agent.tasks.get("T-11")?.state).toBe("ready");
+    expect((await service.inboxSnapshot()).requests).toEqual([]);
+  });
+
+  test("a continuation retry waits for the agent it already started instead of switching again", async () => {
+    const dir = scratch();
+    const agent = taskRunner([
+      { ref: "T-12", title: "Needs a decision", space: "collie", folder: dir, state: "running", status: "needs", needs: "question", started_at: 1 },
+    ], { runningOnce: true, failShowOnce: true });
+    const service = new CollieService({
+      stateDir: dir, ruleset,
+      agent: { run: agent.run, sleep: async () => {}, pollIntervalMs: 1, maxPolls: 6 },
+      workspaces: { collie: { folder: dir } },
+      decide: judge(() => questionAsk("Continue T-12?", { task_ref: "T-12" })),
+    });
+    const asked = await service.chatTurn({ space: "collie", turn_id: "turn-t12-retry", message: "What next?" });
+    const requestId = asked.request!.id;
+
+    await expect(service.reply({
+      request_id: requestId, option: "continue:T-12", message: "", turn_id: "turn-t12-retry-answer",
+    })).rejects.toThrow("show failed for T-12");
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-12"]);
+
+    const replied = await service.reply({
+      request_id: requestId, option: "continue:T-12", message: "", turn_id: "turn-t12-retry-answer",
+    });
+    expect(replied.result).not.toBeNull();
+    expect(agent.calls.filter((call) => call[0] === "switch").map((call) => call[1])).toEqual(["T-12"]);
+    expect(agent.tasks.get("T-12")?.state).toBe("ready");
     expect((await service.inboxSnapshot()).requests).toEqual([]);
   });
 
