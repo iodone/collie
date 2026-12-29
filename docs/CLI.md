@@ -125,7 +125,7 @@ stdout 是 JSON：
 }
 ```
 
-一个命令只创建一个 Decision 和 task。标题或 brief 不合法时返回非零退出码，stderr 是错误原因。
+`inbox create` 不唤醒 headless Assistant：调用方已经给出 title、brief、kind、playbook，service 按输入的 `intent.kind` 走确定性规则生成 spawn_task Decision，再创建并启动 Task。命令在 Task 创建并启动后立即返回 `decision_id` / `item_ref`，不等 Task 交付；之后的 Receipt 由 task 生命周期回到 service，由 tick 对账。标题或 brief 不合法时返回非零退出码，stderr 是错误原因。
 
 ### 3.3 `collie chat turn`
 

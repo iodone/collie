@@ -95,6 +95,7 @@ item created under the wrong Space attaches its Task to that Space instead.
 - `--playbook` is a playbook **name** from `collie role list`.
 - `--key` makes a retry idempotent: the same key raises the item it already raised.
 - Output JSON contains `decision_id` and `item_ref`.
+- The command returns as soon as the Task is created and started; it does not wait for the Task to deliver. The Task's later delivery arrives as a Receipt through the task lifecycle — do not wrap `inbox create` in a short client timeout or poll for the Task.
 
 `collie inbox adopt` gives an existing Task the same anchor a spawn writes, when the work is already
 tracked somewhere and only needs a Decision that points at it.
