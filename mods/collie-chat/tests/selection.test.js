@@ -66,6 +66,13 @@ function textViews(value, out = []) {
   return out;
 }
 
+function clickables(value, out = []) {
+  if (!value || typeof value !== "object") return out;
+  if (value.meta?.onClick) out.push(value);
+  for (const child of value.kids ?? []) clickables(child, out);
+  return out;
+}
+
 function chatFor(rows = [], extra = {}) {
   const offsets = [0];
   for (let index = 0; index < rows.length; index++) offsets.push(offsets[index] + 100);
@@ -153,6 +160,33 @@ describe("text selection in the transcript", () => {
     const plain = chatFor(rows);
     plain.copyRow("a:c0", rows, cx);
     expect(written[2]).toBe("const x = 1;\nconst y = 2;");
+  });
+
+  test("a band icon runs its action on its own click, not the row's hit test", () => {
+    const chat = chatFor();
+    const bar = { id: "b:a", of: "a:0", target: "hello", text: "hello", side: "agent", at: 1, pills: [], acts: ["copy", "reply", "fork"] };
+    const acted = [];
+    const tree = chat.bar(bar, {}, 0, true, (what) => acted.push(what));
+    const clicks = clickables(tree);
+    const expected = chat.barLayout(bar).parts.filter((part) => part.hover && part.what !== "time").map((part) => part.what);
+    expect(clicks.length).toBe(expected.length);
+    let stopped = 0;
+    for (const node of clicks) node.meta.onClick({}, { stop_propagation: () => { stopped += 1; }, notify: noop });
+    expect(acted).toEqual(expected);
+    expect(stopped).toBe(expected.length);
+  });
+
+  test("a right release swallowed by the view still copies the settled selection once", () => {
+    const chat = chatFor();
+    const written = [];
+    const cx = { write_to_clipboard: (text) => written.push(text), timer: { after: noop }, notify: noop };
+    chat.noteSelection("a:0", { text: "selected words" });
+    chat.noteSelection("a:0", null);
+    expect(chat.copySettledSelection(cx)).toBe(true);
+    expect(written).toEqual(["selected words"]);
+    chat.selection = null;
+    chat.lastSelection = null;
+    expect(chat.copySettledSelection(cx)).toBe(false);
   });
 
   test("a right-click still copies the selection if the view cleared it on press", () => {

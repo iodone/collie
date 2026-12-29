@@ -359,6 +359,7 @@ class Chat extends View {
     // "@": the tasks picked into the box (core/mentions.js taskToken at send)
     this.pickedTasks = [];
     this.copied = null;
+    this.rightHandled = false;
     this.note = null;
     this.dflt = null;
     this.argv = null;
@@ -2890,24 +2891,24 @@ class Chat extends View {
   // a band below it, in a layer over the whole row that shows while the pointer is on the row:
   // the row's own hover, so it is always the message under the pointer (the list redraws as
   // the pointer moves, so the hover follows it), and its room is always kept, so nothing moves.
-  row(x, t, pre = "") {
+  row(x, t, pre = "", act = null) {
     const keep = this.keepIcons === x.bar?.of;
     // The band row: its pills always; the rest while the pointer is on it.
     const box = x.bar?.box ?? { top: 0, h: ACT_ROW };
     if (x.kind === "band") return div().relative().w_full().h(x.h)
-      .child(this.bar(x.bar, t, x.h - box.top - box.h, false))
-      .child(div().absolute().inset_0().opacity(keep ? 1 : 0).hover((s) => s.opacity(1)).child(this.bar(x.bar, t, x.h - box.top - box.h, true)));
+      .child(this.bar(x.bar, t, x.h - box.top - box.h, false, act))
+      .child(div().absolute().inset_0().opacity(keep ? 1 : 0).hover((s) => s.opacity(1)).child(this.bar(x.bar, t, x.h - box.top - box.h, true, act)));
     const el = this.rowBare(x, t, pre);
     if (!x.bar) return el;
     // The message's last row: the same actions drawn just below it, in the band row's place,
     // while the pointer is on the message (its row isn't clipped: see the list).
     return div().relative().w_full().child(el)
-      .child(div().absolute().inset_0().opacity(keep ? 1 : 0).hover((s) => s.opacity(1)).child(this.bar(x.bar, t, -box.top - box.h, true)));
+      .child(div().absolute().inset_0().opacity(keep ? 1 : 0).hover((s) => s.opacity(1)).child(this.bar(x.bar, t, -box.top - box.h, true, act)));
   }
 
   // A band's parts at barLayout()'s places: the hover ones (time, icons, the smiley) or the
   // pills, each drawn in its own layer, so the pills stay while the rest fades in and out.
-  bar(bar, t, bottom, hover) {
+  bar(bar, t, bottom, hover, act = null) {
     const done = this.copied === bar.id;
     const icon = (a) => div().size(ACT).flex().items_center().justify_center().rounded(5).cursor_pointer()
       .text_color(done && a === "copy" ? t.foreground : t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -2919,10 +2920,15 @@ class Chat extends View {
       .child(div().text_size(11.5).font_medium().text_color(p.you ? t.foreground : t.muted).child(String((p.you ? 1 : 0) + (p.agent ? 1 : 0))));
     const { parts } = this.barLayout(bar);
     return div().absolute().left(0).right(0).bottom(bottom).h(bar.box?.h ?? ACT_ROW)
-      .children(parts.filter((p) => Boolean(p.hover) === hover).map((p) => div().absolute().top(0).bottom(0).left(p.x).w(p.w).flex().items_center()
-        .when(bar.side === "user" && p.what === "time", (el) => el.justify_end())
-        .child(p.what === "time" ? div().pr(bar.side === "user" ? 4 : 0).pl(bar.side === "user" ? 0 : 4).text_size(11.5).text_color(t.dim).child(p.text)
-          : p.pill ? pill(p.pill) : icon(p.what))));
+      .children(parts.filter((p) => Boolean(p.hover) === hover).map((p) => {
+        const part = div().absolute().top(0).bottom(0).left(p.x).w(p.w).flex().items_center()
+          .when(bar.side === "user" && p.what === "time", (el) => el.justify_end());
+        // The icons act on their own click: the band's hover layer sits over the row, and
+        // relying on the row's click point made the first click land on nothing.
+        if (act && p.what !== "time") part.on_click((_e, cx) => { cx.stop_propagation(); act(p.what, cx); cx.notify(); });
+        return part.child(p.what === "time" ? div().pr(bar.side === "user" ? 4 : 0).pl(bar.side === "user" ? 0 : 4).text_size(11.5).text_color(t.dim).child(p.text)
+          : p.pill ? pill(p.pill) : icon(p.what));
+      }));
   }
 
   rowBare(x, t, pre = "") {
@@ -3162,6 +3168,17 @@ class Chat extends View {
     this.copy(text, row?.bar?.id ?? row?.id ?? key, cx);
     toast({ title: "Copied", body: chosen ? "Selected text" : `${text.split("\n").length} lines`, level: "info" });
     cx.notify();
+  }
+
+  // A right release the TextView consumed before the row heard it (a selection is cleared on
+  // the press): copy the settled selection once, as the row's own right press would.
+  copySettledSelection(cx) {
+    const chosen = this.selection ?? this.lastSelection;
+    if (!chosen?.text) return false;
+    this.copy(chosen.text, chosen.rowId, cx);
+    toast({ title: "Copied", body: "Selected text", level: "info" });
+    cx.notify();
+    return true;
   }
 
   // A press on a row: open a tools row, copy a code block, or a message action.
@@ -3919,7 +3936,15 @@ class Chat extends View {
         if (off != null && Math.abs(off - (this.scrollSeen ?? 0)) > 0.5) { this.scrollSeen = off; cx.notify(); }
       })
       // Where a press was, for the action buttons, row hit tests and drag vs click.
-      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
+      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
+      .on_window_mouse_up("right", (e, cx) => {
+        const handled = this.rightHandled;
+        this.rightHandled = false;
+        if (handled) return;
+        const x = e.local_position?.x, y = e.local_position?.y;
+        if (x == null || y == null || x < 0 || y < 0 || x > this.width || y > (this.height ?? Infinity)) return;
+        this.copySettledSelection(cx);
+      })
       // Files dropped anywhere on the chat go with the next message.
       .on_drop((e, cx) => { this.addFiles(attach.paths(e.paths ?? [])); this.saveSoon(cx); this.box.focus(); cx.notify(); });
 
@@ -4036,11 +4061,11 @@ class Chat extends View {
                 // Ids carry the width's generation, as the measurer's do: a reply's words keep the
                 // width they were first laid out at, so after a resize (a restart's first narrow
                 // frames) they'd stay narrow and tall, spilling under the next row.
-                .child(this.row(x, t, `v${this.measureGen}-`))
+                .child(this.row(x, t, `v${this.measureGen}-`, x.bar ? (what, cx) => this.act(x.bar, what, cx) : null))
                 .when(Boolean(flash), (el) => el.child(div().id(`flash-${x.id}`).absolute().inset_0().rounded(10).bg(t.accent + "26")
                   .opacity(this.flash.on ? 1 : 0).transition("opacity", { duration: 1100, easing: "ease-out" })))
                 .on_click((_e, cx) => { this.clickRow(x.id, rows, cx, sizes); cx.notify(); })
-                .on_mouse_down("right", (_e, cx) => { this.copyRow(x.id, rows, cx); cx.notify(); });
+                .on_mouse_down("right", (_e, cx) => { this.rightHandled = true; this.copyRow(x.id, rows, cx); cx.notify(); });
             })))
           .child(div().w_full().flex_none().h(Math.max(0, this.totalHeight - win.top - win.height))))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
