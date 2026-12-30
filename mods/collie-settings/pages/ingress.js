@@ -104,9 +104,19 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const repo = (source.repos ?? [])[0] ?? name;
     const seen = record ?? owner.ingressState.activity?.sources?.[name] ?? null;
     const counts = seen?.counts ?? {};
-    const status = seen
+    const failures = Number(seen?.consecutive_failures ?? 0);
+    const health = failures > 0 ? ` · failing ${failures}× since ${when(seen?.first_failure_at)}` : "";
+    const pausedNote = source.paused ? " · paused" : "";
+    // A disabled source never polls, so its backfill is not pending.
+    const sinceNote = !source.since || source.enabled === false ? ""
+      : seen?.since_applied === source.since ? " · backfilled" : " · backfill pending";
+    const warnings = [...new Set([
+      ...(Array.isArray(seen?.since_warnings) ? seen.since_warnings : []),
+      ...(Array.isArray(seen?.last_warnings) ? seen.last_warnings : []),
+    ])];
+    const status = `${seen?.last_polled_at
       ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
-      : "not polled yet";
+      : "not polled yet"}${sinceNote}${health}${pausedNote}`;
     // The badge says a repository is there. An error is said once, in the line under the poll.
     const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : "";
     // The request URL says nothing a person needs: 401 Unauthorized is the whole cause.
@@ -119,6 +129,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const routedId = owner.spaceOfRepo(source, repo);
     const routed = spaces.find((space) => space.id === routedId) ?? null;
     const open = owner.repoSpaceOpen === name;
+    const inputs = owner.sourceInputs?.[name] ?? null;
     const kinds = source.kinds?.length ? source.kinds : ["merge_request"];
     const states = source.states?.length ? source.states : ["opened"];
     const map = source.space_map ?? {};
@@ -137,6 +148,9 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       .child(h_flex().w_full().items_center().gap(10)
         .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().text_color(t.foreground).child(copyable(repo, { size: TEXT.body, color: t.foreground })))
         .child(div().text_size(TEXT.id).text_color(t.dim).child(copyable(badge, { size: TEXT.id, color: t.dim })))
+        .child(button(`ingress-pause-${name}`, source.paused ? "Resume" : "Pause", {
+          kind: "secondary",
+          onClick: (_e, cx) => owner.togglePause(name, cx) }))
         .child(button(`ingress-poll-${name}`, owner.polling === name ? "拉取中…" : "Poll now", {
           kind: "secondary", disabled: owner.polling === name,
           onClick: (_e, cx) => owner.pollNow(name, cx) }))
@@ -154,7 +168,30 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
         })))))
       .when(Boolean(others.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.dim)
         .child(copyable(`其它仓库的映射：${others.join("，")}`, { color: t.dim }))))
+      .when(Boolean(inputs), (el) => el
+        .child(h_flex().w_full().items_center().gap(8)
+          .child(div().w(56).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("Since", { color: t.dim })))
+          .child(div().w(300).flex_none().child(Input.new(inputs.since).text_size(TEXT.label)))
+          .when(Boolean(owner.sourceDirty?.has(name)), (el) => el
+            .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable("unsaved", { color: t.dim }))))
+          .child(button(`ingress-since-save-${name}`, "Save", {
+            kind: "primary", disabled: !owner.sourceDirty?.has(name),
+            onClick: (_e, cx) => owner.saveSourceSince(name, cx) }))
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.label).text_color(t.dim)
+            .child(copyable("回填起点：只读首次 poll，之后回到稳态回看；留空清除。", { color: t.dim }))))
+        .child(h_flex().w_full().items_center().gap(8)
+          .child(div().w(56).flex_none().text_size(TEXT.label).text_color(t.dim).child(copyable("Replay", { color: t.dim })))
+          .child(div().w(190).flex_none().child(Input.new(inputs.replaySince).text_size(TEXT.label)))
+          .child(div().w(190).flex_none().child(Input.new(inputs.replayUntil).text_size(TEXT.label)))
+          .child(button(`ingress-replay-${name}`, owner.polling === name ? "…" : "Replay", {
+            kind: "secondary", disabled: owner.polling === name,
+            onClick: (_e, cx) => owner.replayNow(name, cx) }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
+      // A refused Replay/Poll/Since on this row says so here, where it happened.
+      .when(Boolean(owner.sourceErrors?.[name]), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(`error: ${owner.sourceErrors[name]}`, { size: TEXT.label, color: t.ansi1, select: true }))))
+      .when(Boolean(warnings.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi3 ?? t.dim)
+        .child(copyable(`warning: ${warnings.join(" · ")}`, { size: TEXT.label, color: t.ansi3 ?? t.dim, select: true }))))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1, select: true }))))
 }
 

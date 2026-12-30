@@ -59,7 +59,8 @@ service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 
 |---|---|
 | `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`)；没有 key 直接报错 |
 | `collie api GET /apps`；`collie api POST /app` / `/app/rotate` / `/app/remove` | 管理可以发事件的 app；`create` / `rotate` 只打印一次明文 key |
-| `collie api POST /source/poll`（body `{"name": "…"}` 可选） | 立刻读一个 source（或所有到点的 source）；外部事件只走轮询，没有 webhook 入站面 |
+| `collie source list` | 每个 source 的仓库、`since`（是否已回填、回填截断时的 `since_warnings`）、`paused` 与健康（连续失败次数 / 首次失败时间、最近警告） |
+| `collie api POST /source/poll`（body `{"name","since","until"}` 可选） | 带 `name` 时立刻读该 source（包括 paused）；不带 `name` 时读所有到点的 source；带 `since`（可再带 `until`，`until` 需要 `since`）时只回放该窗口（不带 `name` 时跳过 paused source 并忽略 due，回放所有未暂停的 source）；外部事件只走轮询，没有 webhook 入站面 |
 | `collie api GET /ingress` | 连接、source 与轮询计数 / 最近错误 |
 
 `collie api` 是 mod 的门（`lib/collie-client.js`），不是给人的命令面；人排查时可以直接用。
@@ -364,7 +365,7 @@ collie machine tell <target> "<text>"
 - 大多数命令 stdout 是 JSON 或 JSONL；`collie task` 的输出由 service 返回的命令结果决定。读命令（`inbox` / `receipt` / `retry` 之外的工作面读命令）也接受 `--json`，不改变答案。
 - 成功返回 0；参数、service、校验失败返回非零。
 - 错误正文在 stderr；Assistant 应把错误原文交回，不要根据聊天记忆伪造成功。
-- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由不需要 key。
+- 对外 ingress 只有 `/v1/ingress`，而且**只走 HTTP**：Collie 只有一个 HTTP API（端点写在 `state/api.json`），命令路由与 ingress 都在上面，没有 Unix socket。每次 ingress 调用都要 `Authorization: Bearer <app key>`，没有 key 一律 401；命令路由在 loopback 上不需要 key，`COLLIE_API_HOST` 不是 loopback 时必须带 `api.json` 里的 `admin_key`（CLI 自动以 bearer 发送；`COLLIE_API_URL` 指向同一服务时仍从 `api.json` 取，指向别处时用 `COLLIE_ADMIN_KEY` 显式给）。
 - `collie intake event` 是 native client 的 CLI 包装；外部系统的事件由 service 拉取，没有定时轮询：一次拉取由 `POST /source/poll` 触发（设置页的 Poll now，或 `collie api POST /source/poll`）。
 - 当前格式是不可变 Decision（含 ask）/ Reply 与四态 Task。
 

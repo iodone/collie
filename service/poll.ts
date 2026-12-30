@@ -160,7 +160,57 @@ const httpFetch: Fetcher = async (url, headers) => {
   return Array.isArray(payload) ? payload : [];
 };
 
-export type PollResult = { events: Json[]; refused: string[]; errors: string[]; remembered: Sighting[] };
+export type PollWindow = { since?: string; until?: string };
+
+/** The one wording for a refused replay window, shared by the route, the service and a poll. */
+export function pollWindowError(window: PollWindow | null | undefined): string | null {
+  if (!window) return null;
+  const { since, until } = window;
+  if (since !== undefined && !Number.isFinite(Date.parse(since))) return `since is not a valid timestamp: ${since}`;
+  if (until !== undefined && since === undefined) return "until requires since";
+  if (until !== undefined && !Number.isFinite(Date.parse(until))) return `until is not a valid timestamp: ${until}`;
+  if (since !== undefined && until !== undefined && Date.parse(until) < Date.parse(since)) return "until is before since";
+  return null;
+}
+
+/** A provider list is read page by page so a backfill window is never silently cut at one page. */
+const MAX_PAGES = 40;
+
+/** How many note expansions may be in flight at once: a window can hold thousands of merge requests. */
+const NOTE_CONCURRENCY = 5;
+
+async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await run(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+function pageUrl(url: string, page: number): string {
+  if (page <= 1) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}page=${page}`;
+}
+
+function pageSizeOf(url: string): number {
+  const raw = /[?&]per_page=(\d+)/.exec(url)?.[1];
+  const size = raw ? Number(raw) : 50;
+  return Number.isInteger(size) && size > 0 ? size : 50;
+}
+
+export type PollResult = {
+  events: Json[]; refused: string[]; errors: string[]; warnings: string[]; remembered: Sighting[];
+  /** Failures of the read itself; an item that failed conversion is in `errors` only. */
+  readErrors: string[];
+  /** The read window this poll used, and whether it came from the source's one-time `since`. */
+  window: { since: string; until: string | null; backfill: boolean };
+};
 
 /**
  * Read one source once: every repository, every kind, every state. What is remembered between
@@ -170,6 +220,8 @@ export type PollResult = { events: Json[]; refused: string[]; errors: string[]; 
 export async function pollSource(input: {
   connection: ConnectionConfig; source: SourceConfig; token: string; stateDir: string; db: Database; now: Date;
   every?: string; provider?: string; fetchItems?: Fetcher;
+  /** Explicit replay window; when absent, a source's unused `since` is read once. */
+  since?: string; until?: string;
   /** The source's name in sources.json; its remembered objects live under that name. */
   name?: string;
 }): Promise<PollResult> {
@@ -177,39 +229,106 @@ export async function pollSource(input: {
   const provider = input.provider ?? connection.provider ?? "gitlab";
   const fetchItems = input.fetchItems ?? httpFetch;
   const stateName = input.name ?? provider;
-  const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
-  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], remembered: [] };
   const system = providerFor(provider);
-  const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
-  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], remembered: [] };
-  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
-  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], remembered: [] };
-  const since = new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
-  const headers = system.headers(token);
   const state = readPollState(db, stateName);
+  // A source's `since` is a one-time backfill: once that exact since has been read successfully,
+  // the source returns to the steady-state lookback. An explicit poll window overrides it and
+  // does not consume it (a replay bounded by `until` alone must leave the backfill pending).
+  const backfill = input.since !== undefined || input.until !== undefined ? undefined
+    : typeof source.since === "string" && source.since && state.since_applied !== source.since ? source.since : undefined;
+  const explicitSince = input.since ?? backfill;
+  const since = explicitSince ?? new Date(now.getTime() - lookbackFor(parseEvery(input.every))).toISOString();
+  const window = { since, until: input.until ?? null, backfill: backfill !== undefined };
+  const failed = (message: string): PollResult => ({
+    events: [], refused: [], errors: [message], warnings: [], readErrors: [message], remembered: [], window,
+  });
+  const windowError = pollWindowError({
+    ...(explicitSince !== undefined ? { since: explicitSince } : {}),
+    ...(input.until !== undefined ? { until: input.until } : {}),
+  });
+  if (windowError) return failed(windowError);
+  const sinceMs = explicitSince !== undefined ? Date.parse(explicitSince) : null;
+  const untilMs = input.until !== undefined ? Date.parse(input.until) : null;
+  // The provider filters by `since` where it can; the window is also enforced here so a provider
+  // that ignores a bound (or a replay's `until`) still reads exactly the requested objects.
+  const placeInWindow = (item: Json): "in" | "out" | "unreadable" => {
+    if (sinceMs === null && untilMs === null) return "in";
+    const updated = system.read(item).updated_at;
+    const at = typeof updated === "string" ? Date.parse(updated) : NaN;
+    // A bounded window cannot place an object whose timestamp is unreadable, so it is not read.
+    if (!Number.isFinite(at)) return "unreadable";
+    if (sinceMs !== null && at < sinceMs) return "out";
+    if (untilMs !== null && at > untilMs) return "out";
+    return "in";
+  };
+  const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
+  if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], warnings: [], readErrors: ["source has no repos"], remembered: [], window };
+  const kinds = (source.kinds?.length ? source.kinds : ["merge_request", "issue"]).filter((kind) => system.kinds[kind] === true);
+  if (!kinds.length) return { events: [], refused: [], errors: ["source has no supported kinds"], warnings: [], readErrors: ["source has no supported kinds"], remembered: [], window };
+  const states = (source.states?.length ? source.states : ["opened"]).filter((state) => system.states[state] === true);
+  if (!states.length) return { events: [], refused: [], errors: ["source has no supported states"], warnings: [], readErrors: ["source has no supported states"], remembered: [], window };
+  const headers = system.headers(token);
   const remembered: Sighting[] = [];
   const events: Json[] = [];
   const refused: string[] = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const readErrors: string[] = [];
+  const expandNotes = system.expandNotes;
+  // Steady-state polls keep the single page they always did; an explicit or one-time backfill
+  // window pages so a wide window is not silently cut off at the first 50 objects.
+  const paged = explicitSince !== undefined;
   for (const repo of repos) {
     for (const kind of kinds) {
       for (const stateName2 of states) {
         let items: Json[];
         try {
-          items = await fetchItems(system.listUrl(connection, repo, kind, stateName2, since), headers);
+          const listUrl = system.listUrl(connection, repo, kind, stateName2, since, input.until);
+          const pageSize = pageSizeOf(listUrl);
+          items = [];
+          const lastPage = paged ? MAX_PAGES : 1;
+          for (let page = 1; page <= lastPage; page += 1) {
+            const pageItems = await fetchItems(pageUrl(listUrl, page), headers);
+            items.push(...pageItems);
+            if (pageItems.length < pageSize) break;
+            if (paged && page === MAX_PAGES) warnings.push(`${repo} ${kind}: list truncated after ${MAX_PAGES} pages`);
+          }
         } catch (error) {
-          errors.push(`${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
+          const message = `${repo} ${kind}: ${error instanceof Error ? error.message : String(error)}`;
+          errors.push(message);
+          readErrors.push(message);
           continue;
         }
         // A note is a comment: on GitHub the list is the comments; on GitLab it is the MRs, and
         // each of those carries its own notes list.
-        const objects = kind === "note" && system.expandNotes
-          ? (await Promise.all(items.map(async (item) => {
-              try { return await fetchItems(system.expandNotes(connection, repo, item), headers); }
-              catch { return []; }
-            }))).flat()
-          : items;
+        let objects = items;
+        if (kind === "note" && expandNotes) {
+          const expansions = await mapLimited(items, NOTE_CONCURRENCY, async (item) => {
+            try { return { items: await fetchItems(expandNotes(connection, repo, item), headers) }; }
+            catch (error) {
+              const message = `${repo} note ${system.read(item).iid ?? "?"}: ${error instanceof Error ? error.message : String(error)}`;
+              return { error: message };
+            }
+          });
+          objects = [];
+          for (const expansion of expansions) {
+            if ("error" in expansion) {
+              errors.push(expansion.error);
+              readErrors.push(expansion.error);
+            } else objects.push(...expansion.items);
+          }
+        }
+        const windowed: Json[] = [];
+        let unplaceable = 0;
         for (const item of objects) {
+          const where = placeInWindow(item);
+          if (where === "in") windowed.push(item);
+          else if (where === "unreadable") unplaceable += 1;
+        }
+        if (unplaceable) {
+          warnings.push(`${repo} ${kind}: ${unplaceable} object(s) without a readable updated_at skipped in the window`);
+        }
+        for (const item of windowed) {
           const objectId = objectIdFor(repo, kind, system.read(item).iid);
           const built = buildEvent({
             connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,
@@ -227,5 +346,5 @@ export async function pollSource(input: {
       }
     }
   }
-  return { events, refused, errors, remembered };
+  return { events, refused, errors, warnings, readErrors, remembered, window };
 }

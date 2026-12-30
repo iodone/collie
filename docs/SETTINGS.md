@@ -280,15 +280,19 @@ Runner 配置（CLI、model、effort）在 Assistant / Driver 和每个 User Rol
 Collie 主动读的外部系统，页面按当前选中的 provider（`GitLab` / `GitHub`）过滤：顶部一张 **Connection** 卡，下面是 **Repositories**，每个仓库一行；页面没有 Space 下拉，Space 是每个仓库自己的。
 
 - **Connection**：`provider`（`gitlab` / `github`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
-- **Repositories**：每行一个仓库，带 `Poll now`、删除、状态行（上次轮询 + 计数）与最近错误；每行有自己的 **Space** 选择器，只写这个仓库的 `space_map[repo]`，不改 source 的默认 Space。没有 Space 的仓库会写明「这个仓库的事件会被拒绝」。
+- **Repositories**：每行一个仓库，带 `Pause` / `Resume`、`Poll now`、删除、`Since` 回填窗口（Save 才写入，留空清除，只用于首次 poll；状态行会写 `backfill pending` 或 `backfilled`）、`Replay`（since / until 窗口立即回放）、状态行（上次轮询 + 计数 + 连续失败次数与首次失败时间）与最近错误；每行有自己的 **Space** 选择器，只写这个仓库的 `space_map[repo]`，不改 source 的默认 Space。没有 Space 的仓库会写明「这个仓库的事件会被拒绝」。
 - **Add repository**：输入框 + `+`；已经列出的、没有 connection 的、或被拒绝的写入会在按钮下方给出原因。
 - 页面只写 `every`（机器级轮询节奏）、connection 字段与每个仓库的 `space_map`；`kinds` / `states` / 默认 `space` / `repo_dirs`（**只声明不推断**）/ `include` / `exclude`（labels / authors / assignees / draft / bot；命中就不建 Case）留在 `sources.json` 里手写。
 - 没有任何 connection 时，页面给出引导：GitLab 只读 token（`read_api`）→ `collie secret set <name>` → 建 connection → 加仓库 → `Poll now`。
 
 ### 轮询语义
 
-每轮读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。
+稳态轮询读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。
+
+source 可以带一个 `since`：只有首次 poll 读这个回填窗口（读成功后记入 poll state 的 `since_applied`，之后回到稳态 lookback；换一个新的 `since` 会再回填一次；回填与显式回放会翻页读完窗口，超出页数上限时在本次结果的 `warnings` 里说明，并把这次回填的 `since_warnings` 记入 poll state，`collie source list` 与 Ingress 行会一直显示，直到换用新的 `since`）。只有读取失败（provider、配置，或展开某个对象的 notes 失败）会让回填保持 pending；窗口里某条对象转换失败或下游拒收不会让整个窗口每轮重读。读失败会让整个窗口在下一轮重读，直到读成功、换用新的 `since` 或清空 `since`——一个持续失败的端点会因此每轮重读整个窗口。`enabled: false` 的 source 不 poll，所以也不算 pending。`paused: true` 的 source 被自动 tick 跳过并在 `pollSources` 的 `polled[name]` 里回答 `{ skipped: "paused" }`；按名字手动 `Poll now` 仍可跑，不带名字的显式窗口回放则跳过 paused source。显式窗口的 `until` 需要同时给 `since`（否则 400 `until requires since`），带窗口时只读 `updated_at` 落在 `[since, until]` 的对象（时间戳不可解析的不算在窗口内）。`ingress.activity.sources[name]` 带健康行：`consecutive_failures`、`first_failure_at`（成功一轮清零）与最近一次 poll 的 `last_warnings`；带 `since` 的 source 在还没 poll 过时也有一行（计数为 0，回填 pending），回填被截断时还会带 `since_warnings`。
 
 ### 状态与命令
 
-`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误）/ `listener`（API 监听的 host:port）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie api POST /source/poll`、`collie api GET /ingress`；source 的上次轮询与错误显示在 Ingress 页与快照的 `activity` 里。
+`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误、`last_warnings`，以及 source 的连续失败次数 / 首次失败时间 / 被截断回填的 `since_warnings`）/ `listener`（API 监听的 host:port）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie source list`、`collie api POST /source/poll`（可带 `since` / `until`）、`collie api GET /ingress`；source 的上次轮询、健康、警告与错误显示在 Ingress 页与快照的 `activity` 里。
+
+`api.json`（0600）保存 `admin_key`：`COLLIE_API_HOST` 不是 loopback 时，除 `/v1/ingress` 外的命令路由都要求 `Authorization: Bearer <admin_key>`，CLI 自动从 `api.json` 读取并发送；loopback 上不需要 key。

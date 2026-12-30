@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CollieService } from "../service/main.ts";
+import { CollieService, readApiAdminKey, writeApiJson } from "../service/main.ts";
+import { hostMatches, isLoopbackHost, startApiServer } from "../service/answer-server.ts";
 import { serveApi } from "./support/api.ts";
 
 const event = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
@@ -24,8 +25,8 @@ async function post(base: string, body: unknown, path = "/reply", headers: Recor
   return { status: response.status, body: await response.json() };
 }
 
-async function get(base: string, path: string): Promise<any> {
-  const response = await fetch(`${base}${path}`);
+async function get(base: string, path: string, headers: Record<string, string> = {}): Promise<any> {
+  const response = await fetch(`${base}${path}`, { headers });
   return { status: response.status, body: await response.json() };
 }
 
@@ -96,6 +97,184 @@ describe("Assistant invocation errors", () => {
 });
 
 describe("The one door", () => {
+});
+
+describe("Source polling routes", () => {
+  test("POST /source/poll forwards the name and the since/until window; GET /sources lists sources", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-source-poll-route-"));
+    paths.push(dir);
+    const calls: unknown[] = [];
+    const service = {
+      stateDir: dir,
+      pollSources: async (name?: string, window?: unknown) => { calls.push({ name, window }); return { polled: {} }; },
+      sourceList: () => ({ sources: [{ name: "miergo-mrs", since: "2026-12-01T00:00:00Z" }] }),
+    // Partial service double: only the source routes are exercised here.
+    } as unknown as CollieService;
+    const { base, server } = await serveApi(service);
+    servers.push(server);
+
+    const polled = await post(base, {
+      name: "miergo-mrs", since: "2026-12-01T00:00:00Z", until: "2026-12-02T00:00:00Z",
+    }, "/source/poll");
+    expect(polled).toEqual({ status: 200, body: { polled: {} } });
+    expect(calls).toEqual([{ name: "miergo-mrs", window: { since: "2026-12-01T00:00:00Z", until: "2026-12-02T00:00:00Z" } }]);
+
+    expect(await get(base, "/sources")).toEqual({
+      status: 200, body: { sources: [{ name: "miergo-mrs", since: "2026-12-01T00:00:00Z" }] },
+    });
+
+    // A malformed window is refused, never silently dropped into a steady-state poll.
+    expect(await post(base, { name: "miergo-mrs", since: 12345 }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "since must be an ISO timestamp" } });
+    expect(await post(base, { name: "miergo-mrs", until: {} }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "until must be an ISO timestamp" } });
+    expect(await post(base, { name: "miergo-mrs", until: "2026-12-02T00:00:00Z" }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "until requires since" } });
+    expect(await post(base, { name: "miergo-mrs", since: "not-a-time" }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "since is not a valid timestamp: not-a-time" } });
+    expect(await post(base, {
+      name: "miergo-mrs", since: "2026-12-02T00:00:00Z", until: "2026-12-01T00:00:00Z",
+    }, "/source/poll")).toEqual({ status: 400, body: { error: "until is before since" } });
+  });
+});
+
+describe("Admin key off loopback", () => {
+  test("writeApiJson stores the admin key in api.json with 0600 permissions", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-json-"));
+    paths.push(dir);
+    const path = join(dir, "api.json");
+    // An older file with loose permissions is tightened on the rewrite too.
+    writeFileSync(path, JSON.stringify({ host: "127.0.0.1", port: 1 }), { mode: 0o644 });
+    writeApiJson(dir, { host: "0.0.0.0", port: 2, state_dir: dir, admin_key: "key-123" });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ host: "0.0.0.0", admin_key: "key-123" });
+    expect(readApiAdminKey(dir)).toBe("key-123");
+    // A key left by another state directory is not this service's key.
+    writeApiJson(dir, { host: "0.0.0.0", port: 2, state_dir: join(dir, "other"), admin_key: "key-456" });
+    expect(readApiAdminKey(dir)).toBe("");
+  });
+
+  test("a non-loopback API refuses command routes without the admin key; loopback keeps working without it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-key-"));
+    paths.push(dir);
+    const service = {
+      stateDir: dir,
+      ledger: { count: () => 0 },
+      status: () => ({ service: "collie", ok: true }),
+      tickTasks: async () => ({ ok: true }),
+    // Partial service double: only the routes exercised here.
+    } as unknown as CollieService;
+
+    const server = startApiServer(service, 0, "0.0.0.0", { adminKey: "admin-secret" });
+    servers.push(server);
+    await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
+    const { port } = server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+
+    expect((await get(base, "/status")).status).toBe(401);
+    expect((await get(base, "/status", { authorization: "Bearer wrong" })).status).toBe(401);
+    expect((await post(base, {}, "/task/tick")).status).toBe(401);
+    expect(await get(base, "/status", { authorization: "Bearer admin-secret" }))
+      .toEqual({ status: 200, body: { service: "collie", ok: true } });
+    expect((await get(base, "/status", { authorization: "bearer admin-secret" })).status).toBe(200);
+    expect((await post(base, {}, "/task/tick", { authorization: "Bearer admin-secret" })).status).toBe(200);
+
+    // On loopback the CLI, mods and tests keep working without sending a key.
+    const local = await serveApi(service, { adminKey: "admin-secret" });
+    servers.push(local.server);
+    expect((await get(local.base, "/status")).status).toBe(200);
+  });
+
+  test("an empty bind host is not loopback and IPv4-mapped addresses match their IPv4 host", () => {
+    expect(isLoopbackHost("")).toBe(false);
+    expect(isLoopbackHost("   ")).toBe(false);
+    expect(isLoopbackHost("0.0.0.0")).toBe(false);
+    expect(isLoopbackHost("::")).toBe(false);
+    expect(isLoopbackHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("localhost")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+    expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+
+    // A dual-stack wildcard socket reports ::ffff:127.0.0.1 for an IPv4 loopback client.
+    expect(hostMatches("127.0.0.1:8787", "::ffff:127.0.0.1", 8787)).toBe(true);
+    expect(hostMatches("192.168.1.5:8787", "::ffff:192.168.1.5", 8787)).toBe(true);
+    expect(hostMatches("127.0.0.1:8787", "127.0.0.1", 9999)).toBe(false);
+    expect(hostMatches("evil.example:8787", "127.0.0.1", 8787)).toBe(false);
+  });
+
+  test("the CLI sends the admin key from api.json as a bearer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-key-cli-"));
+    paths.push(dir);
+    const root = join(dir, "root");
+    const state = join(root, ".local", "state", "collie");
+    mkdirSync(state, { recursive: true });
+    const service = {
+      stateDir: state,
+      ledger: { count: () => 0 },
+      status: () => ({ service: "collie", ok: true }),
+    // Partial service double: only /status is exercised by `collie service status`.
+    } as unknown as CollieService;
+    const server = startApiServer(service, 0, "0.0.0.0", { adminKey: "admin-secret" });
+    servers.push(server);
+    await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
+    const { port } = server.address() as { port: number };
+    writeApiJson(state, { host: "127.0.0.1", port, state_dir: state, admin_key: "admin-secret" });
+
+    const run = async () => {
+      const child = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "service", "status", "--root", root], {
+        stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: "" },
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+      return { exitCode, stdout, stderr };
+    };
+    const accepted = await run();
+    expect(accepted.exitCode).toBe(0);
+    expect(JSON.parse(accepted.stdout)).toMatchObject({ service: "collie", ok: true });
+
+    // Without the key in api.json the same command is refused by the non-loopback server.
+    writeApiJson(state, { host: "127.0.0.1", port, state_dir: state });
+    const refused = await run();
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr).toContain("an admin key is required");
+  });
+
+  test("COLLIE_API_URL keeps the key for the same service and sends none to another host", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-api-key-url-"));
+    paths.push(dir);
+    const root = join(dir, "root");
+    const state = join(root, ".local", "state", "collie");
+    mkdirSync(state, { recursive: true });
+    const service = {
+      stateDir: state,
+      ledger: { count: () => 0 },
+      status: () => ({ service: "collie", ok: true }),
+    // Partial service double: only /status is exercised by `collie service status`.
+    } as unknown as CollieService;
+    const server = startApiServer(service, 0, "0.0.0.0", { adminKey: "admin-secret" });
+    servers.push(server);
+    await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once("listening", () => resolve()); });
+    const { port } = server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    writeApiJson(state, { host: "0.0.0.0", port, state_dir: state, admin_key: "admin-secret" });
+
+    const run = async (url: string, env: Record<string, string> = {}) => {
+      const child = Bun.spawn([process.execPath, new URL("../bin/collie", import.meta.url).pathname, "service", "status", "--root", root], {
+        stdout: "pipe", stderr: "pipe", env: { ...process.env, COLLIE_API_URL: url, ...env },
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+      return { exitCode, stdout, stderr };
+    };
+
+    // Same address as api.json: the CLI attaches the stored admin key.
+    expect((await run(base)).exitCode).toBe(0);
+    // A different host name for the same port is not the api.json address: the key is not leaked,
+    // and the command is refused until the person supplies COLLIE_ADMIN_KEY explicitly.
+    const aliased = `http://localhost:${port}`;
+    const noKey = await run(aliased);
+    expect(noKey.exitCode).toBe(2);
+    expect(noKey.stderr).toContain("an admin key is required");
+    expect((await run(aliased, { COLLIE_ADMIN_KEY: "admin-secret" })).exitCode).toBe(0);
+  });
 });
 
 describe("Service-owned Task command transport", () => {

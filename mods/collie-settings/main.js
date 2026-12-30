@@ -64,6 +64,8 @@ class InboxSettings extends View {
     this.modelSigs = new Map();
     this.policyMax = null;
     this.connectionInputs = {};
+    this.sourceInputs = {};
+    this.sourceDirty = new Set();
     this.newConnection = InputState.new({ placeholder: "connection name" });
     this.newSource = InputState.new({ placeholder: "source name" });
     this.pollEvery = InputState.new({ placeholder: "60s" });
@@ -79,6 +81,7 @@ class InboxSettings extends View {
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.sourceError = null;
+    this.sourceErrors = {};
     this.tokenError = null;
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
@@ -153,15 +156,22 @@ class InboxSettings extends View {
 
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child(copyable("Saved", { size: TEXT.label })) : null; }
 
-  /** Every write is a post to the service's API; the page re-reads when it has answered. */
-  write(payloads, cx) {
+  /** Every write is a post to the service's API; the page re-reads when it has answered.
+   *  `onError` gives a refused write to the row it came from instead of the page-level error. */
+  write(payloads, cx, onError) {
     cx.spawn(async (cx) => {
       try {
         for (const payload of Array.isArray(payloads) ? payloads : [payloads]) {
           await this.post("/settings/workspace/write", payload);
         }
         await this.readSnapshotState(cx);
-      } catch (error) { this.error = String(error?.message ?? error); }
+        if (onError) onError(null);
+      } catch (error) {
+        if (onError) onError(String(error?.message ?? error));
+        else this.error = String(error?.message ?? error);
+        // An optimistic local change (Pause, a new row) must not outlive a refused write.
+        try { await this.readSnapshotState(cx); } catch { /* keep the error */ }
+      }
       cx.notify();
     });
   }
@@ -450,6 +460,29 @@ class InboxSettings extends View {
       token.on("submit", (_e, cx) => save(cx));
       this.connectionInputs[name] = { provider, apiBase, token };
     }
+    for (const name of Object.keys(this.sourceInputs)) {
+      if (!(this.ingressState.sources ?? {})[name]) {
+        delete this.sourceInputs[name];
+        this.sourceDirty.delete(name);
+        delete this.sourceErrors[name];
+      }
+    }
+    for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
+      const existing = this.sourceInputs[name];
+      if (existing) {
+        // A refresh never overwrites an edit the person has not saved yet.
+        if (!this.sourceDirty.has(name) && existing.since.content().text !== String(source.since ?? "")) {
+          existing.since.set_value(source.since ?? "");
+        }
+        continue;
+      }
+      const since = InputState.new({ placeholder: "2026-12-01T00:00:00Z" });
+      const replaySince = InputState.new({ placeholder: "since (ISO)" });
+      const replayUntil = InputState.new({ placeholder: "until (ISO)" });
+      since.set_value(source.since ?? "");
+      since.on("change", (_e, cx) => { this.sourceDirty.add(name); cx.notify(); });
+      this.sourceInputs[name] = { since, replaySince, replayUntil };
+    }
   }
 
   saveConnection(name, patch, cx) {
@@ -506,7 +539,16 @@ class InboxSettings extends View {
   }
 
   saveSource(name, patch, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx,
+      (message) => this.setSourceError(name, message));
+  }
+
+  /** A row's own error: shown next to the row that caused it, cleared when that action runs again. */
+  setSourceError(name, message) {
+    const next = { ...this.sourceErrors };
+    if (message) next[name] = message;
+    else delete next[name];
+    this.sourceErrors = next;
   }
 
   addConnection(cx) {
@@ -540,6 +582,7 @@ class InboxSettings extends View {
         };
         this.sourceError = null;
         this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [repo]: source } };
+        this.ensureIngressInputs();
         this.saveIngress({ source: repo, value: source }, cx);
         this.newSource.set_value("");
       } catch (error) { this.sourceError = String(error?.message ?? error); }
@@ -657,12 +700,66 @@ class InboxSettings extends View {
   pollNow(name, cx) {
     // A poll is a read: it does not wait behind the writes, and it always clears its own state.
     this.polling = name;
+    this.setSourceError(name, null);
     cx.spawn(async (cx) => {
       try {
         await this.post("/source/poll", { name });
+        this.setSourceError(name, null);
         await this.readSnapshotState(cx);
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        this.setSourceError(name, String(error?.message ?? error));
+      } finally {
+        this.polling = null;
+      }
+      cx.notify();
+    });
+  }
+
+  /** Save the source's one-time backfill window; an empty field clears it. */
+  saveSourceSince(name, cx) {
+    const inputs = this.sourceInputs[name];
+    const since = inputs?.since.content().text.trim() ?? "";
+    this.setSourceError(name, null);
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/settings/workspace/write", { kind: "ingress", source: name, value: { since: since || null } });
+        this.setSourceError(name, null);
+        this.sourceDirty.delete(name);
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.setSourceError(name, String(error?.message ?? error));
+      }
+      cx.notify();
+    });
+  }
+
+  /** Pause or resume automatic polling for one source. */
+  togglePause(name, cx) {
+    const source = this.ingressState.sources?.[name];
+    if (!source) return;
+    const paused = !source.paused;
+    this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: { ...source, paused } } };
+    // Partial update: the service merges it, so another field changed since the snapshot stays.
+    this.setSourceError(name, null);
+    this.saveIngress({ source: name, value: { paused } }, cx, (message) => this.setSourceError(name, message));
+    cx.notify();
+  }
+
+  /** Poll one source over an explicit window, without changing its steady-state window. */
+  replayNow(name, cx) {
+    const inputs = this.sourceInputs[name];
+    const since = inputs?.replaySince.content().text.trim() ?? "";
+    const until = inputs?.replayUntil.content().text.trim() ?? "";
+    if (!since) { this.setSourceError(name, "Replay needs since"); cx.notify(); return; }
+    this.polling = name;
+    this.setSourceError(name, null);
+    cx.spawn(async (cx) => {
+      try {
+        await this.post("/source/poll", { name, ...(since ? { since } : {}), ...(until ? { until } : {}) });
+        this.setSourceError(name, null);
+        await this.readSnapshotState(cx);
+      } catch (error) {
+        this.setSourceError(name, String(error?.message ?? error));
       } finally {
         this.polling = null;
       }
@@ -694,13 +791,16 @@ class InboxSettings extends View {
 
   pullExamples(...args) { return pullExamples(this, ...args); }
 
-  saveIngress(patch, cx) {
-    this.write([{ kind: "ingress", ...patch }], cx);
+  saveIngress(patch, cx, onError) {
+    this.write([{ kind: "ingress", ...patch }], cx, onError);
   }
 
   removeSource(name, cx) {
     const sources = { ...(this.ingressState.sources ?? {}) };
     delete sources[name];
+    delete this.sourceInputs[name];
+    delete this.sourceErrors[name];
+    this.sourceDirty.delete(name);
     this.ingressState = { ...this.ingressState, sources };
     this.saveIngress({ source: name, value: null }, cx);
     cx.notify();
