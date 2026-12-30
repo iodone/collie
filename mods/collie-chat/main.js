@@ -1893,28 +1893,6 @@ class Chat extends View {
 
   // ---- tasks (#4) -----------------------------------------------------------------------------
 
-  // Open a task mentioned in the chat in the Inbox's Detail page.
-  openTask(k, cx) {
-    const ref = taskRef(k);
-    if (!ref) return;
-    const space = k.space ?? focused()?.space ?? spaces().find((s) => s.active)?.id ?? null;
-    const owner = spaces().find((s) => s.id === space);
-    if (owner && !owner.active) run("space.select", { id: space });
-    const target = { ...k, ref };
-    const work = {
-      id: ref, task_ref: ref, title: k.title ?? ref, why: k.why ?? null,
-      space, task: k, playbook: k.playbook ?? null, request_id: null,
-    };
-    setShared("collie.item", { work, target, receipt: null, space, at: Date.now() });
-    setShared("collie.item.agent", null);
-    setShared("tasks.thread.receipt", null);
-    run("layout.select", { stack: "panel-body", child: "collie" });
-    run("layout.select", { stack: "collie", child: "collie-item" });
-    run("layout.select", { stack: "collie-item-body", child: "collie-item-detail" });
-    run("layout.show", { id: "panel" });
-    cx.notify();
-  }
-
   // This folder's tasks, where the agent works (collie; on its machine for a remote agent).
   // Archived ones too (list leaves them out unless --archived): a mention still finds them.
   async loadTasks() {
@@ -2012,10 +1990,29 @@ class Chat extends View {
 
   // A news line's words: core/chat-view.js newsWords(), as the web app's chat has them.
 
-  // A task chip, or a news line: Collie's Inbox (its item view), where its task and worker are.
+  // A task chip, or a news line: Collie's Inbox Detail for that task (its item view).
   // k: the task itself, when known (ids repeat across folders).
-  openTask(_id, _k = null) {
-    openInbox();
+  openTask(id, k = null, cx = null) {
+    const task = k ?? this.mentionableTasks().find((x) => x.id === id || taskRef(x) === String(id));
+    if (!task) { openInbox(); return; }
+    const ref = taskRef(task);
+    if (!ref) { openInbox(); return; }
+    const space = task.space ?? focused()?.space ?? spaces().find((s) => s.active)?.id ?? null;
+    const owner = spaces().find((s) => s.id === space);
+    if (owner && !owner.active) run("space.select", { id: space });
+    const target = { ...task, ref };
+    const work = {
+      id: ref, task_ref: ref, title: task.title ?? ref, why: task.why ?? null,
+      space, task, playbook: task.playbook ?? null, request_id: null,
+    };
+    setShared("collie.item", { work, target, receipt: null, space, at: Date.now() });
+    setShared("collie.item.agent", null);
+    setShared("tasks.thread.receipt", null);
+    run("layout.select", { stack: "panel-body", child: "collie" });
+    run("layout.select", { stack: "collie", child: "collie-item" });
+    run("layout.select", { stack: "collie-item-body", child: "collie-item-detail" });
+    run("layout.show", { id: "panel" });
+    cx?.notify?.();
   }
 
   // A pane, wherever it is: its space and tab shown, then the pane focused.
@@ -3013,7 +3010,7 @@ class Chat extends View {
           .on_click((e, cx) => {
             cx.stop_propagation();
             if (this.press?.dragged || Date.now() - (this.press?.at ?? 0) > 400) return;
-            this.openTask(k, cx);
+            this.openTask(k.id, k, cx);
           })
           .child(div().flex_none().font_medium().text_color(t.foreground).child(k.ref ?? `#${k.id}`))
           .child(div().min_w(0).truncate().text_color(t.muted).child(k.title)))), 18, 3);
