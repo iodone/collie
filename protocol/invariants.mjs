@@ -26,13 +26,219 @@ export function isAskFirstTag(tag) {
 
 // ── Request / Reply ──────────────────────────────────────────
 
-/** 人的答复是否为最终答复；later 永远不是最终答复。 */
+/**
+ * 人的答复是否为最终答复；later 永远不是最终答复。
+ * 只有结构化 option 才结算 Request：自由文本、--comment 或不带 option 的回复只是人消息。
+ */
 export function isFinalReply(message) {
   if (!message || message.source !== "human" || !message.reply) return false;
-  const { option, message: text } = message.reply;
+  const { option } = message.reply;
   if (option === "later") return false;
-  return (option !== null && option !== undefined)
-    || (typeof text === "string" && text.trim().length > 0);
+  return typeof option === "string" && option.trim().length > 0;
+}
+
+/** 一个候选 Task 在 render 时派生出的结构化 option id；payload 不保存它。 */
+export function questionOptionId(taskRef) {
+  return `continue:${String(taskRef ?? "")}`;
+}
+
+/**
+ * 从不可变 question context payload 在 render/校验时派生 choices。
+ * payload 只带候选与续接效果；这里不读取、也不写回任何持久 options。
+ */
+export function questionChoices(context, taskRef = null, states = null) {
+  // states is what each candidate's Task is now (the projection's candidate_states); the payload's
+  // own state is when the question was asked. A candidate whose Task already ended is not offered.
+  const stateOf = (ref, fallback) => {
+    const current = states && typeof states === "object" ? states[ref] : null;
+    return current ?? fallback ?? null;
+  };
+  const candidates = Array.isArray(context?.candidates) ? context.candidates : [];
+  const valid = candidates.filter((candidate) => candidate && typeof candidate.task_ref === "string" && candidate.task_ref);
+  const choices = valid.flatMap((candidate) => {
+    const state = stateOf(candidate.task_ref, candidate.state);
+    if (state === "done") return [];
+    const effect = candidate.effect ?? null;
+    const summary = effect?.summary ?? effect?.description
+      ?? `继续 ${candidate.task_ref}${state ? `（${state}）` : ""}`;
+    return [{
+      option: questionOptionId(candidate.task_ref),
+      task_ref: candidate.task_ref,
+      state,
+      effect,
+      label: summary,
+      description: effect?.summary ?? effect?.description ?? null,
+    }];
+  });
+  if (choices.length) return choices;
+  if (valid.length) return [];
+  if (typeof taskRef === "string" && taskRef) {
+    if (stateOf(taskRef, null) === "done") return [];
+    return [{
+      option: questionOptionId(taskRef),
+      task_ref: taskRef,
+      state: null,
+      effect: null,
+      label: `继续 ${taskRef}`,
+      description: `续接 Task ${taskRef}`,
+    }];
+  }
+  // A question with neither candidates nor a Task is independent: answering it settles the ask
+  // and nothing else, so it derives one plain answer option.
+  return [{
+    option: "answer",
+    task_ref: null,
+    state: null,
+    effect: null,
+    label: "回答",
+    description: "回答这个问题",
+  }];
+}
+
+/** 一个事实是否说明对象已经 closed / merged。 */
+function endedInput(input) {
+  const state = typeof input?.state === "string" ? input.state.toLowerCase() : null;
+  const merge = typeof input?.merge_status === "string" ? input.merge_status.toLowerCase() : null;
+  return ["closed", "merged"].includes(state ?? "") || ["closed", "merged"].includes(merge ?? "");
+}
+
+function sameObject(a, b) {
+  return Boolean(a && b && a.kind === b.kind && a.id === b.id);
+}
+
+/** 同对象 input / Delivery 是否把对象带到 closed / merged；返回结束时间（没有时间来源时为空串），
+ *  未结束返回 null。给定 before 时只看那一刻及之前的事实。 */
+function objectEndedAt(object, options, before = null) {
+  if (!object || typeof object.kind !== "string" || typeof object.id !== "string") return null;
+  const events = [];
+  for (const input of Array.isArray(options.inputs) ? options.inputs : []) {
+    if (!sameObject(input?.object, object)) continue;
+    // What the source said about the object's state; a message that says nothing about it
+    // (for example a comment on the same object) must not un-end a closed or merged object.
+    if (typeof input?.state !== "string" && typeof input?.merge_status !== "string") continue;
+    events.push({ at: String(input.received_at ?? input.at ?? ""), ended: endedInput(input) });
+  }
+  const decisions = Array.isArray(options.decisions) ? options.decisions : [];
+  const objectKey = `${object.kind}:${object.id}`;
+  for (const delivery of Array.isArray(options.deliveries) ? options.deliveries : []) {
+    const outcome = String(delivery?.outcome ?? "").toLowerCase();
+    if (!["merged", "closed"].includes(outcome)) continue;
+    const source = decisions.find((item) => item?.id === delivery?.decision_ref);
+    if (source?.occurrence?.object_key !== objectKey) continue;
+    events.push({ at: String(delivery?.delivered_at ?? ""), ended: true });
+  }
+  const known = before === null ? events : events.filter((event) => !event.at || event.at <= before);
+  if (!known.length) return null;
+  known.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return known.at(-1).ended ? known.at(-1).at : null;
+}
+
+/** 一条 question ask 指向哪些对象：context 的对象；绑定 Task 覆盖的对象；两者都没有时是提问来源的对象。 */
+function objectsOfAsk(decision, ask, context, options) {
+  const objects = [];
+  const add = (object) => {
+    if (!object || typeof object.kind !== "string" || typeof object.id !== "string") return;
+    if (object.kind === "none" || !object.id) return;
+    if (!objects.some((item) => sameObject(item, object))) objects.push({ kind: object.kind, id: object.id });
+  };
+  add(context?.object);
+  if (objects.length) return objects;
+  if (typeof ask.task_ref === "string" && ask.task_ref) {
+    add(options.taskObjects?.[ask.task_ref]);
+    const bound = (Array.isArray(options.decisions) ? options.decisions : [])
+      .filter((item) => item?.run?.task_ref === ask.task_ref)
+      .map((item) => {
+        const key = typeof item?.occurrence?.object_key === "string" ? item.occurrence.object_key : "";
+        const index = key.indexOf(":");
+        return index > 0
+          ? { at: String(item.decided_at ?? ""), kind: key.slice(0, index), id: key.slice(index + 1) }
+          : null;
+      })
+      // A continuation Decision answers a Reply whose object is the Task itself (`task:<ref>`):
+      // that key names the Task, not the object the Task works on.
+      .filter((item) => item && item.id && item.kind !== "task" && item.kind !== "none")
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .at(-1);
+    if (bound) add({ kind: bound.kind, id: bound.id });
+    if (objects.length) return objects;
+  }
+  const inputs = Array.isArray(options.inputs) ? options.inputs : [];
+  add(inputs.find((input) => input && input.id === decision?.input_ref)?.object);
+  if (objects.length) return objects;
+  // A system question raised without an input still names the object it occurred on.
+  const key = typeof decision?.occurrence?.object_key === "string" ? decision.occurrence.object_key : "";
+  const index = key.indexOf(":");
+  if (index > 0) add({ kind: key.slice(0, index), id: key.slice(index + 1) });
+  return objects;
+}
+
+/**
+ * 一个 question ask 是否已经 moot：绑定的 Task 已 done，或它指向的对象 closed / merged。
+ * 投影只读事实；moot 不写回 Decision，只让 Request 不再 pending。
+ * 给定 before 时只认那一刻及之前已经成立的 moot：此后的回复是迟到历史，不把 moot 变回已结算。
+ */
+export function mootAsk(decision, options = {}) {
+  const ask = askOf(decision);
+  if (!ask || ask.kind !== "question") return false;
+  const tasks = Array.isArray(options.tasks) ? options.tasks : [];
+  const replies = Array.isArray(options.replies) ? options.replies : [];
+  const before = typeof options.before === "string" && options.before ? options.before : null;
+  // The final replies at `before` may themselves have finalized the Task (a Task-closing answer on
+  // the ask). Same-millisecond timestamps must not turn that settlement into a moot, and a comment
+  // recorded in the same millisecond must not hide the closing reply.
+  const finalReplies = before
+    ? replies.filter((message) => message?.source === "human" && message.reply?.request_id === decision.id
+      && String(message.received_at ?? "") === before && isFinalReply(message))
+    : [];
+  const closesTask = (ref) => finalReplies.some((message) => message.reply?.task_ref === ref
+    && (message.reply.option === "archive" || message.reply.option === "drop"
+      || (message.reply.option === "accept" && typeof message.reply.receipt_ref === "string" && message.reply.receipt_ref)));
+  const doneBefore = (at, ref) => {
+    if (!before) return true;
+    if (!at) return !closesTask(ref);
+    if (at < before) return true;
+    return at === before && !closesTask(ref);
+  };
+  // Whether a Task was already done before `before`: a Task finished by this very reply shares or
+  // follows its timestamp, and a reply that answers an ask only finalized the Task when that ask
+  // was still pending; a late answer is history and never closes the Task.
+  const taskDone = (ref) => {
+    if (typeof ref !== "string" || !ref) return false;
+    const known = tasks.filter((item) => item?.ref === ref);
+    if (known.length) {
+      // The Task list is the truth when it knows the Task: a closing reply whose command failed
+      // leaves the Task active, and a late reply never closes it.
+      for (const item of known) {
+        if (item.state !== "done") continue;
+        const at = typeof item.done_at === "number"
+          ? new Date(item.done_at).toISOString()
+          : typeof item.done_at === "string" ? item.done_at : "";
+        if (doneBefore(at, ref)) return true;
+      }
+      return false;
+    }
+    for (const message of replies) {
+      const reply = message?.reply;
+      if (!reply || message.source !== "human" || reply.task_ref !== ref) continue;
+      if (reply.request_id) continue;
+      const closed = reply.option === "archive" || reply.option === "drop"
+        || (reply.option === "accept" && typeof reply.receipt_ref === "string" && reply.receipt_ref !== "");
+      if (!closed) continue;
+      const at = String(message.received_at ?? "");
+      if (doneBefore(at, ref)) return true;
+    }
+    return false;
+  };
+  if (typeof ask.task_ref === "string" && ask.task_ref && taskDone(ask.task_ref)) return true;
+  const context = options.context ?? null;
+  if (context) {
+    const candidates = Array.isArray(context.candidates) ? context.candidates : [];
+    if (candidates.length && candidates.every((candidate) => taskDone(candidate?.task_ref))) return true;
+  }
+  for (const object of objectsOfAsk(decision, ask, context, options)) {
+    if (objectEndedAt(object, options, before) !== null) return true;
+  }
+  return false;
 }
 
 /** 一个 Decision 问人的那个动作；没有问就不是 ask。 */
@@ -44,19 +250,27 @@ export function askOf(decision) {
 /**
  * 一个 ask 当前是否仍待答复：未被替代、没有匹配的最终 Reply，且最新 snooze 已到期。
  */
-export function pendingAsk(decision, asks, replies, now) {
+export function pendingAsk(decision, asks, replies, now, options = {}) {
   if (!decision || typeof decision.id !== "string" || !askOf(decision)) return false;
   const superseded = (asks || []).some((candidate) => candidate
     && candidate.id !== decision.id
     && candidate.space === decision.space
     && candidate.supersedes_ref === decision.id);
   if (superseded) return false;
+  if (mootAsk(decision, { ...options, replies: replies || [] })) return false;
 
   const matching = (replies || []).filter((message) => message
     && message.source === "human"
     && message.reply
     && message.reply.request_id === decision.id);
-  if (matching.some(isFinalReply)) return false;
+  // A final reply that arrived while the ask was already moot is history only: it never settles
+  // the ask, so reopening the object or the Task makes the same ask pending again.
+  const settled = matching.some((message) => {
+    if (!isFinalReply(message)) return false;
+    const at = typeof message.received_at === "string" && message.received_at ? message.received_at : null;
+    return !at || !mootAsk(decision, { ...options, replies: replies || [], before: at });
+  });
+  if (settled) return false;
 
   const snoozes = matching
     .filter((message) => message.reply.option === "later" && message.reply.snooze_until)

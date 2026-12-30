@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Ledger, ledgerId } from "./ledger.ts";
 import type { Dispatch } from "./ingress.ts";
-import { aboutOf, occurrenceKey, projectInput, sameObject } from "./input-shape.ts";
+import { aboutOf, factRef, occurrenceKey, projectInput, sameObject } from "./input-shape.ts";
 import { askOf } from "../protocol/invariants.mjs";
 import { applyGuard, checkBudget, checkPriorityChange, nextHops } from "../protocol/invariants.mjs";
 import { RECENT_DECISIONS_MAX, SNAPSHOT_BYTES_MAX } from "../protocol/constants.mjs";
@@ -23,6 +23,8 @@ export interface CoordinateOptions {
   spaceNote?: string;
   running?: Json[];
   activeTasks?: Json[];
+  /** Every Task the caller knows, including done ones: moot checks need the finished state. */
+  knownTasks?: Json[];
   rolePromptRef?: string;
   /** The CLI skill's file: its name and description reach the Assistant, its body only when it reads it. */
   cliSkillRef?: string;
@@ -45,7 +47,11 @@ const assertValid = (value: unknown, urn: string) => {
 };
 const inputOf = (dispatch: Dispatch): Json => dispatch.input;
 
-function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string): Json[] {
+function activeItems(
+  ledger: Ledger, space: string, rawTasks: Json[], at: string,
+  taskObjects: Record<string, Json> = {},
+  knownTasks: Json[] = rawTasks,
+): Json[] {
   const tasks = rawTasks.filter((task) => task?.space === space && task?.state !== "done" && task?.ref);
   const activeTasks = tasks.sort((a, b) => String(a.ref).localeCompare(String(b.ref))).map((task) => {
     const decision = ledger.ofTask("decision", task.ref).findLast((item) => item.space === space);
@@ -62,7 +68,7 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       covered_revision: task.start ? { kind: "git", value: String(task.start) } : null,
     };
   });
-  const activeRequests = ledger.pendingAsks(at)
+  const activeRequests = ledger.pendingAsks(at, { tasks: knownTasks, taskObjects })
     .filter((ask) => ask.space === space)
     .sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at)) || String(a.id).localeCompare(String(b.id)))
     .map((ask) => {
@@ -80,6 +86,79 @@ function activeItems(ledger: Ledger, space: string, rawTasks: Json[], at: string
       };
     });
   return [...activeTasks, ...activeRequests];
+}
+
+/** One immutable question payload: what the question is about and what continuing each candidate
+ *  Task would do. Choices are derived at render time from this payload, never stored here. */
+function questionContext(
+  space: string,
+  at: string,
+  object: { kind?: string; id?: string; url?: string } | null | undefined,
+  input: Json,
+  candidates: Json[],
+): { ref: string; payload: Json } {
+  const id = ledgerId("ctx");
+  const payload = {
+    id,
+    space,
+    created_at: at,
+    object: {
+      kind: typeof object?.kind === "string" ? object.kind : "none",
+      id: typeof object?.id === "string" ? object.id : String(input.id ?? ""),
+      url: typeof object?.url === "string"
+        ? object.url
+        : sameObject(object, input.object) && typeof input.object?.url === "string" ? input.object.url : null,
+    },
+    event: {
+      revision: input.revision ?? null,
+      data_ref: input.data_ref ?? null,
+    },
+    candidates: candidates.map((item) => {
+      const taskRef = String(item.task_ref ?? "");
+      const state = item.task_state ?? null;
+      return {
+        task_ref: taskRef,
+        state,
+        effect: {
+          kind: "continue",
+          task_ref: taskRef,
+          from_state: state,
+          to_state: "running",
+          summary: `继续 ${taskRef}${state ? `（${state}）` : ""}，重新处理这个对象`,
+        },
+      };
+    }),
+  };
+  return { ref: factRef("context", id), payload };
+}
+
+/** A gate that already knows the answer must act on it, not ask: one active Task is continued. */
+function directContinuation(
+  ledger: Ledger,
+  dispatch: Dispatch,
+  options: CoordinateOptions,
+  ruleset: Json,
+  origin: "event" | "human",
+  at: string,
+  proposal: Json,
+  target: string,
+  why: string,
+  round: number,
+  message: string | null = null,
+): AssistantResult {
+  const candidate = buildDecision(dispatch, { ...options, origin }, at, inputOf(dispatch).id ?? null, {
+    why: why.slice(0, 140),
+    actions: [],
+    run: { kind: proposal.run?.kind ?? "build", task_ref: target },
+    ...(proposal.playbook ? { playbook: proposal.playbook } : {}),
+    ...(proposal.repodir ? { repodir: proposal.repodir } : {}),
+  }, round, "system");
+  const decision = applyGuard(candidate, ruleset, { authoritative: { hops: candidate.occurrence.hops } }).decision;
+  assertValid(decision, "urn:collie:decision:v2");
+  const result = { decision, request: null, message };
+  assertValid(result, "urn:collie:assistant-result:v1");
+  ledger.append("decision", decision);
+  return result;
 }
 
 /** Active Tasks (running / ready) that already cover this object, by ref. One owner for the rule:
@@ -197,7 +276,7 @@ function validateApproval(request: Json | null, decision: Json | null): void {
 }
 
 export function recordOnlyRequest(dispatch: Dispatch, at: string): Json {
-  return systemQuestion(dispatch, at, `hops ${inputOf(dispatch).hops ?? 0} 超过上限，请检查这条链`);
+  return systemQuestion(dispatch, at, `hops ${inputOf(dispatch).hops ?? 0} 超过上限，请检查这条链`, inputOf(dispatch).id ?? null);
 }
 
 /** A Question the system raises on its own: a structural fact is missing, so it asks instead of guessing. */
@@ -248,7 +327,10 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
   }));
   // The snapshot the Assistant reads is capped; the spawn gate has to see every active Task, or
   // a Task past the cap stops refusing a second one beside it.
-  const activeAll = activeItems(ledger, dispatch.space, options.activeTasks ?? [], at);
+  const activeAll = activeItems(
+    ledger, dispatch.space, options.activeTasks ?? [], at, options.taskObjects ?? {},
+    options.knownTasks ?? options.activeTasks ?? [],
+  );
   // An event starts a new round. While the previous round's Task is still running this one is not
   // dispatched at all: two agents on one object is never what an event asked for. A receipt is
   // not an event about an object — it reports work under way and continues it.
@@ -382,41 +464,97 @@ export async function coordinate(dispatch: Dispatch, options: CoordinateOptions)
       throw new Error("a receipt cannot spawn a Task; it continues the one it reports on");
     }
     // A Task the kernel knows is out of date may not be closed silently: continue it, or ask.
-    const staleRefs = stale.map((item) => item.task_ref);
+    // The subject object comes from the spawn's declaration first, then the Message's object.
+    // When it names an object and Tasks carry their objects, only that object's Tasks are
+    // candidates: another object's stale Task is not this message's to continue.
+    const declared = spawns[0]?.spawn?.object;
+    const subject = declared && typeof declared.kind === "string" ? declared : input.object;
+    const realObject = (object: Json | null | undefined) => object
+      && typeof object.kind === "string" && object.kind !== "none"
+      && typeof object.id === "string" && object.id ? object : null;
+    const hasTaskObjects = Object.keys(options.taskObjects ?? {}).length > 0;
+    const subjectObject = realObject(subject);
+    const staleCandidates = subjectObject && hasTaskObjects
+      ? stale.filter((item) => sameObject(options.taskObjects?.[item.task_ref], subjectObject))
+      : stale;
+    const staleRefs = staleCandidates.map((item) => item.task_ref);
     const continuesStale = proposal.run?.task_ref != null && staleRefs.includes(proposal.run.task_ref);
     if (staleRefs.length && !continuesStale && !outputRequest && !isEvent) {
+      // One active Task on the object is the answer already: continue it. Several active Tasks
+      // (stale or not) are the person's choice, and the question carries every one of them.
+      const scoped = Boolean(subjectObject && hasTaskObjects);
+      const bound = scoped
+        ? boundTasks(
+          activeAll.filter((item: Json) => !item.request_id)
+            .map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+          subjectObject,
+          options.taskObjects ?? {},
+        )
+        : [];
+      const candidates = scoped && bound.length ? bound : staleRefs;
+      const directRef = scoped
+        ? (candidates.length === 1 && staleRefs.includes(candidates[0]) ? candidates[0] : null)
+        : (staleRefs.length === 1 ? staleRefs[0] : null);
+      if (directRef) {
+        return directContinuation(
+          ledger, dispatch, options, ruleset, origin, at, proposal,
+          directRef, `Task ${directRef} 的结论已过期，直接续接它重新处理`,
+          nextRound(), naturalMessage,
+        );
+      }
+      const staleItems = activeAll.filter((item: Json) => !item.request_id && candidates.includes(item.task_ref));
+      const context = questionContext(dispatch.space, at, subjectObject ?? input.object, input, staleItems);
+      const prompt = candidates.some((ref) => !staleRefs.includes(ref))
+        ? `这个对象有多个活跃 Task：${candidates.join("、")}；要续接哪一个重新处理？`
+        : `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`;
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
-        prompt: `这些 Task 的结论已过期：${staleRefs.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
+        prompt: prompt.slice(0, 200),
         task_ref: null,
+        context_ref: context.ref,
       });
       const asked = { decision: null, request, message: naturalMessage };
       assertValid(request, "urn:collie:decision:v2");
-      ledger.append("decision", request);
+      ledger.appendMany([
+        { kind: "context", payload: context.payload },
+        { kind: "decision", payload: request },
+      ]);
       return asked;
     }
     // What this spawn is about: its own declaration first, then the Message's object. A human
     // Message names no object, so a spawn from chat declares one for this gate to see it.
-    const declared = spawns[0]?.spawn?.object;
-    const subject = declared && typeof declared.kind === "string" ? declared : input.object;
     // A spawn about an object an active Task already covers is a second Task beside the first
     // round, not a new one: ask which to continue instead of creating it.
     const bound = spawns.length && !outputRequest && !isEvent
       ? boundTasks(
-        activeAll.map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
+        activeAll.filter((item: Json) => !item.request_id)
+          .map((item: Json) => ({ ref: String(item.task_ref ?? ""), state: String(item.task_state ?? "") })),
         subject,
         options.taskObjects ?? {},
       )
       : [];
     if (bound.length) {
+      if (bound.length === 1) {
+        return directContinuation(
+          ledger, dispatch, options, ruleset, origin, at, proposal,
+          bound[0], `这个对象已有活跃 Task：${bound[0]}，直接续接它重新处理`,
+          nextRound(), naturalMessage,
+        );
+      }
+      const boundItems = activeAll.filter((item: Json) => !item.request_id && bound.includes(item.task_ref));
+      const context = questionContext(dispatch.space, at, subject, input, boundItems);
       request = buildAsk(dispatch, at, input.id ?? null, "system", {
         kind: "question",
         prompt: `这个对象已有活跃 Task：${bound.join("、")}；要续接哪一个重新处理？`.slice(0, 200),
         task_ref: null,
+        context_ref: context.ref,
       });
       const asked = { decision: null, request, message: naturalMessage };
       assertValid(request, "urn:collie:decision:v2");
-      ledger.append("decision", request);
+      ledger.appendMany([
+        { kind: "context", payload: context.payload },
+        { kind: "decision", payload: request },
+      ]);
       return asked;
     }
     const target = proposal.supersedes_ref

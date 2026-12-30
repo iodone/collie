@@ -34,7 +34,7 @@ service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 
 | `collie inbox create` / `adopt` / `show` | 发一条 human Message（title + brief），判断面给出 spawn / 给已有 Task 补同一种锚点 / 一致投影 |
 | `collie decision retry` / `deliver` | 重判一条消息 / 重试仍具 current valid Approval ask 与结构化 final Reply 授权的 `emit_command` |
 | `collie chat turn` | 把人说的话交给 service 判断；不提交判断 |
-| `collie question answer` | 写入不可变人类 Reply；可用 `request_id` 回答一条 ask Decision |
+| `collie question answer` / `collie reply` | 写入不可变人类 Reply；结构化 `--option` 结算 ask，`--comment` 只记人消息 |
 | `collie inbox list` | 现在有什么在等：Task、仍有意义的 Decision、Question、Receipt |
 | `collie receipt list [--task T]` | 交付回执与它带的凭据 |
 | `collie artifact publish` / `list` / `show` / `export` / `remove` | 凭据；`export --out <dir>` 把文件拷出来 |
@@ -151,7 +151,7 @@ Decision 的执行动作只有 dispatch / continuation / delivery / noop；问�
 
 Assistant invocation 是 CollieService 内部实现。调用等待、失败和重试都不创建 Decision、ask、Todo 或 Inbox 条目，也不存在输出前 pending Todo 投影。`--turn-id` 用于这一轮的幂等重试，同一个 turn id 只落一次。
 
-### 3.4 `collie question answer / collie decision deliver`
+### 3.4 `collie question answer / collie reply / collie decision deliver`
 
 回答一个 ask、批准一个 Approval ask，或 snooze 一个 ask：
 
@@ -194,17 +194,34 @@ collie question answer \
   --turn-id turn-129
 ```
 
-问人是一条不可变的 Decision：它的 `actions` 里带一个 `kind: "ask"` 的 action，`ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`。没有独立的 Request fact——`request_id` 就是这条 Decision 的 id（`dc_…`），`supersedes_ref` 也在 Decision 上。`context_ref` 指向 UI 用于推导建议的不可变来源 facts。question ask 可以不关联 Task；approval ask 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。ask 不保存 reply options 或 Suggestions。
+回答带候选 Task 的 question 时，选项 id 从不可变 payload 在 render 时派生为 `continue:<task_ref>`；既无候选也无 `task_ref` 的独立 question 派生为 `answer`，只结算请求。`collie reply` 与 `collie question answer` 等价，`--comment` 或不带 `--option` 只记评论、不结算：
+
+```sh
+collie reply \
+  --request-id dc_... \
+  --option continue:T-1 \
+  --turn-id turn-130
+
+collie reply \
+  --request-id dc_... \
+  --message "先记一下" \
+  --comment \
+  --turn-id turn-131
+```
+
+问人是一条不可变的 Decision：它的 `actions` 里带一个 `kind: "ask"` 的 action，`ask` 含 `kind: question | approval`、prompt、可选 `context_ref`、Task / Receipt refs 和 `action_ref`。没有独立的 Request fact——`request_id` 就是这条 Decision 的 id（`dc_…`），`supersedes_ref` 也在 Decision 上。`context_ref` 指向不可变 context fact（`collie:fact:context:<id>`）：question 的 payload 含对象 kind/id/url、event revision 与 data_ref、候选 Task ref/状态及续接效果；选项只在 render / 校验时派生为 `continue:<task_ref>`（独立 question 为 `answer`），payload 与 ask 都不保存 `options`。question ask 可以不关联 Task；approval ask 必须以不可变 `action_ref` 指向 Decision 中精确的 guarded action。
 
 Reply 是不可变的人类 Message，字段包括可选的 `request_id`、`task_ref`、`receipt_ref`、`option`、`message`、`snooze_until` 和幂等 `turn_id`。回答一条 ask Decision 时携带匹配的 `request_id`（= 那条 Decision 的 id）；普通 Task steering 不需要 `request_id`。`later` 是带 `snooze_until` 的 Reply，到期后同一条 ask 重新成为 pending。
 
-Inbox active items 来自 Task 和 pending ask Decisions。匹配 `request_id` 且携带非 later option，或包含实质回答内容的 Reply 是 final Reply；`later` 只记录 snooze，不是 final。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。
+Inbox active items 来自 Task 和 pending ask Decisions。匹配 `request_id` 且携带非 `later` 结构化 `option` 的 Reply 才是 final Reply；`--comment`、不带 `option` 的回复只记人消息，不结算请求；`later` 只记录 snooze，不是 final。一条 ask 是 pending，当它没有 final Reply、未被后续 ask Decision 的 `supersedes_ref` 取代、未 moot，且当前时间已晚于所有 later Replies 中最新的 `snooze_until`（没有 later 则立即 pending）。snooze 到期后同一条 ask 重新 pending，即使 later Reply 仍存在。
+
+结构化回答 question 的 `continue:<task_ref>` 会在同一轮结算请求、写入引用该 Task 的不可变 continuation Decision（`running → needs-you → running`）并从 Inbox 移除该行；独立 question 的 `answer` 只结算请求，不写 continuation Decision；`accept` 仍要求 `receipt_ref`，`drop` / `archive` 结算请求但不续接。绑定的 Task 全部到 `done`，或对象（context 对象；绑定 Task 覆盖的对象；两者都没有时，提问来源 input 的对象；没有 `input_ref` 的系统 question 用 occurrence 的对象）最新状态为 `closed` / `merged`（同对象 input 的 `state` / `merge_status` 或 `merged` / `closed` Delivery）后，关联 question 标为 `moot`、不再 pending；已知 Task 仍活跃时，历史关闭 Reply 不当作 Task done。moot 后的迟到回复只作历史，不续接也不执行动作，也不把 moot 变回已结算。
 
 orphan Task 和没有 Task 的有效 question ask 都保持可见；Assistant 调用等待、noop、内部失败和已取代历史不创建 活跃条目。Settled 必须同时满足 Task `done` 和没有 current pending ask；仅 Task done 但仍有 pending ask 时不是 Settled。
 
-所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。无论是否展示 Suggestions，人都可以发送自由文本 Reply。点击 Reply 本身不创建 Decision；只有后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。Inbox 上的 Close 在 protocol 里是 `option: "archive"`；自动归档是独立的 store 标记 `archived`。
+所有 Suggestions（包括 Accept / Reply / Close 和 ask custom choices，如 `continue:<task_ref>`）都只在 render-time 根据当前 Task / ask context 生成，不是 Decision，不持久化，也不是固定 options 或可执行 choice contract。自由文本或 `--comment` 始终可以发送，但只记作人消息，不结算请求。点击 Reply 本身不创建 Decision；只有结构化 question 续接或后续 Assistant 判断需要 dispatch、continue 或 deliver 时才追加 Decision。Inbox 上的 Close 在 protocol 里是 `option: "archive"`；自动归档是独立的 store 标记 `archived`。
 
-Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Close suggestions，无需先问人。Accept / Close 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 才回答一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。未如此处理的 linked ask 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
+Accept 只对 `ready` Task 执行 `ready → done`，Task ready + Receipt 直接提供 Accept / Reply / Close suggestions，无需先问人。Accept / Close 都由 human Reply 与 Task `done` facts 表示，不创建 Decision。Task finalization 不代替人写 Reply；只有携带非 `later` 结构化 option 的 final Reply 才结算一条 ask，或由显式后续 ask Decision 的 `supersedes_ref` 取代。绑定 Task 全部 done，或对象（context 对象、绑定 Task 覆盖的对象，或独立 question 的来源对象）closed / merged 后，关联 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 linked ask 继续 pending，因此 Task done 也不能投影 Settled。需要返工或续接时，Assistant 可创建引用同一 Task 的新 Decision，并可带 `supersedes_ref`；不改写原 Decision，也不新建重复 Task。
 
 Card 只是 Task、ask Decision、Reply、Receipt、Delivery、live-agent 事实和 UI Suggestions 的无状态渲染。展开或本地关闭 Card 不写入回复，也不改变授权或 Inbox 条目。高风险授权只能由 service 校验 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id` 和原 `action_ref` 的结构化 final Reply 后成立，不能来自 Card 状态、Suggestion 或自然语言推断。对 superseded 或 snoozed ask 的 late Replies 只保留为历史，绝不执行 guarded action。
 
@@ -290,7 +307,7 @@ collie task ready COLL-42 \
   --proof "art-login-proof-a1b2"
 ```
 
-人选择 Accept / Close 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Close 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不隐式解决或取代 linked asks；只有显式 final non-later Reply 或显式 superseding ask Decision 才能改变其 pending 状态。Task done 但仍有 current pending ask 时不投影 Settled。选择返工或继续执行时，人的 Reply 本身不创建 Decision；Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
+人选择 Accept / Close 后，service 写入对应 human Reply 并将 Task 推进到 `done`；Accept 仅允许 `ready → done`，Close 可将非 done Task 推进到 `done`，两者都不要求先问人或先有新 Decision。finalization 不代替人写 Reply 或取代 linked asks；只有携带非 `later` 结构化 option 的 final Reply 或显式 superseding ask Decision 才能结算。绑定 Task 全部 done 或对象（context 对象、绑定 Task 覆盖的对象，或独立 question 的来源对象）closed / merged 时 question 标为 moot、不再 pending，迟到回复只作历史；未 moot 的 ask 继续 pending，Task done 时也不投影 Settled。选择返工或继续执行时，人的自由文本 Reply 本身不创建 Decision；结构化 question 的 `continue:<task_ref>` 由 service 在同一轮追加续接 Decision，其他情况由 Assistant 判断需要继续执行后才追加引用同一 Task 的新 Decision，再由 service 调用 `start`（Task 上仍有活跃 agent 时改调 `switch` 替换它，使 `running → needs-you → running` 成立）。`ready → running` 和 stopped-running 恢复都复用原 Task ref。高风险动作要求 current、unsuperseded、未 snooze 且有效的 approval ask，以及匹配 `request_id + action_ref` 的结构化 final Reply，不能由 Task accept 代替。merge / comment / close 由 playbook / Decision delivery 控制并记录 Delivery facts，与 Task accept 无关。
 
 Receipt 按 Task ref 关联，记录每次 ready 的 summary、details 和 proof refs；条目 的独立 Receipts tab 读取这些交付回执，不根据日志或发布时间推断归属。
 

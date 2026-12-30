@@ -126,9 +126,41 @@ describe("the chat mod's Inbox shell: pure Work projection", () => {
     ] });
     expect(workSuggestions(approval).map((suggestion) => suggestion.option)).toEqual(["accept", "reply", "drop", "archive"]);
     expect(replySuggestion(approval)).toBe("补充授权约束：");
-    expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["reply", "drop", "archive"]);
+    expect(workSuggestions(question).map((suggestion) => suggestion.option)).toEqual(["answer", "reply", "drop", "archive"]);
+    expect(workSuggestions(question).find((suggestion) => suggestion.option === "answer")?.task_ref ?? null).toBeNull();
     expect(workSuggestions(question).some((suggestion) => suggestion.option === "later")).toBe(false);
-    expect(replySuggestion(question)).toBe("回答这个选择：");
+    expect(replySuggestion(question)).toBe("补充说明：");
+  });
+
+  test("a question context payload derives continuation choices at render time, never persisted", () => {
+    const context = {
+      object: { kind: "mr", id: "mr!93" },
+      candidates: [
+        { task_ref: "T-1", state: "ready", effect: { kind: "continue", task_ref: "T-1", from_state: "ready", to_state: "running", summary: "继续 T-1" } },
+        { task_ref: "T-2", state: "running", effect: { kind: "continue", task_ref: "T-2", from_state: "running", to_state: "running", summary: "继续 T-2" } },
+      ],
+    };
+    const [work] = projectWork({ requests: [
+      makeRequest("dc_bound", { context_ref: "collie:fact:context:ctx_1", context }),
+    ] });
+    expect(work.request.context).not.toHaveProperty("options");
+    expect(workSuggestions(work).map((suggestion) => suggestion.option))
+      .toEqual(["continue:T-1", "continue:T-2", "reply", "drop", "archive"]);
+    expect(workSuggestions(work).find((suggestion) => suggestion.option === "continue:T-2"))
+      .toMatchObject({ task_ref: "T-2", state: "running", label: "继续 T-2" });
+
+    // The projection's current candidate states filter a Task that already ended.
+    const contextWithStates = (states: Record<string, string>) => [
+      projectWork({ requests: [makeRequest("dc_bound", {
+        context_ref: "collie:fact:context:ctx_1", context, candidate_states: states,
+      })] }),
+    ][0];
+    const [stale] = contextWithStates({ "T-1": "done", "T-2": "running" });
+    expect(workSuggestions(stale).map((suggestion) => suggestion.option))
+      .toEqual(["continue:T-2", "reply", "drop", "archive"]);
+    const [ended] = contextWithStates({ "T-1": "done", "T-2": "done" });
+    expect(workSuggestions(ended).map((suggestion) => suggestion.option))
+      .toEqual(["reply", "drop", "archive"]);
   });
 
   test("Task lifecycle and live agents implement the fixed four-stage priority", () => {

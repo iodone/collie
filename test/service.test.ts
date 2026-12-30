@@ -488,7 +488,7 @@ describe("AssistantResult service cutover", () => {
     expect(continuationService.ledger.receipts.at(-1)?.decision_ref).toBe(continuation.id);
   });
 
-  test("Task archive does not implicitly resolve an independent pending Question", async () => {
+  test("Task archive makes its bound Question moot; a late answer is history only", async () => {
     const dir = scratch();
     const service = new CollieService({
       stateDir: dir, ruleset,
@@ -503,9 +503,23 @@ describe("AssistantResult service cutover", () => {
     const request = service.ledger.asks[0];
     await service.reply({ task_ref: "ADOPT-1", option: "archive", message: "", turn_id: "turn-archive" });
     expect(service.inboxShow({ item: "ADOPT-1" }).task_state).toBe("done");
-    expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z").map((item) => item.id)).toEqual([request.id]);
-    await service.reply({ request_id: request.id, message: "Yes", turn_id: "turn-answer" });
     expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
+    const moot = await service.inboxSnapshot();
+    expect(moot.requests).toEqual([]);
+    expect(moot.moot_requests.map((item) => item.request_id)).toEqual([request.id]);
+    expect(moot.moot_requests[0].status).toBe("moot");
+
+    // A late comment is history, and a late structured answer executes nothing and creates no Decision.
+    const decisions = service.ledger.decisions.length;
+    await service.reply({ request_id: request.id, message: "Yes", turn_id: "turn-answer" });
+    const commented = await service.inboxSnapshot();
+    expect(commented.requests).toEqual([]);
+    expect(commented.moot_requests.map((item) => item.request_id)).toEqual([request.id]);
+    await service.reply({ request_id: request.id, option: "continue:ADOPT-1", message: "", turn_id: "turn-late-option" });
+    expect(service.ledger.decisions.length).toBe(decisions);
+    const after = await service.inboxSnapshot();
+    expect(after.requests).toEqual([]);
+    expect(service.ledger.inputs.some((message) => message.reply?.turn_id === "turn-late-option")).toBe(true);
   });
 
   test("current Approval plus exact final accept writes one immutable Delivery and no Decision revision", async () => {
@@ -703,7 +717,7 @@ describe("service review regressions", () => {
     expect(service.ledger.inputs.filter((message) => message.reply)).toEqual([]);
     const restarted = new CollieService({ stateDir: dir, ruleset, agent: { run: async () => [] } });
     expect(restarted.ledger.pendingAsks("2026-12-03T00:00:00Z").map((request) => request.id)).toEqual([requestId]);
-    await restarted.reply({ request_id: requestId, message: "Valid answer", turn_id: "turn-valid-answer" });
+    await restarted.reply({ request_id: requestId, option: "drop", message: "Valid answer", turn_id: "turn-valid-answer" });
     expect(restarted.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
   });
 
@@ -946,30 +960,31 @@ describe("service review regressions", () => {
     expect(service.ledger.decisions.length).toBe(decisions + 1);
   });
 
-  test("Question Replies use and close the source lane for noop and Chat-only outcomes", async () => {
-    for (const mode of ["noop", "message"] as const) {
-      const dir = scratch();
-      const service = new CollieService({
-        stateDir: dir, ruleset, agent: { run: async () => [] },
-        decide: (job) => {
-          if (!job.message.reply) return question("Resolve this Event");
-          return mode === "message" ? { decision: null, request: null, message: "Resolved in Chat" } : noop();
-        },
-      });
-      const [pending] = await service.process(event);
-      const replied = await service.reply({ request_id: pending.request!.id, message: "Done", turn_id: `turn-${mode}-lane` });
-      expect(replied.result).not.toBeNull();
-      const source = service.ledger.factOf("input", pending.request!.input_ref);
-      const sourceLane = `assistant:${source.object.kind}:${source.object.id}`;
-      const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
-      expect(lane[1].open).toBe(false);
-      const next = await service.process({
-        ...event, id: `ev_${mode}lane0001`, key: `mr!93@${mode}-next`,
-        revision: { kind: "git", value: `${mode}-next` },
-      });
-      expect(next).toHaveLength(1);
-      expect(askOf(next[0].request)?.prompt).toBe("Resolve this Event");
-    }
+  test("a structured Question answer settles without judging and closes the source lane", async () => {
+    const dir = scratch();
+    let judgedReplies = 0;
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run: async () => [] },
+      decide: (job) => {
+        if (job.message.reply) judgedReplies += 1;
+        return question("Resolve this Event");
+      },
+    });
+    const [pending] = await service.process(event);
+    const replied = await service.reply({ request_id: pending.request!.id, option: "drop", message: "", turn_id: "turn-drop-lane" });
+    expect(replied.result).toBeNull();
+    expect(judgedReplies).toBe(0);
+    expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
+    const source = service.ledger.factOf("input", pending.request!.input_ref);
+    const sourceLane = `assistant:${source.object.kind}:${source.object.id}`;
+    const lane = service.ingress.snapshot().lanes.find(([key]: [string, Json]) => key === sourceLane);
+    expect(lane[1].open).toBe(false);
+    const next = await service.process({
+      ...event, id: "ev_droplane0001", key: "mr!93@drop-next",
+      revision: { kind: "git", value: "drop-next" },
+    });
+    expect(next).toHaveLength(1);
+    expect(askOf(next[0].request)?.prompt).toBe("Resolve this Event");
   });
 
   test("a spawn runs its task in the folder and Space the Decision named", async () => {

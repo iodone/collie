@@ -14,7 +14,12 @@ function indexOf(kind: Kind, payload: Json): (string | null)[] {
   const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
   const at = kind === "decision" ? payload.decided_at
     : kind === "delivery" ? payload.delivered_at
+    : kind === "context" ? payload.created_at
     : payload.received_at;
+  const objectKey = kind === "decision" ? payload.occurrence?.object_key
+    : kind === "input" ? occurrenceKey(payload)
+    : kind === "context" && payload.object?.kind && payload.object?.id ? `${payload.object.kind}:${payload.object.id}`
+    : null;
   return [
     text(payload.type),
     text(payload.key),
@@ -22,7 +27,7 @@ function indexOf(kind: Kind, payload: Json): (string | null)[] {
     text(payload.space),
     pointsAtOf(kind, payload),
     taskRefOf(kind, payload),
-    text(kind === "decision" ? payload.occurrence?.object_key : kind === "input" ? occurrenceKey(payload) : null),
+    text(objectKey),
     text(at),
     text(receiptOf(payload)?.task?.state_changed_at ?? null),
     // An input's two attributes: who said it, and what it is about.
