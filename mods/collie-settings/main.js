@@ -725,7 +725,7 @@ export default class InboxSettings extends View {
     const inputs = this.sourceInputs[name];
     const since = inputs?.replaySince.content().text.trim() ?? "";
     const until = inputs?.replayUntil.content().text.trim() ?? "";
-    if (!since && !until) { this.error = "Replay needs since or until"; cx.notify(); return; }
+    if (!since) { this.error = "Replay needs since"; cx.notify(); return; }
     this.polling = name;
     cx.spawn(async (cx) => {
       try {

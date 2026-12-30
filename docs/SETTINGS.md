@@ -289,7 +289,7 @@ Collie 主动读的外部系统，页面按当前选中的 provider（`GitLab` /
 
 稳态轮询读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。
 
-source 可以带一个 `since`：只有首次 poll 读这个回填窗口（读成功后记入 poll state 的 `since_applied`，之后回到稳态 lookback；换一个新的 `since` 会再回填一次）。`paused: true` 的 source 被自动 tick 跳过并在 `pollSources` 的 `polled[name]` 里回答 `{ skipped: "paused" }`，手动 `Poll now` / 显式窗口仍然可以跑。`ingress.activity.sources[name]` 带健康行：`consecutive_failures` 与 `first_failure_at`（成功一轮清零）。
+source 可以带一个 `since`：只有首次 poll 读这个回填窗口（读成功后记入 poll state 的 `since_applied`，之后回到稳态 lookback；换一个新的 `since` 会再回填一次；回填与显式回放会翻页读完窗口，超出页数上限时在结果的 `warnings` 里说明）。`paused: true` 的 source 被自动 tick 跳过并在 `pollSources` 的 `polled[name]` 里回答 `{ skipped: "paused" }`，手动 `Poll now` / 显式窗口仍然可以跑。显式窗口的 `until` 需要同时给 `since`（否则 400 `until requires since`）。`ingress.activity.sources[name]` 带健康行：`consecutive_failures` 与 `first_failure_at`（成功一轮清零）。
 
 ### 状态与命令
 

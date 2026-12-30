@@ -60,7 +60,7 @@ service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 
 | `collie intake event` | 带 app key 把 Event POST 到 HTTP ingress API(`/v1/ingress`)；没有 key 直接报错 |
 | `collie api GET /apps`；`collie api POST /app` / `/app/rotate` / `/app/remove` | 管理可以发事件的 app；`create` / `rotate` 只打印一次明文 key |
 | `collie source list` | 每个 source 的仓库、`since`（是否已回填）、`paused` 与健康（连续失败次数 / 首次失败时间） |
-| `collie api POST /source/poll`（body `{"name","since","until"}` 可选） | 立刻读一个 source（或所有到点的 source）；带 `since` / `until` 时只回放该窗口；外部事件只走轮询，没有 webhook 入站面 |
+| `collie api POST /source/poll`（body `{"name","since","until"}` 可选） | 立刻读一个 source（或所有到点的 source）；带 `since`（可再带 `until`，`until` 需要 `since`）时只回放该窗口；外部事件只走轮询，没有 webhook 入站面 |
 | `collie api GET /ingress` | 连接、source 与轮询计数 / 最近错误 |
 
 `collie api` 是 mod 的门（`lib/collie-client.js`），不是给人的命令面；人排查时可以直接用。

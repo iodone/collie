@@ -289,10 +289,31 @@ describe("backfill, replay, pause and health", () => {
         since: "2026-12-09T00:00:00.000Z", until: "2026-12-05T00:00:00.000Z",
       })).rejects.toThrow("until is before since");
 
-      // A replay bounded only by until is not the source's backfill and must not consume it.
-      await service.pollSources("miergo-mrs", { until: "2026-12-07T00:00:00.000Z" });
+      // A window needs a lower bound: until alone would otherwise silently read the steady lookback.
+      await expect(service.pollSources("miergo-mrs", { until: "2026-12-07T00:00:00.000Z" }))
+        .rejects.toThrow("until requires since");
       expect(service.sourceList().sources[0]).toMatchObject({ since: sourceSince, since_applied: null, backfill_pending: true });
     });
+  });
+
+  test("a steady-state poll reads one provider page, not the whole history", async () => {
+    const dir = scratch("collie-poll-steady-page-");
+    const db = openStateDb(dir);
+    try {
+      const items = Array.from({ length: 50 }, (_, index) => ({
+        ...item, iid: index + 1, updated_at: "2026-12-07T12:00:00.000Z", created_at: "2026-12-07T12:00:00.000Z",
+      }));
+      const urls: string[] = [];
+      const result = await pollSource({
+        connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir, db,
+        now: new Date("2026-12-07T12:05:00.000Z"), every: "60s", provider: "gitlab", name: "miergo-mrs",
+        fetchItems: async (url) => { urls.push(url); return items as any; },
+      });
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).not.toMatch(/[?&]page=/);
+      expect(result.errors).toEqual([]);
+      expect(result.warnings).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a replay window wider than one provider page is read across pages", async () => {

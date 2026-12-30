@@ -708,14 +708,12 @@ export class CollieService {
     const replay = window && (window.since !== undefined || window.until !== undefined) ? window : undefined;
     if (replay?.since !== undefined && !Number.isFinite(Date.parse(replay.since))) throw new Error(`since is not a valid timestamp: ${replay.since}`);
     if (replay?.until !== undefined && !Number.isFinite(Date.parse(replay.until))) throw new Error(`until is not a valid timestamp: ${replay.until}`);
+    if (replay?.until !== undefined && replay.since === undefined) throw new Error("until requires since");
     if (replay?.since !== undefined && replay.until !== undefined && Date.parse(replay.until) < Date.parse(replay.since)) throw new Error("until is before since");
     const polled: Json = {};
     for (const [name, source] of Object.entries(config.sources)) {
+      if (source.enabled === false) continue;
       if (force && force !== name) continue;
-      if (source.enabled === false) {
-        polled[name] = { skipped: "disabled" };
-        continue;
-      }
       const manual = Boolean(force) || Boolean(replay);
       if (source.paused === true && !manual) {
         polled[name] = { skipped: "paused" };
@@ -770,7 +768,7 @@ export class CollieService {
       markPollHealth(record, record.last_error === null, now.toISOString());
       state[name] = record;
       polled[name] = {
-        events: result.events.length, refused: result.refused.length, errors: result.errors,
+        events: result.events.length, refused: result.refused.length, errors: result.errors, warnings: result.warnings,
         since: result.window.since, until: result.window.until,
       };
     }

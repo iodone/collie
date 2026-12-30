@@ -164,6 +164,7 @@ function replayWindowOf(input: Json): { since?: string; until?: string } {
     const trimmed = value.trim();
     if (trimmed) window[key] = trimmed;
   }
+  if (window.until && !window.since) throw new Error("until requires since");
   return window;
 }
 

@@ -812,7 +812,7 @@ describe("Settings › Connections", () => {
     const before = queued().length;
     await click("ingress-replay-miergo-mrs");
     expect(queued().length).toBe(before);
-    expect(view.error).toContain("Replay needs since or until");
+    expect(view.error).toContain("Replay needs since");
     view.error = null;
     await tick();
     await click("ingress-poll-miergo-mrs");

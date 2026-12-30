@@ -128,6 +128,8 @@ describe("Source polling routes", () => {
       .toEqual({ status: 400, body: { error: "since must be an ISO timestamp" } });
     expect(await post(base, { name: "miergo-mrs", until: {} }, "/source/poll"))
       .toEqual({ status: 400, body: { error: "until must be an ISO timestamp" } });
+    expect(await post(base, { name: "miergo-mrs", until: "2026-12-02T00:00:00Z" }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "until requires since" } });
   });
 });
 
