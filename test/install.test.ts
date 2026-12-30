@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -120,7 +120,7 @@ describe("the installer", () => {
   test("a fresh install's manifest and doctor are green", async () => {
     await install();
     const manifest = readJson(join(root, ".config/herdr-app/installed.collie.json"));
-    expect(manifest.source).toBe(resolve(source));
+    expect(manifest.source).toBe(realpathSync(source));
     expect(Object.keys(manifest.files).length).toBeGreaterThan(5);
     for (const [relative, expected] of Object.entries(manifest.files as Record<string, string>)) {
       expect(sha256(join(root, relative))).toBe(expected);

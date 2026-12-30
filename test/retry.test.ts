@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readPassState, writePassState } from "../plugins/state/pass-state.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { locate, openStore, readList, slugOf, storePath, storeRoot, type Json } from "../plugins/task/store.ts";
@@ -30,7 +30,7 @@ const sandbox = (): { root: ReturnType<typeof storeRoot>; folder: string; dir: s
   mkdirSync(join(dir, "tasks"), { recursive: true });
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
-  return { root: scratchRoot(dir), folder: join(dir, "folder"), dir, home };
+  return { root: scratchRoot(dir), folder: realpathSync(join(dir, "folder")), dir, home };
 };
 
 const terminal = (address: string, over: Json = {}): Json => ({
