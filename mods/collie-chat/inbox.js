@@ -88,7 +88,6 @@ function minutesLeft(progress) {
 }
 
 const shortLeft = (minutes) => minutes == null ? null : minutes < 1 ? "<1m" : minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
-const selectableText = (id, text) => TextView.markdown(id, receiptMarkdown(text)).raw_html(false).selectable(true);
 
 function copyTaskTitle(title, cx) {
   cx.write_to_clipboard(String(title));
@@ -730,7 +729,7 @@ class Inbox extends View {
           .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
           .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${work.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
-            .text_color(t.muted).child(selectableText(`inbox-reason-text-${work.id}`, reason))))))
+            .text_color(t.muted)          .child(this.selectableText(`inbox-reason-text-${work.id}`, reason))))))
       .child(this.rowMenu(work, target, receipt, t));
   }
 
@@ -976,7 +975,7 @@ class Inbox extends View {
           .when(Boolean(refs.length), (el) => el.child(div().flex_none().text_color(t.accent).child("Proof"))))
         .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(receiptTitle(receipt)))
         .when(Boolean(receipt.details), (el) => el.child(div().min_w(0).text_size(TEXT.label).text_color(t.muted)
-          .child(selectableText(`item-receipt-preview-${receipt.id}`, receipt.details)))));
+          .child(this.selectableText(`item-receipt-preview-${receipt.id}`, receipt.details)))));
   }
 
   answerWork(option, cx, message = "") {
@@ -1040,7 +1039,7 @@ class Inbox extends View {
           .child(div().text_size(14).child(receipt?.summary ?? target?.summary ?? "No summary")))
         .child(v().flex_none().gap(5)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Details"))
-          .child(div().text_size(13).child(selectableText("accept-receipt-details", receipt?.details ?? target?.details ?? "No details"))))
+          .child(div().text_size(13).child(this.selectableText("accept-receipt-details", receipt?.details ?? target?.details ?? "No details"))))
         .child(v().flex_none().gap(6)
           .child(h().items_center().gap(8)
             .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Proof"))
@@ -1061,13 +1060,13 @@ class Inbox extends View {
         .child(action("item-receipt-back", "← Detail", true, (cx) => { setShared("tasks.thread.receipt", null); cx.notify(); }, t)))
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(16)
         .child(v().flex_none().gap(6)
-          .child(div().text_size(18).font_semibold().child(selectableText("item-receipt-title", receiptTitle(receipt))))
+          .child(div().text_size(18).font_semibold().child(this.selectableText("item-receipt-title", receiptTitle(receipt))))
           .child(h().gap(8).items_center().text_size(TEXT.label)
             .child(div().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
             .child(div().text_color(t.dim).child(this.receiptTime(receipt)))))
         .child(v().flex_none().gap(6)
           .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Details"))
-          .child(div().text_size(13).child(selectableText("item-receipt-details", receipt.details ?? ""))))
+          .child(div().text_size(13).child(this.selectableText("item-receipt-details", receipt.details ?? ""))))
         .child(v().flex_none().gap(8)
           .child(h().items_center().gap(8)
             .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Proof"))
@@ -1092,12 +1091,35 @@ class Inbox extends View {
     return [originLabel(work), origin.title, at, occurrences].filter(Boolean).join(" · ");
   }
 
+  // A selectable view in this Inbox block: remember its settled selection for right-click copy.
+  selectableText(id, text) {
+    return TextView.markdown(id, receiptMarkdown(text)).raw_html(false).selectable(true)
+      .on_selection_change((selection) => this.noteSelection(selection));
+  }
+
+  noteSelection(selection) {
+    const text = typeof selection?.text === "string" ? selection.text : "";
+    if (!text.trim()) return;
+    this.selection = { text };
+    // A right press may clear the view's selection before the window sees the release.
+    this.lastSelection = { text };
+  }
+
+  copySelection(cx) {
+    const text = this.selection?.text ?? this.lastSelection?.text ?? null;
+    if (!text) return false;
+    cx.write_to_clipboard(text);
+    toast({ title: "Copied", body: "Selected text", level: "info" });
+    cx.notify();
+    return true;
+  }
+
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
     return h().id(`item-detail-${id}`).w_full().min_w(0).gap(12).items_start()
       .child(div().w(88).flex_none().text_size(TEXT.label).text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground)
-        .child(selectableText(`item-detail-text-${id}`, value)));
+        .child(this.selectableText(`item-detail-text-${id}`, value)));
   }
 
   deliveryTimeline(t) {
@@ -1221,14 +1243,18 @@ class Inbox extends View {
 
   render(cx) {
     const t = theme();
-    if (this.view === "head") return this.head(t, cx);
-    if (this.view === "receipts-panel") return this.receiptsPanelView(t);
-    if (this.view === "detail") return this.detailView(t);
-    if (this.view === "receipts") return this.receiptsView(t, cx);
-    if (this.view === "action-menu") return this.actionMenuView(t);
-    if (this.view === "space-filter") return this.spaceFilterView(t);
-    if (this.view === "accept-confirm") return this.acceptConfirmView(t, cx);
-    return this.queue(t);
+    let root;
+    if (this.view === "head") root = this.head(t, cx);
+    else if (this.view === "receipts-panel") root = this.receiptsPanelView(t);
+    else if (this.view === "detail") root = this.detailView(t);
+    else if (this.view === "receipts") root = this.receiptsView(t, cx);
+    else if (this.view === "action-menu") root = this.actionMenuView(t);
+    else if (this.view === "space-filter") root = this.spaceFilterView(t);
+    else if (this.view === "accept-confirm") root = this.acceptConfirmView(t, cx);
+    else root = this.queue(t);
+    return root
+      .on_mouse_down("left", () => { this.selection = null; this.lastSelection = null; })
+      .on_window_mouse_up("right", (e, cx) => { this.copySelection(cx); });
   }
 }
 
