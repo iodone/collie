@@ -251,15 +251,15 @@ export async function pollSource(input: {
   const untilMs = input.until !== undefined ? Date.parse(input.until) : null;
   // The provider filters by `since` where it can; the window is also enforced here so a provider
   // that ignores a bound (or a replay's `until`) still reads exactly the requested objects.
-  const inWindow = (item: Json): boolean => {
-    if (sinceMs === null && untilMs === null) return true;
+  const placeInWindow = (item: Json): "in" | "out" | "unreadable" => {
+    if (sinceMs === null && untilMs === null) return "in";
     const updated = system.read(item).updated_at;
     const at = typeof updated === "string" ? Date.parse(updated) : NaN;
     // A bounded window cannot place an object whose timestamp is unreadable, so it is not read.
-    if (!Number.isFinite(at)) return false;
-    if (sinceMs !== null && at < sinceMs) return false;
-    if (untilMs !== null && at > untilMs) return false;
-    return true;
+    if (!Number.isFinite(at)) return "unreadable";
+    if (sinceMs !== null && at < sinceMs) return "out";
+    if (untilMs !== null && at > untilMs) return "out";
+    return "in";
   };
   const repos = (source.repos ?? []).filter((repo) => typeof repo === "string" && repo);
   if (!repos.length) return { events: [], refused: [], errors: ["source has no repos"], warnings: [], readErrors: ["source has no repos"], remembered: [], window };
@@ -301,13 +301,34 @@ export async function pollSource(input: {
         }
         // A note is a comment: on GitHub the list is the comments; on GitLab it is the MRs, and
         // each of those carries its own notes list.
-        const objects = kind === "note" && expandNotes
-          ? (await mapLimited(items, NOTE_CONCURRENCY, async (item) => {
-              try { return await fetchItems(expandNotes(connection, repo, item), headers); }
-              catch { return []; }
-            })).flat()
-          : items;
-        for (const item of objects.filter(inWindow)) {
+        let objects = items;
+        if (kind === "note" && expandNotes) {
+          const expansions = await mapLimited(items, NOTE_CONCURRENCY, async (item) => {
+            try { return { items: await fetchItems(expandNotes(connection, repo, item), headers) }; }
+            catch (error) {
+              const message = `${repo} note ${system.read(item).iid ?? "?"}: ${error instanceof Error ? error.message : String(error)}`;
+              return { error: message };
+            }
+          });
+          objects = [];
+          for (const expansion of expansions) {
+            if ("error" in expansion) {
+              errors.push(expansion.error);
+              readErrors.push(expansion.error);
+            } else objects.push(...expansion.items);
+          }
+        }
+        const windowed: Json[] = [];
+        let unplaceable = 0;
+        for (const item of objects) {
+          const where = placeInWindow(item);
+          if (where === "in") windowed.push(item);
+          else if (where === "unreadable") unplaceable += 1;
+        }
+        if (unplaceable) {
+          warnings.push(`${repo} ${kind}: ${unplaceable} object(s) without a readable updated_at skipped in the window`);
+        }
+        for (const item of windowed) {
           const objectId = objectIdFor(repo, kind, system.read(item).iid);
           const built = buildEvent({
             connection, source, repo, kind, item, stateDir, now: now.toISOString(), provider,

@@ -475,9 +475,7 @@ async function serviceCommand(root: string, state: string | undefined, args: str
     if (existsSync(address)) {
       let api: any = null;
       try { api = JSON.parse(readFileSync(address, "utf8")); } catch { api = null; }
-      const host = api ? String(api.host) : "";
-      const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-      const base = api ? `http://${target.includes(":") ? `[${target}]` : target}:${api.port}` : null;
+      const base = api ? serviceBase(api) : null;
       const alive = base
         ? await fetch(`${base}/health`, {
             headers: { connection: "close", ...(typeof api?.admin_key === "string" && api.admin_key ? { authorization: `Bearer ${api.admin_key}` } : {}) },

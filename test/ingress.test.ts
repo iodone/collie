@@ -360,6 +360,7 @@ describe("backfill, replay, pause and health", () => {
       expect(result.errors).toEqual([]);
       expect(result.events).toHaveLength(1);
       expect(result.events[0].key).toContain("olap/miergo!187@");
+      expect(result.warnings).toEqual([expect.stringContaining("without a readable updated_at")]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -433,6 +434,44 @@ describe("backfill, replay, pause and health", () => {
       urls.length = 0;
       await service.pollSources("miergo-mrs");
       expect(urls[0]).toContain(`updated_after=${encodeURIComponent(since)}`);
+      expect(service.sourceList().sources[0]).toMatchObject({ since_applied: since, backfill_pending: false });
+    });
+  });
+
+  test("a note expansion read failure reports an error and keeps the backfill pending", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-notes": { ...source, kinds: ["note"], since } },
+      }));
+      let notesFail = true;
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => new Date("2026-12-07T12:00:00.000Z"),
+        poll: {
+          fetchItems: async (url) => {
+            if (url.includes("/notes")) {
+              if (notesFail) throw new Error("403 for notes");
+              return [{
+                id: 42, body: "a comment", updated_at: item.updated_at, created_at: item.updated_at,
+                html_url: "https://git.example/olap/miergo/-/merge_requests/187#note_42",
+              }];
+            }
+            return [item];
+          },
+        },
+      });
+
+      const first = await service.pollSources("miergo-notes");
+      expect(first.polled["miergo-notes"].errors.join(" ")).toContain("403 for notes");
+      expect(first.polled["miergo-notes"].events).toBe(0);
+      expect(service.sourceList().sources[0]).toMatchObject({ since_applied: null, backfill_pending: true });
+
+      notesFail = false;
+      const second = await service.pollSources("miergo-notes");
+      expect(second.polled["miergo-notes"].errors).toEqual([]);
+      expect(second.polled["miergo-notes"].events).toBe(1);
       expect(service.sourceList().sources[0]).toMatchObject({ since_applied: since, backfill_pending: false });
     });
   });

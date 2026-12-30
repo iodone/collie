@@ -586,7 +586,7 @@ async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {
   let api: { host?: string; port?: number; admin_key?: string };
   try { api = readJson(apiPath); } catch { return { ok: false, result: { error: `the collie API address at ${apiPath} is unreadable` } }; }
   const host = String(api.host ?? "");
-  const target = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const target = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   let response: Response;
   try {
     response = await fetch(`http://${target.includes(":") ? `[${target}]` : target}:${api.port}/health`, {

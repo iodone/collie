@@ -771,6 +771,8 @@ export class CollieService {
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
       record.last_warnings = result.warnings;
+      // Health counts any poll error (item conversion or downstream pipeline refusal); only
+      // read failures hold the one-time backfill pending (`readOk` above).
       markPollHealth(record, record.last_error === null, now.toISOString());
       state[name] = record;
       polled[name] = {
