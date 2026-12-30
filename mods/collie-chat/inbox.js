@@ -21,7 +21,7 @@ import { openViewer } from "./lib/artview.js";
 import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, plainError, toast, setSelectArmed, copyable as uiCopyable } from "./lib/ui.js";
+import { RADIUS, TEXT, plainError, toast, setSelectArmed, copyable as uiCopyable, rememberSelection, rememberedSelection } from "./lib/ui.js";
 import { LABELS } from "./core/labels.js";
 
 // Every selectable word in Inbox goes through copyable(): its selection must reach the page
@@ -615,8 +615,8 @@ class Inbox extends View {
           .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true, control: true }))
           .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim, control: true }))
           .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(copyable("Proof", { size: TEXT.label, color: t.accent, control: true }))))
-        .child(div().min_w(0).truncate().text_size(13).font_medium().child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground, control: true })))
-        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(copyable(receipt.task?.id ?? "", { size: TEXT.label, color: t.muted, control: true }))));
+        .child(div().min_w(0).text_size(13).font_medium().child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground, control: true }).w_full().truncate()))
+        .child(div().min_w(0).text_size(TEXT.label).text_color(t.muted).child(copyable(receipt.task?.id ?? "", { size: TEXT.label, color: t.muted, control: true }).w_full().truncate())));
   }
 
   receiptsPanelView(t) {
@@ -740,8 +740,8 @@ class Inbox extends View {
           .font_family(ID_FONT).text_size(11).font_semibold().text_color(t.ansi3).child(copyable(left, { size: 11, color: t.ansi3, mono: true, control: true })))))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(20).min_w(0).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground)
-            .child(copyable(title, { size: 13, color: stage === "settled" ? t.muted : t.foreground, control: true }))))
+          .child(div().flex_1().min_w(0).text_color(stage === "settled" ? t.muted : t.foreground)
+            .child(copyable(title, { size: 13, color: stage === "settled" ? t.muted : t.foreground, control: true }).w_full().truncate())))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
           .child(copyable(itemRef(work, target), { size: 11, color: t.dim, mono: true, control: true }))
           .child(stateChip(t, work, target))
@@ -768,8 +768,8 @@ class Inbox extends View {
       .child(h().w(14).h(14).flex_none().items_center().justify_center()
         .child(svg(`mods/collie-chrome/chevron-${shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim)))
       .child(h().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).truncate()
-          .child(copyable(label, { size: top ? TEXT.body : TEXT.label, color: top ? t.foreground : t.muted, control: true })))
+        .child(div().min_w(0)
+          .child(copyable(label, { size: top ? TEXT.body : TEXT.label, color: top ? t.foreground : t.muted, control: true }).truncate()))
         .when(count > 0, (el) => el.child(copyable(String(count), { size: TEXT.label, color: t.dim, control: true }))));
   }
 
@@ -914,7 +914,7 @@ class Inbox extends View {
     const end = paused ? (pct != null ? `${pct}%` : null) : (left ? `~${left}` : null);
     return h().id("collie-thread-report").w_full().min_w(0).gap(4).items_center().text_size(TEXT.label)
       .text_color(paused ? t.dim : t.muted)
-      .child(div().min_w(0).truncate().child(copyable(text, { size: TEXT.label, color: paused ? t.dim : t.muted })))
+      .child(div().min_w(0).child(copyable(text, { size: TEXT.label, color: paused ? t.dim : t.muted }).truncate()))
       .when(Boolean(end), (el) => el.child(copyable(`· ${end}`, { size: TEXT.label, color: t.dim })));
   }
 
@@ -933,8 +933,8 @@ class Inbox extends View {
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(22).min_w(0).gap(8).items_center()
           .child(copyable(itemRef(work, target), { size: TEXT.label, color: t.dim, mono: true }))
-          .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium()
-            .child(copyable(title, { size: TEXT.title, color: t.foreground }))))
+          .child(div().id("collie-thread-title").flex_1().min_w(0).text_size(TEXT.title).font_medium()
+            .child(copyable(title, { size: TEXT.title, color: t.foreground }).w_full().truncate())))
         .child(h().h(16).min_w(0).items_center()
           .child(div().flex_1().min_w(0).when(Boolean(report), (el) => el.child(report)))));
   }
@@ -1120,7 +1120,10 @@ class Inbox extends View {
   noteSelection(selection) {
     const text = typeof selection?.text === "string" ? selection.text : "";
     this.selection = text.trim() ? { text } : null;
-    if (this.selection && this.pressAt) this.pressSelected = true;
+    if (this.selection) {
+      rememberSelection(selection);
+      if (this.pressAt) this.pressSelected = true;
+    }
   }
 
   // A click triggers a row/tab/action only on a short press that did not move and did not select.
@@ -1134,7 +1137,7 @@ class Inbox extends View {
   }
 
   copySelection(cx) {
-    const text = this.selection?.text ?? null;
+    const text = this.selection?.text ?? rememberedSelection() ?? null;
     if (!text) return false;
     cx.write_to_clipboard(text);
     return true;
@@ -1171,7 +1174,7 @@ class Inbox extends View {
         .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
         .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true, control: true }))
         .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim, control: true }))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground, control: true })))
+        .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground, control: true }).w_full().truncate()))
         .when(Boolean(receiptProofRefs(receipt).length || receipt.proof?.id), (el) => el.child(copyable("Proof", { size: TEXT.label, color: t.accent, control: true })))));
   }
 
