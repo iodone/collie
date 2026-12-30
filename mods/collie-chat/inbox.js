@@ -22,6 +22,7 @@ import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
 import { RADIUS, TEXT, plainError, toast, setSelectArmed, copyable as uiCopyable, rememberSelection, rememberedSelection } from "./lib/ui.js";
+import { holdKeys } from "./keyholder.js";
 import { LABELS } from "./core/labels.js";
 
 // Every selectable word in Inbox goes through copyable(): its selection must reach the page
@@ -413,6 +414,8 @@ class Inbox extends View {
     this.pressSelected = false;
     this.pressId = 0;
     this.pressReleased = true;
+    this.lastControlDownAt = 0;
+    this.pressOnControl = false;
     this.selectArmed = false;
     setSelectArmed(false);
     inboxViews.add(this);
@@ -605,7 +608,9 @@ class Inbox extends View {
   receiptPanelRow(t, receipt) {
     return h().id(`panel-receipt-${receipt.id}`).w_full().min_w(0).px(10).py(9).gap(10).items_start().rounded(RADIUS.control).cursor_pointer()
       .hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", () => { this.lastControlDownAt = Date.now(); })
       .on_click((e, cx) => {
+        if (!this.acceptsClick(e)) return;
         cx.stop_propagation();
         const work = this.works.find((item) => item.task_ref === receipt.task?.id);
         if (work) openItem(work, this.targets.get(work.id), receipt, cx, true);
@@ -732,7 +737,8 @@ class Inbox extends View {
       : said ?? work.why;
     return h().id(`inbox-${work.id}`).relative().flex_none().px(8).py(8).gap(12).items_center().rounded(8)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((e, cx) => { cx.stop_propagation(); openItem(work, target, receipt, cx); })
+      .on_mouse_down("left", () => { this.lastControlDownAt = Date.now(); })
+      .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); openItem(work, target, receipt, cx); })
       .child(v().w(14).flex_none().self_start().gap(2)
         .child(h().w(14).h(20).items_center().justify_center()
           .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
@@ -986,7 +992,8 @@ class Inbox extends View {
     const refs = receiptProofRefs(receipt);
     return h().id(`item-receipt-${receipt.id}`).w_full().min_w(0).px(12).py(10).gap(10).items_start()
       .rounded(RADIUS.control).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); cx.notify(); })
+      .on_mouse_down("left", () => { this.lastControlDownAt = Date.now(); })
+      .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); cx.notify(); })
       .child(v().flex_1().min_w(0).gap(5)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
           .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true, control: true }))
@@ -1159,6 +1166,7 @@ class Inbox extends View {
           .border(1).border_color(active ? t.border : t.chrome).bg(active ? t.raised : t.chrome)
           .text_color(disabled ? t.dim : active ? t.foreground : t.muted)
           .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", () => { this.lastControlDownAt = Date.now(); })
             .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); onPick(key, e, cx); }))
           .child(copyable(label, { size: TEXT.body, color: disabled ? t.dim : active ? t.foreground : t.muted, control: true }));
       }));
@@ -1171,6 +1179,7 @@ class Inbox extends View {
       .child(copyable("Delivery history", { size: TEXT.label, color: t.muted }))
       .children(list.map((receipt) => h().id(`item-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
         .rounded(RADIUS.control).px(8).py(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", () => { this.lastControlDownAt = Date.now(); })
         .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
         .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true, control: true }))
         .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim, control: true }))
@@ -1297,6 +1306,8 @@ class Inbox extends View {
     return root
       .track_focus(this.copyFocus)
       .on_mouse_down("left", (e, cx) => {
+        holdKeys("tasks");
+        this.pressOnControl = Date.now() - (this.lastControlDownAt ?? 0) < 80;
         this.copyFocus?.focus();
         this.selection = null;
         this.pressAt = Date.now();
@@ -1308,7 +1319,7 @@ class Inbox extends View {
         this.selectArmed = false;
         setSelectArmed(false);
         const id = ++this.pressId;
-        cx.timer.after(400, () => {
+        if (this.pressOnControl) cx.timer.after(400, () => {
           if (id !== this.pressId || !this.pressAt || this.pressReleased || this.pressDragged) return;
           this.selectArmed = true;
           setSelectArmed(true);
