@@ -9,8 +9,10 @@
 import { CLEAN_ENV, ownArgv, shellQuote } from "../../kernel/launch-argv.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { agentRunning, SHELLS } from "../../plugins/herdr/agents.ts";
+import { ensureOmpAllow } from "../../kernel/omp-allow.ts";
 import { statusWord } from "../../kernel/task-status.ts";
 import { sessionOf } from "../../plugins/herdr/sessions.ts";
+import { OMP_RESUME_BARE, OMP_RESUME_VALUE, OMP_VALUE, PI_RESUME_BARE, PI_RESUME_VALUE, PI_VALUE } from "../../core/agents.js";
 import type { RuntimeRunner } from "../../plugins/runtime/runner.ts";
 import { readList, type Json, type StoreRoot } from "../../plugins/task/store.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -34,14 +36,16 @@ const CLAUDE_VALUE = new Set(["--add-dir", "--mcp-config", "--append-system-prom
 const CODEX_VALUE = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval",
   "-C", "--cd", "--add-dir", "-i", "--image", "--enable", "--disable", "--local-provider", "--oss"]);
 
-const kindOf = (word: unknown): "claude" | "codex" | null => {
+export type AgentKind = "claude" | "codex" | "omp" | "pi";
+
+const kindOf = (word: unknown): AgentKind | null => {
   const base = String(word ?? "").split("/").at(-1);
-  return base === "claude" || base === "codex" ? base : null;
+  return base === "claude" || base === "codex" || base === "omp" || base === "pi" ? base : null;
 };
 
-/** (kind, argv) for starting the agent in `argv` again: from its claude or codex word on, without
- *  what resumed a conversation or its first message; or (null, null). */
-export function baseArgv(argv: unknown): [("claude" | "codex") | null, string[] | null] {
+/** (kind, argv) for starting the agent in `argv` again: from its agent word on, without what
+ *  resumed a conversation or its first message; or (null, null). */
+export function baseArgv(argv: unknown): [AgentKind | null, string[] | null] {
   const list = Array.isArray(argv) ? argv.map(String) : [];
   const at = list.findIndex((word, index) => (index === 0 || !word.startsWith("-")) && kindOf(word));
   if (at < 0) return [null, null];
@@ -58,13 +62,24 @@ export function baseArgv(argv: unknown): [("claude" | "codex") | null, string[] 
       }
       if (/^--(resume|session-id)=/.test(word) || ["--continue", "-c", "--fork-session"].includes(word)) { i += 1; continue; }
       if (CLAUDE_VALUE.has(word) && i + 1 < rest.length) { out.push(word, rest[i + 1]); i += 2; continue; }
-    } else {
+    } else if (kind === "codex") {
       if (i === 0 && ["resume", "fork"].includes(word)) {
         i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
         continue;
       }
       if (word === "--last") { i += 1; continue; }
       if (CODEX_VALUE.has(word) && i + 1 < rest.length) { out.push(word, rest[i + 1]); i += 2; continue; }
+    } else {
+      const resumeValue = kind === "omp" ? OMP_RESUME_VALUE : PI_RESUME_VALUE;
+      const resumeBare = kind === "omp" ? OMP_RESUME_BARE : PI_RESUME_BARE;
+      const value = kind === "omp" ? OMP_VALUE : PI_VALUE;
+      if (resumeBare.has(word)) { i += 1; continue; }
+      if (resumeValue.has(word)) {
+        i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
+        continue;
+      }
+      if ([...resumeValue].some((flag) => word.startsWith(`${flag}=`))) { i += 1; continue; }
+      if (value.has(word) && i + 1 < rest.length) { out.push(word, rest[i + 1]); i += 2; continue; }
     }
     // A word that isn't a flag or a flag's value: a session's id or a first message.
     if (word.startsWith("-")) out.push(word);
@@ -77,6 +92,8 @@ export function baseArgv(argv: unknown): [("claude" | "codex") | null, string[] 
 export function resumeArgv(kind: string, argv: string[], session: string, message?: string | null): string[] {
   const tail = message ? [message] : [];
   if (kind === "claude") return [...argv, "--resume", session, ...tail];
+  if (kind === "omp") return [...argv, `--resume=${session}`, ...tail];
+  if (kind === "pi") return [...argv, "--session-id", session, ...tail];
   return [argv[0], "resume", ...argv.slice(1), session, ...tail];
 }
 
@@ -175,7 +192,7 @@ function taskOf(root: StoreRoot, terminal: Json): Json | null {
 }
 
 /** A task agent with no record of its own: the session its task recorded. */
-function taskRecord(terminal: Json, task: Json | null, machine: { entry: string; browserPath: string | null }): Json | null {
+function taskRecord(terminal: Json, task: Json | null, machine: { entry: string; browserPath: string | null; ompConfig?: string | null }): Json | null {
   const agent = (task?.agents ?? []).find((row: Json) => row.address === terminal.address);
   const [kind, argv] = baseArgv(agent?.argv);
   if (!kind || !argv) return null;
@@ -247,7 +264,7 @@ async function plan(input: {
 
 export type ReviveOptions = {
   root: StoreRoot; now: number; run: RuntimeRunner; home: string;
-  machine: { entry: string; browserPath: string | null };
+  machine: { entry: string; browserPath: string | null; ompConfig?: string | null };
   report?: Json;
 };
 
@@ -256,6 +273,9 @@ export type ReviveOptions = {
 export async function revivePass(options: ReviveOptions): Promise<Json> {
   const report = options.report ?? {};
   const { run, now } = options;
+  const machine = options.machine.ompConfig
+    ? { ...options.machine, ompConfig: ensureOmpAllow(options.machine.ompConfig, options.machine.browserPath) }
+    : options.machine;
   const listed = JSON.parse(await run("hc", ["ls", "--json"]) || "{}").terminals ?? [];
   const mine = listed.filter((terminal: Json) => !String(terminal.address).includes("/") && terminal.state === "live");
   const terminals: Json[] = [];
@@ -281,9 +301,11 @@ export async function revivePass(options: ReviveOptions): Promise<Json> {
   }
 
   for (const [terminal, record] of back) {
-    const step = await plan({ terminal, record, running, now, root: options.root, home: options.home, run, machine: options.machine });
+    const step = await plan({ terminal, record, running, now, root: options.root, home: options.home, run, machine });
     if (!step) continue;
-    const [how, argv, direct] = step;
+    const [how, stepArgv, direct] = step;
+    // An omp task agent recorded before the allow overlay existed still gets it on revive.
+    const argv = stepArgv && baseArgv(stepArgv)[0] === "omp" ? ownArgv(stepArgv, machine) : stepArgv;
     const next = { ...(record ?? {}), pid: terminal.pid, how, sent: now };
     if (argv) {
       const shell = String((terminal.argv ?? [""])[0] ?? "");

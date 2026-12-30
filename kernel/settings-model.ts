@@ -16,6 +16,8 @@
  * names the folder a Task runs in, never a layer of its own.
  */
 
+import { effortChoices } from "../core/agents.js";
+
 type Json = Record<string, any>;
 
 export type LayerName = "default" | "everywhere" | "machine" | "space";
@@ -313,18 +315,20 @@ export function setRoleRunner(settings: Json, where: Where, role: string, patch:
 }
 
 /** The Assistant runner's fields, checked and shaped the one way they are ever written: `cli`
- * is one of the two CLIs, `effort` one of the levels, `fast` is a boolean, a model that is only
+ * is one of the supported CLIs, `effort` one of the levels, `fast` is a boolean, a model that is only
  * spaces becomes the CLI's own default, and an empty value stays empty so the field is deleted. */
-export function normalizeAssistantRunner(patch: Json): Json {
+export function normalizeAssistantRunner(patch: Json, cliHint?: string | null): Json {
   const out: Json = {};
+  const cli = typeof patch.cli === "string" && patch.cli ? patch.cli : cliHint ?? null;
   for (const [key, item] of Object.entries(patch)) {
     if (item === null || item === undefined || item === "") {
       out[key] = null;
       continue;
     }
-    if (key === "cli" && !["claude", "codex"].includes(item)) throw new Error("CLI must be claude or codex");
-    if (key === "effort" && !["none", "minimal", "lowest", "low", "medium", "high", "xhigh", "max", "ultra"].includes(item)) {
-      throw new Error("invalid effort");
+    if (key === "cli" && !["claude", "codex", "omp", "pi"].includes(item)) throw new Error("CLI must be claude, codex, omp or pi");
+    if (key === "effort") {
+      const allowed = effortChoices(cli);
+      if (!allowed.includes(item)) throw new Error("invalid effort");
     }
     if (key === "model") out.model = String(item).trim() || "default";
     else if (key === "fast") out.fast = Boolean(item);

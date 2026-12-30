@@ -39,6 +39,14 @@ describe("one-shot Assistant", () => {
       .toEqual(["exec", "--json", "-", "--model", "gpt-5", "-c", 'model_reasoning_effort="high"']);
     expect(assistantCliArgs({ cli: "claude", model: "default", effort: "medium" }))
       .toEqual(["-p", "--output-format", "json", "--strict-mcp-config", "--effort", "medium"]);
+    expect(assistantCliArgs({ cli: "omp", model: "magpie/mify/x", effort: "auto" })).toEqual([
+      "-p", "--no-session", "--no-tools", "--tools=read,bash", "--no-skills", "--no-rules", "--mode=json",
+      "--model=magpie/mify/x", "--thinking=auto",
+    ]);
+    expect(assistantCliArgs({ cli: "pi", model: "magpie/mify/x", effort: "off" })).toEqual([
+      "-p", "--no-session", "--no-skills", "--no-context-files", "--no-mcp", "--tools", "read,bash", "--mode", "json",
+      "--model", "magpie/mify/x", "--thinking", "off",
+    ]);
   });
 
   test("passes configured speed and permissions to one-shot Assistants", () => {
@@ -48,6 +56,54 @@ describe("one-shot Assistant", () => {
     expect(assistantCliArgs({ cli: "claude", fast: true, perm: "bypassPermissions" })).toEqual([
       "-p", "--output-format", "json", "--strict-mcp-config", "--settings", '{"fastMode":true}', "--dangerously-skip-permissions",
     ]);
+    expect(assistantCliArgs({ cli: "omp", fast: true, perm: "full" })).toEqual([
+      "-p", "--no-session", "--no-tools", "--tools=read,bash", "--no-skills", "--no-rules", "--mode=json",
+      "--service-tier=priority", "--auto-approve",
+    ]);
+    expect(assistantCliArgs({ cli: "omp", fast: false, perm: "auto" })).toEqual([
+      "-p", "--no-session", "--no-tools", "--tools=read,bash", "--no-skills", "--no-rules", "--mode=json",
+      "--service-tier=default", "--approval-mode=write",
+    ]);
+    expect(assistantCliArgs({ cli: "omp", perm: "manual" })).toEqual([
+      "-p", "--no-session", "--no-tools", "--tools=read,bash", "--no-skills", "--no-rules", "--mode=json",
+      "--approval-mode=always-ask",
+    ]);
+    expect(assistantCliArgs({ cli: "pi", fast: true, perm: "full" })).toEqual([
+      "-p", "--no-session", "--no-skills", "--no-context-files", "--no-mcp", "--tools", "read,bash", "--mode", "json",
+    ]);
+  });
+
+  test("runs omp and pi one-shot Assistants with their own argv", async () => {
+    const calls: AssistantRunnerInput[] = [];
+    const run = async (input: AssistantRunnerInput) => { calls.push(input); return JSON.stringify(noop); };
+    await runAssistant(job, { cli: "omp", model: "magpie/mify/x", effort: "auto" }, { run });
+    await runAssistant(job, { cli: "pi", model: "magpie/mify/x", effort: "off" }, { run });
+    expect(calls.map((call) => call.command)).toEqual(["omp", "pi"]);
+    expect(calls[0].args).toContain("--model=magpie/mify/x");
+    expect(calls[1].args).toContain("--model");
+  });
+
+  test("reads omp and pi message-shaped JSONL output", async () => {
+    const output = await runAssistant(job, { cli: "omp" }, {
+      run: async () => [
+        JSON.stringify({ type: "message", message: { role: "user", content: "judge this" } }),
+        JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(noop) }] } }),
+      ].join("\n"),
+    });
+    expect(output.result).toEqual(noop);
+    // What `--mode json` really emits: message_start / message_update / message_end events.
+    const live = await runAssistant(job, { cli: "omp" }, {
+      run: async () => [
+        JSON.stringify({ type: "session", id: "s1" }),
+        JSON.stringify({ type: "message_start", message: { role: "assistant", content: [{ type: "thinking", thinking: "hmm" }] } }),
+        JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "{" } }),
+        JSON.stringify({ type: "message_end", message: { role: "assistant", content: [
+          { type: "thinking", thinking: "hmm" },
+          { type: "text", text: JSON.stringify(noop) },
+        ] } }),
+      ].join("\n"),
+    });
+    expect(live.result).toEqual(noop);
   });
 
   // These integration tests exercise real timers in spawned processes, which fake timers cannot control.
@@ -63,6 +119,19 @@ describe("one-shot Assistant", () => {
   test("完整最终 AssistantResult 输出后立即完成，不等待卡住的进程退出", async () => {
     const line = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(noop) } });
     const output = await runAssistant(job, { cli: "codex" }, {
+      timeoutMs: 1_000,
+      run: (input) => defaultRunner({
+        ...input,
+        command: process.execPath,
+        args: ["-e", `process.stdout.write(${JSON.stringify(`${line}\n`)}); setTimeout(() => {}, 10_000)`],
+      }),
+    });
+    expect(output.result).toEqual(noop);
+  });
+
+  test("omp/pi 的 message_end 输出完整 AssistantResult 后立即完成", async () => {
+    const line = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(noop) }] } });
+    const output = await runAssistant(job, { cli: "pi" }, {
       timeoutMs: 1_000,
       run: (input) => defaultRunner({
         ...input,

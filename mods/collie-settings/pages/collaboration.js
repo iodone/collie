@@ -61,6 +61,19 @@ export function modelControl(owner, t, role, coord) {
 export function assistant(owner, t) {
     const current = owner.assistantRunner.value ?? {};
     const coord = owner.assistantCoord;
+    const agentKey = coord?.sel.agent ?? current.cli ?? "claude";
+    const efforts = EFFORTS[agentKey] ?? EFFORTS.claude;
+    // Claude's Assistant keeps its original three modes; the other CLIs offer their own.
+    const fallback = {
+      claude: [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]],
+      codex: [["read-only", "Read only"], ["auto", "Auto"], ["full", "Full access"]],
+      omp: [["manual", "Ask"], ["auto", "Auto"], ["full", "Full access"]],
+      pi: [],
+    }[agentKey] ?? [];
+    const menuPerms = coord?.data?.menus?.[agentKey]?.perms;
+    const perms = agentKey === "claude" ? fallback
+      : menuPerms?.length ? menuPerms.map((perm) => [perm.id, perm.label])
+      : fallback;
     return v_flex()
       .child(pageHeading("Assistant", "系统固定，不能改；这里只调整它怎么运行。"))
       .child(owner.roleSummary(t, "assistant"))
@@ -73,21 +86,23 @@ export function assistant(owner, t) {
       .child(settingRow("模型", "使用工具默认模型，或指定一个模型。",
         owner.modelControl(t, "assistant", coord)))
       .child(settingRow("思考强度", "每次判断时投入多少思考。",
-        segmented("assistant-effort", EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
+        segmented("assistant-effort", efforts, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, effort };
           owner.saveAssistant({ effort }, cx);
         }, { size: "lg" })))
-      .child(settingRow("权限", "Assistant 默认可以做什么。",
-        segmented("assistant-perm", [["auto", "Auto"], ["manual", "Ask"], ["acceptEdits", "Accept edits"]], coord?.sel.perm ?? current.perm ?? "auto",
+      .when(perms.length > 0, (el) => el.child(settingRow("权限", "Assistant 默认可以做什么。",
+        segmented("assistant-perm", perms, coord?.sel.perm ?? current.perm ?? perms[0]?.[0],
           (perm, _e, cx) => {
             if (coord) coord.sel = { ...coord.sel, perm };
             owner.saveAssistant({ perm }, cx);
-          })));
+          }))));
 }
 
 export function runnerRows(owner, t, role) {
     const current = owner.everywhereRole(role);
     const coord = owner.roleCoord(role);
+    const agentKey = coord?.sel.agent ?? current.agent ?? "claude";
+    const efforts = EFFORTS[agentKey] ?? EFFORTS.claude;
     return v_flex()
       .child(settingRow("工具", "执行这个角色时使用的工具。",
         segmented(`${role}-agent`, AGENTS, coord?.sel.agent ?? current.agent ?? "claude", (agent, _e, cx) => {
@@ -98,7 +113,7 @@ export function runnerRows(owner, t, role) {
       .child(settingRow("模型", "使用工具默认模型，或指定一个模型。",
         owner.modelControl(t, role, coord)))
       .child(settingRow("思考强度", "执行这个角色时投入多少思考。",
-        segmented(`${role}-effort`, EFFORTS, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
+        segmented(`${role}-effort`, efforts, coord?.sel.effort ?? current.effort ?? "high", (effort, _e, cx) => {
           if (coord) coord.sel = { ...coord.sel, effort };
           owner.saveRole(role, { effort }, cx);
         }, { size: "lg" })));

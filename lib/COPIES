@@ -11,6 +11,7 @@ agent.js: collie-chat collie-settings
 model-discovery.js: collie-chat collie-settings
 settings.js: collie-chat collie-settings
 core/agents.js: collie-chat collie-settings collie-chat-models
+core/injected.js: collie-chat
 core/settings.js: collie-chat collie-settings
 ui.js: collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-chat collie-chat-image
 design/tokens.js: collie-tabs collie-chrome collie-settings collie-artifacts collie-space collie-close-space collie-worktree collie-files collie-changes collie-chat collie-chat-image

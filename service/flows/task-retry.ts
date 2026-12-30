@@ -32,6 +32,8 @@ const CHECK = `
 limit=; if command -v timeout >/dev/null 2>&1; then limit='timeout 10'; fi
 if command -v claude >/dev/null 2>&1; then echo "claude=$($limit claude auth status </dev/null 2>/dev/null | grep -o '"loggedIn": *[a-z]*' | head -n 1)"; else echo claude=missing; fi
 if command -v codex >/dev/null 2>&1; then echo "codex=$($limit codex login status </dev/null 2>&1 | grep -iE '^(not )?logged in' | head -n 1)"; else echo codex=missing; fi
+if command -v omp >/dev/null 2>&1; then echo omp=installed; else echo omp=missing; fi
+if command -v pi >/dev/null 2>&1; then echo pi=installed; else echo pi=missing; fi
 `;
 // In the login shell agents start in, so its PATH has what mise, nvm or a profile put there.
 const LOGIN = 'if command -v bash >/dev/null 2>&1; then exec bash -lc "$1"; else exec sh -lc "$1"; fi';
@@ -98,6 +100,7 @@ export async function retryOne(input: {
 
 const cliState = (word: string): string | null => {
   if (word === "missing") return "missing";
+  if (word === "installed") return "installed";
   if (/"loggedIn": *true|^logged in/i.test(word ?? "")) return "ready";
   if (/"loggedIn": *false|^not logged in/i.test(word ?? "")) return "signed-out";
   return null;
@@ -123,7 +126,10 @@ export async function cliCheckPass(input: { root: StoreRoot; now: number; run: R
       const out = await input.run("hc", ["exec", ...(name ? ["--on", name] : []), "--timeout", "30", "--", "sh", "-c", LOGIN, "x", CHECK]);
       const words = Object.fromEntries(out.split("\n").filter((line) => line.includes("=")).map((line) => line.split("=", 2) as [string, string]));
       if (Object.keys(words).length > 0) {
-        checked = { claude: cliState((words.claude ?? "").trim()), codex: cliState((words.codex ?? "").trim()), at: input.now };
+        checked = {
+          claude: cliState((words.claude ?? "").trim()), codex: cliState((words.codex ?? "").trim()),
+          omp: cliState((words.omp ?? "").trim()), pi: cliState((words.pi ?? "").trim()), at: input.now,
+        };
       }
     } catch { checked = null; }
     if (checked) machines[name] = checked;
@@ -145,12 +151,16 @@ async function backupFor(input: RetryOptions, task: Json, running: string): Prom
   const want = pick.agent;
   if (want === "off") return [null, "no backup"];
   if (want && want !== running) {
-    const state = want in NAMES ? await hereState(input, want) : null;
-    if (state === "missing" || state === "signed-out") return [null, `backup ${state === "signed-out" ? "signed out" : "not installed"}`];
+    const state = want in AGENT_NAMES ? await hereState(input, want) : null;
+    if (state === "missing") return [null, "backup not installed"];
+    if (state === "signed-out") return [null, "backup signed out"];
+    // omp/pi probes only report installed/missing; an unknown state is refused rather than taken
+    // on faith. Claude Code and Codex keep their earlier fall-through for an unrecognized word.
+    if (state === null && (want === "omp" || want === "pi")) return [null, "backup unknown"];
     return [want, null];
   }
   if (want === running) return [null, "no backup"];
-  const other = ({ claude: "codex", codex: "claude" } as Record<string, string>)[running];
+  const other = ({ claude: "codex", codex: "claude", omp: "claude", pi: "claude" } as Record<string, string>)[running];
   if (other && await hereState(input, other) === "ready") return [other, null];
   return [null, "no backup"];
 }

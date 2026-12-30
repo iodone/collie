@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ import { completeTask, releaseTask } from "../service/flows/task-complete.ts";
 import { startTask } from "../service/flows/task-start.ts";
 import { branchFor, branchPatternProblem, folderFor, git } from "../plugins/task/worktree.ts";
 import { evidenceOf } from "../plugins/task/evidence.ts";
-import { refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
+import { findLog, refreshSessions, sessionOf } from "../plugins/herdr/sessions.ts";
 import { newWatchState, watchAgents } from "../service/flows/task-watch.ts";
 import { noWindow, retagTabs } from "../plugins/herdr/tabs.ts";
 import { tickRunnable } from "../service/flows/task-tick.ts";
@@ -1137,6 +1137,92 @@ describe("an agent's session", () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
+  test("omp and pi logs are found by the session recorded on the agent", () => {
+    const home = homeWith({
+      ".omp/agent/sessions/-repo-collie/2026-12-01_0199_sess-omp.jsonl": '{"type":"session","id":"sess-omp","cwd":"/repo/collie"}\n',
+      ".omp/agent/sessions/--private-tmp-proj--/2026-12-01_0199_sess-omp-out.jsonl": '{"type":"session","id":"sess-omp-out","timestamp":"2026-12-01T10:00:00Z","cwd":"/private/tmp/proj"}\n{"type":"message","timestamp":"2026-12-01T10:00:01Z","message":{"role":"user","content":"COLL-1 do it"}}\n',
+      ".pi/agent/sessions/--repo-collie--/2026-12-01_0199_sess-pi.jsonl": '{"type":"session","id":"sess-pi","cwd":"/repo/collie"}\n',
+    });
+    try {
+      expect(findLog({ home, agent: { agent: "omp", session: "sess-omp" }, ref: "COLL-1", folders: ["/repo/collie"] }))
+        .toBe(join(home, ".omp", "agent", "sessions", "-repo-collie", "2026-12-01_0199_sess-omp.jsonl"));
+      // Herdr's app name for omp resolves to the same kind.
+      expect(findLog({ home, agent: { agent: "oh-my-pi", session: "sess-omp" }, ref: "COLL-1", folders: ["/repo/collie"] }))
+        .toBe(join(home, ".omp", "agent", "sessions", "-repo-collie", "2026-12-01_0199_sess-omp.jsonl"));
+      expect(findLog({ home, agent: { agent: "pi", session: "sess-pi" }, ref: "COLL-1", folders: ["/repo/collie"] }))
+        .toBe(join(home, ".pi", "agent", "sessions", "--repo-collie--", "2026-12-01_0199_sess-pi.jsonl"));
+      // The argv's program names the kind when the record has no agent field.
+      expect(findLog({ home, agent: { argv: ["/opt/homebrew/bin/pi", "--session-id", "sess-pi"], session: "sess-pi" }, ref: "COLL-1", folders: [] }))
+        .toBe(join(home, ".pi", "agent", "sessions", "--repo-collie--", "2026-12-01_0199_sess-pi.jsonl"));
+      // An omp session outside home lives in the absolute path between double dashes.
+      expect(findLog({ home, agent: { agent: "omp", at: Date.parse("2026-12-01T09:00:00Z") }, ref: "COLL-1", folders: ["/private/tmp/proj"] }))
+        .toBe(join(home, ".omp", "agent", "sessions", "--private-tmp-proj--", "2026-12-01_0199_sess-omp-out.jsonl"));
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("an open omp log's session id comes from its file name, and sidecar jsonl files are ignored", async () => {
+    const log = "2026-12-01_0199_sess-omp.jsonl";
+    const home = homeWith({
+      [`.omp/agent/sessions/-repo-collie/${log}`]: '{"type":"session","id":"other-id","timestamp":"2026-12-01T10:00:00Z","cwd":"/repo/collie"}\n',
+      ".omp/agent/sessions/-repo-collie/2026-12-01_0199_sess-omp/changes.jsonl": '{"type":"change","at":1}\n',
+      ".omp/agent/sessions/-repo-collie/2026-12-01_0199_sess-omp/ServiceReview.jsonl": '{"type":"session","id":"sub-id","timestamp":"2026-12-01T10:00:00Z","cwd":"/repo/collie"}\n',
+    });
+    const bin = mkdtempSync(join(tmpdir(), "collie-lsof-"));
+    const lsof = join(bin, "lsof");
+    writeFileSync(lsof, `#!/bin/sh\nprintf 'n%s\\n' ${JSON.stringify(join(home, ".omp", "agent", "sessions", "-repo-collie", log))}\n`);
+    chmodSync(lsof, 0o755);
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}:${before}`;
+    try {
+      expect(await sessionOf(999998, home)).toEqual({ session: "sess-omp", log: join(home, ".omp", "agent", "sessions", "-repo-collie", log) });
+      for (const sidecar of ["changes.jsonl", "ServiceReview.jsonl"]) {
+        writeFileSync(lsof, `#!/bin/sh\nprintf 'n%s\\n' ${JSON.stringify(join(home, ".omp", "agent", "sessions", "-repo-collie", "2026-12-01_0199_sess-omp", sidecar))}\n`);
+        expect(await sessionOf(999998, home)).toBeNull();
+      }
+    } finally {
+      process.env.PATH = before;
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("the folder fallback only runs for a process confirmed as omp or pi", async () => {
+    const log = "2026-12-01_0199_sess-omp.jsonl";
+    const home = homeWith({
+      [`.omp/agent/sessions/-repo-collie/${log}`]: '{"type":"session","id":"sess-omp","timestamp":"2026-12-01T10:00:00Z","cwd":"/repo/collie"}\n',
+    });
+    const bin = mkdtempSync(join(tmpdir(), "collie-ps-"));
+    const ps = join(bin, "ps");
+    writeFileSync(ps, `#!/bin/sh\ncase "$*" in\n  *"args="*) echo "$FAKE_PS_ARGS" ;;\n  *"lstart="*) echo "Mon Jan  1 00:00:00 2024" ;;\nesac\n`);
+    writeFileSync(join(bin, "lsof"), `#!/bin/sh\ncase "$*" in *"-d cwd"*) printf 'n%s\\n' "/repo/collie" ;; esac\n`);
+    writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    for (const name of ["ps", "lsof", "pgrep"]) chmodSync(join(bin, name), 0o755);
+    const before = process.env.PATH;
+    const argsBefore = process.env.FAKE_PS_ARGS;
+    process.env.PATH = `${bin}:${before}`;
+    try {
+      process.env.FAKE_PS_ARGS = "codex --no-daemon";
+      expect(await sessionOf(999997, home)).toBeNull();
+      process.env.FAKE_PS_ARGS = "claude --add-dir /Users/me/pi";
+      expect(await sessionOf(999997, home)).toBeNull();
+      process.env.FAKE_PS_ARGS = "codex --model pi";
+      expect(await sessionOf(999997, home)).toBeNull();
+      process.env.FAKE_PS_ARGS = "/opt/homebrew/bin/omp --model=x";
+      expect(await sessionOf(999997, home)).toEqual({ session: "sess-omp", log: join(home, ".omp", "agent", "sessions", "-repo-collie", log) });
+      const noCwd = homeWith({
+        ".omp/agent/sessions/-repo-collie/2026-12-01_0199_nocwd.jsonl": '{"type":"session","id":"nocwd"}\n',
+      });
+      try {
+        expect(await sessionOf(999997, noCwd)).toBeNull();
+      } finally { rmSync(noCwd, { recursive: true, force: true }); }
+    } finally {
+      process.env.PATH = before;
+      if (argsBefore === undefined) delete process.env.FAKE_PS_ARGS; else process.env.FAKE_PS_ARGS = argsBefore;
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("a live agent's session is recorded on its row, once", async () => {
     const { root, folder, dir } = sandbox();
     const home = homeWith({ ".claude/sessions/4242.json": JSON.stringify({ sessionId: "sess-1" }) });
@@ -1770,10 +1856,18 @@ describe("an agent that comes back", () => {
       .toEqual(["claude", ["claude", "--model", "sonnet"]]);
     expect(baseArgv(["codex", "--no-daemon", "resume", "sess-2", "carry on"]))
       .toEqual(["codex", ["codex", "--no-daemon"]]);
+    expect(baseArgv(["omp", "--model=magpie/mify/x", "--resume=sess-omp", "carry on"]))
+      .toEqual(["omp", ["omp", "--model=magpie/mify/x"]]);
+    expect(baseArgv(["pi", "--model", "magpie/mify/x", "--session-id", "sess-pi", "carry on"]))
+      .toEqual(["pi", ["pi", "--model", "magpie/mify/x"]]);
     expect(baseArgv(["bash", "-i"])).toEqual([null, null]);
     expect(resumeArgv("claude", ["claude", "--model", "sonnet"], "s1", "carry on"))
       .toEqual(["claude", "--model", "sonnet", "--resume", "s1", "carry on"]);
     expect(resumeArgv("codex", ["codex", "--no-daemon"], "s2")).toEqual(["codex", "resume", "--no-daemon", "s2"]);
+    expect(resumeArgv("omp", ["omp", "--model=magpie/mify/x"], "s3", "carry on"))
+      .toEqual(["omp", "--model=magpie/mify/x", "--resume=s3", "carry on"]);
+    expect(resumeArgv("pi", ["pi", "--model", "magpie/mify/x"], "s4"))
+      .toEqual(["pi", "--model", "magpie/mify/x", "--session-id", "s4"]);
   });
 
   test("the line typed into the recovered shell goes to its folder, without a parent Claude session", () => {
@@ -1850,6 +1944,45 @@ describe("an agent that comes back", () => {
       expect(sent[2]).toContain("--resume sess-1");
       expect(revived.revived).toEqual([{ terminal: "t1", how: "resume", session: "sess-1" }]);
     } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a revived omp task agent gets its allow overlay and resume flag", async () => {
+    const { root, folder, dir } = sandbox();
+    const home = mkdtempSync(join(tmpdir(), "collie-revive-omp-"));
+    const app = mkdtempSync(join(tmpdir(), "collie-revive-app-"));
+    try {
+      const key = `${slugOf(root, folder)}#1`;
+      const log = join(home, ".omp", "agent", "sessions", "-repo", "2026-12-01_0199_sess-omp.jsonl");
+      mkdirSync(dirname(log), { recursive: true });
+      writeFileSync(log, `${JSON.stringify({ type: "session", cwd: folder })}\n`);
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task({
+        state: "running", started_at: 1, agents: [{ address: "t1", agent: "omp", argv: ["omp", "--model=x"], at: 1, session: "sess-omp", log }],
+      })] });
+      const record = JSON.stringify({ kind: "omp", session: "sess-omp", log, argv: ["omp", "--model=x"], cwd: folder, shell: true });
+      const shell = {
+        address: "t1", state: "live", pid: 200, argv: ["/bin/zsh"], cwd: folder,
+        foreground: { name: "zsh", pid: 999 }, status: { state: "idle" },
+        labels: { "herdr.task": key, "herdr.role": "worker", "herdr.resume": record },
+      };
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [shell] });
+        if (args[0] === "get") return JSON.stringify(shell);
+        return "{}";
+      };
+      const ompConfig = join(app, "data", "omp-allow.yml");
+      const report = await revivePass({ root, now: Date.now(), run, home, machine: { ...machine, ompConfig } });
+      const sent = calls.find((call) => call[0] === "send")!;
+      expect(sent[2]).toContain(`--config=${ompConfig}`);
+      expect(sent[2]).toContain("--resume=sess-omp");
+      expect(readFileSync(ompConfig, "utf8")).toContain('"collie task status *"');
+      expect(report.revived).toEqual([{ terminal: "t1", how: "resume", session: "sess-omp" }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+      rmSync(app, { recursive: true, force: true });
+    }
   });
 });
 

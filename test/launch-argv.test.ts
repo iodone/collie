@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ASK_TIMEOUT, CLEAN_ENV, cleanEnv, inShell, LOW, lowPriority, ownArgv, ownRules, resumeArgv, shellQuote,
+  ASK_TIMEOUT, CLEAN_ENV, cleanEnv, inShell, LOW, lowPriority, ompAllowConfig, ownArgv, ownRules, resumeArgv, shellQuote,
 } from "../kernel/launch-argv.ts";
+import { ensureOmpAllow, ompConfigPath } from "../kernel/omp-allow.ts";
 import { jsonText } from "../kernel/format.ts";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // The words an agent's argv carries, for an entry path as an install puts it. The recorded traces
 // in test/effects/golden carry the same argv.
@@ -51,6 +55,35 @@ describe("launch argv", () => {
     expect(other[8]).not.toBe(argv[8]);
   });
 
+  test("omp gets an allow overlay for Collie's own commands, and pi gets none", () => {
+    const argv = ownArgv(["omp", "--model=x"], { entry: ENTRY, browserPath: null, ompConfig: "/app/data/omp-allow.yml" });
+    expect(argv).toEqual(["omp", "--config=/app/data/omp-allow.yml", "--model=x"]);
+    expect(ownArgv(["omp", "--config=/app/data/omp-allow.yml"], {
+      entry: ENTRY, browserPath: null, ompConfig: "/app/data/omp-allow.yml",
+    })).toEqual(["omp", "--config=/app/data/omp-allow.yml"]);
+    expect(ownArgv(["pi", "--model", "x"], { entry: ENTRY, browserPath: null, ompConfig: "/app/data/omp-allow.yml" }))
+      .toEqual(["pi", "--model", "x"]);
+    expect(ompAllowConfig(null)).toContain('- match: "collie task status"');
+    expect(ompAllowConfig(null)).toContain('- match: "collie task status *"');
+    expect(ompAllowConfig(null)).not.toContain("collie task status*");
+    expect(ompAllowConfig(null)).toContain("approval: allow");
+    expect(ompAllowConfig("/Users/me/.local/bin/herdr-browser")).toContain('- match: "/Users/me/.local/bin/herdr-browser *"');
+    expect(ompConfigPath({ HOME: "/home/me" })).toBe("/home/me/.config/herdr-app/data/omp-allow.yml");
+    expect(ompConfigPath({ HOME: "/home/me", HERDR_APP_HOME: "/app" })).toBe("/app/data/omp-allow.yml");
+  });
+
+  test("the omp allow overlay is written once and updated when the browser changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-omp-allow-"));
+    const path = join(dir, "omp-allow.yml");
+    try {
+      expect(ensureOmpAllow(path, null)).toBe(path);
+      const first = readFileSync(path, "utf8");
+      expect(first).toBe(ompAllowConfig(null));
+      expect(ensureOmpAllow(path, "/Users/me/.local/bin/herdr-browser")).toBe(path);
+      expect(readFileSync(path, "utf8")).toBe(ompAllowConfig("/Users/me/.local/bin/herdr-browser"));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("the browser's commands are allowed when there is a browser, by its exact path and its name", () => {
     expect(ownRules("/Users/me/.local/bin/herdr-browser").slice(-2)).toEqual([
       "Bash(/Users/me/.local/bin/herdr-browser:*)", "Bash(herdr-browser:*)",
@@ -85,7 +118,9 @@ describe("launch argv", () => {
   test("an agent continues its session the way it does", () => {
     expect(resumeArgv(["claude", "--model", "sonnet"], "s1")).toEqual(["claude", "--model", "sonnet", "--resume", "s1"]);
     expect(resumeArgv(["codex", "--no-daemon"], "s2")).toEqual(["codex", "resume", "--no-daemon", "s2"]);
-    expect(resumeArgv(["vim"], "s3")).toBeNull();
+    expect(resumeArgv(["omp", "--model=magpie/mify/x"], "s3")).toEqual(["omp", "--model=magpie/mify/x", "--resume=s3"]);
+    expect(resumeArgv(["pi", "--model", "magpie/mify/x"], "s4")).toEqual(["pi", "--model", "magpie/mify/x", "--session-id", "s4"]);
+    expect(resumeArgv(["vim"], "s5")).toBeNull();
   });
 
   test("a worker starts low, in a scope of its own where there is one", () => {

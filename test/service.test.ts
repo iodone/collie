@@ -1077,6 +1077,29 @@ describe("service review regressions", () => {
     expect(briefs[0]).toContain("review-model");
     expect(briefs[0]).not.toContain("root-model");
   });
+
+  test("an inherited effort the role's agent cannot run is dropped from the brief", async () => {
+    const dir = scratch();
+    const agent = worker();
+    const settingsPath = join(dir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({
+      everywhere: { roles: { reviewer: { agent: "omp", effort: "persistent" } } },
+      spaces: { collie: { roles: { reviewer: { agent: "pi" } } } },
+    }));
+    const briefs: string[] = [];
+    const run = async (args: string[]) => {
+      if (args[0] === "add") briefs.push(args[args.indexOf("--prompt") + 1] ?? "");
+      return agent.run(args);
+    };
+    const service = new CollieService({
+      stateDir: dir, ruleset, agent: { run }, settingsPath,
+      workspaces: { collie: { folder: "/repo/collie" } },
+      decide: (job) => job.message.source === "collie" ? noop("HAT-42") : spawn(),
+    });
+    await service.process(event);
+    expect(briefs[0]).toContain('"agent":"pi"');
+    expect(briefs[0]).not.toContain('"effort":"persistent"');
+  });
 });
 
 describe("Workspace settings surface", () => {
@@ -1265,14 +1288,18 @@ describe("every configuration write goes through the service", () => {
       runtime: { run: async () => "{}" },
     });
     expect(() => service.writeWorkspaceSetting({
-      file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "pi",
-    })).toThrow("CLI must be claude or codex");
+      file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "other",
+    })).toThrow("CLI must be claude, codex, omp or pi");
+    service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "omp" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant.cli).toBe("omp");
+    service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "pi" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant.cli).toBe("pi");
     service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "xhigh" });
     expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant)
-      .toEqual({ cli: "claude", model: "sonnet", effort: "xhigh" });
+      .toEqual({ cli: "pi", model: "sonnet", effort: "xhigh" });
     service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "model", value: "" });
     expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant)
-      .toEqual({ cli: "claude", effort: "xhigh" });
+      .toEqual({ cli: "pi", effort: "xhigh" });
   });
 
 });

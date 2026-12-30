@@ -34,7 +34,7 @@ import { fillBox } from "./core/box.js";
 import { ChatReader } from "./core/chat-reader.js";
 import { words, howAnswered, codexOnScreen, codexSteps } from "./core/asks.js";
 // The rows' words and rules the web app's chat draws by too (core/chat-view.js).
-import { WORDS, clock, bgGroups, subagentsOf, subagentWord, senderName, briefLabel, firstUser, firstKeys, literal, fromName, sentTo, selfName, initialOf, newsWords, unsigned, ownWords, fitThumbs, bandActs, bandOrder, imagesLine, questionsBelow, notSent, elapsed, reportMsg, doingWords, LOST, lostMessage, shellWord, sessionStarted, sessionFailed } from "./core/chat-view.js";
+import { WORDS, clock, bgGroups, subagentsOf, subagentWord, senderName, briefLabel, firstUser, firstKeys, literal, fromName, sentTo, selfName, initialOf, newsWords, unsigned, ownWords, fitThumbs, bandActs, bandOrder, imagesLine, questionsBelow, notSent, elapsed, reportMsg, doingWords, LOST, lostMessage, shellWord, sessionStarted, sessionFailed, argvCli } from "./core/chat-view.js";
 // Sending the person's words, as the web app does (core/send.js).
 import { refusal, taskTag, messageBody, replyInstead, steerNow, reactionLine, mentionedIn, sendTyped, SETTLE } from "./core/send.js";
 // hc whose send goes as the person, with no caller: never "Another agent" on another machine (SHEP-3, core/person.js).
@@ -108,7 +108,8 @@ const KEEP = 2000;
 const COLUMN = 760;
 // Extra transcript rows drawn above and below the viewport, so the window follows a scroll.
 const TRANSCRIPT_PAD = 600;
-const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex" };
+const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", omp: "omp", "oh-my-pi": "omp", pi: "pi" };
+const AGENT_KEYS = ["claude", "codex", "omp", "pi"];
 // Rows whose own text can be drag-selected: a drag over them is not a row click.
 const TEXT_ROWS = new Set(["user", "pending", "agent", "brief", "think", "code", "ask"]);
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
@@ -903,7 +904,7 @@ class Chat extends View {
   }
 
   log(args) {
-    return exec("sh", ["-c", LOG, "log", ...args], { on: this.machine });
+    return exec("sh", ["-c", LOG, "log", args[0], KINDS[this.kind] ?? this.kind ?? "", ...args.slice(1)], { on: this.machine });
   }
 
   // ---- start screens and lost sessions ------------------------------------------------------
@@ -982,7 +983,7 @@ class Chat extends View {
     if (this.lostTried.has(addr)) return false;
     this.lostTried.add(addr);
     if (!t) { try { t = JSON.parse((await hc(["get", addr, "--json"])).stdout || "null"); } catch {} }
-    const kind = cliOf({ agent: (t?.argv ?? []).map((a) => String(a).split("/").pop()).find((a) => /^(claude|codex)$/.test(a)) });
+    const kind = cliOf({ agent: argvCli(t?.argv) });
     const fresh = kind ? agent.freshArgv(kind, t?.argv) : null;
     if (!fresh) return false;
     if (t.state !== "live" && (t.exit_code ?? 1) === 0) return false;
@@ -1076,7 +1077,7 @@ class Chat extends View {
     const pane = this.lastPane ?? (this.slot && this.slotRec()?.pane) ?? null;
     if (!this.thread && !this.swapping && !t.labels?.[LABELS.chat] && pane && !panes().some((p) => p.terminal === this.addr)
       && panes().some((p) => p.pane === pane && p.mod === "collie-chat")) await hc(["label", this.addr, `herdr.chat=${pane}`]);
-    const kind = KINDS[t.status?.app] ?? KINDS[t.foreground?.name];
+    const kind = KINDS[String(t.status?.app ?? "").split("/").at(-1)] ?? KINDS[String(t.foreground?.name ?? "").split("/").at(-1)];
     // Back at its shell because the session it resumed is gone: a new agent starts there.
     if (!kind) { if (!(await this.checkLost(this.addr, cx, t))) this.set("unsupported", cx); return; }
     this.t = t;
@@ -1430,7 +1431,7 @@ class Chat extends View {
         r = await sendTyped(this.sendIo(cx), this.addr, this.kind, p.sent, SETTLE, !!msg.stuck);
         msg.stuck = !!r.stuck;
         // An ordinary message can dismiss the CLI's own dialog and reply instead.
-        if (r.code !== 0 && refusal(r).kind === "blocked" && (this.kind === "claude" || this.kind === "codex")) r = await this.replyInstead(p.sent, cx);
+        if (r.code !== 0 && refusal(r).kind === "blocked" && AGENT_KEYS.includes(this.kind)) r = await this.replyInstead(p.sent, cx);
       } catch (e) {
         r = { code: 1, stderr: String(e?.message ?? e) };
       }
@@ -2246,6 +2247,10 @@ class Chat extends View {
   // transcript from the last prompt (Left once per later prompt). Then the terminal shows it.
   rewind(row, cx) {
     if (this.status() === "working") { toast({ title: "The agent is working", body: "Stop it first, then rewind.", level: "info" }); return; }
+    if (this.kind !== "claude" && this.kind !== "codex") {
+      toast({ title: "Rewind isn't available", body: "This agent has no rewind command.", level: "info" });
+      return;
+    }
     const users = (this.conv?.items ?? []).filter((x) => x.kind === "user" && !x.from && !/^\//.test(x.text ?? ""));
     const i = users.findIndex((u) => u.id === row.of);
     const back = i < 0 ? 1 : users.length - i;
@@ -2296,12 +2301,15 @@ class Chat extends View {
       try {
         const stale = !this.pickCache || Date.now() - this.pickCache.at > 60000 || this.pickCache.machine !== this.machine;
         if (stale) {
-          const [claude, codex, known] = await Promise.all([agent.defaults("claude", this.machine), agent.defaults("codex", this.machine),
+          const [claude, codex, omp, pi, known] = await Promise.all([agent.defaults("claude", this.machine), agent.defaults("codex", this.machine),
+            agent.defaults("omp", this.machine), agent.defaults("pi", this.machine),
             knownAgents({ on: this.machine }).catch(() => [])]);
           const prog = (key) => known.find((a) => a.key === key || (a.run ?? [])[0] === key);
-          this.pickCache = { at: Date.now(), machine: this.machine, dflts: { claude, codex },
-            icons: Object.fromEntries(["claude", "codex"].map((k) => [k, { icon: prog(k)?.icon ?? null, tint: Boolean(prog(k)?.tint) }])),
-            installed: Object.fromEntries(["claude", "codex"].map((k) => [k, prog(k) ? prog(k).installed !== false : true])) };
+          this.pickCache = { at: Date.now(), machine: this.machine, dflts: { claude, codex, omp, pi },
+            icons: Object.fromEntries(AGENT_KEYS.map((k) => [k, { icon: prog(k)?.icon ?? null, tint: Boolean(prog(k)?.tint) }])),
+            // A failed probe keeps what was known before omp and pi were added: claude and codex
+            // on offer, omp and pi only when reported installed.
+            installed: Object.fromEntries(AGENT_KEYS.map((k) => [k, prog(k) ? prog(k).installed !== false : k === "claude" || k === "codex"])) };
         }
         const { dflts, icons, installed } = this.pickCache;
         if (this.kind) dflts[this.kind] = this.dflt ?? dflts[this.kind];
@@ -2309,7 +2317,7 @@ class Chat extends View {
         const offline = this.machine && !online(this.machine) ? this.machine : null;
         const currentRow = agent.rowFor(c.agent, c);
         // Installed agents only (and always the one running).
-        const menus = Object.fromEntries(["claude", "codex"].filter((k) => k === c.agent || installed[k])
+        const menus = Object.fromEntries(AGENT_KEYS.filter((k) => k === c.agent || installed[k])
           .map((k) => [k, agent.menuFor(k, dflts[k], k === c.agent ? currentRow : null)]));
         // As tall as the menu can get (chat-models' sizes): border and padding, another machine's
         // offline line, agent tabs, search, the list (it scrolls past 8 rows), separator, Reasoning header
@@ -2319,7 +2327,10 @@ class Chat extends View {
           at: at ? { x: Math.max(8, at.x - W + 90), y: Math.max(8, at.y - H - 10) } : "pointer",
           props: { pane: this.pickKey(), offline, width: W, height: H, select: name ? findModel(menus, name) : null,
             current: { agent: c.agent, model: currentRow, effort: c.effort ?? null, fast: c.fast, perm: c.perm ?? null },
-            menus, icons, permDefault: { claude: dflts.claude?.mode ?? "manual", codex: "auto" } } });
+            menus, icons, permDefault: {
+              claude: dflts.claude?.mode ?? "manual", codex: "auto",
+              omp: dflts.omp?.perm ?? (dflts.omp?.mode === "yolo" ? "full" : dflts.omp?.mode === "write" ? "auto" : "manual"), pi: null,
+            } } });
       } finally {
         this.picking = false;
         cx.notify();
@@ -2791,7 +2802,7 @@ class Chat extends View {
 
   // Whose ask a card shows: the CLI's short name ("Claude asks").
   cli() {
-    return this.kind === "codex" ? "Codex" : "Claude";
+    return { claude: "Claude", codex: "Codex", omp: "oh-my-pi", pi: "Pi" }[this.kind] ?? "Agent";
   }
 
   // The empty box's words: whom it writes to.

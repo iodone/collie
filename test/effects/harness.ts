@@ -116,6 +116,9 @@ function sandbox(scenario: Scenario): Sandbox {
     COLLIE_EFFECTS_STATE: statePath,
     COLLIE_EFFECTS_TRACE: tracePath,
     PATH: `${join(root, "bin")}:/usr/bin:/bin`,
+    // A fixed terminal the sandbox can be "run from", so space lookup is part of the trace
+    // without depending on whoever runs the tests.
+    HC_TERMINAL_ID: "t1",
   } as Record<string, string>;
   const runtime: RuntimeRunner = async (file, args) => {
     const run = spawnSync(join(root, "bin", file), args.map((arg) => String(arg)), { cwd: folder, env, encoding: "utf8" });
@@ -263,6 +266,8 @@ function filesUnder(root: string, folder: string): Record<string, string> {
 // Runs one scenario against an implementation of the task layer and returns everything it did.
 export async function runScenario(scenario: Scenario, run: StepRunner): Promise<Trace> {
   const box = sandbox(scenario);
+  const terminalBefore = process.env.HC_TERMINAL_ID;
+  process.env.HC_TERMINAL_ID = "t1";
   try {
     const steps: Trace["steps"] = [];
     for (const step of scenario.steps) {
@@ -303,6 +308,7 @@ export async function runScenario(scenario: Scenario, run: StepRunner): Promise<
         .map((call) => normalize(call.argv, box.root, box.folder) as string[])),
     };
   } finally {
+    if (terminalBefore === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = terminalBefore;
     // A started task leaves a tracker polling the sandbox; it is not part of what we compare.
     spawnSync("pkill", ["-f", `_track .*--folder ${box.folder}`], { encoding: "utf8" });
     rmSync(box.root, { recursive: true, force: true });

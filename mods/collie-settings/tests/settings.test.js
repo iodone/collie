@@ -8,11 +8,12 @@ globalThis.fetch = async (url) => {
   return { ok: true, json: async () => ({ text }) };
 };
 const noop = () => {};
+let knownAgentsImpl = async () => [];
 mock.module("herdr", () => ({
   appHome: () => "/app", closeOverlay: noop, exec: async () => ({ code: 0, stdout: "" }), home: () => "/home",
   props: () => ({}), readTextFile: async (path) => reads.get(path)?.promise ?? null,
   spaces: () => [], theme: () => ({}), writeTextFile: async () => {},
-  knownAgents: async () => [], openOverlay: noop, shared: () => null,
+  knownAgents: (...args) => knownAgentsImpl(...args), openOverlay: noop, shared: () => null,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
   settings: () => ({}), notify: noop,
 }));
@@ -29,6 +30,8 @@ mock.module("gpui-base", () => ({
 const { default: InboxSettings } = await import("../main.js");
 const { choiceFor } = await import("../lib/model-choice.js");
 const { parseDefaults, menuFor } = await import("../core/agents.js");
+const { AGENT_KEYS, choicesFrom } = await import("../core/settings.js");
+const { loadChoices } = await import("../lib/settings.js");
 mock.restore();
 
 function deferred() {
@@ -113,5 +116,39 @@ describe("model choices", () => {
       ["reviewer", { model: "sonnet" }],
     ]);
     expect(settings.assistantCoord.sel).toMatchObject({ effort: "xhigh", fast: true, perm: "full" });
+  });
+});
+
+describe("omp and pi choices", () => {
+  test("Settings offers all four agents and their permission defaults", () => {
+    expect(AGENT_KEYS).toEqual(["claude", "codex", "omp", "pi"]);
+    const dflt = { claude: { mode: "manual" }, codex: {}, omp: { mode: "yolo", perm: "full" }, pi: {} };
+    const { menus, permDefault } = choicesFrom(dflt);
+    expect(Object.keys(menus)).toEqual(["claude", "codex", "omp", "pi"]);
+    expect(permDefault).toEqual({ claude: "manual", codex: "auto", omp: "full", pi: null });
+    expect(menuFor("omp", {}).perms.map((perm) => perm.id)).toEqual(["manual", "auto", "full"]);
+    expect(menuFor("pi", {}).perms).toEqual([]);
+  });
+
+  test("a failed agent probe keeps Claude Code and Codex, not omp and pi", async () => {
+    knownAgentsImpl = async () => { throw new Error("probe failed"); };
+    try {
+      const data = await loadChoices();
+      expect(data.installed).toEqual({ claude: true, codex: true, omp: false, pi: false });
+    } finally {
+      knownAgentsImpl = async () => [];
+    }
+  });
+
+  test("omp and pi defaults map to their own model, effort and permissions", () => {
+    expect(parseDefaults("omp", "model\tmagpie/mify/x\neffort\thigh\nmode\tyolo\n")).toMatchObject({
+      model: "magpie/mify/x", effort: "high", mode: "yolo", perm: "full",
+    });
+    expect(parseDefaults("omp", "mode\twrite\n").perm).toBe("auto");
+    expect(parseDefaults("omp", "mode\talways-ask\n").perm).toBe("manual");
+    expect(parseDefaults("pi", "model\tmagpie/mify/x\neffort\toff\n")).toMatchObject({
+      model: "magpie/mify/x", effort: "off", perm: null, fast: false,
+    });
+    expect(choicesFrom({ claude: {}, codex: {}, omp: { mode: "write" }, pi: {} }).permDefault.omp).toBe("auto");
   });
 });

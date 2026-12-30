@@ -64,6 +64,17 @@ async function discover(kind: string, cli: { bin: string; log: string }) {
   return { out, err, code, seen: existsSync(cli.log) ? JSON.parse(readFileSync(cli.log, "utf8")) as string[] : [] };
 }
 
+/** A stand-in CLI that prints a fixed answer and exits, like `omp models --json` or `pi --list-models`. */
+function fakePrint(name: string, body: string): { bin: string; log: string } {
+  const base = mkdtempSync(join(tmpdir(), "collie-models-"));
+  bases.push(base);
+  const bin = join(base, name);
+  const log = join(base, `${name}.log`);
+  writeFileSync(bin, `#!/usr/bin/env bun\nawait Bun.write(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(body)});\n`);
+  chmodSync(bin, 0o755);
+  return { bin, log };
+}
+
 const codexReply = JSON.stringify({
   jsonrpc: "2.0", id: 2,
   result: {
@@ -98,6 +109,44 @@ describe("model discovery", () => {
       { id: "sonnet", label: "Sonnet", efforts: ["low", "high"], defaultEffort: null, fast: false },
       { id: "opus", label: "opus", efforts: [], defaultEffort: null, fast: false },
     ]);
+  }, 20_000);
+
+  test("omp answers its own model list", async () => {
+    const body = JSON.stringify({ models: [
+      { selector: "magpie/mify/x", name: "X · Mify", thinking: ["low", "high"], serviceTiers: ["fast"] },
+      { selector: "magpie/mify/y", name: "Y", additionalSpeedTiers: true },
+      { id: "plain" },
+    ] });
+    const { out, code, seen } = await discover("omp", fakePrint("omp", body));
+    expect(code).toBe(0);
+    expect(seen).toEqual(["models", "--json"]);
+    expect(JSON.parse(out)).toEqual([
+      { id: "magpie/mify/x", label: "X · Mify", efforts: ["low", "high"], defaultEffort: null, fast: true },
+      { id: "magpie/mify/y", label: "Y", efforts: [], defaultEffort: null, fast: true },
+      { id: "plain", label: "plain", efforts: [], defaultEffort: null, fast: false },
+    ]);
+  }, 20_000);
+
+  test("pi answers its own model list", async () => {
+    const table = [
+      "provider   model                          context  max-out  thinking  images",
+      "magpie     mify/deepseek-v4.1-flash-1214  1.0M     384K     yes       yes",
+      "mify-copy  deepseek/deepseek-flash        128K     16.4K    no        no",
+    ].join("\n") + "\n";
+    const { out, code, seen } = await discover("pi", fakePrint("pi", table));
+    expect(code).toBe(0);
+    expect(seen).toEqual(["--list-models"]);
+    expect(JSON.parse(out)).toEqual([
+      { id: "magpie/mify/deepseek-v4.1-flash-1214", label: "mify/deepseek-v4.1-flash-1214", efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], defaultEffort: null, fast: false },
+      { id: "mify-copy/deepseek/deepseek-flash", label: "deepseek/deepseek-flash", efforts: ["off"], defaultEffort: null, fast: false },
+    ]);
+  }, 20_000);
+
+  test("pi with no models logged in answers prose, not a bogus table row", async () => {
+    const prose = "Warning: No models available. Use /login to log into a provider via OAuth or API key. See:\n  /opt/homebrew/lib/node_modules/pi/docs/providers.md\nNo models available. Use /login to log into a provider via OAuth or API key. See:\n  /opt/homebrew/lib/node_modules/pi/docs/models.md\n";
+    const { out, code } = await discover("pi", fakePrint("pi", prose));
+    expect(code).toBe(0);
+    expect(JSON.parse(out)).toEqual([]);
   }, 20_000);
 
   test("a CLI that says nothing leaves the config's models alone", async () => {

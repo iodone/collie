@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LABELS } from "../../kernel/labels.ts";
 import { cleanEnv, inShell, lowPriority, ownArgv, resumeArgv } from "../../kernel/launch-argv.ts";
+import { ensureOmpAllow, ompConfigPath } from "../../kernel/omp-allow.ts";
 import { WORKER_TEMPLATE } from "../../kernel/roles.ts";
 import { bare } from "../../kernel/settings.ts";
 import { runtimeJson, type Json, type RuntimeRunner } from "../runtime/runner.ts";
@@ -19,6 +20,7 @@ export type AgentRecord = { address: string; agent: string; argv: string[]; at: 
 export type LaunchMachine = {
   entry: string; browserPath: string | null; shell: string; platform: string;
   lowPriority: boolean; scope: string[] | null; memoryCap: number | null;
+  ompConfig?: string | null;
 };
 
 const parse = (text: string): Json | null => {
@@ -121,6 +123,7 @@ export function machineOf(settings: Json, env: Record<string, string | undefined
     // A scope of its own exists only where systemd's user manager runs; probing it is the adapter's.
     scope: null,
     memoryCap: typeof cap === "number" ? cap : null,
+    ompConfig: ompConfigPath(env),
   };
 }
 
@@ -165,7 +168,8 @@ export async function launchAgent(input: {
     ...(tab ? ["--label", `${LABELS.assistant}=${tab}`] : []),
   ];
   const relation = parent ? ["--parent", parent, "--outlive-parent"] : ["--no-parent"];
-  let command = ownArgv(input.resume ?? input.argv, { entry: machine.entry, browserPath: machine.browserPath });
+  const ompConfig = machine.ompConfig ? ensureOmpAllow(machine.ompConfig, machine.browserPath) : null;
+  let command = ownArgv(input.resume ?? input.argv, { entry: machine.entry, browserPath: machine.browserPath, ompConfig });
   if (input.message) command = [...command, input.message];
   const wrapped = lowPriority(
     cleanEnv(["env", `HERDR_BROWSER_TASK=${input.key}`, ...inShell(command, machine.shell, machine.platform)]),

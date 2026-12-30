@@ -206,4 +206,57 @@ describe("a turn the provider cut off", () => {
       expect(rows).toEqual({});
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  test("an explicit omp or pi backup is refused when not installed, and accepted when installed", async () => {
+    const setup = (execOut) => {
+      const { root, folder, dir, home } = sandbox();
+      const key = `${slugOf(root, locate(root, folder).folder)}#1`;
+      const log = join(dir, "log.jsonl");
+      writeFileSync(log, cutLog(5));
+      seedList(root, folder, {
+        version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2,
+        tasks: [{ id: 1, title: "Worker", prompt: "ship it", mode: "here", space: "main", state: "running", created_at: 1, started_at: 1,
+          agents: [{ address: "t1", agent: "claude", argv: ["claude"], at: 1, log }], depends_on: [] }],
+      });
+      const worker = terminal("t1", { labels: { "herdr.task": key, "herdr.role": "worker", "herdr.agent": "claude", "herdr.space": "main" } });
+      const calls: string[][] = [];
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "ls") return JSON.stringify({ terminals: args.includes("herdr.task=" + key) ? [worker] : [] });
+        if (args[0] === "get") return JSON.stringify(args[1] === "t1" ? worker : { state: "dead" });
+        if (args[0] === "exec") return execOut;
+        if (args[0] === "run") return JSON.stringify({ address: "t9" });
+        return "{}";
+      };
+      return { root, folder, dir, home, run, calls };
+    };
+    const runPass = async (execOut, agent) => {
+      const s = setup(execOut);
+      try {
+        const report = await retryPass({
+          root: s.root, settings: { everywhere: { backup: { agent } } }, now: NOW, run: s.run, home: s.home, machine,
+          templates: join(s.dir, "templates"), worktreesRoot: join(s.dir, "worktrees"), screen: async () => "",
+        });
+        const store = openStore(s.root, locate(s.root, s.folder));
+        const stored = store.data;
+        store.close(false);
+        return { report, stored, calls: s.calls };
+      } finally { rmSync(s.dir, { recursive: true, force: true }); }
+    };
+    // Installed: the backup takes over as omp.
+    const installed = await runPass('claude="loggedIn": true\ncodex=logged in\nomp=installed\npi=missing\n', "omp");
+    expect(installed.report.backups_started).toEqual([{ task: `${installed.stored.folder}#1`, from: "claude", to: "omp", why: "Provider overloaded, still after 5 tries", terminal: "t9" }]);
+    expect(installed.stored.tasks[0].backup).toMatchObject({ from: "claude", to: "omp", state: "started", address: "t9" });
+    expect(installed.stored.tasks[0].agents.at(-1)).toMatchObject({ address: "t9", agent: "omp" });
+    // Missing: refused, with the reason on the row.
+    const missing = await runPass('claude="loggedIn": true\ncodex=logged in\nomp=missing\npi=missing\n', "omp");
+    expect(missing.report.backups_started).toBeUndefined();
+    expect(missing.stored.tasks[0].backup).toBeUndefined();
+    expect(missing.stored.tasks[0].retry.reason).toContain("backup not");
+    // Unknown state (no line for it): refused rather than taken on faith.
+    const unknown = await runPass('claude="loggedIn": true\ncodex=logged in\n', "pi");
+    expect(unknown.report.backups_started).toBeUndefined();
+    expect(unknown.stored.tasks[0].backup).toBeUndefined();
+    expect(unknown.stored.tasks[0].retry.reason).toBe("Provider overloaded, backup unknown");
+  });
 });

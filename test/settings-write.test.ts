@@ -1,7 +1,7 @@
 // The Settings page's writes, against the real service: what a save answers with, and what a
 // partial update keeps. Every one of these was a defect a person hit in the window.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CollieService } from "../service/main.ts";
@@ -157,4 +157,79 @@ describe("Standing instructions", () => {
     expect(service.workspaceSettings().policy.value).toHaveLength(2000);
   });
 
+});
+
+describe("Runner writes", () => {
+  test("switching a CLI drops an effort the new CLI cannot run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-settings-write-"));
+    paths.push(dir);
+    const assistantPath = join(dir, "assistant.json");
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
+      assistant: { settingsPath: assistantPath },
+    });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "omp" });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "persistent" });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "pi" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant).toEqual({ cli: "pi" });
+    await expect(service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "auto" }))
+      .rejects.toThrow("invalid effort");
+
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "agent", value: "omp" });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "persistent" });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "agent", value: "pi" });
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).everywhere.roles.reviewer).toEqual({ agent: "pi" });
+    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "auto" }))
+      .rejects.toThrow("effort");
+    await expect(service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "agent", value: "other" }))
+      .rejects.toThrow("agent must be");
+  });
+
+  test("a CLI switch in one layer leaves an effort another layer set alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-settings-write-"));
+    paths.push(dir);
+    const assistantPath = join(dir, "assistant.json");
+    const service = new CollieService({
+      stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] },
+      assistant: { settingsPath: assistantPath },
+    });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "cli", value: "omp" });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "persistent" });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "space", space: "s1", kind: "assistant", key: "cli", value: "pi" });
+    const assistant = JSON.parse(readFileSync(assistantPath, "utf8"));
+    expect(assistant.everywhere.assistant).toEqual({ cli: "omp", effort: "persistent" });
+    expect(assistant.spaces.s1.assistant).toEqual({ cli: "pi" });
+    // The Space's own effort is validated against its resolved CLI; Everywhere keeps its own.
+    await expect(service.writeWorkspaceSetting({ file: "assistant", layer: "space", space: "s1", kind: "assistant", key: "effort", value: "persistent" }))
+      .rejects.toThrow("effort");
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "space", space: "s1", kind: "assistant", key: "effort", value: "off" });
+    await service.writeWorkspaceSetting({ file: "assistant", layer: "everywhere", kind: "assistant", key: "effort", value: "auto" });
+    expect(JSON.parse(readFileSync(assistantPath, "utf8")).everywhere.assistant).toEqual({ cli: "omp", effort: "auto" });
+
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "agent", value: "codex" });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "ultra" });
+    await service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "agent", value: "omp" });
+    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+    expect(settings.everywhere.roles.reviewer).toEqual({ agent: "codex", effort: "ultra" });
+    expect(settings.spaces.s1.roles.reviewer).toEqual({ agent: "omp" });
+    await service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "agent", value: "pi" });
+    await expect(service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "effort", value: "ultra" }))
+      .rejects.toThrow("effort");
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "high" });
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).everywhere.roles.reviewer).toEqual({ agent: "codex", effort: "high" });
+  });
+
+  test("clearing an incompatible effort only touches the layer the agent was set in", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "collie-settings-write-"));
+    paths.push(dir);
+    const service = new CollieService({ stateDir: dir, configDir: dir, ruleset, agent: { run: async () => [] } });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "agent", value: "omp" });
+    await service.writeWorkspaceSetting({ layer: "everywhere", kind: "role", role: "reviewer", key: "effort", value: "persistent" });
+    await service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "agent", value: "omp" });
+    await service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "effort", value: "persistent" });
+    await service.writeWorkspaceSetting({ layer: "space", space: "s1", kind: "role", role: "reviewer", key: "agent", value: "pi" });
+    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+    expect(settings.everywhere.roles.reviewer).toEqual({ agent: "omp", effort: "persistent" });
+    expect(settings.spaces.s1.roles.reviewer).toEqual({ agent: "pi" });
+  });
 });

@@ -124,6 +124,25 @@ export function permissionWords(tool: string, value: Json, cwd?: string | null, 
   if ((tool === "Glob" || tool === "Grep") && value.pattern) return `Search for ${value.pattern}`;
   if (tool === "WebFetch" && value.url) return `Fetch ${String(value.url).replace(/^[a-z]+:\/\//, "").split("/")[0]}`;
   if (tool === "WebSearch" && value.query) return `Search the web: ${value.query}`;
+  const lower = String(tool ?? "").toLowerCase();
+  if (lower === "bash") {
+    const command = value.command ?? value.cmd;
+    if (command) return `Run: ${firstLine(Array.isArray(command) ? command.join(" ") : command)}`;
+  }
+  if (lower === "read" || lower === "write") {
+    const file = value.path ?? value.file_path;
+    if (file) return `${lower === "read" ? "Read" : "Write"} ${rel(file)}`;
+  }
+  if (lower === "edit") {
+    const file = value.path ?? value.file_path ?? (typeof value.input === "string" ? /^@@:(?:open|update|add|delete)\s+(.+)$/m.exec(value.input)?.[1] : null);
+    if (file) return `Edit ${rel(file)}`;
+  }
+  if (["grep", "glob", "find", "ls"].includes(lower)) {
+    if (value.pattern) return `Search for ${value.pattern}`;
+    if (value.path) return `List ${rel(value.path)}`;
+  }
+  if ((lower === "web_search" || lower === "search") && value.query) return `Search the web: ${value.query}`;
+  if (["fetch", "web_fetch"].includes(lower) && value.url) return `Fetch ${String(value.url).replace(/^[a-z]+:\/\//, "").split("/")[0]}`;
   const mcp = /^mcp__(.+?)__(.+)$/.exec(String(tool ?? ""));
   if (mcp) return `Use ${mcp[1]}: ${mcp[2]}`;
   return tool ? `Use ${tool}` : null;
@@ -156,6 +175,14 @@ export function askReason(input: { task: Json; address?: string; req?: Json | nu
         pending = { id: payload.call_id, name: payload.name, input: args && typeof args === "object" && !Array.isArray(args) ? args : {} };
       } else if (entry.type === "response_item" && ["function_call_output", "custom_tool_call_output"].includes(payload.type)) {
         done.add(payload.call_id);
+      } else if (entry.type === "message" && entry.message?.role === "assistant" && Array.isArray(entry.message.content)) {
+        for (const part of entry.message.content) {
+          if (part && typeof part === "object" && part.type === "toolCall") {
+            pending = { id: part.id, name: part.name, input: part.arguments && typeof part.arguments === "object" ? part.arguments : {} };
+          }
+        }
+      } else if (entry.type === "message" && entry.message?.role === "toolResult") {
+        done.add(entry.message.toolCallId);
       }
     }
     if (pending && !done.has(pending.id)) {
@@ -164,6 +191,7 @@ export function askReason(input: { task: Json; address?: string; req?: Json | nu
     }
   }
   if (tool === "ExitPlanMode") return REASONS.plan;
+  if (String(tool ?? "").toLowerCase() === "ask") return REASONS.question;
   if (tool === "AskUserQuestion" || tool === "request_user_input") {
     const questions = Array.isArray(value.questions) ? value.questions : [];
     const question = questions[0] && typeof questions[0] === "object" ? questions[0].question : null;
@@ -248,8 +276,11 @@ function bgScan(lines: string[], seen: Seen, now: number): void {
     try { entry = JSON.parse(raw); } catch { continue; }
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const at = ms(entry.timestamp) ?? now;
-    // Claude Code: ended by its notice (in the queue, an attachment or a user line), or stopped.
-    if (raw.includes("<task-notification>") && (["queue-operation", "attachment"].includes(entry.type) || fromPerson(entry) !== null)) {
+    // Claude Code: ended by its notice (in the queue, an attachment or a user line), or stopped;
+    // omp/pi's user lines are `type: "message"` with role user, which fromPerson filters as
+    // injected context; an assistant or toolResult message is not the notice.
+    if (raw.includes("<task-notification>") && (["queue-operation", "attachment"].includes(entry.type)
+      || fromPerson(entry) !== null || (entry.type === "message" && entry.message?.role === "user"))) {
       for (const match of raw.matchAll(BG_ENDED)) {
         delete seen.running[match[1]];
         seen.ended = Math.max(seen.ended, at);
