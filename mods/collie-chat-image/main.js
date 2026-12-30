@@ -26,7 +26,9 @@ const MAX = 8;                       // 800%
 // The theme's own colors: its background, nearly opaque, behind; its text and hover on top.
 const backdrop = (t) => `${t.background}f2`;
 
-export default class ImageViewer extends View {
+import { guardView } from "./lib/log.js";
+
+class ImageViewer extends View {
   init(_props, cx) {
     this.images = props()?.images ?? [];
     this.i = Math.min(Math.max(0, props()?.index ?? 0), Math.max(0, this.images.length - 1));
@@ -318,3 +320,5 @@ export default class ImageViewer extends View {
             .bg(t.raised).text_size(TEXT.label).text_color(t.foreground).child(`${this.i + 1} / ${this.images.length}`))));
   }
 }
+
+export default guardView(ImageViewer, "collie-chat-image");

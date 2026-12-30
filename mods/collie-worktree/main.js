@@ -118,7 +118,9 @@ async function repoOf(folder, on) {
   return { top: top.out, main, name, linked: main !== top.out };
 }
 
-export default class Worktree extends View {
+import { guardView } from "./lib/log.js";
+
+class Worktree extends View {
   init(_props, cx) {
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
@@ -392,3 +394,5 @@ export default class Worktree extends View {
       } }));
   }
 }
+
+export default guardView(Worktree, "collie-worktree");

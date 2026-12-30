@@ -20,7 +20,9 @@ const GROUPS = DATA.map(([name, icon, list]) => ({ name, icon, list: list.map(([
 const fq = (s) => s.replace(/(\p{Emoji_Presentation})️/gu, "$1");
 const withTone = (s, tone) => (tone ? fq(s).replace(/(\p{Emoji_Modifier_Base})️?/gu, `$1${String.fromCodePoint(0x1f3fa + tone)}`) : s);
 
-export default class EmojiPicker extends View {
+import { guardView } from "./lib/log.js";
+
+class EmojiPicker extends View {
   init(_props, cx) {
     this.p = props() ?? {};
     this.tone = 0;
@@ -146,3 +148,5 @@ export default class EmojiPicker extends View {
           .child(TONES[this.tone]))));
   }
 }
+
+export default guardView(EmojiPicker, "collie-chat-react");

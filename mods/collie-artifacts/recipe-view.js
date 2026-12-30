@@ -10,10 +10,11 @@ import { theme } from "herdr";
 import { asset, reply } from "./artifact.js";
 import data from "./recipe-data.js";
 import { chartShapes, choiceReply, formReply, isLink, withIds } from "./recipe.js";
+import { guardView } from "./lib/log.js";
 
 const TONE = { info: "surface", good: "done", warn: "working", bad: "blocked" };
 
-export default class RecipeView extends View {
+class RecipeView extends View {
   init() {
     this.recipe = null;
     this.error = null;
@@ -175,3 +176,5 @@ export default class RecipeView extends View {
       .child(v_flex().p(16).gap(14).max_w(860).children(body));
   }
 }
+
+export default guardView(RecipeView, "collie-artifacts");

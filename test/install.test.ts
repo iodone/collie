@@ -162,6 +162,39 @@ describe("the installer", () => {
     expect(result.out).toContain("doctor: all checks passed");
   }, 30_000);
 
+  test("doctor names the log file under COLLIE_STATE_DIR/HERDR_INBOX_STATE when set", async () => {
+    await install();
+    const state = join(base, "custom-state");
+    mkdirSync(state, { recursive: true });
+    cpSync(join(root, ".local/state/collie/ruleset.json"), join(state, "ruleset.json"));
+    for (const key of ["COLLIE_STATE_DIR", "HERDR_INBOX_STATE"]) {
+      const result = await spawn([BUN, join(source, "bin/collie-install"), "doctor", "--root", root], {
+        env: { HOME: home, PATH: sandboxPath(), [key]: state },
+      });
+      expect(result.code).toBe(0);
+      expect(result.out).toContain(`logs: ${join(state, "logs/service.jsonl")}`);
+    }
+  }, 30_000);
+
+  test("install and the service unit follow a custom state env", async () => {
+    const state = join(base, "custom-state-unit");
+    const installResult = await spawn([BUN, join(source, "bin/collie-install"), "install", "--root", root, "--yes"], {
+      env: { HOME: home, XDG_CACHE_HOME: join(base, "cache"), PATH: sandboxPath(), COLLIE_STATE_DIR: state },
+    });
+    expect({ code: installResult.code, err: installResult.err }).toEqual({ code: 0, err: "" });
+    expect(isFile(join(state, "ruleset.json"))).toBe(true);
+    const unitResult = await spawn([BUN, join(source, "bin/collie-install"), "service", "install", "--root", root], {
+      env: { HOME: home, XDG_CACHE_HOME: join(base, "cache"), PATH: sandboxPath(), COLLIE_STATE_DIR: "", HERDR_INBOX_STATE: state },
+    });
+    expect({ code: unitResult.code, err: unitResult.err }).toEqual({ code: 0, err: "" });
+    const unitFile = [
+      join(root, "Library/LaunchAgents/dev.collie.service.plist"),
+      join(root, ".config/systemd/user/collie.service"),
+    ].find(isFile);
+    expect(unitFile).toBeTruthy();
+    expect(readFileSync(unitFile!, "utf8")).toContain(state);
+  }, 30_000);
+
   test("the installed collie answers the UI's queries through the shared transport", async () => {
     await install();
     const env = { HOME: root, PATH: sandboxPath() };

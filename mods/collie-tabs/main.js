@@ -19,7 +19,9 @@ function find(node, id) {
   return null;
 }
 
-export default class Tabs extends View {
+import { guardView } from "./lib/log.js";
+
+class Tabs extends View {
   init(_props, cx) {
     // Agents parked behind a chat whose tab or space closed end, as their pane would have (the
     // Agents list did this; the layout has none now).
@@ -212,3 +214,5 @@ export default class Tabs extends View {
         .child(button("close-window", w.platform === "windows" ? svg("mods/collie-tabs/win-close.svg").size(16) : svg("mods/collie-tabs/win-close.svg").size(13), () => run("window.close"))));
   }
 }
+
+export default guardView(Tabs, "collie-tabs");

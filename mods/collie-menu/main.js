@@ -5,7 +5,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, theme, spaces } from "herdr";
 import { terminalTarget } from "./lib/worktree-context.js";
 
-export default class TabMenu extends View {
+import { guardView } from "./lib/log.js";
+
+class TabMenu extends View {
   row(id, label, icon, action, t) {
     return h_flex().id(id).h(31).px(8).gap(9).rounded(7).items_center().cursor_pointer()
       .text_color(t.foreground).hover((s) => s.bg(t.hover))
@@ -62,3 +64,5 @@ export default class TabMenu extends View {
         }, t)));
   }
 }
+
+export default guardView(TabMenu, "collie-menu");

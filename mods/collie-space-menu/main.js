@@ -96,7 +96,9 @@ function shortcut(name, args) {
   return k ? k.keys : "";
 }
 
-export default class Menu extends View {
+import { guardView } from "./lib/log.js";
+
+class Menu extends View {
   init(_props, cx) {
     this.at = 0;
     this.git = null;
@@ -170,3 +172,5 @@ export default class Menu extends View {
       );
   }
 }
+
+export default guardView(Menu, "collie-space-menu");

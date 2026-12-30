@@ -32,7 +32,9 @@ const LEVEL = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", 
 export const ROW = 31, HEAD = 26, SEP = 9, SEG = 34, FOOT = 33, TABS = 34, SEARCH = 36, LIST = 8 * 31, NOTE = 20, STAR = 20;
 const picksPath = () => `${home()}/${PICKS_FILE}`;
 
-export default class ModelMenu extends View {
+import { guardView } from "./lib/log.js";
+
+class ModelMenu extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.p = p;
@@ -337,3 +339,5 @@ export default class ModelMenu extends View {
         .child(svg(x.pinned ? "mods/collie-chat-models/star-on.svg" : "mods/collie-chat-models/star.svg").size(13).text_color(x.pinned ? t.muted : at ? t.dim : t.border))));
   }
 }
+
+export default guardView(ModelMenu, "collie-chat-models");

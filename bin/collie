@@ -5,10 +5,11 @@
 // Installed on its own (nothing beside it is imported), so the transport is inlined here, as in
 // bin/collie-install. A POST or GET on the service's API, at the address it writes under the state directory.
 
-import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const SOURCE = resolve(import.meta.dir, "..");
 const APP = ".config/herdr-app";
@@ -25,7 +26,7 @@ const expandUser = (path: string): string => (path === "~" ? homedir() : path.st
 // ---- the service's API ------------------------------------------------------------------------
 
 function stateDir(root: string, flag?: string): string {
-  const chosen = flag ?? process.env.COLLIE_STATE_DIR;
+  const chosen = flag || process.env.COLLIE_STATE_DIR || process.env.HERDR_INBOX_STATE;
   return chosen ? resolve(expandUser(chosen)) : join(root, STATE);
 }
 
@@ -598,6 +599,794 @@ async function feedbackCommand(root: string, args: string[]): Promise<number> {
   return sayText(args, await post(root, "/feedback", { argv: sub === "list" ? ["--list", ...args.slice(1)] : args.slice(1), ...caller() }));
 }
 
+// ---- logs: one sink under <state>/logs ------------------------------------------------------
+
+const LOG_FILE_RE = /\.jsonl(?:\.\d+)?$/;
+const LOG_INCOMING_MAX = 500;
+const LOG_LEVELS = ["debug", "info", "warn", "error", "fatal"];
+
+function logWindow(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const match = /^(\d+)(ms|s|m|h|d)$/.exec(String(value).trim());
+  if (!match) {
+    const at = Date.parse(String(value));
+    if (Number.isFinite(at)) return at;
+    throw new UsageError(`--since takes a window like 15m, 2h or 1d, not '${value}'`);
+  }
+  const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "ms" | "s" | "m" | "h" | "d"];
+  return Date.now() - Number(match[1]) * unit;
+}
+
+function logVersion(root: string): string {
+  if (process.env.COLLIE_VERSION) return process.env.COLLIE_VERSION;
+  const appHome = process.env.HERDR_APP_HOME ?? join(root, APP);
+  for (const path of [join(appHome, "installed.collie.json"), join(SOURCE, "addons.json"), join(homedir(), RUNTIME, "addons.json")]) {
+    try {
+      const value = JSON.parse(readFileSync(path, "utf8"));
+      if (value && typeof value.version === "string" && value.version) return value.version;
+    } catch { /* try the next */ }
+  }
+  return "unknown";
+}
+
+async function loadLogCore(root: string): Promise<any | null> {
+  for (const path of [...new Set([join(SOURCE, "core", "log.js"), join(homedir(), RUNTIME, "core", "log.js"), join(root, RUNTIME, "core", "log.js")])]) {
+    if (!existsSync(path)) continue;
+    try { return await import(pathToFileURL(path).href); } catch { /* try the next installed copy */ }
+  }
+  return null;
+}
+
+function prepareLogRecord(record: Record<string, any>, root: string, core: any = null): Record<string, any> {
+  const source = noAnsi(typeof record.source === "string" && record.source.trim() ? record.source : "service").trim() || "service";
+  const version = noAnsi(typeof record.version === "string" && record.version && record.version !== "unknown" ? record.version : logVersion(root));
+  const input = { ...record };
+  if (!input.version || input.version === "unknown") input.version = version;
+  if (core && typeof core.buildRecord === "function") {
+    return core.buildRecord(input, {
+      source,
+      component: typeof record.component === "string" && record.component.trim() ? record.component : undefined,
+      version,
+      pid: process.pid,
+      os: process.platform,
+      surface: typeof record.surface === "string" && record.surface ? record.surface : "cli",
+      now: new Date(),
+    });
+  }
+  const logId = (value: unknown): unknown => value !== undefined && value !== null
+    ? typeof value === "string" ? noAnsi(value) : value
+    : null;
+  const rawError = record.error;
+  const hasError = rawError !== undefined || record.error_class !== undefined || record.stack !== undefined
+    || record.error_message !== undefined || record.error_name !== undefined;
+  let errorClass = "Error";
+  let errorMessage = "";
+  let stack = "";
+  let frames: string[] = [];
+  if (hasError) {
+    if (rawError !== undefined) {
+      let normalizedClass = "Error";
+      let normalizedMessage = "";
+      let normalizedStack = "";
+      if (rawError && typeof rawError === "object") {
+        const named = typeof rawError.name === "string" && rawError.name.trim()
+          ? rawError.name
+          : rawError.constructor && rawError.constructor.name && rawError.constructor.name !== "Object"
+            ? rawError.constructor.name : "Error";
+        normalizedClass = noAnsi(named).trim() || "Error";
+        normalizedMessage = typeof rawError.message === "string"
+          ? rawError.message
+          : typeof rawError.error === "string" ? rawError.error : "";
+        normalizedStack = typeof rawError.stack === "string" ? rawError.stack : "";
+      } else if (typeof rawError === "string") {
+        normalizedMessage = rawError;
+        const match = /\b([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(rawError);
+        if (match) normalizedClass = noAnsi(match[1]).trim() || "Error";
+      } else if (rawError !== null) {
+        normalizedMessage = String(rawError);
+      }
+      if (!normalizedStack) normalizedStack = normalizedMessage ? `${normalizedClass}: ${normalizedMessage}` : normalizedClass;
+      errorClass = noAnsi(record.error_class ?? normalizedClass).trim() || normalizedClass;
+      stack = logNormalizeStack(noAnsi(record.stack ?? normalizedStack));
+      if (!stack) stack = logNormalizeStack(errorClass);
+      errorMessage = noAnsi(record.msg ?? record.message ?? normalizedMessage ?? "");
+    } else {
+      const normalizedInput = logNormalizeStack(noAnsi(record.stack ?? record.error_message ?? ""));
+      errorClass = noAnsi(record.error_class ?? record.error_name ?? "").trim();
+      if (!errorClass) {
+        const first = String(normalizedInput).split("\n")[0] ?? "";
+        const match = /^([A-Za-z_$][\w$]*(?:Error|Exception))\b/.exec(first);
+        errorClass = match ? match[1] : "Error";
+      }
+      errorClass = errorClass.trim() || "Error";
+      errorMessage = noAnsi(record.msg ?? record.message ?? record.error_message ?? "");
+      stack = normalizedInput;
+      if (!stack) stack = logNormalizeStack(errorMessage ? `${errorClass}: ${errorMessage}` : errorClass);
+    }
+    frames = logStackFrames(stack);
+  }
+  const msgValue = record.msg ?? record.message ?? (hasError ? errorMessage : undefined) ?? (hasError ? record.error_message : undefined);
+  const component = noAnsi(typeof record.component === "string" && record.component.trim() ? record.component : source === "crash" ? "cli" : source).trim();
+  const event = noAnsi(typeof record.event === "string" && record.event ? record.event : hasError ? "error" : "log");
+  const fingerprint = typeof record.fingerprint === "string" && record.fingerprint
+    ? noAnsi(record.fingerprint)
+    : hasError
+      ? logHashHex([
+          logNormalizeMessage(errorClass || "Error"),
+          ...(frames.length
+            ? frames.map(logNormalizeMessage).filter(Boolean)
+            : errorMessage ? [logNormalizeMessage(errorMessage)] : []),
+          logNormalizeMessage(component || "crash"),
+        ].join("|"))
+      : logHashHex([event, source].join("|"));
+  const rawLevel = typeof record.level === "string" ? record.level.toLowerCase() : "";
+  const level = LOG_LEVELS.includes(rawLevel) ? rawLevel : hasError ? "error" : "info";
+  const os = record.os ?? process.platform;
+  const surface = record.surface ?? "cli";
+  const prepared: Record<string, any> = {
+    ts: typeof record.ts === "string" && record.ts
+      ? noAnsi(record.ts)
+      : typeof record.ts === "number" && Number.isFinite(record.ts)
+        ? new Date(record.ts).toISOString()
+        : new Date().toISOString(),
+    level,
+    event,
+    fingerprint,
+    source,
+    version,
+    pid: record.pid !== undefined ? record.pid : process.pid,
+    space: logId(record.space),
+    task_ref: logId(record.task_ref),
+    decision_ref: logId(record.decision_ref),
+    receipt_ref: logId(record.receipt_ref),
+    turn_id: logId(record.turn_id),
+    machine: logId(record.machine),
+    os: typeof os === "string" ? noAnsi(os) : os ?? null,
+    surface: typeof surface === "string" ? noAnsi(surface) : surface ?? null,
+    component,
+  };
+  if (hasError) {
+    prepared.error_class = errorClass;
+    prepared.stack = stack;
+  }
+  if (msgValue !== undefined && msgValue !== null && String(msgValue) !== "") prepared.msg = logMaskPaths(noAnsi(msgValue), false);
+  const reserved = new Set(["ts", "level", "event", "fingerprint", "source", "version", "pid", "os", "surface", "component", "error", "error_class", "error_name", "error_message", "stack", "msg", "message", "space", "task_ref", "decision_ref", "receipt_ref", "turn_id", "machine"]);
+  for (const [key, value] of Object.entries(record)) {
+    if (!reserved.has(key) && value !== undefined) prepared[key] = typeof value === "string" ? noAnsi(value) : value;
+  }
+  return prepared;
+}
+
+function writeLogIncoming(state: string, records: Record<string, any>[]): string[] {
+  const incoming = join(state, "logs", "incoming");
+  mkdirSync(incoming, { recursive: true });
+  if (readdirSync(incoming).length + records.length > LOG_INCOMING_MAX) {
+    throw new InstallError(`log incoming spool is full (${LOG_INCOMING_MAX} records)`);
+  }
+  const files: string[] = [];
+  for (const record of records) {
+    const name = `${Date.now()}-${process.pid}-${randomBytes(4).toString("hex")}.json`;
+    const path = join(incoming, name);
+    const tmp = join(incoming, `.${name}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o644 });
+    renameSync(tmp, path);
+    files.push(path);
+  }
+  return files;
+}
+
+function readLogRecords(dir: string, since: number | undefined): Record<string, any>[] {
+  const rows: { record: Record<string, any>; index: number }[] = [];
+  let index = 0;
+  const take = (record: any) => {
+    if (!record || typeof record !== "object" || Array.isArray(record)) return;
+    if (since !== undefined) {
+      const at = Date.parse(record.ts);
+      if (!Number.isFinite(at) || at < since) return;
+    }
+    rows.push({ record, index: index++ });
+  };
+  const takeLines = (textValue: string) => {
+    for (const line of textValue.split("\n")) {
+      if (!line.trim()) continue;
+      let record: any;
+      try { record = JSON.parse(line); } catch { continue; }
+      take(record);
+    }
+  };
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { /* no logs dir yet */ }
+  for (const name of names) {
+    let textValue = "";
+    try { textValue = readFileSync(join(dir, name), "utf8"); } catch { continue; }
+    takeLines(textValue);
+  }
+  // Records spooled while the service was down are still the person's logs: include them even
+  // before the next tick merges them.
+  const incoming = join(dir, "incoming");
+  let spooled: string[] = [];
+  try { spooled = readdirSync(incoming).filter((name) => name.endsWith(".json")).sort(); } catch { /* no spool */ }
+  for (const name of spooled) {
+    let textValue = "";
+    try { textValue = readFileSync(join(incoming, name), "utf8"); } catch { continue; }
+    let parsed: any;
+    try { parsed = JSON.parse(textValue); } catch { continue; }
+    if (Array.isArray(parsed)) for (const item of parsed) take(item);
+    else take(parsed);
+  }
+  rows.sort((left, right) => {
+    const a = Date.parse(left.record.ts);
+    const b = Date.parse(right.record.ts);
+    return (Number.isFinite(a) ? a : 0) - (Number.isFinite(b) ? b : 0) || left.index - right.index;
+  });
+  return rows.map((row) => row.record);
+}
+
+function crashTime(value: unknown): number {
+  const at = Date.parse(String(value ?? ""));
+  return Number.isFinite(at) ? at : Number.NaN;
+}
+function crashEarlier(left: unknown, right: unknown): boolean {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a < b;
+  return String(left ?? "") < String(right ?? "");
+}
+function crashLater(left: unknown, right: unknown): boolean {
+  const a = crashTime(left);
+  const b = crashTime(right);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a >= b;
+  return String(left ?? "") >= String(right ?? "");
+}
+
+function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
+  const groups = new Map<string, Record<string, any>>();
+  for (const record of records) {
+    const crash = record.source === "crash" || record.error_class !== undefined || record.level === "error" || record.level === "fatal";
+    if (!crash) continue;
+    const fingerprint = String(record.fingerprint ?? "");
+    if (!fingerprint) continue;
+    const at = String(record.ts ?? "");
+    const group = groups.get(fingerprint);
+    if (!group) {
+      groups.set(fingerprint, {
+        fingerprint, count: 1, first_seen: at, last_seen: at,
+        error_class: record.error_class ?? null, component: record.component ?? record.source ?? null,
+        event: record.event ?? null, msg: record.msg ?? null,
+      });
+      continue;
+    }
+    group.count += 1;
+    if (crashEarlier(at, group.first_seen)) group.first_seen = at;
+    if (crashLater(at, group.last_seen)) {
+      group.last_seen = at;
+      group.error_class = record.error_class ?? group.error_class;
+      group.component = record.component ?? group.component;
+      group.event = record.event ?? group.event;
+      group.msg = record.msg ?? group.msg;
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count
+    || (crashTime(b.last_seen) || 0) - (crashTime(a.last_seen) || 0)
+    || String(b.last_seen).localeCompare(String(a.last_seen)));
+}
+
+// Fallback record normalization mirrors core/log.js: the same FNV fingerprint, stack normalization
+// and frame extraction, so a crash written without core/log.js still groups with service/mod crashes.
+const LOG_ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+const LOG_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const LOG_HEX_ID_RE = /0x[0-9a-f]+|\b[0-9a-f]{16,}\b/gi;
+const LOG_LONG_NUMBER_RE = /\b\d{5,}\b/g;
+const noAnsi = (value: unknown): string => String(value ?? "").replace(LOG_ANSI_RE, "");
+const logHomeIndex = (parts: string[]): number => {
+  const first = (parts[0] ?? "").toLowerCase();
+  if (first === "users" || first === "home") return 0;
+  if (first === "var" && parts.length > 2 && (parts[1] ?? "").toLowerCase() === "home") return 1;
+  return -1;
+};
+const logShortPath = (raw: string): string => {
+  const clean = noAnsi(raw).replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
+  let parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length && /^[A-Za-z]:$/.test(parts[0])) parts = parts.slice(1);
+  const absolute = /^[\\/]/.test(clean) || /^[A-Za-z]:[\\/]/.test(clean);
+  const home = absolute ? logHomeIndex(parts) : -1;
+  if (home >= 0 && home + 1 < parts.length) {
+    const rest = parts.slice(home + 2);
+    if (!rest.length) return "~";
+    parts = rest;
+  } else if (parts[0] === "~") {
+    parts = parts.slice(1);
+    if (!parts.length) return "~";
+  }
+  return parts.slice(-2).join("/");
+};
+const LOG_HOME_START_RE = /(?:file:\/\/)?(?:[A-Za-z]:)?[\\/](?:var[\\/])?(?:users|home)[\\/]/gi;
+const LOG_HOME_DELIM_RE = /[\n'"`()\[\]{}<>,;:]/;
+const LOG_HOME_PATH_START_RE = /^(?:file:\/\/|[A-Za-z]:[\\/]|[\\/]|~(?:[\\/]|$))/;
+const LOG_HOME_PROSE_RE = /^(?:a|about|after|again|all|also|an|and|are|as|at|be|because|been|before|being|but|by|can|cannot|close|copy|could|create|delete|denied|did|do|does|done|down|during|error|errors|failed|failure|file|files|folder|for|from|gone|had|has|have|in|into|invalid|is|it|its|load|loading|missing|move|not|of|off|on|open|opened|or|our|out|over|parse|path|paths|permission|read|remove|rename|save|sync|the|their|them|then|there|these|they|this|those|through|to|under|unexpected|unknown|until|up|was|we|were|what|when|where|which|while|who|why|with|would|write|you|your)$/i;
+const LOG_HOME_SLASH_PROSE_RE = /^(?:a|an|and|as|at|by|for|from|in|is|of|on|or|the|to|with)$/i;
+const LOG_HOME_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._'’-]*$/u;
+const LOG_HOME_DOTTED_PATH_RE = /[\\/][^\\/\s]*\.[\p{L}\p{N}_]+/u;
+const LOG_HOME_FILENAME_RE = /\.(?:[cm]?[jt]sx?|jsonc?|jsonl?|md|markdown|mdx|txt|text|log|rtf|ya?ml|toml|ini|cfg|conf|config|properties|env|local|example|sample|template|css|scss|sass|less|styl|html?|xhtml|xml|xsl|xslt|svg|vue|svelte|astro|hbs|ejs|pug|jade|twig|liquid|njk|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|heic|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|lz4|zst|mp3|mp4|m4a|wav|flac|ogg|mov|avi|mkv|webm|ogv|sh|bash|zsh|fish|bat|cmd|ps1|py|rb|pl|php|go|rs|java|kt|kts|scala|groovy|swift|cc|cpp|cxx|hpp|hxx|cs|fs|vb|lua|jl|dart|ex|exs|erl|hs|clj|cljs|elm|nim|zig|sql|graphql|gql|prisma|proto|thrift|db|sqlite3?|mdb|dump|bak|backup|old|orig|tmp|temp|swp|swo|lock|sum|mod|wasm|wat|node|exe|dll|dylib|class|jar|war|apk|ipa|dmg|iso|img|bin|dat|app|map|out|err|pid|sock|shm|plist|ipynb|csv|tsv|parquet|avro|orc|ndjson|pem|crt|cer|key|pub|asc|gpg|sig|p12|pfx|jks|patch|diff|tex|latex|ltx|bib|bst|cls|sty|rst|rest|adoc|asciidoc|org|wiki|nix|tf|tfvars|hcl|nomad|tsbuildinfo|data|arff|arrow|feather|rds|rdata|mat|h5|hdf5|npz|npy|pkl|pickle|joblib|onnx|pt|pth|ckpt|safetensors|gguf|bzl|bazel|cmake|gradle|sbt|nuspec|csproj|vbproj|fsproj|sln|props|targets|xaml|razor|cshtml|vbhtml|jsp|asp|aspx|erb|haml|slim|mustache|com|net)$/i;
+const LOG_HOME_SURNAME_TAIL_STOP_RE = /^timeout$/;
+const LOG_HOME_SURNAME_PARTICLE_RE = /^(?:al|bin|da|de|del|den|der|di|du|el|ibn|la|le|o|st|van|von)$/i;
+const LOG_HOME_SURNAME_TAIL_EXT_RE = /^app$/i;
+const LOG_HOME_SURNAME_SUFFIX_RE = /^(?:jr|sr|i{1,3}|iv)$/i;
+const LOG_HOME_ERROR_CODE_RE = /^(?:ABORT_ERR|E2BIG|EACCES|EADDRINUSE|EADDRNOTAVAIL|EADV|EAFNOSUPPORT|EAGAIN|EAI_[A-Z0-9_]+|EALREADY|EAUTH|EBADARCH|EBADE|EBADEXEC|EBADF|EBADFD|EBADMACHO|EBADMSG|EBADR|EBADRPC|EBADRQC|EBADSLT|EBFONT|EBUSY|ECANCELED|ECHILD|ECHRNG|ECOMM|ECONNABORTED|ECONNREFUSED|ECONNRESET|EDEADLK|EDEADLOCK|EDESTADDRREQ|EDEVERR|EDOM|EDOTDOT|EDQUOT|EEXIST|EFAULT|EFBIG|EFTYPE|EHOSTDOWN|EHOSTUNREACH|EIDRM|EILSEQ|EINPROGRESS|EINTR|EINVAL|EIO|EISCONN|EISDIR|EISNAM|EKEYEXPIRED|EKEYREJECTED|EKEYREVOKED|EL2HLT|EL2NSYNC|EL3HLT|EL3RST|ELIBACC|ELIBBAD|ELIBEXEC|ELIBMAX|ELIBSCN|ELNRNG|ELOOP|EMEDIUMTYPE|EMFILE|EMLINK|EMSGSIZE|EMULTIHOP|ENAMETOOLONG|ENEEDAUTH|ENETDOWN|ENETRESET|ENETUNREACH|ENFILE|ENOANO|ENOATTR|ENOBUFS|ENODATA|ENODEV|ENOENT|ENOEXEC|ENOKEY|ENOLCK|ENOLINK|ENOMEDIUM|ENOMEM|ENOMSG|ENONET|ENOPKG|ENOPOLICY|ENOPROTOOPT|ENOSPC|ENOSR|ENOSTR|ENOSYS|ENOTBLK|ENOTCAPABLE|ENOTCONN|ENOTDIR|ENOTEMPTY|ENOTNAM|ENOTRECOVERABLE|ENOTSOCK|ENOTSUP|ENOTTY|ENOTUNIQ|ENOTFOUND|ENXIO|EWOULDBLOCK|EOF|EOPNOTSUPP|EOVERFLOW|EOWNERDEAD|EPERM|EPFNOSUPPORT|EPIPE|EPROCLIM|EPROCUNAVAIL|EPROGMISMATCH|EPROGUNAVAIL|EPROTO|EPROTONOSUPPORT|EPROTOTYPE|EPWROFF|EQFULL|ERANGE|EREMCHG|EREMOTE|EREMOTEIO|ERESTART|EROFS|ERPCMISMATCH|ERR_[A-Z0-9_]+|ESHLIBVERS|ESHUTDOWN|ESOCKTNOSUPPORT|ESPIPE|ESRCH|ESRMNT|ESTALE|ESTRPIPE|ETIME|ETIMEDOUT|ETOOMANYREFS|ETXTBSY|EUCLEAN|EUNATCH|EUSERS|EXDEV|EXFULL|OOM|SIGABRT|SIGALRM|SIGBUS|SIGCHLD|SIGCLD|SIGCONT|SIGEMT|SIGFPE|SIGHUP|SIGILL|SIGINFO|SIGINT|SIGIO|SIGIOT|SIGKILL|SIGLOST|SIGPIPE|SIGPOLL|SIGPROF|SIGPWR|SIGQUIT|SIGRTMAX|SIGRTMIN|SIGSEGV|SIGSTKFLT|SIGSTOP|SIGSYS|SIGTERM|SIGTRAP|SIGTSTP|SIGTTIN|SIGTTOU|SIGUNUSED|SIGURG|SIGUSR1|SIGUSR2|SIGVTALRM|SIGWINCH|SIGXCPU|SIGXFSZ|UNKNOWN)$/;
+const logIsHomeNamePart = (value: string): boolean => {
+  const core = logTrailingTokenCore(value);
+  if (!core || LOG_HOME_PATH_START_RE.test(core) || LOG_HOME_PROSE_RE.test(core) || /[=:]/.test(core)) return false;
+  return LOG_HOME_NAME_RE.test(core);
+};
+const logIsDottedSurnameTail = (value: string): boolean => {
+  if (!LOG_HOME_FILENAME_RE.test(value)) return false;
+  const parts = value.split(".");
+  const ext = parts.pop();
+  return LOG_HOME_SURNAME_PARTICLE_RE.test(parts[0] ?? "")
+    && (LOG_HOME_SURNAME_TAIL_EXT_RE.test(ext ?? "") || (/^\p{Lu}/u.test(ext ?? "") && /\p{Ll}/u.test(ext ?? "")));
+};
+const logTrailingTokenCore = (value: string): string => value.replace(/(?:['’]s|[-_][\p{L}\p{N}]{1,2}|[^\p{L}\p{N}])+$/u, "");
+const logIsTrailingDottedName = (value: string): boolean => {
+  const core = logTrailingTokenCore(value);
+  if (logIsDottedSurnameTail(core)) return true;
+  if (!core.includes(".") || LOG_HOME_FILENAME_RE.test(core)) return false;
+  const parts = core.split(".");
+  if (parts.length !== 2) return false;
+  const [first, second] = parts;
+  if (!/^\p{L}+$/u.test(first) || !/^\p{L}+$/u.test(second)) return false;
+  return LOG_HOME_SURNAME_PARTICLE_RE.test(first) || LOG_HOME_SURNAME_SUFFIX_RE.test(second);
+};
+const logIsTrailingDiagnosticToken = (value: string): boolean => {
+  const core = logTrailingTokenCore(value);
+  if (LOG_HOME_ERROR_CODE_RE.test(core) || LOG_HOME_SURNAME_TAIL_STOP_RE.test(core)) return true;
+  return core.includes(".") && LOG_HOME_NAME_RE.test(core);
+};
+const logIsFilenameStop = (tokens: { start: number; end: number; value: string }[], index: number): boolean => {
+  const token = tokens[index];
+  const prev = tokens[index - 1];
+  const prevProse = prev && LOG_HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
+  const prevDotted = prev && prev.value.includes(".");
+  const core = logTrailingTokenCore(token.value);
+  return Boolean((prevProse || prevDotted) && LOG_HOME_FILENAME_RE.test(core) && !logIsDottedSurnameTail(core));
+};
+const logIsNameWord = (tokens: { start: number; end: number; value: string }[], index: number, delimiterAfter: boolean, pathClosed: boolean): boolean => {
+  const token = tokens[index];
+  const prev = tokens[index - 1];
+  const prevProse = prev && LOG_HOME_PROSE_RE.test(prev.value) && /^\p{Lu}/u.test(prev.value);
+  if (prevProse && /^\p{N}/u.test(token.value)) return false;
+  if (logIsFilenameStop(tokens, index)) return false;
+  const core = logTrailingTokenCore(token.value);
+  if (LOG_HOME_ERROR_CODE_RE.test(core) || LOG_HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
+  if (logIsHomeNamePart(token.value)) return true;
+  if (!LOG_HOME_PROSE_RE.test(core) || !/^\p{Lu}/u.test(core)) return false;
+  if (prevProse) return false;
+  const next = tokens[index + 1];
+  if (!next) {
+    if (!delimiterAfter || pathClosed) return true;
+    return tokens.every((entry) => !/^\p{Ll}/u.test(entry.value));
+  }
+  if (logIsHomeNamePart(next.value) && /^\p{Lu}/u.test(next.value)) return true;
+  return tokens.slice(0, index + 1).every((entry) => !/^\p{Ll}/u.test(entry.value));
+};
+const logIsTrailingNameToken = (tokens: { start: number; end: number; value: string }[], index: number, delimiterAfter: boolean, pathClosed: boolean): boolean => {
+  const value = tokens[index]?.value;
+  if (!value || LOG_HOME_PATH_START_RE.test(value) || /[\\/]/.test(value) || /[=:]/.test(value)) return false;
+  const core = logTrailingTokenCore(value);
+  if (LOG_HOME_SURNAME_TAIL_STOP_RE.test(core)) return false;
+  if (LOG_HOME_ERROR_CODE_RE.test(core)) return false;
+  if (logIsTrailingDottedName(value)) return true;
+  if (LOG_HOME_FILENAME_RE.test(core)) return false;
+  if (LOG_HOME_SURNAME_PARTICLE_RE.test(core) && /^\p{Ll}/u.test(core)) {
+    return Boolean(tokens[index + 1]) && logIsTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
+  }
+  if (logIsHomeNamePart(value)) return /^\p{Lu}/u.test(core);
+  if (!LOG_HOME_PROSE_RE.test(core) || !/^\p{Lu}/u.test(core)) return false;
+  const next = tokens[index + 1];
+  if (next) {
+    if (LOG_HOME_PROSE_RE.test(logTrailingTokenCore(next.value)) && /^\p{Lu}/u.test(logTrailingTokenCore(next.value))) return false;
+    return logIsTrailingNameToken(tokens, index + 1, delimiterAfter, pathClosed);
+  }
+  return !delimiterAfter || pathClosed;
+};
+const logPathShapedToken = (value: string): boolean => {
+  const slashes = value.match(/[\\/]/g)?.length ?? 0;
+  return slashes > 1 || /[\\/]$/.test(value) || LOG_HOME_DOTTED_PATH_RE.test(value);
+};
+const logPathShapedAt = (tokens: { start: number; end: number; value: string }[], index: number): boolean => {
+  if (logPathShapedToken(tokens[index].value)) return true;
+  for (let ahead = index + 1; ahead < tokens.length; ahead += 1) {
+    const next = tokens[ahead];
+    if (LOG_HOME_PATH_START_RE.test(next.value)) break;
+    if (logPathShapedToken(next.value)) return true;
+    if (!logIsHomeNamePart(next.value)) break;
+  }
+  return false;
+};
+const logClosesWrappedPath = (text: string, start: number, runEnd: number): boolean => {
+  if (runEnd >= text.length) return false;
+  const delimiter = text[runEnd];
+  const before = text.slice(0, start).trimEnd();
+  if (delimiter === "'" || delimiter === '"' || delimiter === "`") return before.endsWith(delimiter);
+  if (delimiter === ")") return before.endsWith("(");
+  if (delimiter === "]") return before.endsWith("[");
+  if (delimiter === "}") return before.endsWith("{");
+  if (delimiter === ">") return before.endsWith("<");
+  return false;
+};
+const logMaskHomePrefixes = (text: string): string => {
+  let out = "";
+  let cursor = 0;
+  const startRe = new RegExp(LOG_HOME_START_RE.source, "gi");
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(text))) {
+    const start = match.index;
+    const before = text.slice(0, start);
+    if (/[A-Za-z0-9_]$/.test(before)) continue;
+    if (!/^file:\/\//i.test(match[0]) && (/:\/$/.test(before) || /:\/\/$/.test(before))) continue;
+    const pos = start + match[0].length;
+    let runEnd = pos;
+    while (runEnd < text.length) {
+      const char = text[runEnd];
+      if (LOG_HOME_DELIM_RE.test(char)) {
+        const inWord = char === "'" && /[A-Za-z0-9]/.test(text[runEnd - 1] ?? "") && /[A-Za-z0-9]/.test(text[runEnd + 1] ?? "");
+        if (!inWord) break;
+      }
+      runEnd += 1;
+    }
+    const tokens: { start: number; end: number; value: string }[] = [];
+    let at = pos;
+    while (at < runEnd) {
+      while (at < runEnd && /[ \t]/.test(text[at])) at += 1;
+      if (at >= runEnd) break;
+      const tokenStart = at;
+      while (at < runEnd && !/[ \t]/.test(text[at])) at += 1;
+      tokens.push({ start: tokenStart, end: at, value: text.slice(tokenStart, at) });
+    }
+    let nameEnd = pos;
+    if (tokens.length) {
+      const first = tokens[0];
+      const firstSlash = first.value.search(/[\\/]/);
+      nameEnd = first.end;
+      if (firstSlash >= 0) {
+        nameEnd = first.start + firstSlash;
+      } else {
+        let contiguousEnd = 0;
+        let attachedEnd = -1;
+        let trailingNames: { firstFileEnd: number; kept: string[]; dropEnd: number } | null = null;
+        const delimiterAfter = runEnd < text.length;
+        const pathClosed = logClosesWrappedPath(text, start, runEnd);
+        for (let index = 1; index < tokens.length; index += 1) {
+          const token = tokens[index];
+          if (LOG_HOME_PATH_START_RE.test(token.value)) break;
+          const slash = token.value.search(/[\\/]/);
+          if (slash > 0) {
+            const prefix = token.value.slice(0, slash);
+            const proseStop = LOG_HOME_PROSE_RE.test(prefix) && LOG_HOME_SLASH_PROSE_RE.test(prefix);
+            const suffix = token.value.slice(slash + 1).split(/[\\/]/)[0];
+            const slashProse = proseStop && LOG_HOME_PROSE_RE.test(suffix);
+            if (LOG_HOME_NAME_RE.test(prefix) && (!proseStop || (!slashProse && logPathShapedAt(tokens, index)))) {
+              attachedEnd = token.start + slash;
+            }
+            break;
+          }
+          if (slash === 0 || !logIsNameWord(tokens, index, delimiterAfter, pathClosed)) {
+            if (slash !== 0 && (logIsFilenameStop(tokens, index) || logIsTrailingDiagnosticToken(token.value))) {
+              const kept = [index];
+              let last = index;
+              for (let ahead = index + 1; ahead < tokens.length; ahead += 1) {
+                const value = tokens[ahead].value;
+                if (logIsTrailingNameToken(tokens, ahead, delimiterAfter, pathClosed)) {
+                  last = ahead;
+                  continue;
+                }
+                if (LOG_HOME_FILENAME_RE.test(value) && !logIsTrailingDottedName(value)
+                  && !LOG_HOME_PATH_START_RE.test(value) && !/[\\/]/.test(value)) {
+                  kept.push(ahead);
+                  last = ahead;
+                  continue;
+                }
+                if (logIsTrailingDiagnosticToken(value)) {
+                  kept.push(ahead);
+                  last = ahead;
+                  continue;
+                }
+                break;
+              }
+              if (last > index) {
+                trailingNames = {
+                  firstFileEnd: token.end,
+                  kept: kept.map((entry) => tokens[entry].value),
+                  dropEnd: tokens[last].end,
+                };
+              }
+            }
+            break;
+          }
+          contiguousEnd = index;
+        }
+        if (attachedEnd >= 0) {
+          nameEnd = attachedEnd;
+        } else if (contiguousEnd > 0) {
+          nameEnd = tokens[contiguousEnd].end;
+        }
+        if (trailingNames) {
+          const rest = trailingNames.kept.slice(1).map((value) => ` ${value}`).join("");
+          out += text.slice(cursor, start) + "~" + text.slice(nameEnd, trailingNames.firstFileEnd) + rest;
+          cursor = trailingNames.dropEnd;
+          startRe.lastIndex = Math.max(trailingNames.dropEnd, pos);
+          continue;
+        }
+      }
+    }
+    out += text.slice(cursor, start) + "~";
+    cursor = nameEnd;
+    startRe.lastIndex = Math.max(nameEnd, pos);
+  }
+  return out + text.slice(cursor);
+};
+const logPathStartIndex = (token: string): number => {
+  for (let index = 0; index < token.length; index += 1) {
+    const rest = token.slice(index);
+    if (/^file:\/\/(?:[A-Za-z]:[\\/]|[\\/])/i.test(rest)) return index;
+    if (/^[A-Za-z]:[\\/]/.test(rest) && (index === 0 || !/[A-Za-z0-9_]$/.test(token.slice(0, index)))) return index;
+    if (rest[0] === "~" && (rest.length === 1 || rest[1] === "/" || rest[1] === "\\")) {
+      const before = token.slice(0, index);
+      if (index === 0 || (!/[A-Za-z0-9_]$/.test(before) && !/[\\/]$/.test(before))) return index;
+    }
+    if (rest[0] === "\\" && rest[1] === "\\") {
+      if (rest[2] !== undefined && rest[2] !== "\\" && rest[2] !== "/") {
+        const before = token.slice(0, index);
+        if (index === 0 || !/[A-Za-z0-9_]$/.test(before)) return index;
+      }
+      continue;
+    }
+    if (rest[0] !== "/" && rest[0] !== "\\") continue;
+    if (rest[1] === "/" || rest[1] === "\\") continue;
+    const before = token.slice(0, index);
+    if (/[A-Za-z0-9_]$/.test(before)) continue;
+    if (/[\\/]$/.test(before)) continue;
+    if (/:\/$/.test(before)) continue;
+    return index;
+  }
+  return -1;
+};
+const logPathComplete = (text: string): boolean => {
+  const core = text.replace(/[)\],;'"]+$/, "");
+  if (/[\\/]$/.test(core) || core === "~") return true;
+  const last = core.split(/[\\/]/).pop() || "";
+  return /\.[A-Za-z0-9_]+(?::\d+(?::\d+)?)?$/.test(last) || /:\d+(?::\d+)?$/.test(last);
+};
+const logQuotesOpen = (text: string): boolean => ["\"", "'", "`"].some((quote) => (text.split(quote).length - 1) % 2 === 1);
+const logMaskPaths = (text: string, keepDir: boolean): string => {
+  const replacePath = (raw: string): string => {
+    const match = /^([\s\S]*?)([)\],;'"]*)$/.exec(raw)!;
+    const body = match[1];
+    const tail = match[2];
+    const short = logShortPath(body);
+    if (!short) return raw;
+    return (keepDir ? short : (short.split("/").pop() || "file")) + tail;
+  };
+  const replaceRun = (body: string): string => {
+    const nextStart = (from: number): number => {
+      for (let pos = from; pos < body.length; pos += 1) {
+        if (!/[,;()\[\]'"]/.test(body[pos])) continue;
+        const rel = logPathStartIndex(body.slice(pos + 1));
+        if (rel >= 0) return pos + 1 + rel;
+      }
+      return -1;
+    };
+    let out = "";
+    let cursor = 0;
+    while (cursor < body.length) {
+      const start = logPathStartIndex(body.slice(cursor));
+      if (start < 0) { out += body.slice(cursor); break; }
+      const at = cursor + start;
+      out += body.slice(cursor, at);
+      const next = nextStart(at + 1);
+      const end = next >= 0 ? next : body.length;
+      out += replacePath(body.slice(at, end));
+      cursor = end;
+    }
+    return out;
+  };
+  const parts = logMaskHomePrefixes(text).split(/(\s+)/);
+  const result: string[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const token = parts[index];
+    if (/^\s*$/.test(token)) { result.push(token); continue; }
+    const start = logPathStartIndex(token);
+    if (start < 0) { result.push(token); continue; }
+    const prefix = token.slice(0, start);
+    let combined = token;
+    while (!logPathComplete(combined) || logQuotesOpen(combined)) {
+      const sep = parts[index + 1];
+      const next = parts[index + 2];
+      if (!next) break;
+      if (!logQuotesOpen(combined)) {
+        if (logPathStartIndex(next) >= 0 || !/(?:[\\/.]|:\d)/.test(next)) break;
+      }
+      combined += sep + next;
+      index += 2;
+    }
+    result.push(prefix + replaceRun(combined.slice(start)));
+  }
+  return result.join("");
+};
+const logNormalizeLocation = (location: string): string => {
+  const loc = noAnsi(location).trim();
+  const suffix = /(:\d+(?::\d+)?)$/.exec(loc)?.[1] ?? "";
+  const bare = suffix ? loc.slice(0, -suffix.length) : loc;
+  const masked = logMaskHomePrefixes(bare);
+  const start = logPathStartIndex(masked);
+  if (start === 0) {
+    const short = logShortPath(masked);
+    if (short) return short + suffix;
+  } else if (start > 0) {
+    return logMaskPaths(masked, false) + suffix;
+  }
+  return masked + suffix;
+};
+const logNormalizeStackLine = (line: string): string => {
+  const text = line.replace(/\s+$/, "");
+  const trimmed = text.trim();
+  let out: string;
+  if (trimmed.startsWith("at ")) {
+    if (trimmed.endsWith(")") && trimmed.lastIndexOf(" (") > 2) {
+      const split = trimmed.lastIndexOf(" (");
+      out = `${trimmed.slice(0, split)} (${logNormalizeLocation(trimmed.slice(split + 2, -1))})`;
+    } else {
+      const match = /^at\s+(?:(async|new)\s+)?(.*)$/.exec(trimmed);
+      out = match ? `at ${match[1] ? `${match[1]} ` : ""}${logNormalizeLocation(match[2])}` : logNormalizeLocation(trimmed);
+    }
+  } else {
+    out = logMaskPaths(trimmed, true);
+  }
+  return out.replace(LOG_UUID_RE, "<id>").replace(LOG_HEX_ID_RE, "<id>").replace(LOG_LONG_NUMBER_RE, "<id>")
+    .replace(/[ \t]+/g, " ").trim();
+};
+const logNormalizeMessage = (value: unknown): string => {
+  let text = noAnsi(value).replace(/\r\n?/g, " ").replace(/\s+/g, " ").trim();
+  text = logMaskPaths(text, false);
+  text = text.replace(LOG_UUID_RE, "<id>").replace(LOG_HEX_ID_RE, "<id>").replace(LOG_LONG_NUMBER_RE, "<id>");
+  return text.replace(/\d+/g, "#").slice(0, 240);
+};
+const logNormalizeStack = (stack: unknown): string => {
+  const raw = noAnsi(stack).replace(/\r\n?/g, "\n").trim();
+  if (!raw) return "";
+  return raw.split("\n").slice(0, 40).map(logNormalizeStackLine).join("\n").slice(0, 4000);
+};
+const logStackFrames = (stack: unknown): string[] => {
+  const lines = noAnsi(stack).replace(/\r\n?/g, "\n").split("\n");
+  const frames: string[] = [];
+  for (const line of lines) {
+    const text = line.trim();
+    if (!text.startsWith("at ")) continue;
+    const body = text.slice(3).trim();
+    let fn = "";
+    let location = body;
+    if (body.endsWith(")") && body.lastIndexOf(" (") >= 0) {
+      const split = body.lastIndexOf(" (");
+      fn = body.slice(0, split).trim();
+      location = body.slice(split + 2, -1).trim();
+    }
+    location = location.replace(/:\d+:\d+$/, "").replace(/:\d+$/, "");
+    const short = logShortPath(logMaskHomePrefixes(location.trim()));
+    const base = short.split("/").pop() || short;
+    const cleanFn = fn.replace(/^(?:async|new)\s+/, "")
+      .replace(LOG_UUID_RE, "#").replace(LOG_HEX_ID_RE, "#").replace(/\d+/g, "#")
+      .replace(/[<>\s]+/g, "").trim();
+    const cleanBase = base.replace(LOG_UUID_RE, "#").replace(LOG_HEX_ID_RE, "#").replace(/\d+/g, "#");
+    frames.push(cleanFn ? `${cleanFn}@${cleanBase}` : cleanBase);
+    if (frames.length >= 3) break;
+  }
+  return frames;
+};
+const logFnv32 = (text: string, seed: number): number => {
+  let hash = seed >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+};
+const logHashHex = (text: string): string => {
+  const left = logFnv32(text, 0x811c9dc5).toString(16).padStart(8, "0");
+  const right = logFnv32(text, 0x9e3779b9).toString(16).padStart(8, "0");
+  return left + right;
+};
+
+function prettyLogRecord(record: Record<string, any>): string {
+  const parts = [
+    record.ts ?? "-", String(record.level ?? "info").toUpperCase().padEnd(5),
+    record.source ?? "-", record.event ?? "-",
+  ];
+  if (record.component && record.component !== record.source) parts.push(`component=${record.component}`);
+  for (const [key, label] of [["space", "space"], ["task_ref", "task"], ["decision_ref", "decision"], ["receipt_ref", "receipt"], ["turn_id", "turn"], ["machine", "machine"]]) {
+    if (record[key]) parts.push(`${label}=${record[key]}`);
+  }
+  if (record.error_class) parts.push(`error=${record.error_class}`);
+  parts.push(`fp=${record.fingerprint ?? "-"}`);
+  if (record.msg) parts.push(String(record.msg).replace(/\s+/g, " "));
+  return noAnsi(parts.join(" "));
+}
+
+function prettyCrashGroup(group: Record<string, any>): string {
+  return noAnsi([
+    group.last_seen ?? "-", `x${group.count}`,
+    `first_seen=${group.first_seen ?? "-"}`, `last_seen=${group.last_seen ?? "-"}`,
+    group.error_class ?? "-", group.component ?? "-", `fp=${group.fingerprint}`,
+    String(group.msg ?? "").replace(/\s+/g, " "),
+  ].join(" "));
+}
+
+async function logCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  if (args[0] === "write") {
+    const { flags } = parseArgs(args.slice(1), { value: ["--root", "--state-dir", "--json", "--jsonl"] });
+    const records: Record<string, any>[] = [];
+    if (text(flags, "json") !== undefined) {
+      let parsed: any;
+      try { parsed = JSON.parse(text(flags, "json") as string); } catch { throw new UsageError("--json is not valid JSON"); }
+      if (Array.isArray(parsed)) records.push(...parsed);
+      else records.push(parsed);
+    }
+    if (text(flags, "jsonl") !== undefined) {
+      const file = text(flags, "jsonl") as string;
+      const raw = file === "-" ? await stdinText() : existsSync(file) ? readFileSync(file, "utf8") : (() => { throw new InstallError(`log file not found: ${file}`); })();
+      for (const line of raw.split("\n")) {
+        if (!line.trim()) continue;
+        try { records.push(JSON.parse(line)); } catch { throw new UsageError(`--jsonl contains a line that is not JSON: ${line.slice(0, 80)}`); }
+      }
+    }
+    if (text(flags, "json") === undefined && text(flags, "jsonl") === undefined) {
+      throw new UsageError("collie log write takes --json '<record>' or --jsonl <file>");
+    }
+    for (const record of records) {
+      if (!record || typeof record !== "object" || Array.isArray(record)) throw new UsageError("log records must be JSON objects");
+    }
+    const rootDir = rootOf(flags);
+    const stateDirPath = stateDir(rootDir, text(flags, "state-dir") ?? state);
+    const core = await loadLogCore(rootDir);
+    const prepared = records.map((record) => prepareLogRecord(record, rootDir, core));
+    let destination: "service" | "incoming" = "service";
+    let files: string[] | null = null;
+    try {
+      const base = apiBase(rootDir, text(flags, "state-dir") ?? state);
+      let response: Response;
+      try {
+        response = await fetch(`${base}/log/write`, {
+          method: "POST", headers: { connection: "close", "content-type": "application/json" },
+          body: JSON.stringify({ records: prepared }),
+        });
+      } catch (error) {
+        throw new InstallError(`can't reach collie service: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const raw = await response.text();
+      let data: any = {};
+      try { data = JSON.parse(raw || "{}"); } catch { /* not JSON */ }
+      if (response.status !== 200) {
+        const message = String(data?.error ?? `collie service returned ${response.status}`);
+        throw new InstallError(response.status === 400 ? message : `can't reach collie service: ${message}`);
+      }
+      if (Array.isArray(data?.files)) files = data.files;
+    } catch (error) {
+      if (!(error instanceof InstallError) || !/^(can't reach collie service|collie service is not running|the collie API address)/.test(error.message)) throw error;
+      destination = "incoming";
+      files = writeLogIncoming(stateDirPath, prepared);
+    }
+    printJson({ written: prepared.length, destination, ...(files ? { files } : {}) });
+    return 0;
+  }
+  const { flags } = parseArgs(args, { value: ["--root", "--state-dir", "--since"], boolean: ["--json", "--crashes", "--pretty"] });
+  const cutoff = logWindow(text(flags, "since"));
+  const stateDirPath = stateDir(rootOf(flags), text(flags, "state-dir") ?? state);
+  const records = readLogRecords(join(stateDirPath, "logs"), cutoff);
+  const output = flags.crashes ? crashGroups(records) : records;
+  for (const item of output) {
+    say(`${flags.pretty ? (flags.crashes ? prettyCrashGroup(item) : prettyLogRecord(item)) : JSON.stringify(item)}\n`);
+  }
+  return 0;
+}
+
 async function machineCommand(root: string, args: string[]): Promise<number> {
   const sub = args[0];
   if (sub === "sync") return sayText(args, await post(root, "/machines", { argv: ["sync", ...args.slice(1)] }));
@@ -672,6 +1461,8 @@ Collie's surface — the assistant's and the person's commands; skills/cli/SKILL
   artifact     publish list show export remove
   alert        send
   feedback     send
+  log          [--since <window>] [--crashes] [--json] [--pretty]
+               write --json '<record>' | --jsonl <file>
   secret       ask run list set rm
   role         list reload
 
@@ -747,6 +1538,7 @@ async function main(argv: string[]): Promise<number> {
     case "autopilot": return autopilotCommand(homedir(), rest);
     case "alert": return alertCommand(homedir(), rest);
     case "feedback": return feedbackCommand(homedir(), rest);
+    case "log": return logCommand(homedir(), undefined, rest);
     case "api": {
       const { flags, rest: words } = leading(rest, ["--root", "--state-dir"]);
       const [method, route, ...more] = words;

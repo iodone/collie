@@ -27,7 +27,9 @@ function mine() {
   return a && w && a.terminal === (w.terminal ?? null) && (w.terminal || a.ref === w.task) ? a : null;
 }
 
-export default class CollieArtifacts extends View {
+import { guardView } from "./lib/log.js";
+
+class CollieArtifacts extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     // The viewer's toolbar (bar.js): its versions, Mark up.
@@ -146,3 +148,5 @@ export default class CollieArtifacts extends View {
       .children(a.list.map((x, i) => this.row(t, x, a.ref, a.machine, i))));
   }
 }
+
+export default guardView(CollieArtifacts, "collie-artifacts");

@@ -62,6 +62,7 @@ import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from ".
 import { dayLabel, dayOf } from "./days.js";
 import { LABELS } from "./core/labels.js";
 import Inbox from "./inbox.js";
+import { guardView } from "./lib/log.js";
 
 // One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
@@ -4153,7 +4154,7 @@ class Chat extends View {
 
 /** One mod, two shells: the Inbox workbench (a layout block with props.view) and the chat itself.
  *  The chat is this class; an Inbox block is answered by the Inbox view it holds. */
-export default class Collie extends Chat {
+class Collie extends Chat {
   init(_props, cx) {
     if (!(_props?.view ?? props()?.view)) return super.init(_props, cx);
     this.inbox = new Inbox();
@@ -4164,3 +4165,5 @@ export default class Collie extends Chat {
     return this.inbox ? this.inbox.render(cx) : super.render(cx);
   }
 }
+
+export default guardView(Collie, "collie-chat");

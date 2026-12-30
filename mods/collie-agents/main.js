@@ -108,7 +108,9 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-export default class Agents extends View {
+import { guardView } from "./lib/log.js";
+
+class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
@@ -534,3 +536,5 @@ export default class Agents extends View {
       );
   }
 }
+
+export default guardView(Agents, "collie-agents");

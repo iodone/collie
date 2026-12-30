@@ -110,6 +110,7 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
       ["/task/tick", () => service.tickTasks()],
       ["/task/switch", (input) => service.switchTask(input)],
       ["/artifact", (input) => service.artifactCommand(input.argv, input.cwd, input.env)],
+      ["/log/write", (input) => service.writeLog(input)],
       ["/v1/collaboration/reload", () => service.reloadCollaboration()],
       ["/settings/workspace/write", (input) => service.writeWorkspaceSetting(input)],
     ]),

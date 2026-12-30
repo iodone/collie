@@ -90,6 +90,10 @@ import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 import {
+  DEFAULT_MAX_BYTES as LOG_DEFAULT_MAX_BYTES, appendRecord, createLogger, installCrashHandlers, logFileFor, mergeIncoming,
+  normalizeRecord, rotateLogs, type Logger,
+} from "./log.ts";
+import {
   DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeAssistantRunner, NOTIFY_KEYS, POLICY_MAX,
   resolveAssistant, resolveMachine, resolveNotify, resolvePolicy, resolveRoleRunner, resolveTaskStore, setAssistantRunner,
   setMachineKey, setNotifyKey, setPolicy, setRoleRunner, setTaskStoreKey, TASK_STORE_KEYS,
@@ -157,6 +161,11 @@ export interface CollieServiceOptions {
   machine?: { health?: () => Json | null };
   /** The task store the ported task layer reads; without it a task command says it has none. */
   taskStore?: { dir?: string };
+  /** The log sink's per-file size cap in bytes; an env override or 2 MiB by default. */
+  log?: { maxBytes?: number };
+  /** The logger the service writes through. The entry point builds it before the service exists
+   *  and installs the crash handlers on it, so a crash while starting up is captured too. */
+  logger?: Logger;
 }
 
 export class CollieService {
@@ -175,6 +184,9 @@ export class CollieService {
   spacesAt = 0;
   /** Where this service's API listens, once it has started; null when it has not. */
   listener: { host: string; port: number } | null = null;
+  /** The service's own log sink: every record carries source=service and the fixed keys. */
+  readonly log: Logger;
+  readonly #logMaxBytes: number;
   /** What the last check said about each connection and each repository, kept for the page. */
   #checks: { connections: Record<string, ConnectionCheck>; repos: Record<string, Check> } = { connections: {}, repos: {} };
   #checksAt = 0;
@@ -191,6 +203,9 @@ export class CollieService {
   constructor(options: CollieServiceOptions) {
     this.#options = options;
     this.stateDir = resolve(options.stateDir);
+    this.log = options.logger ?? createLogger(this.stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
+    const configuredMax = Number(process.env.COLLIE_LOG_MAX_BYTES);
+    this.#logMaxBytes = options.log?.maxBytes ?? (Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : LOG_DEFAULT_MAX_BYTES);
     this.configDir = resolve(options.configDir ?? join(homedir(), ".config", "collie"));
     this.collaboration = options.collaboration ?? new CollaborationRegistry(this.configDir);
     // A Space is its id; several Spaces may share one folder. Collie's own workspaces.json is a
@@ -1045,9 +1060,66 @@ export class CollieService {
     });
     return {
       root: this.stateDir,
+      logs: join(this.stateDir, "logs", "service.jsonl"),
       service: { running: true, pid: process.pid, state_dir: this.stateDir },
       core, app, assistants,
     };
+  }
+
+  /** `collie log write`: normalize and append records to the sink; returns how many and where. */
+  writeLog(input: Json): Json {
+    const list: Json[] = Array.isArray(input?.records) ? input.records : Array.isArray(input) ? input : [input];
+    const files = new Set<string>();
+    let written = 0;
+    for (const item of list) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("log records must be JSON objects");
+      const source = typeof item.source === "string" && item.source ? item.source : "service";
+      const record = normalizeRecord(item, { source, surface: item.surface ?? "cli" });
+      appendRecord(this.stateDir, record);
+      files.add(logFileFor(record));
+      written += 1;
+    }
+    return { written, files: [...files] };
+  }
+
+  /** Startup self-check: herdr-app status `errors` become crash records. Each startup records the
+   *  errors reported at that moment (repeats across restarts are separate occurrences). */
+  async selfCheck(): Promise<Json> {
+    const app = await this.#runtimeJson("herdr-app", ["status"]).catch(() => null);
+    const raw = app?.errors;
+    const errors: Json[] = [];
+    const add = (value: any, mod?: string): void => {
+      if (value === null || value === undefined) return;
+      if (Array.isArray(value)) { for (const item of value) add(item, mod); return; }
+      if (mod === undefined) { errors.push(value); return; }
+      errors.push(value && typeof value === "object" ? { mod, ...(value as Json) } : { mod, error: value });
+    };
+    if (Array.isArray(raw)) for (const item of raw) add(item);
+    else if (typeof raw === "string" && raw.trim()) add(raw);
+    else if (raw && typeof raw === "object") for (const [mod, error] of Object.entries(raw as Json)) add(error, mod);
+    let recorded = 0;
+    for (const error of errors) {
+      if (error === null || error === undefined || (typeof error === "string" && !error.trim())) continue;
+      let payload: Json;
+      if (error && typeof error === "object") {
+        const item = error as Json;
+        const message = item.message ?? item.error ?? item.msg;
+        payload = {
+          ...item,
+          error: item,
+          msg: typeof message === "string" ? message : message !== undefined && message !== null ? String(message) : JSON.stringify(item),
+          event: "herdr-app.mod_error",
+          source: "crash",
+          component: "herdr-app",
+          surface: "window",
+        };
+      } else {
+        payload = { error: String(error), msg: String(error), event: "herdr-app.mod_error", source: "crash", component: "herdr-app", surface: "window" };
+      }
+      this.log.record(payload);
+      recorded += 1;
+    }
+    return { errors: errors.length, recorded };
   }
 
   /** A backup round, now (`collie service backup`): the folder it saved, or null when nothing changed. */
@@ -1723,7 +1795,7 @@ export class CollieService {
       } catch (error) {
         // The lane stays re-armed: closing it with a cooldown lets the next tick try again instead
         // of leaving the object silent forever.
-        console.error(`collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}`);
+        this.log.error("lane.rejudge_failed", { msg: `collie lane ${lane.laneKey} re-judgment failed: ${error instanceof Error ? error.message : error}` }, error);
         this.ingress.completeLane(lane.laneKey, this.#at(), LANE_COOLDOWN_MS, true);
       }
     }
@@ -2248,7 +2320,7 @@ export class CollieService {
     try {
       return { ...result, rejudged: await this.#flushDueLanes() };
     } catch (error) {
-      console.error(`collie lane flush failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.log.error("tick.lane_flush_failed", { msg: `collie lane flush failed: ${error instanceof Error ? error.message : String(error)}` }, error);
       return { ...result, rejudged: 0 };
     } finally {
       this.#lanesFlushing = false;
@@ -2256,6 +2328,11 @@ export class CollieService {
   }
 
   async #tickOnce(): Promise<Json> {
+    // The log sink's own pass: spooled records from a service-down period join the JSONL files, and
+    // any file past its size cap rotates. Both are cheap and belong on the existing tick.
+    try { mergeIncoming(this.stateDir); } catch (error) {
+      this.log.error("logs.merge_failed", { msg: `collie log merge failed: ${error instanceof Error ? error.message : error}` }, error);
+    }
     // What the Settings page says about a connection and a repository is the checks: the tick keeps
     // them current (one round per five minutes) and rewrites the snapshot the page reads when one
     // ran. In the background: a provider that answers slowly must not hold the tick.
@@ -2277,24 +2354,24 @@ export class CollieService {
       await revivePass({
         root: pass.root, now: pass.now, run: pass.run, home: pass.home, report,
         machine: machineOf(pass.settings, process.env),
-      }).catch((error) => console.error(`collie revive failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.revive_failed", { msg: `collie revive failed: ${error instanceof Error ? error.message : error}` }, error));
       await retryPass({
         ...pass, machine: machineOf(pass.settings, process.env),
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
-      }).catch((error) => console.error(`collie retry failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.retry_failed", { msg: `collie retry failed: ${error instanceof Error ? error.message : error}` }, error));
       await newsPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report, settings: pass.settings })
-        .catch((error) => console.error(`collie news failed: ${error instanceof Error ? error.message : error}`));
+        .catch((error) => this.log.error("tick.news_failed", { msg: `collie news failed: ${error instanceof Error ? error.message : error}` }, error));
       await autopilotPass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
-      }).catch((error) => console.error(`collie autopilot failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.autopilot_failed", { msg: `collie autopilot failed: ${error instanceof Error ? error.message : error}` }, error));
       // The reach map, refreshed in the background: the round never waits on another machine.
       machinesPass({ root: pass.root, now: pass.now, run: pass.run, home: pass.home, report });
       await homePass({
         root: pass.root, cfg: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         appHome: join(pass.home, ".config", "herdr-app"),
         worktrees: process.env.COLLIE_WORKTREES ?? join(pass.home, ".local", "share", "collie", "worktrees"),
-      }).catch((error) => console.error(`collie home failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.home_failed", { msg: `collie home failed: ${error instanceof Error ? error.message : error}` }, error));
       await automationsRound({
         root: pass.root, settings: pass.settings, now: pass.now, run: pass.run, home: pass.home, report,
         onFire: (request: FireRequest) => this.#fireAutomation(request),
@@ -2302,22 +2379,22 @@ export class CollieService {
         machine: machineOf(pass.settings, process.env),
         templates: process.env.COLLIE_TASK_TEMPLATES ?? join(process.env.HOME ?? "", ".config", "herdr-core", "templates"),
         worktreesRoot: process.env.COLLIE_WORKTREES ?? join(process.env.HOME ?? "", ".local", "share", "collie", "worktrees"),
-      }).catch((error) => console.error(`collie automations failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.automations_failed", { msg: `collie automations failed: ${error instanceof Error ? error.message : error}` }, error));
       await backupPass({
         appHome: join(process.env.HOME ?? "", ".config", "herdr-app"), now: pass.now, run: pass.run, report,
         sh: defaultSh, notReal: notReal(), db: this.db,
-      }).catch((error) => console.error(`collie backup failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.backup_failed", { msg: `collie backup failed: ${error instanceof Error ? error.message : error}` }, error));
       for (const pass_ of [endDonePass, lostLogsPass, archivePass]) {
-        await pass_.call(null, pass).catch((error) => console.error(`collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}`));
+        await pass_.call(null, pass).catch((error) => this.log.error("tick.pass_failed", { msg: `collie ${pass_.name} failed: ${error instanceof Error ? error.message : error}` }, error));
       }
       await stopSchedulerPass({ run: pass.run, report })
-        .catch((error) => console.error(`collie scheduler stop failed: ${error instanceof Error ? error.message : error}`));
+        .catch((error) => this.log.error("tick.scheduler_stop_failed", { msg: `collie scheduler stop failed: ${error instanceof Error ? error.message : error}` }, error));
       await memoryGuard({ ...pass, storeDir: pass.root.dir })
-        .catch((error) => console.error(`collie memory guard failed: ${error instanceof Error ? error.message : error}`));
+        .catch((error) => this.log.error("tick.memory_guard_failed", { msg: `collie memory guard failed: ${error instanceof Error ? error.message : error}` }, error));
       await browserPass({
         home: pass.home, settings: pass.settings, now: pass.now, run: pass.run, report,
         taskRoot: storeRoot(this.#options.taskStore.dir, this.db),
-      }).catch((error) => console.error(`collie browser pass failed: ${error instanceof Error ? error.message : error}`));
+      }).catch((error) => this.log.error("tick.browser_failed", { msg: `collie browser pass failed: ${error instanceof Error ? error.message : error}` }, error));
     }
     // Nothing else in a pass: every step above is the service's own.
     const result: Json = {};
@@ -2335,21 +2412,24 @@ export class CollieService {
     // task layer. One machine that cannot answer does not stop the pass.
     for (const machine of machines) {
       await this.#run()("hc", ["exec", "--on", machine, "--", "collie", "service", "tick"]).catch((error) => {
-        console.error(`collie remote tick failed on ${machine}: ${error instanceof Error ? error.message : error}`);
+        this.log.error("tick.remote_failed", { machine, msg: `collie remote tick failed on ${machine}: ${error instanceof Error ? error.message : error}` }, error);
       });
     }
     // Reaping must never keep receipts from being reconciled.
     const reaped = await this.reapOrphanTerminals(live).catch((error) => {
-      console.error(`collie orphan reap failed: ${error instanceof Error ? error.message : error}`);
+      this.log.error("tick.orphan_reap_failed", { msg: `collie orphan reap failed: ${error instanceof Error ? error.message : error}` }, error);
       return [] as string[];
     });
     await this.reconcileReadyReceipts().catch((error) => {
-      console.error(`collie receipt reconcile failed: ${error instanceof Error ? error.message : error}`);
+      this.log.error("tick.receipt_reconcile_failed", { msg: `collie receipt reconcile failed: ${error instanceof Error ? error.message : error}` }, error);
     });
     const swept = await this.sweepUnansweredReplies().catch((error) => {
-      console.error(`collie reply sweep failed: ${error instanceof Error ? error.message : error}`);
+      this.log.error("tick.reply_sweep_failed", { msg: `collie reply sweep failed: ${error instanceof Error ? error.message : error}` }, error);
       return [] as string[];
     });
+    try { rotateLogs(this.stateDir, this.#logMaxBytes); } catch (error) {
+      this.log.error("logs.rotate_failed", { msg: `collie log rotate failed: ${error instanceof Error ? error.message : error}` }, error);
+    }
     return { ...result, ...report, reaped, swept };
   }
 
@@ -2699,7 +2779,7 @@ export class CollieService {
           const wait = Math.min(REPLY_SWEEP_BACKOFF_MS * 2 ** (failures - 1), REPLY_SWEEP_BACKOFF_MAX_MS);
           const at = (this.#options.now ?? (() => new Date()))().getTime();
           this.#sweepBackoff.set(saved.id, { failures, nextAt: at + wait });
-          console.error(`collie reply sweep failed (try ${failures}): ${error instanceof Error ? error.message : error}`);
+          this.log.error("reply.sweep_failed", { msg: `collie reply sweep failed (try ${failures}): ${error instanceof Error ? error.message : error}` }, error);
         } finally {
           this.#sweeping.delete(saved.id);
         }
@@ -2774,7 +2854,7 @@ export class CollieService {
   #proofRequiredFor(taskRef: string): string[] {
     const spawn = this.#spawnDecisionOf(taskRef)?.actions?.find((action: Json) => action.kind === "spawn_task")?.spawn;
     const { kept, dropped } = derivableAnchors((Array.isArray(spawn?.proof_required) ? spawn.proof_required : []).map(String));
-    if (dropped.length) console.error(`collie ${taskRef}: proof anchors Collie cannot derive are not asked for: ${dropped.join("、")}`);
+    if (dropped.length) this.log.warn("task.proof_anchors_dropped", { task_ref: taskRef, msg: `collie ${taskRef}: proof anchors Collie cannot derive are not asked for: ${dropped.join("、")}` });
     return kept;
   }
 
@@ -2834,7 +2914,7 @@ export class CollieService {
             run: this.#run(),
           });
         } catch (error) {
-          console.error(`collie agent release failed: ${error instanceof Error ? error.message : error}`);
+          this.log.error("agent.release_failed", { msg: `collie agent release failed: ${error instanceof Error ? error.message : error}` }, error);
         }
         // A review that did not pass ends here: its verdict is the delivery, and nobody waits on a
         // person for a round that is already answered. A pass stays ready for the person to accept.
@@ -2850,7 +2930,7 @@ export class CollieService {
               run: this.#run(),
             });
           } catch (error) {
-            console.error(`collie review close failed: ${error instanceof Error ? error.message : error}`);
+            this.log.error("review.close_failed", { msg: `collie review close failed: ${error instanceof Error ? error.message : error}` }, error);
           }
         }
       }
@@ -2921,19 +3001,39 @@ export class CollieService {
   }
 }
 
+/** The state directory in force: a non-blank COLLIE_STATE_DIR/HERDR_INBOX_STATE with `~` expanded. */
+export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
+  const chosen = env.COLLIE_STATE_DIR || env.HERDR_INBOX_STATE;
+  if (!chosen) return join(homedir(), ".local", "state", "collie");
+  const expanded = chosen === "~" ? homedir() : chosen.startsWith("~/") ? join(homedir(), chosen.slice(2)) : chosen;
+  return resolve(expanded);
+}
+
 if (import.meta.main) {
-  const stateDir = process.env.HERDR_INBOX_STATE ?? join(homedir(), ".local", "state", "collie");
+  const stateDir = resolveStateDir();
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
   const configDir = join(homedir(), ".config", "collie");
   const assistantPath = join(configDir, "assistant.json");
-  const service = new CollieService({
-    stateDir,
-    configDir,
-    ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
-    assistant: { settingsPath: assistantPath },
-    taskStore: { dir: process.env.COLLIE_TASK_STORE },
-  });
-  await service.refreshSpaces(true).catch((error) => console.error(`collie spaces refresh failed: ${error instanceof Error ? error.message : error}`));
+  // Crash capture goes live before anything that can throw: reading the ruleset and constructing
+  // the service are exactly the startup failures that should leave a crash record.
+  const log = createLogger(stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
+  installCrashHandlers(log);
+  let service: CollieService;
+  try {
+    service = new CollieService({
+      stateDir,
+      configDir,
+      logger: log,
+      ruleset: JSON.parse(readFileSync(rulesetPath, "utf8")),
+      assistant: { settingsPath: assistantPath },
+      taskStore: { dir: process.env.COLLIE_TASK_STORE },
+    });
+  } catch (error) {
+    log.crash("startup_failed", error, { level: "fatal", component: "service" });
+    process.stderr.write(`collie service failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+  await service.refreshSpaces(true).catch((error) => service.log.error("service.spaces_refresh_failed", { msg: `collie spaces refresh failed: ${error instanceof Error ? error.message : error}` }, error));
   // One HTTP API for everything: the CLI's command routes and the ingress route. The service
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
   // address this process does not own would send every command to whatever does.
@@ -2941,7 +3041,9 @@ if (import.meta.main) {
   const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
   const api = startApiServer(service, apiPort, apiHost);
   api.once("error", (error: Error) => {
-    console.error(`collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`);
+    const message = `collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`;
+    service.log.error("service.api_listen_failed", { msg: message }, error);
+    process.stderr.write(`${message}\n`);
     process.exit(1);
   });
   await new Promise<void>((listening) => api.once("listening", () => listening()));
@@ -2952,32 +3054,35 @@ if (import.meta.main) {
   try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
   writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
   if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
-    console.error(`collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front`);
+    service.log.warn("service.api_exposed", { msg: `collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front` });
   }
-  console.error(`collie API listening on http://${apiHost}:${boundPort}`);
+  service.log.info("service.api_listening", { msg: `collie API listening on http://${apiHost}:${boundPort}` });
+  // The startup self-check runs off the startup path: `herdr-app status` has a 60 s timeout and
+  // must not hold the API's first listen. Its records land in crashes.jsonl when it answers.
+  void service.selfCheck().catch((error) => service.log.error("service.self_check_failed", { msg: `collie self-check failed: ${error instanceof Error ? error.message : error}` }, error));
   const incoming = join(stateDir, "incoming");
   let draining = false;
   const drain = async () => {
     if (draining) return;
     draining = true;
     try { await service.drain(incoming); }
-    catch (error) { console.error("collie intake failed:", error instanceof Error ? error.message : error); }
+    catch (error) { service.log.error("service.intake_failed", { msg: `collie intake failed: ${error instanceof Error ? error.message : error}` }, error); }
     finally { draining = false; }
   };
   await drain();
-  await service.tickTasks().catch((error) => console.error(`collie first tick failed: ${error instanceof Error ? error.message : error}`));
+  await service.tickTasks().catch((error) => service.log.error("service.first_tick_failed", { msg: `collie first tick failed: ${error instanceof Error ? error.message : error}` }, error));
   // A pass slower than its interval must finish before the next one starts: two ticks open the
   // same stores and fight over their writes instead of making progress.
   let ticking = false;
   const tick = () => {
     if (ticking) return;
     ticking = true;
-    void service.tickTasks().catch((error) => console.error(`collie task tick failed: ${error}`))
+    void service.tickTasks().catch((error) => service.log.error("tick.failed", { msg: `collie task tick failed: ${error}` }, error))
       .finally(() => { ticking = false; });
   };
   setInterval(tick, 15_000);
   // Herdr is the source of Spaces; keep Collie's mirror in step without a restart.
-  setInterval(() => { service.refreshSpaces().catch((error) => console.error(`collie spaces refresh failed: ${error instanceof Error ? error.message : error}`)); }, 15_000);
+  setInterval(() => { service.refreshSpaces().catch((error) => service.log.error("service.spaces_refresh_failed", { msg: `collie spaces refresh failed: ${error instanceof Error ? error.message : error}` }, error)); }, 15_000);
   // External events are read, never pushed: a source that is due is polled on the service's own
   // clock, in the background — a provider that answers slowly must not hold anything else. It is
   // not part of the tick: a tick is what a test drives, and a poll reaches a provider.
@@ -2985,7 +3090,7 @@ if (import.meta.main) {
   const poll = () => {
     if (polling) return;
     polling = true;
-    void service.pollSources().catch((error) => console.error(`collie source poll failed: ${error instanceof Error ? error.message : error}`))
+    void service.pollSources().catch((error) => service.log.error("service.source_poll_failed", { msg: `collie source poll failed: ${error instanceof Error ? error.message : error}` }, error))
       .finally(() => { polling = false; });
   };
   poll();
@@ -2994,10 +3099,11 @@ if (import.meta.main) {
   const watch = () => {
     if (watching) return;
     watching = true;
-    void service.watchTasks().catch((error) => console.error(`collie agent watch failed: ${error}`))
+    void service.watchTasks().catch((error) => service.log.error("service.agent_watch_failed", { msg: `collie agent watch failed: ${error}` }, error))
       .finally(() => { watching = false; });
   };
   setInterval(watch, 3_000);
   setInterval(drain, 1000);
-  console.error(`collie service ready: ${incoming}`);
+  service.log.info("service.ready", { msg: `collie service ready: ${incoming}` });
+  process.stderr.write(`collie service ready: ${incoming}\n`);
 }
