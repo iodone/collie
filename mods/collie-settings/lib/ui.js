@@ -26,15 +26,23 @@ export const onStatus = () => status("onStatus");
 // Every word a mod draws goes through this: a TextView, so it can be selected and copied.
 // A TextView does not inherit its parent's colour, so the colour is always passed.
 let textSeq = 0;
+// Clickable labels stay non-selectable until the pointer has been held (collie-chat arms this
+// after 400ms): a click must not drop a text caret, while holding enters text selection.
+let selectArmed = true;
+export function setSelectArmed(value) { selectArmed = Boolean(value); }
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
 // Every word a mod draws is a selectable TextView by default: users expect to drag-select any
 // visible text and copy it with Cmd+C. Callers may still pass `select: false` for a control
 // whose text must not take selection (none currently do).
-export function copyable(value, { size = TEXT.label, color = null, mono = false, select = true } = {}) {
+export function copyable(value, { size = TEXT.label, color = null, mono = false, select = true, control = false } = {}) {
   if (typeof value !== "string") return value;
+  const on = control ? selectArmed : select;
   let el = TextView.html(`ui-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
-    .selectable(select).cursor_default().text_size(size);
+    .selectable(on).text_size(size);
+  // A clickable control's own label inherits the parent's hand cursor until selection is armed;
+  // ordinary text keeps the default arrow cursor.
+  if (control) { if (on) el = el.cursor_text(); } else el = el.cursor_default();
   if (color) el = el.text_color(color);
   return mono ? el.font_family("JetBrains Mono") : el;
 }
@@ -92,7 +100,7 @@ export function button(id, label, { kind = "secondary", size = "sm", icon = null
     .when(disabled, (el) => el.opacity(0.5))
     .when(live, (el) => el.cursor_pointer().on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); }))
     .when(Boolean(icon), (el) => el.child(svg(icon).size(iconSize).flex_none()))
-    .child(copyable(label, { size: lg ? TEXT.body : TEXT.label, color }));
+    .child(copyable(label, { size: lg ? TEXT.body : TEXT.label, color, control: true }));
 }
 
 // A quiet text link (card headers, "Show all"): muted, foreground on hover, sized to its words.
@@ -101,7 +109,7 @@ export function link(id, label, onClick) {
   return div().id(id).flex_none().whitespace_nowrap().text_size(TEXT.label).text_color(t.muted).cursor_pointer()
     .hover((s) => s.text_color(t.foreground))
     .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); })
-    .child(copyable(label, { size: TEXT.label, color: t.muted }));
+    .child(copyable(label, { size: TEXT.label, color: t.muted, control: true }));
 }
 
 // Switch ---------------------------------------------------------------------
@@ -140,7 +148,7 @@ export function segmented(id, options, value, onPick, { size = "sm", disabled = 
         .when(!on && !o?.disabled, (el) => el.text_color(t.muted))
         .when(!on && !off, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))
           .on_click((e, cx) => { cx.stop_propagation(); onPick(v, e, cx); cx.notify(); }))
-        .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : o?.disabled ? t.dim : t.muted }));
+        .child(copyable(label, { size: TEXT.label, color: on ? t.foreground : o?.disabled ? t.dim : t.muted, control: true }));
     }));
 }
 
@@ -157,8 +165,8 @@ export function menuRow(id, label, { icon = null, hint = null, check = null, dan
       .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); cx.notify(); }))
     .child(div().size(16).flex_none().flex().items_center().justify_center()
       .when(Boolean(icon), (el) => el.child(svg(icon).size(16).text_color(danger ? red() : t.muted))))
-    .child(div().flex_1().min_w(0).truncate().child(copyable(label, { size: TEXT.body, color: disabled ? t.dim : danger ? red() : t.foreground })))
-    .when(Boolean(hint), (el) => el.child(div().flex_none().pl(8).text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { size: TEXT.label, color: t.dim }))))
+    .child(div().flex_1().min_w(0).truncate().child(copyable(label, { size: TEXT.body, color: disabled ? t.dim : danger ? red() : t.foreground, control: true })))
+    .when(Boolean(hint), (el) => el.child(div().flex_none().pl(8).text_size(TEXT.label).text_color(t.dim).child(copyable(hint, { size: TEXT.label, color: t.dim, control: true }))))
     .when(check !== null, (el) => el.child(div().size(16).flex_none()
       .when(check, (el) => el.child(svg("mods/collie-chrome/check.svg").size(16).text_color(t.foreground)))));
 }
