@@ -90,6 +90,8 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 - 未满 400ms 就移动超过 8px 视为取消点击，不进入选择；长按后松手也不触发点击。
 - 拖选文字不应触发整行点击；可选中任意单个字符，不按词或整块预选。
 - 正文文本（Chat 正文、Detail 字段值、Receipt 正文等）不需要长按，直接拖选；所有只读文本与按钮/标签/列表项遵循同一复制规则。
+- Inbox 是 layout block，不改变 Herdr 的 focused pane；任意 Inbox 左键按下必须调用 `holdKeys("tasks")`，Chat 的定时回焦在触发时必须再次检查 `keyboard.holder`，不得把焦点从 Inbox 抢回左侧 Chat/composer。
+- 长按 400ms 的 `cx.notify()` 只为可点击控件触发；普通内容文本（如 Task 标题）按下与长按都不得重渲染替换当前 TextView。
 
 ## 9. Do / Don't
 

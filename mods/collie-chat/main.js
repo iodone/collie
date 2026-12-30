@@ -4009,8 +4009,10 @@ class Chat extends View {
     // Herdr settles pane focus a moment later, so ask again after it (as the help mod does).
     // The box also comes back after a notice (opening, restarting): it gets the keyboard then too.
     const showsBox = Boolean(this.addr) && this.phase === "ready";
-    // Focus moves only outside render: from a timer callback right after it.
-    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox)) { cx.timer.after(0, () => this.box.focus()); cx.timer.after(600, () => this.box.focus()); }
+    // Focus moves only outside render: from a timer callback right after it. Re-check the
+    // keyboard holder when the timer fires: Inbox may have taken the keyboard in between.
+    const focusBox = () => { if (!keysElsewhere(shared(KEY_HOLDER), this.areaKey())) this.box.focus(); };
+    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox)) { cx.timer.after(0, focusBox); cx.timer.after(600, focusBox); }
     // The pane focused again (a command, a click on its header) can leave the box without the
     // keyboard: give it back, unless the person just pressed something inside the chat.
     // Not while the keyboard is somewhere else in the window that isn't a pane (#633): a thread's chat or the
@@ -4019,7 +4021,7 @@ class Chat extends View {
       && !keysElsewhere(shared(KEY_HOLDER), this.areaKey())
       && Date.now() - (this.refocusAt ?? 0) > 1000) {
       this.refocusAt = Date.now();
-      cx.timer.after(0, () => this.box.focus());
+      cx.timer.after(0, focusBox);
     }
     this.wasFocused = paneFocused;
     this.hadBox = showsBox;
