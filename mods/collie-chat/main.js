@@ -1893,6 +1893,28 @@ class Chat extends View {
 
   // ---- tasks (#4) -----------------------------------------------------------------------------
 
+  // Open a task mentioned in the chat in the Inbox's Detail page.
+  openTask(k, cx) {
+    const ref = taskRef(k);
+    if (!ref) return;
+    const space = k.space ?? focused()?.space ?? spaces().find((s) => s.active)?.id ?? null;
+    const owner = spaces().find((s) => s.id === space);
+    if (owner && !owner.active) run("space.select", { id: space });
+    const target = { ...k, ref };
+    const work = {
+      id: ref, task_ref: ref, title: k.title ?? ref, why: k.why ?? null,
+      space, task: k, playbook: k.playbook ?? null, request_id: null,
+    };
+    setShared("collie.item", { work, target, receipt: null, space, at: Date.now() });
+    setShared("collie.item.agent", null);
+    setShared("tasks.thread.receipt", null);
+    run("layout.select", { stack: "panel-body", child: "collie" });
+    run("layout.select", { stack: "collie", child: "collie-item" });
+    run("layout.select", { stack: "collie-item-body", child: "collie-item-detail" });
+    run("layout.show", { id: "panel" });
+    cx.notify();
+  }
+
   // This folder's tasks, where the agent works (collie; on its machine for a remote agent).
   // Archived ones too (list leaves them out unless --archived): a mention still finds them.
   async loadTasks() {
@@ -2988,6 +3010,11 @@ class Chat extends View {
         return col(h_flex().w_full().h(24).gap(TASK_GAP).justify_end().children(x.tasks.map((k) => h_flex().w(TASK).h(22).flex_none().px(8).gap(6)
           .items_center().rounded(11).cursor_pointer().bg(t.accent + "26").border_1().border_color(t.accent + "4d").text_size(11.5)
           .hover((s) => s.bg(t.accent + "40"))
+          .on_click((e, cx) => {
+            cx.stop_propagation();
+            if (this.press?.dragged || Date.now() - (this.press?.at ?? 0) > 400) return;
+            this.openTask(k, cx);
+          })
           .child(div().flex_none().font_medium().text_color(t.foreground).child(k.ref ?? `#${k.id}`))
           .child(div().min_w(0).truncate().text_color(t.muted).child(k.title)))), 18, 3);
       case "brief": {
@@ -3713,6 +3740,93 @@ class Chat extends View {
     return choices.modelButton(t, this.choice, {}, cx);
   }
 
+  // macOS text editing chords the shared Textarea does not provide (Ctrl A/E are its own).
+  // Returns true when it consumed the key.
+  macEditKey(e, cx) {
+    const m = e.modifiers ?? {}, k = String(e.key ?? "").toLowerCase();
+    if (!this.box || k.length !== 1 && k !== "left" && k !== "right" && k !== "up" && k !== "down" && k !== "backspace" && k !== "delete") return false;
+    const ctrl = m.control && !m.alt && !m.platform;
+    const opt = m.alt && !m.control && !m.platform;
+    const cmd = m.platform && !m.control && !m.alt;
+    if (!ctrl && !opt && !cmd) return false;
+    const val = this.box.value() ?? "";
+    const range = this.box.selected_range();
+    const cur = Math.min(range.start, range.end), end = Math.max(range.start, range.end);
+    const lineStart = (i) => i <= 0 ? 0 : val.lastIndexOf("\n", i - 1) + 1;
+    const lineEnd = (i) => { const n = val.indexOf("\n", i); return n < 0 ? val.length : n; };
+    const wordLeft = (i) => { let x = i; while (x > 0 && /\s/.test(val[x - 1])) x--; while (x > 0 && !/\s/.test(val[x - 1])) x--; return x; };
+    const wordRight = (i) => { let x = i; while (x < val.length && /\s/.test(val[x])) x++; while (x < val.length && !/\s/.test(val[x])) x++; return x; };
+    const move = (to, _col) => {
+      if (!m.shift) {
+        this.box.set_selected_range({ start: to, end: to });
+      } else {
+        const anchor = range.start === range.end ? range.start : (to < range.start ? range.end : range.start);
+        this.box.set_selected_range({ start: Math.min(anchor, to), end: Math.max(anchor, to) });
+      }
+      cx.notify();
+      return true;
+    };
+    const replaceRange = (from, to, insert = "") => {
+      const next = val.slice(0, from) + insert + val.slice(to);
+      this.box.set_value(next);
+      const at = from + insert.length;
+      this.box.set_selected_range({ start: at, end: at });
+      this.lastValue = next;
+      this.sizeBox();
+      if (this.saveSoon) this.saveSoon(cx);
+      cx.notify();
+      return true;
+    };
+    const deleteRange = (from, to) => {
+      if (from === to) return false;
+      this.kill = val.slice(from, to);
+      return replaceRange(from, to, "");
+    };
+    const lineAt = (i) => { const ls = lineStart(i), le = lineEnd(i); return { ls, le, col: i - ls }; };
+    const lineMove = (dir) => {
+      const { ls, le, col } = lineAt(cur);
+      if (dir < 0) { if (ls === 0) return move(0); const pls = lineStart(ls - 1), ple = lineEnd(ls - 1); return move(Math.min(pls + col, ple)); }
+      if (le >= val.length) return move(val.length);
+      const nls = le + 1, nle = lineEnd(nls);
+      return move(Math.min(nls + col, nle));
+    };
+    if (ctrl) {
+      if (k === "a") return move(lineStart(cur));
+      if (k === "e") return move(lineEnd(cur));
+      if (k === "f") return move(cur === end ? Math.min(val.length, cur + 1) : end);
+      if (k === "b") return move(cur === end ? Math.max(0, cur - 1) : cur);
+      if (k === "p") return lineMove(-1);
+      if (k === "n") return lineMove(1);
+      if (k === "d") { if (cur !== end) return deleteRange(cur, end); return cur < val.length ? deleteRange(cur, cur + 1) : true; }
+      if (k === "h") { if (cur !== end) return deleteRange(cur, end); return cur > 0 ? deleteRange(cur - 1, cur) : true; }
+      if (k === "k") return cur === end ? deleteRange(cur, lineEnd(cur)) : deleteRange(cur, end);
+      if (k === "w") return cur === end ? deleteRange(wordLeft(cur), cur) : deleteRange(cur, end);
+      if (k === "t") {
+        if (val.length < 2 || cur !== end) return false;
+        const at = cur === val.length ? cur - 1 : cur;
+        const swapped = val.slice(0, at - 1) + val[at] + val[at - 1] + val.slice(at + 1);
+        this.box.set_value(swapped); this.box.set_selected_range({ start: at + 1, end: at + 1 }); this.lastValue = swapped; this.sizeBox(); if (this.saveSoon) this.saveSoon(cx); cx.notify(); return true;
+      }
+      if (k === "y") { if (!this.kill) return true; return replaceRange(cur, end, this.kill); }
+      return false;
+    }
+    if (opt) {
+      if (k === "left") return move(cur === end ? wordLeft(cur) : cur);
+      if (k === "right") return move(cur === end ? wordRight(cur) : end);
+      if (k === "up" || k === "down") return lineMove(k === "up" ? -1 : 1);
+      if (k === "backspace") return cur === end ? deleteRange(wordLeft(cur), cur) : deleteRange(cur, end);
+      if (k === "delete") return cur === end ? deleteRange(cur, wordRight(cur)) : deleteRange(cur, end);
+      return false;
+    }
+    if (k === "left") return move(cur === end ? lineStart(cur) : cur);
+    if (k === "right") return move(cur === end ? lineEnd(cur) : end);
+    if (k === "up") return move(0);
+    if (k === "down") return move(val.length);
+    if (k === "backspace") return cur === end ? deleteRange(lineStart(cur), cur) : deleteRange(cur, end);
+    if (k === "delete") return cur === end ? deleteRange(cur, lineEnd(cur)) : deleteRange(cur, end);
+    return false;
+  }
+
   composer(t, st, cx = null) {
     // A thread whose worker ended: read-only now.
     if (this.thread && this.ended) return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(8)
@@ -3741,6 +3855,7 @@ class Chat extends View {
       .on_action("chat_recall_down", take(() => this.recallStep(-1)))
       .on_key_down((e, cx) => {
         const k = e.key, m = e.modifiers ?? {};
+        if (this.macEditKey(e, cx)) { cx.stop_propagation(); return; }
         // The "/" list: Up and Down choose, Tab or Enter takes one, Escape closes it.
         if (list.length) {
           const sel = Math.min(this.slashSel, list.length - 1);

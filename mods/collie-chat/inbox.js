@@ -21,7 +21,7 @@ import { openViewer } from "./lib/artview.js";
 import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, copyable, plainError, segmented, toast } from "./lib/ui.js";
+import { RADIUS, TEXT, copyable, plainError, toast } from "./lib/ui.js";
 import { LABELS } from "./core/labels.js";
 
 const v = () => div().flex().flex_col();
@@ -88,11 +88,6 @@ function minutesLeft(progress) {
 }
 
 const shortLeft = (minutes) => minutes == null ? null : minutes < 1 ? "<1m" : minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
-
-function copyTaskTitle(title, cx) {
-  cx.write_to_clipboard(String(title));
-  toast({ title: "Task name copied", body: String(title), level: "success" });
-}
 
 // A tab is named by its role: Driver, Reviewer, Verifier; a sub-agent with no role of its own is a
 // Helper. Two of one role are numbered.
@@ -919,8 +914,7 @@ class Inbox extends View {
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(22).min_w(0).gap(8).items_center()
           .child(copyable(itemRef(work, target), { size: TEXT.label, color: t.dim, mono: true }))
-          .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium().cursor_pointer()
-            .on_click((e, cx) => { cx.stop_propagation(); copyTaskTitle(title, cx); cx.notify(); })
+          .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium()
             .child(copyable(title, { size: TEXT.title, color: t.foreground }))))
         .child(h().h(16).min_w(0).items_center()
           .child(div().flex_1().min_w(0).when(Boolean(report), (el) => el.child(report)))));
@@ -1119,9 +1113,22 @@ class Inbox extends View {
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
     return h().id(`item-detail-${id}`).w_full().min_w(0).gap(12).items_start()
-      .child(copyable(label, { size: TEXT.label, color: t.dim }))
+      .child(h().w(88).flex_none().child(copyable(label, { size: TEXT.label, color: t.dim })))
       .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground)
         .child(this.selectableText(`item-detail-text-${id}`, value)));
+  }
+
+  threadTabs(t, segs, shown, onPick) {
+    return h().id("collie-thread-mode").flex_none().gap(3).items_center()
+      .children(segs.map(([key, label, opts]) => {
+        const active = shown === key, disabled = Boolean(opts?.disabled);
+        return h().id(`collie-thread-tab-${key}`).h(26).px(8).gap(6).rounded(RADIUS.control).items_center().flex_none()
+          .border(1).border_color(active ? t.border : t.chrome).bg(active ? t.raised : t.chrome)
+          .text_color(disabled ? t.dim : active ? t.foreground : t.muted)
+          .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); onPick(key, e, cx); }))
+          .child(copyable(label, { size: TEXT.body, color: disabled ? t.dim : active ? t.foreground : t.muted }));
+      }));
   }
 
   deliveryTimeline(t) {
@@ -1131,7 +1138,7 @@ class Inbox extends View {
       .child(copyable("Delivery history", { size: TEXT.label, color: t.muted }))
       .children(list.map((receipt) => h().id(`item-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
         .rounded(RADIUS.control).px(8).py(6).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
+        .on_click((e, cx) => { if (!this.acceptsClick(e)) return; cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
         .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true }))
         .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim }))
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground })))
@@ -1230,7 +1237,7 @@ class Inbox extends View {
         .child(this.barRow(t, target))
         .child(this.taskBlock(t, { work, target, receipt })))
       .child(h().id("collie-thread-views").flex_none().px(EDGE).overflow_x_scroll()
-        .child(segmented("collie-thread-mode", segs, shown, (pick, _e, cx) => {
+        .child(this.threadTabs(t, segs, shown, (pick, _e, cx) => {
           if (pick === "detail") showDetail();
           else if (pick === "receipts") {
             setShared("collie.item.agent", null);
