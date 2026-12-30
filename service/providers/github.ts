@@ -12,14 +12,19 @@ export const github: Provider = {
   name: "github",
   kinds: { merge_request: true, issue: true, note: true },
   states: { opened: true, closed: true, all: true },
-  listUrl(connection, repo, kind, state, since) {
+  listUrl(connection, repo, kind, state, since, _until) {
     const base = baseUrl(connection);
     if (kind === "note") {
       const query = new URLSearchParams({ since, sort: "updated", direction: "desc", per_page: "50" });
       return `${base}/repos/${repo}/issues/comments?${query}`;
     }
     const path = kind === "merge_request" ? "pulls" : "issues";
-    const query = new URLSearchParams({ state: state === "opened" ? "open" : state, sort: "updated", direction: "desc", per_page: "50" });
+    // GitHub's issues list filters by since; pulls have no since/until bound, so the poll loop
+    // pages the newest-first list and applies the window locally.
+    const query = new URLSearchParams({
+      state: state === "opened" ? "open" : state, sort: "updated", direction: "desc", per_page: "50",
+      ...(kind === "issue" ? { since } : {}),
+    });
     return `${base}/repos/${repo}/${path}?${query}`;
   },
   headers(token) {

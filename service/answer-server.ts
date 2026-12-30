@@ -1,12 +1,14 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
+import { pollWindowError, type PollWindow } from "./poll.ts";
 
 const MAX_BODY = 1_048_576;
 /** How long one /task command may run before the watchdog fails it and marks /health degraded. */
 const DEFAULT_TASK_TIMEOUT_MS = 10_000;
-export type ApiOptions = { taskTimeoutMs?: number };
+export type ApiOptions = { taskTimeoutMs?: number; host?: string; adminKey?: string };
 /** What `collie service restore` may carry: a dump of the whole database. */
 type Json = Record<string, any>;
 /** What a route answers: the parsed body of a POST, or the query of a GET. */
@@ -67,6 +69,7 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
       ["/v1/collaboration", () => service.collaboration.snapshot()],
       ["/spaces", () => ({ spaces: service.spaceList() })],
       ["/apps", () => service.appList()],
+      ["/sources", () => service.sourceList()],
       ["/ingress", () => service.ingressView()],
       ["/inbox/show", (_input, query) => service.inboxShow({ decision: query.get("decision") ?? undefined, item: query.get("item") ?? undefined })],
       ["/message/read", (_input, query) => service.messageRead(query.get("ref") ?? "")],
@@ -82,7 +85,10 @@ function commandRoutes(service: CollieService, startedAt: number, taskHealth: Ta
       ["/settings/machines", (_input, query) => service.machineSettings({ machine: query.get("machine") ?? undefined })],
     ]),
     post: new Map<string, Answer>([
-      ["/source/poll", (input) => service.pollSources(typeof input.name === "string" ? input.name : undefined)],
+      ["/source/poll", (input) => service.pollSources(
+        typeof input.name === "string" ? input.name : undefined,
+        replayWindowOf(input),
+      )],
       ["/app", (input) => service.createApp({ name: input.name, space: input.space })],
       ["/app/rotate", (input) => service.rotateApp(input.name)],
       ["/app/remove", (input) => service.removeApp(input.name)],
@@ -124,19 +130,63 @@ function byId(service: CollieService, url: string): Answer | undefined {
   return undefined;
 }
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/** A host without brackets or an IPv4-mapped IPv6 prefix, so ::ffff:127.0.0.1 reads as 127.0.0.1. */
+function hostOf(host: string | undefined): string {
+  return String(host ?? "").trim().toLowerCase()
+    .replace(/^\[(.*)\]$/, "$1")
+    .replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
+}
+
+/** Whether a bind host is this machine's loopback: only then are command routes local-only. */
+export function isLoopbackHost(host: string | undefined): boolean {
+  const value = hostOf(host);
+  if (!value) return false;
+  return value === "localhost" || value === "::1" || /^127(\.\d{1,3}){3}$/.test(value);
+}
+
+/** The admin key travels as a bearer token; compare without leaking how many bytes matched. */
+function adminKeyAllowed(authorization: string | undefined, adminKey: string): boolean {
+  if (!adminKey) return false;
+  const match = /^bearer\s+(.+)$/i.exec(String(authorization ?? "").trim());
+  if (!match) return false;
+  const given = Buffer.from(match[1].trim());
+  const wanted = Buffer.from(adminKey);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+/** The replay window from a POST /source/poll body: strings only, trimmed; empty means unset. */
+function replayWindowOf(input: Json): PollWindow {
+  const window: PollWindow = {};
+  for (const key of ["since", "until"] as const) {
+    const value = input[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") throw new Error(`${key} must be an ISO timestamp`);
+    const trimmed = value.trim();
+    if (trimmed) window[key] = trimmed;
+  }
+  const error = pollWindowError(window);
+  if (error) throw new Error(error);
+  return window;
+}
 
 /** Whether a request's Host is the address this connection landed on. A name that merely resolves
  *  here — a page in a browser that pointed its own domain at loopback — is not this API's address,
  *  and a command route is this machine's own: nothing off this machine may drive it. */
-function hostAllowed(request: IncomingMessage): boolean {
-  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec((request.headers.host ?? "").trim());
+export function hostMatches(host: string | undefined, localAddress: string | undefined, localPort: number | undefined): boolean {
+  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(String(host ?? "").trim());
   if (!match) return false;
   const [, name, port] = match;
-  if (Number(port) !== request.socket.localPort) return false;
-  const local = request.socket.localAddress ?? "";
-  if (name === local || name === `[${local}]`) return true;
-  return LOOPBACK.has(name) && LOOPBACK.has(local);
+  if (Number(port) !== localPort) return false;
+  const requested = hostOf(name);
+  const local = hostOf(localAddress);
+  if (requested === local) return true;
+  return LOOPBACK.has(requested) && LOOPBACK.has(local);
+}
+
+function hostAllowed(request: IncomingMessage): boolean {
+  return hostMatches(request.headers.host, request.socket.localAddress, request.socket.localPort);
 }
 
 /** Runs one /task command under a watchdog so a stuck handler answers and /health says why. */
@@ -208,6 +258,8 @@ export function apiHandler(service: CollieService, options: ApiOptions = {}) {
   const taskLane: TaskLane = { health: { ok: true, in_flight: 0 }, seq: 0, failureSeq: 0 };
   const routes = commandRoutes(service, startedAt, taskLane.health);
   const taskTimeoutMs = taskTimeoutMsOf(options);
+  const requireAdmin = !isLoopbackHost(options.host ?? "127.0.0.1");
+  const adminKey = options.adminKey ?? "";
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = (request.url ?? "").split("?")[0];
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
@@ -215,6 +267,10 @@ export function apiHandler(service: CollieService, options: ApiOptions = {}) {
       // Ingress is the one route another machine may call, and it asks for an app key.
       if (request.method === "POST" && url === "/v1/ingress") return await ingress(service, request, response);
       if (!hostAllowed(request)) return send(response, 403, { error: "host not allowed" });
+      // Off loopback the command routes are reachable from the network: require the admin key.
+      if (requireAdmin && !adminKeyAllowed(request.headers.authorization, adminKey)) {
+        return send(response, 401, { error: "an admin key is required: Authorization: Bearer <api.json admin_key>" });
+      }
       const answer = request.method === "GET" ? routes.get.get(url) ?? byId(service, url) : request.method === "POST" ? routes.post.get(url) : undefined;
       if (!answer) return send(response, 404, { error: "not found" });
       // A state dump is the whole database: it is the one body that is not a command's words.
@@ -257,5 +313,5 @@ async function ingress(service: CollieService, request: IncomingMessage, respons
 
 /** The one server: HTTP, always on. */
 export function startApiServer(service: CollieService, port: number, host = "127.0.0.1", options: ApiOptions = {}) {
-  return createServer(apiHandler(service, options)).listen(port, host);
+  return createServer(apiHandler(service, { ...options, host })).listen(port, host);
 }

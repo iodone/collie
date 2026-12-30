@@ -47,11 +47,12 @@ const POLL_ITEM = {
   web_url: "https://git.example.test/olap/miergo/-/merge_requests/187",
   created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
 };
+let pollPage = async () => [POLL_ITEM];
 const service = new CollieService({
   stateDir, configDir, ruleset, settingsPath, assistant: { settingsPath: assistantPath },
   agent: { run: async () => [] },
   // The Connections page's Poll now reads a source; here it reads a known object instead of the network.
-  poll: { fetchItems: async () => [POLL_ITEM] },
+  poll: { fetchItems: (url, headers) => pollPage(url, headers) },
   // A polled Event goes to a judgment; this page test is about the page, so the judgment is a stub
   // that asks a question instead of needing a configured Assistant runner.
   decide: async () => ({
@@ -142,7 +143,10 @@ async function answer(argv) {
     for (const item of payloads) {
       posted.push(item);
       if (route === "/v1/secret") await service.writeSecret(item);
-      else if (route === "/source/poll") await service.pollSources(item.name);
+      else if (route === "/source/poll") await service.pollSources(item.name, {
+        ...(item.since ? { since: item.since } : {}),
+        ...(item.until ? { until: item.until } : {}),
+      });
       else await service.writeWorkspaceSetting(item);
     }
     await service.refreshSettingsSnapshot();
@@ -762,6 +766,142 @@ describe("Settings › Connections", () => {
     expect(status).toBeDefined();
     expect(status).toContain("accepted 1");
     expect(status).toContain("duplicate 0");
+  });
+
+  test("a source's since marks unsaved and saves; Pause and Replay reach the service", async () => {
+    writeFileSync(sourcesPath, JSON.stringify(pullConfig, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+
+    // Save is grey while nothing changed; typing marks the field unsaved and enables it.
+    expect(byId("ingress-since-save-miergo-mrs")).not.toBeNull();
+    expect(byId("ingress-since-save-miergo-mrs").props.opacity).toBe(0.5);
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(false);
+    view.sourceInputs["miergo-mrs"].since.set_value("2026-12-01T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].since.emit("change", cx);
+    await settle();
+    expect(byId("ingress-since-save-miergo-mrs").props.opacity).not.toBe(0.5);
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(true);
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBeUndefined();
+    await click("ingress-since-save-miergo-mrs");
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
+    expect(view.ingressState.sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
+    expect(view.sourceDirty.has("miergo-mrs")).toBe(false);
+    expect(texts().some((text) => typeof text === "string" && text.includes("backfill pending"))).toBe(true);
+
+    // Pause writes the flag; the row says paused and offers Resume.
+    await click("ingress-pause-miergo-mrs");
+    expect(queued().at(-1)).toMatchObject({ kind: "ingress", source: "miergo-mrs", value: { paused: true } });
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].paused).toBe(true);
+    await tick();
+    expect(texts()).toContain("Resume");
+    expect(texts().some((text) => typeof text === "string" && text.includes("paused"))).toBe(true);
+
+    // A refused Pause write lands on the row, not the page bottom, and the toggle rolls back.
+    const realWrite = service.writeWorkspaceSetting.bind(service);
+    service.writeWorkspaceSetting = async () => { throw new Error("refused for the test"); };
+    await click("ingress-pause-miergo-mrs");
+    service.writeWorkspaceSetting = realWrite;
+    expect(view.error ?? null).toBeNull();
+    expect(view.sourceErrors["miergo-mrs"]).toContain("refused for the test");
+    expect(texts().some((text) => typeof text === "string" && text.includes("refused for the test"))).toBe(true);
+    expect(view.ingressState.sources["miergo-mrs"].paused).toBe(true);
+    expect(texts()).toContain("Resume");
+
+    // Replay posts the explicit window; Poll now without a window does not carry one.
+    view.sourceInputs["miergo-mrs"].replaySince.set_value("2026-12-01T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].replayUntil.set_value("2026-12-02T00:00:00.000Z");
+    await click("ingress-replay-miergo-mrs");
+    expect(queued().at(-1)).toEqual({
+      name: "miergo-mrs", since: "2026-12-01T00:00:00.000Z", until: "2026-12-02T00:00:00.000Z",
+    });
+    // Replay with no window is refused instead of quietly becoming a force poll.
+    view.sourceInputs["miergo-mrs"].replaySince.set_value("");
+    view.sourceInputs["miergo-mrs"].replayUntil.set_value("");
+    const before = queued().length;
+    await click("ingress-replay-miergo-mrs");
+    expect(queued().length).toBe(before);
+    expect(view.sourceErrors["miergo-mrs"]).toContain("Replay needs since");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Replay needs since"))).toBe(true);
+    await tick();
+    await click("ingress-poll-miergo-mrs");
+    expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
+    expect(view.sourceErrors["miergo-mrs"]).toBeUndefined();
+    expect(texts().some((text) => typeof text === "string" && text.includes(" · backfilled"))).toBe(true);
+    expect(texts().some((text) => typeof text === "string" && text.includes("Replay needs since"))).toBe(false);
+
+    // Moving since to another window makes the row pending again.
+    view.sourceInputs["miergo-mrs"].since.set_value("2026-12-05T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].since.emit("change", cx);
+    await click("ingress-since-save-miergo-mrs");
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBe("2026-12-05T00:00:00.000Z");
+    expect(texts().some((text) => typeof text === "string" && text.includes("backfill pending"))).toBe(true);
+  });
+
+  test("a failing source shows consecutive failures and when the first one started", async () => {
+    writeFileSync(sourcesPath, JSON.stringify({
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4" } },
+      sources: {
+        "no-token": {
+          connection: "gitlab-internal", repos: ["olap/miergo"], kinds: ["merge_request"],
+          states: ["opened"], space: "alpha",
+        },
+      },
+    }, null, 2));
+    await service.refreshSettingsSnapshot();
+    await service.pollSources("no-token");
+    await service.pollSources("no-token");
+    const health = service.ingressView().activity.sources["no-token"];
+    expect(health.consecutive_failures).toBe(2);
+    expect(typeof health.first_failure_at).toBe("string");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+    expect(texts().some((text) => typeof text === "string" && text.includes("failing 2× since"))).toBe(true);
+    expect(service.sourceList().sources[0]).toMatchObject({
+      name: "no-token", activity: expect.objectContaining({ consecutive_failures: 2 }),
+    });
+  });
+
+  test("a truncated backfill shows its warning and keeps it after the next steady poll", async () => {
+    const since = "2026-12-05T00:00:00.000Z";
+    writeFileSync(sourcesPath, JSON.stringify({
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
+      sources: {
+        "miergo-mrs": {
+          connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"],
+          states: ["opened"], space: "alpha", since,
+        },
+      },
+    }, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    // Fifty out-of-window objects per page hit the 40-page cap without building an Event.
+    const old = Array.from({ length: 50 }, (_, index) => ({
+      ...POLL_ITEM, iid: index + 1, updated_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z",
+    }));
+    pollPage = async () => old;
+    try {
+      await service.pollSources("miergo-mrs");
+    } finally {
+      pollPage = async () => [POLL_ITEM];
+    }
+    // The following steady poll has no warnings of its own.
+    await service.pollSources("miergo-mrs");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+    const warning = texts().find((text) => typeof text === "string" && text.startsWith("warning:"));
+    expect(warning).toBeDefined();
+    expect(warning).toContain("truncated after 40 pages");
+    expect(service.sourceList().sources[0].since_warnings.join(" ")).toContain("truncated after 40 pages");
   });
 
   test("Push lists apps as rows with a copy and a remove icon, and New adds one in place", async () => {

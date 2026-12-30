@@ -82,6 +82,34 @@ describe("Settings writes", () => {
     // The token_ref names an entry that is not in the vault: the page must be able to say so.
     expect(service.settingsSnapshot().ingress.checks.connections.gitlab).toMatchObject({ vault: false });
   });
+
+  test("a source's since and paused are written, validated and cleared", async () => {
+    const { dir, service } = serviceWith({});
+    await service.writeWorkspaceSetting({
+      kind: "ingress", source: "miergo-mrs",
+      value: { connection: "gitlab", repos: ["olap/miergo"], since: "2026-12-01T00:00:00Z", paused: true },
+    });
+    expect(loadIngressConfig(dir).sources["miergo-mrs"]).toMatchObject({
+      repos: ["olap/miergo"], since: "2026-12-01T00:00:00Z", paused: true,
+    });
+
+    // A partial update keeps since and paused when it does not name them.
+    await service.writeWorkspaceSetting({ kind: "ingress", source: "miergo-mrs", value: { space: "sp1" } });
+    expect(loadIngressConfig(dir).sources["miergo-mrs"]).toMatchObject({
+      since: "2026-12-01T00:00:00Z", paused: true, space: "sp1",
+    });
+
+    await expect(service.writeWorkspaceSetting({ kind: "ingress", source: "miergo-mrs", value: { since: "yesterday" } }))
+      .rejects.toThrow("since must be an ISO timestamp");
+    await expect(service.writeWorkspaceSetting({ kind: "ingress", source: "miergo-mrs", value: { paused: "yes" } }))
+      .rejects.toThrow("paused must be true or false");
+
+    await service.writeWorkspaceSetting({ kind: "ingress", source: "miergo-mrs", value: { since: null, paused: false } });
+    const cleared = loadIngressConfig(dir).sources["miergo-mrs"];
+    expect(cleared.since).toBeUndefined();
+    expect(cleared.paused).toBe(false);
+    expect(cleared.repos).toEqual(["olap/miergo"]);
+  });
 });
 
 describe("Standing instructions", () => {

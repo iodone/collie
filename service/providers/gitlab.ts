@@ -12,10 +12,13 @@ export const gitlab: Provider = {
   name: "gitlab",
   kinds: { merge_request: true, issue: true, note: true },
   states: { opened: true, closed: true, all: true },
-  listUrl(connection, repo, kind, state, since) {
+  listUrl(connection, repo, kind, state, since, until) {
     // Notes sit under one object, so the list call names the object kind as well.
     const path = kind === "note" ? "merge_requests" : kind === "merge_request" ? "merge_requests" : "issues";
-    const query = new URLSearchParams({ state, updated_after: since, order_by: "updated_at", sort: "desc", per_page: "50" });
+    const query = new URLSearchParams({
+      state, updated_after: since, ...(until ? { updated_before: until } : {}),
+      order_by: "updated_at", sort: "desc", per_page: "50",
+    });
     return `${baseUrl(connection)}/projects/${encodeURIComponent(repo)}/${path}?${query}`;
   },
   headers(token) {

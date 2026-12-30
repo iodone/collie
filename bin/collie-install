@@ -602,11 +602,16 @@ async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {
   const own = stateDir(root);
   const apiPath = join(own, "api.json");
   if (!existsSync(apiPath)) return { ok: false, result: { error: `collie service is not running (no api.json at ${apiPath})` } };
-  let api: { host?: string; port?: number };
+  let api: { host?: string; port?: number; admin_key?: string };
   try { api = readJson(apiPath); } catch { return { ok: false, result: { error: `the collie API address at ${apiPath} is unreadable` } }; }
+  const host = String(api.host ?? "");
+  const target = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   let response: Response;
   try {
-    response = await fetch(`http://${api.host}:${api.port}/health`, { headers: { connection: "close" }, signal: AbortSignal.timeout(3000) });
+    response = await fetch(`http://${target.includes(":") ? `[${target}]` : target}:${api.port}/health`, {
+      headers: { connection: "close", ...(typeof api.admin_key === "string" && api.admin_key ? { authorization: `Bearer ${api.admin_key}` } : {}) },
+      signal: AbortSignal.timeout(3000),
+    });
   } catch (error) {
     return { ok: false, result: { error: `collie service did not answer: ${error instanceof Error ? error.message : String(error)}` } };
   }

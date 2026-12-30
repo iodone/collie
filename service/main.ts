@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, rmSync, chmodSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { Ingress, type Dispatch } from "../kernel/ingress.ts";
@@ -19,7 +19,7 @@ import { deliverGitlab } from "../plugins/delivery/gitlab.ts";
 import { deliverGithub } from "../plugins/delivery/github.ts";
 import { deliverIm } from "../plugins/delivery/im.ts";
 import type { DeliveryRunner } from "../plugins/delivery/common.ts";
-import { startApiServer } from "./answer-server.ts";
+import { isLoopbackHost, startApiServer } from "./answer-server.ts";
 import { CollaborationRegistry } from "./collaboration.ts";
 import { assistantConfig, enqueueAssistantJob, runAssistant, type AssistantRunner } from "../plugins/agent/assistant.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -44,10 +44,10 @@ import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
-import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
-import { countActivity, emptyClientActivity, emptySourceActivity, readActivity, writeActivity } from "./activity.ts";
-import { parseEvery, pollSource, type Fetcher } from "./poll.ts";
-import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig, type IngressConfig, type SourceConfig } from "./ingress-config.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity, type IngressActivity, type SourceActivity, type SourceView } from "./activity.ts";
+import { parseEvery, pollSource, pollWindowError, type Fetcher, type PollWindow } from "./poll.ts";
+import { readPollState, rememberSightings, writePollState, type PollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList as spaceListOf, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -131,6 +131,18 @@ function sameRepository(origin: string, expected: string): boolean {
     .split(/[/:]/).filter(Boolean).slice(-2).join("/").toLowerCase();
   const left = tail(origin);
   return left.length > 0 && left === tail(expected);
+}
+
+/** A source's view row: its stored health plus the backfill state of `since`. A disabled source
+ *  never polls, so its pending backfill is not reported. */
+function sourceViewRow(source: SourceConfig, record: SourceActivity | undefined, polled: PollState): SourceView {
+  const row: SourceView = { ...(record ?? emptySourceActivity()) };
+  const since = typeof source.since === "string" && source.since ? source.since : null;
+  if (!since || source.enabled === false) return row;
+  row.since_applied = polled.since_applied ?? null;
+  row.backfill_pending = polled.since_applied !== since;
+  if (polled.since_applied === since && polled.since_warnings?.length) row.since_warnings = polled.since_warnings;
+  return row;
 }
 
 export type WorkspaceConfig = { folder: string; cli?: string };
@@ -715,18 +727,28 @@ export class CollieService {
    * Read every source that is due, once. What a poll saw is remembered only once the pipeline has
    * taken the Message, so a judgment that threw does not make the next poll call it unchanged.
    */
-  async pollSources(force?: string): Promise<Json> {
+  async pollSources(force?: string, window?: PollWindow): Promise<Json> {
     const config = loadIngressConfig(this.configDir);
     const activity = readActivity(this.db);
     const state = activity.sources;
     const now = (this.#options.now ?? (() => new Date()))();
+    const replay = window && (window.since !== undefined || window.until !== undefined) ? window : undefined;
+    const windowError = pollWindowError(replay);
+    if (windowError) throw new Error(windowError);
     const polled: Json = {};
     for (const [name, source] of Object.entries(config.sources)) {
       if (source.enabled === false) continue;
       if (force && force !== name) continue;
+      // Naming a source makes an explicit poll (including one on a paused source); a window with
+      // no name replays every source that is not paused.
+      const named = Boolean(force);
+      if (source.paused === true && !named) {
+        polled[name] = { skipped: "paused" };
+        continue;
+      }
       const record = state[name] ?? emptySourceActivity();
       const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
-      if (!force && !due) continue;
+      if (!named && !replay && !due) continue;
       record.last_polled_at = now.toISOString();
       const connection = config.connections[source.connection ?? ""];
       const token = connection ? credentialOf(connection) : "";
@@ -734,6 +756,8 @@ export class CollieService {
         record.last_error = !connection || connection.enabled === false
           ? `source names no enabled connection (${source.connection ?? "none"})`
           : `connection ${source.connection} has no token in the vault (token_ref)`;
+        record.last_warnings = [];
+        markPollHealth(record, false, now.toISOString());
         state[name] = record;
         polled[name] = { error: record.last_error };
         continue;
@@ -741,7 +765,12 @@ export class CollieService {
       const result = await pollSource({
         connection, source, token, stateDir: this.stateDir, db: this.db, now, every: config.poll?.every,
         fetchItems: this.#options.poll?.fetchItems, name,
+        ...(replay?.since !== undefined ? { since: replay.since } : {}),
+        ...(replay?.until !== undefined ? { until: replay.until } : {}),
       });
+      // The backfill is complete when the read itself had no errors; an item that failed
+      // conversion or a downstream pipeline refusal must not pin `since` forever.
+      const readOk = result.readErrors.length === 0;
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
@@ -760,11 +789,23 @@ export class CollieService {
       }
       const rememberedState = readPollState(this.db, name);
       rememberSightings(rememberedState, accepted);
+      if (result.window.backfill && readOk && typeof source.since === "string") {
+        rememberedState.since_applied = source.since;
+        if (result.warnings.length) rememberedState.since_warnings = result.warnings;
+        else delete rememberedState.since_warnings;
+      }
       writePollState(this.db, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      record.last_warnings = result.warnings;
+      // Health counts any poll error (item conversion or downstream pipeline refusal); only
+      // read failures hold the one-time backfill pending (`readOk` above).
+      markPollHealth(record, record.last_error === null, now.toISOString());
       state[name] = record;
-      polled[name] = { events: result.events.length, refused: result.refused.length, errors: result.errors };
+      polled[name] = {
+        events: result.events.length, refused: result.refused.length, errors: result.errors, warnings: result.warnings,
+        since: result.window.since, until: result.window.until,
+      };
     }
     writeActivity(this.db, activity);
     // The page reads the snapshot: a poll that just ran must show up there without waiting.
@@ -821,15 +862,30 @@ export class CollieService {
     return true;
   }
 
+  /** Every source row as the pages see it, built on one read of the stored activity. A source with
+   *  `since` gets a row even before its first poll, so both views tell the same backfill story. */
+  #sourceActivityView(config: IngressConfig, activity: IngressActivity, polled: (name: string) => PollState): Record<string, SourceView> {
+    const rows: Record<string, SourceView> = { ...activity.sources };
+    for (const [name, source] of Object.entries(config.sources)) {
+      if (source.enabled === false) continue;
+      if (!(typeof source.since === "string" && source.since)) continue;
+      rows[name] = sourceViewRow(source, rows[name], polled(name));
+    }
+    return rows;
+  }
+
   /** Everything the page shows about ingress: the three maps of the file, the pace, the last
    *  checks, what polling has seen, and where the TCP listener is. */
   ingressView(): Json {
     try {
       const config = loadIngressConfig(this.configDir);
+      const activity = readActivity(this.db);
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
         poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
-        activity: readActivity(this.db), listener: this.listener,
+        // A truncated one-time backfill stays visible on the source's row even after steady polls.
+        activity: { ...activity, sources: this.#sourceActivityView(config, activity, (name) => readPollState(this.db, name)) },
+        listener: this.listener,
       };
     } catch {
       return {
@@ -848,6 +904,43 @@ export class CollieService {
         name, key_prefix: app.key_prefix ?? null, space: app.space ?? null, enabled: app.enabled !== false,
         activity: activity[name] ?? null,
       })),
+    };
+  }
+
+  /** Every source: what it reads, its one-time backfill window, whether it is paused, and its health. */
+  sourceList(): Json {
+    const config = loadIngressConfig(this.configDir);
+    const activity = readActivity(this.db);
+    const states = new Map<string, PollState>();
+    const polled = (name: string) => {
+      let state = states.get(name);
+      if (!state) { state = readPollState(this.db, name); states.set(name, state); }
+      return state;
+    };
+    const view = this.#sourceActivityView(config, activity, polled);
+    return {
+      sources: Object.entries(config.sources).map(([name, source]) => {
+        const state = polled(name);
+        const since = typeof source.since === "string" && source.since ? source.since : null;
+        const active = source.enabled !== false;
+        const backfill = Boolean(since) && active && state.since_applied === since;
+        return {
+          name,
+          connection: source.connection ?? null,
+          repos: source.repos ?? [],
+          kinds: source.kinds ?? [],
+          states: source.states ?? [],
+          space: source.space ?? null,
+          space_map: source.space_map ?? {},
+          since,
+          since_applied: state.since_applied ?? null,
+          backfill_pending: Boolean(since) && active && state.since_applied !== since,
+          since_warnings: backfill && state.since_warnings?.length ? state.since_warnings : [],
+          paused: source.paused === true,
+          enabled: active,
+          activity: view[name] ?? null,
+        };
+      }),
     };
   }
 
@@ -934,7 +1027,26 @@ export class CollieService {
         if (input.value === null || input.value === undefined) delete group[name];
         // A partial update keeps what it does not name: writing a connection must not drop its
         // token_ref, and writing a source must not drop its repositories.
-        else group[name] = { ...(group[name] ?? {}), ...(input.value as Json) };
+        else {
+          const patch = input.value as Json;
+          const value: Json = { ...(group[name] ?? {}), ...patch };
+          if (group === next.sources) {
+            if (Object.prototype.hasOwnProperty.call(patch, "since")) {
+              if (patch.since === null || patch.since === "") delete value.since;
+              else if (typeof patch.since !== "string") throw new Error("since must be an ISO timestamp");
+              else {
+                const since = patch.since.trim();
+                if (!since) delete value.since;
+                else if (!Number.isFinite(Date.parse(since))) throw new Error(`since must be an ISO timestamp, got ${since}`);
+                else value.since = since;
+              }
+            }
+            if (Object.prototype.hasOwnProperty.call(patch, "paused") && typeof patch.paused !== "boolean") {
+              throw new Error("paused must be true or false");
+            }
+          }
+          group[name] = value;
+        }
       }
     }
     this.#writeJson(path, next);
@@ -3009,6 +3121,26 @@ export function resolveStateDir(env: Record<string, string | undefined> = proces
   return resolve(expanded);
 }
 
+/** The admin key in api.json, if one is there: the CLI's bearer credential off loopback. */
+export function readApiAdminKey(stateDir: string): string {
+  try {
+    const api = JSON.parse(readFileSync(join(stateDir, "api.json"), "utf8"));
+    if (typeof api?.state_dir === "string" && resolve(api.state_dir) !== resolve(stateDir)) return "";
+    return typeof api?.admin_key === "string" ? api.admin_key : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Write where the service listens, plus the admin key the command routes need off loopback. */
+export function writeApiJson(stateDir: string, info: Json): void {
+  mkdirSync(stateDir, { recursive: true });
+  const path = join(stateDir, "api.json");
+  writeFileSync(path, `${JSON.stringify(info)}\n`, { mode: 0o600 });
+  // writeFileSync's mode only applies when the file is created: an older api.json is tightened too.
+  try { chmodSync(path, 0o600); } catch { /* a filesystem without modes */ }
+}
+
 if (import.meta.main) {
   const stateDir = resolveStateDir();
   const rulesetPath = process.env.HERDR_INBOX_RULESET ?? join(stateDir, "ruleset.json");
@@ -3038,8 +3170,11 @@ if (import.meta.main) {
   // writes where it listens, so the CLI and the Settings page can find it — once it listens: an
   // address this process does not own would send every command to whatever does.
   const apiPort = Number(process.env.COLLIE_API_PORT ?? 8787);
-  const apiHost = process.env.COLLIE_API_HOST ?? "127.0.0.1";
-  const api = startApiServer(service, apiPort, apiHost);
+  const apiHost = (process.env.COLLIE_API_HOST ?? "127.0.0.1").trim() || "127.0.0.1";
+  // The command routes need a key when the API is reachable off loopback; the CLI reads it from
+  // api.json and sends it as a bearer. Loopback keeps working without it.
+  const adminKey = readApiAdminKey(stateDir) || randomBytes(24).toString("base64url");
+  const api = startApiServer(service, apiPort, apiHost, { adminKey });
   api.once("error", (error: Error) => {
     const message = `collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`;
     service.log.error("service.api_listen_failed", { msg: message }, error);
@@ -3052,9 +3187,9 @@ if (import.meta.main) {
   // `code_mtime` is the code this process loaded: a service started before an install is stale.
   let codeMtime = 0;
   try { codeMtime = statSync(process.argv[1]).mtimeMs; } catch { /* an unknown entry path */ }
-  writeFileSync(join(stateDir, "api.json"), `${JSON.stringify({ host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime })}\n`, { mode: 0o600 });
-  if (!["127.0.0.1", "::1", "localhost"].includes(apiHost)) {
-    service.log.warn("service.api_exposed", { msg: `collie API is on ${apiHost}: its command routes are reachable from the network; keep it on loopback or put an authenticating gateway in front` });
+  writeApiJson(stateDir, { host: apiHost, port: boundPort, state_dir: stateDir, at: Date.now(), code_mtime: codeMtime, admin_key: adminKey });
+  if (!isLoopbackHost(apiHost)) {
+    service.log.warn("service.api_exposed", { msg: `collie API is on ${apiHost}: its command routes require the admin key in api.json; keep it on loopback or put a TLS gateway in front` });
   }
   service.log.info("service.api_listening", { msg: `collie API listening on http://${apiHost}:${boundPort}` });
   // The startup self-check runs off the startup path: `herdr-app status` has a 60 s timeout and

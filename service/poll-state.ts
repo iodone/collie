@@ -10,7 +10,14 @@ export type SeenObject = { revision: string; facts: ObjectFacts; seen_at: string
 /** What one poll saw and wants remembered, once the pipeline has accepted the Message. */
 export type Sighting = SeenObject & { objectId: string };
 
-export type PollState = { version: 1; objects: Record<string, SeenObject> };
+export type PollState = {
+  version: 1;
+  objects: Record<string, SeenObject>;
+  /** The source's configured `since` that has already been used for its first poll. */
+  since_applied?: string;
+  /** What that one-time backfill reported as warnings (e.g. a truncated page list). */
+  since_warnings?: string[];
+};
 
 /** Bounded: a source that reads thousands of objects must not grow this file without limit. */
 const MAX_OBJECTS = 2_000;
@@ -28,7 +35,14 @@ export function rememberSightings(state: PollState, sightings: Sighting[]): void
 /** What one source's poll saw, as the database holds it: that source's memo. */
 export function readPollState(db: Database, source: string): PollState {
   const state = readPassState(db, "poll", source) as Partial<PollState>;
-  return { version: 1, objects: state.objects ?? {} };
+  return {
+    version: 1,
+    objects: state.objects ?? {},
+    ...(typeof state.since_applied === "string" && state.since_applied ? { since_applied: state.since_applied } : {}),
+    ...(Array.isArray(state.since_warnings) && state.since_warnings.length
+      ? { since_warnings: state.since_warnings.map(String) }
+      : {}),
+  };
 }
 
 /** What one source's poll saw, replaced: the objects it stopped reporting go with the eviction. */
@@ -40,7 +54,12 @@ export function writePollState(db: Database, source: string, state: PollState): 
     objects.sort((a, b) => String(b[1].seen_at).localeCompare(String(a[1].seen_at)));
     state.objects = Object.fromEntries(objects.slice(0, MAX_OBJECTS));
   }
-  writePassState(db, "poll", { version: 1, objects: state.objects }, source);
+  writePassState(db, "poll", {
+    version: 1,
+    objects: state.objects,
+    ...(state.since_applied ? { since_applied: state.since_applied } : {}),
+    ...(state.since_warnings?.length ? { since_warnings: state.since_warnings } : {}),
+  }, source);
 }
 
 /** The fields whose value differs between two sightings of one object. */
