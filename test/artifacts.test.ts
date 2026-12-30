@@ -4,12 +4,13 @@
 // (mods/collie-artifacts/tests/artifact-cli.test.sh) covers the service end to end.
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { artifactRead } from "../service/flows/artifacts.ts";
 import { defaultRuntimeRunner } from "../plugins/runtime/runner.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { storeRoot } from "../plugins/task/store.ts";
+import { folderArtifacts, libraryPath, writeArtifacts } from "../plugins/artifacts/library.ts";
 import { CASES, runCase, sandbox, tarEntries, type Answer, type Exec, type Recorded } from "./artifacts-fixtures.ts";
 
 const MOD = join(import.meta.dir, "..", "mods", "collie-artifacts");
@@ -61,6 +62,23 @@ describe("collie artifact", () => {
     // line 1 column 3 (char 2)"); the port says what its own parser says, and refuses the same way.
     expect(JSON.parse(answer.out).error).toStartWith("herdr-app check failed, nothing was published:\nrecipe.json isn't valid JSON:");
     expect(JSON.parse((await exec(["list", "--json"], box)).out).artifacts).toEqual([]);
+  });
+
+  test("a folder reached through a symlink names the same artifact list as its real path", () => {
+    const box = sandbox();
+    const db = openStateDb(join(box.base, "state"));
+    const alias = join(box.base, "alias");
+    try {
+      symlinkSync(box.folder, alias);
+      expect(libraryPath(db, box.library, alias, box.home).slug).toBe(libraryPath(db, box.library, box.folder, box.home).slug);
+      writeArtifacts(db, box.library, alias, libraryPath(db, box.library, alias, box.home).slug, [
+        { id: "art-1", title: "Costs", version: 1, at: 1_763_664_030_000, versions: [{ v: 1, at: 1_763_664_030_000 }] },
+      ]);
+      expect(folderArtifacts(db, box.library, box.folder).map((art) => art.id)).toEqual(["art-1"]);
+    } finally {
+      db.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
   });
 });
 

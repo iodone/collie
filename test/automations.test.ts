@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoLine, autoRef, autoView, diffEvents, eventBrief, findAuto, fromText, matches, nextRun, parseOn } from "../kernel/automations.ts";
@@ -232,6 +232,7 @@ describe("an automation that fires on the service", () => {
     try {
       const folder = join(dir, "folder");
       mkdirSync(folder, { recursive: true });
+      const realFolder = realpathSync(folder);
       // A Task runs in a git repository; the service checks the directory it is told to spawn in.
       const git = (args: string[]) => Bun.spawnSync([Bun.which("git") ?? "git", ...args], { cwd: folder });
       git(["init", "-q", "-b", "main"]);
@@ -249,12 +250,12 @@ describe("an automation that fires on the service", () => {
           return { ref: "FOLD-1", state: "ready", started_at: 1, ready_at: 2,
             evidence: { summary: "done", details: "- x", commits: { list: [] }, proof: { id: "proof-1", title: "proof" } } };
         } },
-        workspaces: { alpha: { folder } },
+        workspaces: { alpha: { folder: realFolder } },
         taskStore: { dir: join(dir, "tasks") },
         decide: judge(() => ({ decision: null, request: null, message: null })),
       });
-      seedList(storeRoot(join(dir, "tasks"), service.db), folder, {
-        version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, tasks: [],
+      seedList(storeRoot(join(dir, "tasks"), service.db), realFolder, {
+        version: 1, folder: realFolder, kind: "folder", name: "folder", prefix: "FOLD", next: 1, tasks: [],
         automations: [{ ...AUTO, space: "alpha", on: null, match: null }], auto_next: 2,
       });
 
@@ -263,7 +264,7 @@ describe("an automation that fires on the service", () => {
       // The automation wrote an input in its own words, with the launch it asks for.
       const input = service.ledger.inputs.find((message: Json) => message.source === "automation")!;
       expect(input).toMatchObject({
-        title: "Nightly  build ", content: "do it", repodir: folder,
+        title: "Nightly  build ", content: "do it", repodir: realFolder,
         intent: { kind: "build", mode: "here", agent: "codex" },
       });
       // The judge spawned; the service's own spawn path created the Task, launched as asked.
