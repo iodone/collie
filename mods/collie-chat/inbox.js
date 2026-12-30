@@ -319,7 +319,7 @@ const freshTurnId = (kind) => `inbox-${kind}-${Date.now()}-${Math.random().toStr
  * waited for a pane silently stalled: the chat pane is there when the Assistant is in Chat mode,
  * and has to be brought back by the pane header's switch when it is in Terminal mode.
  */
-function replyToAssistant(work, target, receipt) {
+function replyToAssistant(work, target, receipt, option = null) {
   if (!work?.space) {
     // Without a Space there is no Assistant to answer through, and guessing one is how a reply
     // reached the wrong Space. Say what is missing instead.
@@ -345,6 +345,7 @@ function replyToAssistant(work, target, receipt) {
   const reply = {
     space: work.space, request_id: work.request_id ?? null,
     task_ref: work.task_ref ?? target?.ref ?? null, receipt_ref: receipt?.id ?? null,
+    ...(option ? { option } : {}),
     turn_id: turnId,
   };
 
@@ -676,7 +677,9 @@ class Inbox extends View {
       .children(suggestions.map((suggestion, index) => {
         const onClick = (cx) => {
           if (suggestion.option === "accept") this.openAccept(work, target, receipt);
-          else if (suggestion.option === "reply") this.openReply(work, target, receipt, cx);
+          else if (suggestion.option === "reply" || suggestion.option === "answer") {
+            this.openReply(work, target, receipt, cx, suggestion.option === "answer" ? "answer" : null);
+          }
           else this.answerWork(suggestion.option, cx, suggestion.message ?? "");
         };
         return this.menuItem(`inbox-${suggestion.option}-${work.id}-${index}`, suggestion.label, onClick, t);
@@ -1016,8 +1019,8 @@ class Inbox extends View {
     });
   }
 
-  openReply(work, target, receipt) {
-    replyToAssistant(work, target, receipt);
+  openReply(work, target, receipt, cx, option = null) {
+    replyToAssistant(work, target, receipt, option);
   }
 
   openAccept(work, target, receipt) {

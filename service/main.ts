@@ -26,7 +26,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { approvalError, askOf, pendingAsk } from "../protocol/invariants.mjs";
+import { applyGuard, approvalError, askOf, isFinalReply, pendingAsk, questionChoices } from "../protocol/invariants.mjs";
 import { loadProtocol } from "../protocol/validate.mjs";
 import publicTaskCommands from "../protocol/task-commands.json" with { type: "json" };
 import { argValue } from "../kernel/args.ts";
@@ -101,6 +101,23 @@ import {
 
 const protocol = await loadProtocol(resolve(new URL("../protocol", import.meta.url).pathname));
 type Json = Record<string, any>;
+
+/** Whether a Task view shows a live agent at work on it: `start` refuses such a Task, and the task
+ *  layer's `switch` replaces that agent instead. A stopped or unattended Task can start again. */
+function agentAtWork(view: Json | null): boolean {
+  if (!view || view.state !== "running") return false;
+  if (view.status === "working") return true;
+  return view.status === "needs" && !["stopped", "attention"].includes(String(view.needs ?? ""));
+}
+
+/** When the Task's latest start or switch happened (ms), or null when its view carries none. */
+function taskRunStartedAt(view: Json | null): number | null {
+  if (!view) return null;
+  const agents = Array.isArray(view.agents) ? view.agents : [];
+  const times = [view.started_at, ...agents.map((agent: Json) => agent?.at)]
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return times.length ? Math.max(...times) : null;
+}
 
 // The states a Task keeps no terminals in: its work has been reported, or finalized.
 const RELEASED = new Set(["ready", "done"]);
@@ -485,7 +502,28 @@ export class CollieService {
   }
 
   #queueFacts(): Json {
-    return queueFacts({ ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at() });
+    return queueFacts({
+      ledger: this.ledger, tasks: this.#tasks.values(), at: this.#at(), taskObjects: loadObjects(this.db),
+    });
+  }
+
+  /** The immutable payload a question's context_ref names, or null. */
+  #contextOf(askDecision: Json | null): Json | null {
+    const ref = askOf(askDecision)?.context_ref;
+    return this.ledger.contextOf(ref);
+  }
+
+  /** What pending-ask checks need from live Tasks and facts: bound Task done or object ended
+   *  makes a question moot without rewriting the immutable ask Decision. */
+  #askOptions(askDecision: Json | null): Json {
+    return {
+      tasks: [...this.#tasks.values()],
+      inputs: this.ledger.inputs,
+      deliveries: this.ledger.deliveries,
+      decisions: this.ledger.decisions,
+      context: this.#contextOf(askDecision),
+      taskObjects: loadObjects(this.db),
+    };
   }
 
   /** What is waiting to be told, taken: the Inbox shows each once. */
@@ -530,7 +568,7 @@ export class CollieService {
   }
 
   #notifyResult(result: AssistantResult): void {
-    if (result.request && this.ledger.pendingAsks(this.#at()).some((ask) => ask.id === result.request?.id)) {
+    if (result.request && pendingAsk(result.request, this.ledger.asks, this.ledger.withReply("input"), this.#at(), this.#askOptions(result.request))) {
       this.#notify(result.request.id, "Needs your reply", askOf(result.request)?.prompt ?? "", result.request.space ?? null, "request");
     }
   }
@@ -1394,17 +1432,39 @@ export class CollieService {
       run: this.#snapshotRunner(),
       ...(this.#options.now ? { now: this.#options.now } : {}),
     });
-    this.#rememberTasks([{ tasks: tasks.active }]);
+    this.#rememberTasks([{ tasks: tasks.all }]);
     return coordinate(dispatch, {
       rolePromptRef: this.#assistantPrompt(), ...options,
       cliSkillRef: join(this.configDir, "skills", "cli", "SKILL.md"),
-      running: tasks.running, activeTasks: tasks.active,
+      running: tasks.running, activeTasks: tasks.active, knownTasks: tasks.all,
       taskObjects: loadObjects(this.db),
       workspaceGuide: this.#workspaceGuide(dispatch.space ?? ""),
     });
   }
 
-  async #recoverTaskDecision(decision: Json): Promise<Json> {
+  /** A continuation Decision puts its Task back to work and collects its Receipt. On recovery the
+   *  command is re-decided from the Task's current state, unless the Task already started or
+   *  switched after this Decision was written — then only the Receipt is awaited. */
+  async #continueTask(decision: Json, folder: string, current: Json | null, recovery: boolean, awaitReceipt = true): Promise<Json> {
+    const taskRef = decision.run.task_ref;
+    const decidedAt = Date.parse(String(decision.decided_at ?? ""));
+    const runAt = taskRunStartedAt(current);
+    const alreadyStarted = recovery && Number.isFinite(decidedAt) && runAt !== null && runAt >= decidedAt;
+    if (!alreadyStarted) {
+      // A Task whose live agent is at work refuses a start; the task layer's switch replaces that
+      // agent instead, so a needs-you Task goes back to running. A ready Task starts again.
+      await this.#taskCommand(decision, agentAtWork(current) ? "switch" : "start", undefined, folder);
+    }
+    if (!awaitReceipt) return decision;
+    const receipt = await waitForHerdrReceipt({
+      ref: taskRef, folder, space: decision.space,
+      previousState: alreadyStarted ? "running" : current?.state ?? "ready",
+    }, decision, this.#agentOptions());
+    const completed = await this.acceptReceipt(decision.id, receipt, folder);
+    return completed.decision ?? decision;
+  }
+
+  async #recoverTaskDecision(decision: Json, spawn = false): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("recovery requires Decision.run.task_ref");
     const folder = await this.#taskFolder(decision);
@@ -1414,6 +1474,9 @@ export class CollieService {
       return completed.decision ?? decision;
     }
     const current = await this.#showTask(taskRef, folder);
+    if (!spawn) return this.#continueTask(decision, folder, current, true);
+    // A spawn retry only starts a Task that never started; one already running or ready is waited
+    // for, never restarted or switched.
     const stopped = current.state === "running"
       && ((current.status === "needs" && current.needs === "stopped") || current.status === "stopped");
     if (current.state === "todo" || stopped) await this.#taskCommand(decision, "start", undefined, folder);
@@ -1431,7 +1494,7 @@ export class CollieService {
     if (spawns.length !== 1) throw new Error("M1 executes exactly one spawn_task per decision");
     const existing = this.ledger.supersededBy("decision", decision.id).findLast((item) => item.run?.task_ref);
     if (existing) {
-      return awaitReceipt ? this.#recoverTaskDecision(existing) : existing;
+      return awaitReceipt ? this.#recoverTaskDecision(existing, true) : existing;
     }
     const workspace = this.spaces.get(decision.space) ?? this.#options.workspaces?.[decision.space];
     if (!workspace) throw new Error(`no driver workspace configured for space ${decision.space}`);
@@ -1555,15 +1618,8 @@ export class CollieService {
         return { ...result, decision };
       }
       const folder = await this.#taskFolder(decision);
-      await this.#taskCommand(decision, "start");
-      if (awaitReceipt) {
-        const receipt = await waitForHerdrReceipt({
-          ref: decision.run.task_ref, folder, space: decision.space,
-          previousState: "ready",
-        }, decision, this.#agentOptions());
-        const completed = await this.acceptReceipt(decision.id, receipt, folder);
-        decision = completed.decision ?? decision;
-      }
+      const current = await this.#showTask(decision.run.task_ref, folder).catch(() => null);
+      decision = await this.#continueTask(decision, folder, current, false, awaitReceipt);
     }
     return { ...result, decision };
   }
@@ -2664,16 +2720,16 @@ export class CollieService {
     return { ok: true, folder: target };
   }
 
-  async #taskCommand(decision: Json, command: "accept" | "done" | "start", doneBy?: "assistant" | "human", folderOverride?: string): Promise<Json> {
+  async #taskCommand(decision: Json, command: "accept" | "done" | "start" | "switch", doneBy?: "assistant" | "human", folderOverride?: string): Promise<Json> {
     const taskRef = decision.run?.task_ref;
     if (typeof taskRef !== "string" || !taskRef) throw new Error("task finalization requires Decision.run.task_ref");
     const folder = folderOverride ?? await this.#taskFolder(decision);
     const args = [command, taskRef, "--folder", folder,
-      ...(command === "start" ? ["--space", decision.space] : []), "--json"];
+      ...(command === "start" || command === "switch" ? ["--space", decision.space] : []), "--json"];
     if (doneBy) args.push("--done-by", doneBy);
     const run = this.#runner();
     try {
-      if (command !== "start" && this.#options.taskStore) {
+      if (command !== "start" && command !== "switch" && this.#options.taskStore) {
         const ported = await completeTask({
           root: storeRoot(this.#options.taskStore.dir, this.db),
           folder,
@@ -2687,7 +2743,12 @@ export class CollieService {
       }
       return await run(args);
     } catch (error) {
-      if (command === "start") throw error;
+      // The task layer refuses a start while an agent is live, even in states this view calls
+      // idle. Its refusal is the authoritative signal that the continuation needs a switch.
+      if (command === "start" && error instanceof Error && /is already running/i.test(error.message)) {
+        return this.#taskCommand(decision, "switch", doneBy, folderOverride);
+      }
+      if (command === "start" || command === "switch") throw error;
       // Accept/archive/drop remain valid only when show explicitly proves the Task is gone.
       try {
         const task = await this.#showTask(taskRef, folder);
@@ -2706,32 +2767,66 @@ export class CollieService {
   async reply(input: {
     space?: string; request_id?: string; task_ref?: string; receipt_ref?: string;
     option?: string; message?: string | null; turn_id: string; snooze_until?: string;
+    /** The words are a comment on the request, never an answer that settles it. */
+    comment?: boolean;
     /** Record the fact only: the Assistant that already has the words judges and commits. */
     record_only?: boolean;
   }): Promise<Json> {
     // The contract is shared with whoever builds the payload (service/reply-input.ts): an absent
     // message is "", as `collie question answer` fills an absent --message. `message` below is the human
     // Message envelope, so the Reply's own words are `words`.
-    const { message: words } = replyInput(input);
+    const { message: words, comment } = replyInput(input);
     const previous = this.ledger.withReply("input").find((message) => message.reply?.turn_id === input.turn_id);
     const request = input.request_id ? this.ledger.factOf("decision", input.request_id) : null;
     if (input.request_id && !request) throw new Error(`unknown request: ${input.request_id}`);
     const receiptInput = input.receipt_ref ? this.ledger.factOf("input", input.receipt_ref) : null;
     const receipt = receiptInput ? receiptOf(receiptInput) : null;
     if (input.receipt_ref && !receipt) throw new Error(`unknown receipt: ${input.receipt_ref}`);
-    const taskRef = input.task_ref ?? askOf(request)?.task_ref ?? receipt?.task?.id ?? null;
+    const question = askOf(request);
+    const questionAnswer = question?.kind === "question";
+    const questionContext = questionAnswer ? this.#contextOf(request) : null;
+    const choices = questionAnswer ? questionChoices(questionContext, question?.task_ref) : [];
+    const structuredQuestion = questionAnswer && Boolean(input.option) && input.option !== "later" && !comment;
+    if (structuredQuestion) {
+      const allowed = new Set([...choices.map((choice) => choice.option), "accept", "drop", "archive"]);
+      if (!allowed.has(input.option!)) throw new Error(`unknown option for question: ${input.option}`);
+    }
+    const selectedTask = structuredQuestion
+      ? choices.find((choice) => choice.option === input.option)?.task_ref ?? null
+      : null;
+    // A structured answer that selects a Task is about that Task, so the Reply and the Decision it
+    // writes name the same Task the question's other surfaces point at.
+    if (selectedTask && input.task_ref && input.task_ref !== selectedTask) {
+      throw new Error("reply task_ref does not match the selected option");
+    }
+    const taskRef = input.task_ref ?? question?.task_ref ?? selectedTask ?? receipt?.task?.id ?? null;
     if (taskRef !== null && (typeof taskRef !== "string" || !taskRef || taskRef.length > 240)) throw new Error("invalid task_ref");
-    if (askOf(request)?.task_ref && taskRef !== askOf(request)!.task_ref) throw new Error("reply task_ref does not match the ask");
+    if (question?.task_ref && taskRef !== question.task_ref) throw new Error("reply task_ref does not match the ask");
     if (receipt?.task?.id && taskRef !== receipt.task.id) throw new Error("reply task_ref does not match Receipt");
-    if (input.receipt_ref && askOf(request)?.receipt_ref && input.receipt_ref !== askOf(request)!.receipt_ref) throw new Error("reply receipt_ref does not match the ask");
+    if (input.receipt_ref && question?.receipt_ref && input.receipt_ref !== question.receipt_ref) throw new Error("reply receipt_ref does not match the ask");
     const linked = taskRef ? this.ledger.ofTask("decision", taskRef).at(-1) ?? null : null;
     const space = input.space ?? request?.space ?? receipt?.task?.space ?? linked?.space;
     if (typeof space !== "string" || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(space)) throw new Error("reply requires a valid space");
     if (request && request.space !== space) throw new Error("reply space does not match Request");
     const directTaskReply = input.option === "archive" || input.option === "drop"
-      || (input.option === "accept" && request?.kind !== "approval");
-    if (input.option === "accept" && request?.kind !== "approval" && taskRef && !receipt) {
+      || (input.option === "accept" && question?.kind !== "approval");
+    if (input.option === "accept" && question?.kind !== "approval" && !receipt) {
       throw new Error("accept requires receipt_ref");
+    }
+    // A selected candidate must still be startable before anything is recorded: a stale choice
+    // must not settle the Request and then fail to continue its Task. A reply to a Request that
+    // already ended is history only and is never validated against the Task it can no longer start.
+    if (selectedTask && !previous && request
+      && pendingAsk(request, this.ledger.asks, this.ledger.withReply("input"), this.#at(), this.#askOptions(request))) {
+      const fallback = linked ?? { space, run: { task_ref: selectedTask } };
+      let current: Json | null = null;
+      try {
+        current = await this.#showTask(selectedTask, await this.#taskFolder(fallback));
+      } catch { current = null; }
+      const state = typeof current?.state === "string" ? current.state : null;
+      if (!state || !["todo", "running", "ready"].includes(state)) {
+        throw new Error(`cannot continue ${selectedTask}: task is ${state ?? "unavailable"}`);
+      }
     }
     const reply = {
       request_id: input.request_id ?? null,
@@ -2773,11 +2868,11 @@ export class CollieService {
     const answered = Boolean(previous) && Boolean(request);
     const priorReplies = this.ledger.withReply("input").filter((item) => (item.id ?? item.ref) !== savedIdentity);
     const wasPending = request
-      ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at())
+      ? pendingAsk(request, this.ledger.asks, priorReplies, this.#at(), this.#askOptions(request))
       : false;
     let result: AssistantResult | null = null;
     let delivery: Json | null = null;
-    if (directTaskReply && taskRef) {
+    if (directTaskReply && taskRef && (!request || wasPending)) {
       const taskDecision = linked ?? { space, run: { kind: "build", task_ref: taskRef } };
       // Already executed: the Task this Reply settles is already settled, so the command is not
       // run a second time.
@@ -2785,7 +2880,7 @@ export class CollieService {
       if (settled?.state !== "done") {
         await this.#taskCommand(taskDecision, input.option === "accept" ? "accept" : "done", "human");
       }
-      this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done" });
+      this.#tasks.set(taskRef, { ...this.#tasks.get(taskRef), ref: taskRef, space, state: "done", done_at: this.#at() });
       this.#closeLane(linked ? this.#laneKeyOf(linked) : null);
       this.#projectIngress();
     } else if (askOf(request)?.kind === "approval" && input.option === "accept" && wasPending && !answered) {
@@ -2808,13 +2903,24 @@ export class CollieService {
         };
         result = await this.#executeResult({ decision, request: null, message: null }, dispatch, true, Boolean(previous));
       }
-    } else if (!input.record_only && input.option !== "later" && (!request || wasPending) && !answered
-      && (this.#options.decide || this.#options.assistant)) {
-      const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
-      const sourceLane = request
-        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : undefined)
+    } else if (questionAnswer && wasPending && selectedTask && !input.record_only) {
+      // A retried turn reuses the continuation Decision it already wrote, so a failure after the
+      // append recovers instead of leaving the Reply settled without its Task. If the first attempt
+      // stopped before appending it, the retry writes it now instead of returning success silently.
+      const persisted = this.ledger.pointingAt("decision", savedIdentity)
+        .find((item) => item.run?.task_ref === selectedTask && !askOf(item)) ?? null;
+      const sourceInput = request!.input_ref ? this.ledger.factOf("input", request!.input_ref) : null;
+      const lane = sourceInput
+        ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id })
         : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-      if (request && typeof sourceLane !== "string") throw new Error("request source input is unavailable");
+      const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
+      const decision = persisted ?? this.#replyContinuation(saved, space, selectedTask, input.option!);
+      if (!persisted) this.ledger.append("decision", decision);
+      // Only an already-persisted continuation is recovered; a Decision written now runs fresh.
+      result = await this.#executeResult({ decision, request: null, message: null }, dispatch, false, Boolean(previous && persisted));
+    } else if (!input.record_only && !comment && !request && input.option !== "later"
+      && (this.#options.decide || this.#options.assistant)) {
+      const sourceLane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       const dispatch: Dispatch = { kind: "assistant", laneKey: sourceLane, space, input: saved };
       const persistedDecision = this.ledger.pointingAt("decision", savedIdentity)[0] ?? null;
       const persistedRequest = this.ledger.pointingAt("decision", savedIdentity).find((item) => askOf(item)) ?? null;
@@ -2829,7 +2935,7 @@ export class CollieService {
         });
       result = await this.#executeResult(coordinated, dispatch, false, Boolean(previous));
     }
-    if (askOf(request)?.kind === "question" && wasPending) {
+    if (askOf(request)?.kind === "question" && wasPending && isFinalReply(saved)) {
       const sourceInput = request.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
       const sourceLane = sourceInput ? laneKeyFor(sourceInput.object ?? { kind: "none", id: sourceInput.id }) : undefined;
       const noActiveWork = !result?.request && (!result?.decision
@@ -2841,6 +2947,38 @@ export class CollieService {
     }
     const outcome = { reply: saved, result, ...(delivery ? { delivery } : {}) };
     return outcome;
+  }
+
+  /** The continuation a structured answer selects: the Task keeps its identity and gets one new
+   *  immutable Decision. Every surface reads run.task_ref from that Decision. */
+  #replyContinuation(saved: Json, space: string, taskRef: string, option: string): Json {
+    const linked = this.ledger.ofTask("decision", taskRef).filter((item) => !askOf(item)).at(-1) ?? null;
+    const candidate = {
+      id: ledgerId("dc"),
+      key: saved.source === "human" ? saved.key : `${saved.source}:${saved.key}`,
+      space,
+      origin: "human",
+      playbook: linked?.playbook ?? null,
+      space_candidates: saved.space_candidates ?? [space],
+      input_ref: saved.id,
+      why: `回复 ${option} 续接 Task ${taskRef}`.slice(0, 140),
+      decided_by: "system",
+      decided_at: this.#at(),
+      ...(linked?.repodir ? { repodir: linked.repodir } : {}),
+      occurrence: {
+        object_key: occurrenceKey(saved), kind: saved.object?.kind ?? "none",
+        round: this.ledger.ofObjectKey("decision", occurrenceKey(saved)).length + 1, hops: saved.hops ?? 0,
+      },
+      actions: [],
+      risk: { tags: [], requires_approval: false },
+      run: { kind: linked?.run?.kind ?? "build", task_ref: taskRef },
+    };
+    const decision = applyGuard(candidate, this.#options.ruleset, {
+      authoritative: { hops: candidate.occurrence.hops },
+    }).decision;
+    const validation = protocol.validate(decision, "urn:collie:decision:v2");
+    if (!validation.valid) throw new Error(`invalid continuation decision: ${JSON.stringify(validation.errors)}`);
+    return decision;
   }
 
   /** Replies a sweep is judging right now, and when a failed one may be tried again. */
@@ -2866,12 +3004,10 @@ export class CollieService {
       if ((this.#sweepBackoff.get(saved.id)?.nextAt ?? 0) > now) continue;
       const space = saved.space_candidates?.[0];
       if (!space) continue;
-      const request = reply.request_id ? this.ledger.factOf("decision", reply.request_id) : null;
-      const requestInput = request?.input_ref ? this.ledger.factOf("input", request.input_ref) : null;
-      const lane = request
-        ? (requestInput ? laneKeyFor(requestInput.object ?? { kind: "none", id: requestInput.id }) : null)
-        : laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
-      if (!lane) continue;
+      // A comment on a Request, or a late answer to one that is no longer pending, is history
+      // only: only a Task steering Reply (no Request) waits for a judgment here.
+      if (reply.request_id) continue;
+      const lane = laneKeyFor(saved.object ?? { kind: "none", id: saved.id });
       const dispatch: Dispatch = { kind: "assistant", laneKey: lane, space, input: saved };
       this.#sweeping.add(saved.id);
       swept.push(saved.id);

@@ -89,7 +89,7 @@ Inbox 是读时投影，不写回，也不展示内部调用记录。每个条�
 | `Settled` | Task 已结束，且没有仍然待你回答的 Decision |
 
 - 支持按当前 Space 或全部 Space 过滤；过滤不会改变通知状态。
-- 待确认的 Decision 渲染为 **Card**。你可以自由文本回答、选择选项，或者 `later` 延后；展开或关闭 Card 只是视图行为，不等于回答或授权。
+- 待确认的 Decision 渲染为 **Card**。用结构化选项结算，或用 `later` 延后；自由文本和评论只记人消息，不结算请求。展开或关闭 Card 只是视图行为，不等于回答或授权。
 - `Settled` 不等于删除：Receipt、Proof 和历史都保留。
 - 只有真正新建 Task 或出现可行动的 ask 时才会通知一次；Todo / Working 的变化、noop、重启和刷新不会反复打扰你。
 

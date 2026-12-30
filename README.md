@@ -89,7 +89,7 @@ The Inbox is a read-time projection. It does not write back or show internal inv
 | `Settled` | Task is finished and no Decision is still waiting for your answer |
 
 - Filter by the current Space or all Spaces; filtering never changes notification state.
-- A pending Decision renders as a **Card**. You can reply in free text, choose an option, or `later` to snooze it. Expanding or closing a Card is only view state; it is not an answer or an authorization.
+- A pending Decision renders as a **Card**. Choose a structured option to settle it, or `later` to snooze it; free text and comments only record a human message. Expanding or closing a Card is only view state; it is not an answer or an authorization.
 - `Settled` does not mean deleted: Receipts, Proof, and history are kept.
 - A notification is sent once only when a Task is actually created or an actionable ask appears. Todo / Working changes, noops, restarts, and refreshes do not keep bothering you.
 

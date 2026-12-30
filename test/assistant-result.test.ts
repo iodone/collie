@@ -6,7 +6,7 @@ import { coordinate } from "../kernel/assistant.ts";
 import { openLedger } from "../plugins/state/ledger.ts";
 import { openStateDb } from "../plugins/state/db.ts";
 import { humanInput } from "../kernel/input.ts";
-import { askOf } from "../protocol/invariants.mjs";
+import { askOf, questionChoices } from "../protocol/invariants.mjs";
 
 const fixture = await Bun.file(new URL("../protocol/fixtures/input.json", import.meta.url)).json();
 const ruleset = await Bun.file(new URL("../protocol/fixtures/ruleset.json", import.meta.url)).json();
@@ -322,23 +322,124 @@ describe("public kernel AssistantResult", () => {
     expect(ledger.asks).toHaveLength(0);
   });
 
-  test("a person is still asked which stale Task to continue", async () => {
+  test("a person continues the only stale Task directly instead of being asked", async () => {
     const ledger = scratch();
     const dispatch = dispatchFor(98, "human");
     dispatch.input.revision = { kind: "git", value: "814d388a" };
     const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "Review", start: "95351f8" }];
 
-    const asked = await coordinate(dispatch, {
+    const continued = await coordinate(dispatch, {
       ledger, ruleset, now: at, activeTasks,
       decide: () => envelope(),
     });
 
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({
+      decided_by: "system", actions: [], run: { kind: "build", task_ref: "MATE-1" },
+    });
+    expect(continued.decision?.why).toContain("MATE-1");
+    expect(ledger.asks).toHaveLength(0);
+    expect(ledger.history("context")).toHaveLength(0);
+  });
+
+  test("stale candidates are limited to the object the message is about", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "ready", title: "B", start: "95351f8" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!91" },
+    };
+    const about = (n: number, id: string) => {
+      const dispatch = dispatchFor(n, "human");
+      dispatch.input.object = { kind: "mr", id };
+      dispatch.input.revision = { kind: "git", value: "814d388a" };
+      return dispatch;
+    };
+
+    const continued = await coordinate(about(99, "olap/sol-datum!91"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope(),
+    });
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({ decided_by: "system", actions: [], run: { task_ref: "MATE-2" } });
+
+    // Another object's stale Task does not hijack a message about an object with no stale Task.
+    const untouched = await coordinate(about(100, "olap/sol-datum!92"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope(),
+    });
+    expect(untouched.request).toBeNull();
+    expect(untouched.decision?.run?.task_ref ?? null).toBeNull();
+    expect(untouched.decision?.decided_by).not.toBe("system");
+  });
+
+  test("continuing another object's stale Task does not bypass the subject object's stale gate", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "ready", title: "B", start: "95351f8" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!91" },
+    };
+    const dispatch = dispatchFor(103, "human");
+    dispatch.input.object = { kind: "mr", id: "olap/sol-datum!90" };
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const continued = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "续接另一个对象", actions: [], run: { kind: "review", task_ref: "MATE-2" } }),
+    });
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({ decided_by: "system", actions: [], run: { task_ref: "MATE-1" } });
+    expect(continued.decision?.why).toContain("MATE-1");
+  });
+
+  test("a stale Task beside another active Task asks with every candidate instead of continuing one", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "Stale", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "running", title: "Current", start: "814d388a" },
+    ];
+    const taskObjects = {
+      "MATE-1": { kind: "mr", id: "olap/sol-datum!90" },
+      "MATE-2": { kind: "mr", id: "olap/sol-datum!90" },
+    };
+    const dispatch = dispatchFor(101, "human");
+    dispatch.input.object = { kind: "mr", id: "olap/sol-datum!90" };
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({ why: "复审", actions: [spawn()], run: { kind: "review", task_ref: null } }),
+    });
     expect(asked.decision).toBeNull();
-    expect(askOf(asked.request)).toMatchObject({ kind: "question" });
-    expect(asked.request?.decided_by).toBe("system");
-    expect(askOf(asked.request)?.prompt).toContain("MATE-1");
-    expect(ledger.asks).toHaveLength(1);
-    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
+    expect(askOf(asked.request)).toMatchObject({ kind: "question", task_ref: null });
+    const context = ledger.history("context").at(-1);
+    expect(context.candidates.map((candidate: any) => candidate.task_ref)).toEqual(["MATE-1", "MATE-2"]);
+    expect(questionChoices(context).map((choice: any) => choice.option))
+      .toEqual(["continue:MATE-1", "continue:MATE-2"]);
+  });
+
+  test("a spawn's declared object scopes the stale gate when the message names none", async () => {
+    const ledger = scratch();
+    const activeTasks = [{ ref: "MATE-1", space: "alpha", state: "ready", title: "A", start: "95351f8" }];
+    const taskObjects = { "MATE-1": { kind: "mr", id: "olap/sol-datum!90" } };
+    const dispatch = dispatchFor(102, "human");
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const result = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => envelope({
+        why: "Build B", actions: [spawn("edit", { kind: "mr", id: "olap/sol-datum!91" })],
+        run: { kind: "build", task_ref: null },
+      }),
+    });
+    expect(result.request).toBeNull();
+    expect(result.decision?.decided_by).not.toBe("system");
+    expect(result.decision?.actions?.[0]?.kind).toBe("spawn_task");
+    expect(result.decision?.run?.task_ref ?? null).toBeNull();
   });
 
   test("continuing the stale Task, or asking a Question, is accepted as proposed", async () => {
@@ -450,14 +551,18 @@ describe("a spawn about an object an active Task already covers", () => {
   };
   const review = () => envelope({ why: "复审这条 MR", actions: [spawn()], run: { kind: "review", task_ref: null } });
 
-  test("a person is asked which Task to continue instead of spawning beside it", async () => {
+  test("a person continues the only active Task instead of spawning beside it", async () => {
     const ledger = scratch();
     const result = await coordinate(about(200, "olap/sol-datum!90", "human"), {
       ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
     });
-    expect(result.decision).toBeNull();
-    expect(askOf(result.request)?.prompt).toContain("SD-2");
-    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
+    expect(result.request).toBeNull();
+    expect(result.decision).toMatchObject({
+      decided_by: "system", actions: [], run: { kind: "review", task_ref: "SD-2" },
+    });
+    expect(result.decision?.why).toContain("SD-2");
+    expect(ledger.asks).toHaveLength(0);
+    expect(ledger.history("context")).toHaveLength(0);
   });
 
   test("another object, or a Task that is done, still spawns", async () => {
@@ -521,8 +626,106 @@ describe("a spawn about an object an active Task already covers", () => {
         run: { kind: "review", task_ref: null },
       }),
     });
-    expect(result.decision).toBeNull();
-    expect(askOf(result.request)?.prompt).toContain("SD-2");
+    expect(result.request).toBeNull();
+    expect(result.decision).toMatchObject({
+      decided_by: "system", actions: [], run: { kind: "review", task_ref: "SD-2" },
+    });
+    expect(ledger.asks).toHaveLength(0);
+  });
+
+  test("a pending Request bound to that Task does not make the single Task look like two candidates", async () => {
+    const ledger = scratch();
+    const asked = await coordinate(dispatchFor(207, "human"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects,
+      decide: () => ({ decision: null, request: { ...question(), task_ref: "SD-2" }, message: null }),
+    });
+    expect(askOf(asked.request)?.task_ref).toBe("SD-2");
+    expect(ledger.pendingAsks(at().toISOString(), { tasks: activeTasks })).toHaveLength(1);
+
+    const continued = await coordinate(about(208, "olap/sol-datum!90", "human"), {
+      ledger, ruleset, now: at, activeTasks, taskObjects, decide: () => review(),
+    });
+    expect(continued.request).toBeNull();
+    expect(continued.decision).toMatchObject({ run: { kind: "review", task_ref: "SD-2" } });
+    expect(ledger.asks).toHaveLength(1);
+  });
+
+  test("several bound Tasks produce a question with one immutable context payload", async () => {
+    const ledger = scratch();
+    const twoTasks = [
+      { ref: "SD-2", space: "alpha", state: "ready", title: "Review one" },
+      { ref: "SD-5", space: "alpha", state: "running", title: "Review two" },
+    ];
+    const twoObjects = {
+      "SD-2": { kind: "mr", id: "olap/sol-datum!90" },
+      "SD-5": { kind: "mr", id: "olap/sol-datum!90" },
+    };
+    const dispatch = about(210, "olap/sol-datum!90", "human");
+    dispatch.input.object.url = "https://gitlab.example.com/olap/sol-datum/-/merge_requests/90";
+    dispatch.input.revision = { kind: "git", value: "head_sha_2" };
+    dispatch.input.data_ref = "/tmp/bound-event.json";
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks: twoTasks, taskObjects: twoObjects, decide: () => review(),
+    });
+
+    expect(asked.decision).toBeNull();
+    expect(asked.request?.decided_by).toBe("system");
+    const ask = askOf(asked.request)!;
+    expect(ask.kind).toBe("question");
+    expect(ask.context_ref).toMatch(/^collie:fact:context:ctx_/);
+    expect(ask.task_ref).toBeNull();
+    expect(ask).not.toHaveProperty("options");
+    expect(asked.request).not.toHaveProperty("options");
+
+    const context = ledger.history("context")[0];
+    expect(ask.context_ref).toBe(`collie:fact:context:${context.id}`);
+    expect(context).toMatchObject({
+      space: "alpha",
+      created_at: at().toISOString(),
+      object: {
+        kind: "mr", id: "olap/sol-datum!90",
+        url: "https://gitlab.example.com/olap/sol-datum/-/merge_requests/90",
+      },
+      event: { revision: { kind: "git", value: "head_sha_2" }, data_ref: "/tmp/bound-event.json" },
+    });
+    expect(context.candidates).toHaveLength(2);
+    expect(context.candidates.map((candidate: any) => [candidate.task_ref, candidate.state]))
+      .toEqual([["SD-2", "ready"], ["SD-5", "running"]]);
+    for (const candidate of context.candidates) {
+      expect(candidate.effect).toMatchObject({
+        kind: "continue", task_ref: candidate.task_ref, from_state: candidate.state, to_state: "running",
+      });
+      expect(typeof candidate.effect.summary).toBe("string");
+    }
+    expect(context).not.toHaveProperty("options");
+    expect(questionChoices(context).map((choice: any) => choice.option)).toEqual(["continue:SD-2", "continue:SD-5"]);
+    expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
+    expect(ledger.pendingAsks(at().toISOString(), { tasks: twoTasks })).toEqual([asked.request]);
+  });
+
+  test("several stale Tasks produce a question carrying the event revision and candidate effects", async () => {
+    const ledger = scratch();
+    const activeTasks = [
+      { ref: "MATE-1", space: "alpha", state: "ready", title: "Review one", start: "95351f8" },
+      { ref: "MATE-2", space: "alpha", state: "ready", title: "Review two", start: "95351f8" },
+    ];
+    const dispatch = dispatchFor(211, "human");
+    dispatch.input.object = structuredClone(fixture.object);
+    dispatch.input.revision = { kind: "git", value: "814d388a" };
+    const asked = await coordinate(dispatch, {
+      ledger, ruleset, now: at, activeTasks, decide: () => envelope(),
+    });
+
+    expect(asked.decision).toBeNull();
+    const ask = askOf(asked.request)!;
+    expect(ask.context_ref).toMatch(/^collie:fact:context:ctx_/);
+    expect(ask.task_ref).toBeNull();
+    const context = ledger.history("context")[0];
+    expect(context.event).toEqual({ revision: { kind: "git", value: "814d388a" }, data_ref: "/tmp/chat.md" });
+    expect(context.object).toMatchObject({ kind: fixture.object.kind, id: fixture.object.id, url: fixture.object.url });
+    expect(context.candidates.map((candidate: any) => candidate.task_ref)).toEqual(["MATE-1", "MATE-2"]);
+    expect(context.candidates.every((candidate: any) => candidate.effect.to_state === "running")).toBe(true);
+    expect(questionChoices(context).map((choice: any) => choice.option)).toEqual(["continue:MATE-1", "continue:MATE-2"]);
     expect(ledger.decisions.filter((item) => !askOf(item))).toHaveLength(0);
   });
 });

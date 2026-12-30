@@ -22,7 +22,7 @@ const question = (prompt: string) => ({
 });
 
 describe("a Reply that is already with a Assistant", () => {
-  test("records the fact, starts no judgment, and closes the lane the question came from", async () => {
+  test("a comment records the fact, starts no judgment, and leaves the question pending", async () => {
     const dir = scratch();
     let judged = 0;
     try {
@@ -49,14 +49,43 @@ describe("a Reply that is already with a Assistant", () => {
       expect(outcome.result).toBeNull();
       expect(judged).toBe(judgedBefore);
       expect(service.ledger.decisions.length).toBe(factsBefore);
-      // The question is answered, so its lane closes and a later update can be judged.
+      // A reply without an option is a comment, not an answer: the Request stays pending.
+      expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z").map((item: Json) => item.id))
+        .toEqual([asked.request!.id]);
+      const lane = (service.ingress.snapshot().lanes as [string, any][])
+        .find(([key]) => key === "assistant:mr:mr!93")?.[1];
+      expect(lane?.open).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a structured answer still settles when recorded for the pane", async () => {
+    const dir = scratch();
+    let judged = 0;
+    try {
+      const service = new CollieService({
+        stateDir: dir, ruleset,
+        agent: { run: async () => [] },
+        workspaces: { collie: { folder: dir } },
+        runtime: { run: async () => "{}" },
+        decide: (job: Json) => { judged += 1; return question("这条事件需要怎么处理？"); },
+      });
+      const [asked] = await service.process(event);
+      const factsBefore = service.ledger.decisions.length;
+      const judgedBefore = judged;
+      await service.reply({
+        request_id: asked.request!.id, space: "collie", option: "drop",
+        message: "", turn_id: "turn-record-only-option", record_only: true,
+      });
+      expect(judged).toBe(judgedBefore);
+      expect(service.ledger.decisions.length).toBe(factsBefore);
+      expect(service.ledger.pendingAsks("2026-12-03T00:00:00Z")).toEqual([]);
       const lane = (service.ingress.snapshot().lanes as [string, any][])
         .find(([key]) => key === "assistant:mr:mr!93")?.[1];
       expect(lane?.open).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("without record_only the same Reply is judged, as before", async () => {
+  test("without record_only a Task steering Reply is judged, as before", async () => {
     const dir = scratch();
     let judged = 0;
     try {
@@ -70,10 +99,11 @@ describe("a Reply that is already with a Assistant", () => {
       const [asked] = await service.process(event);
       const judgedBefore = judged;
       await service.reply({
-        request_id: asked.request!.id, space: "collie",
+        space: "collie", task_ref: "HAT-99",
         message: "继续", turn_id: "turn-judged",
       });
       expect(judged).toBeGreaterThan(judgedBefore);
+      expect(askOf(asked.request)?.kind).toBe("question");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

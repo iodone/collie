@@ -340,14 +340,24 @@ async function intakeCommand(root: string, state: string | undefined, args: stri
 
 async function questionCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
   if (args[0] !== "answer") throw new UsageError("collie question takes answer");
-  const { flags } = parseArgs(args.slice(1), {
+  return replyCommand(root, state, args.slice(1));
+}
+
+async function replyCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
+  const { flags, words } = parseArgs(args, {
     value: ["--root", "--state-dir", "--space", "--request-id", "--task", "--receipt", "--option", "--message", "--turn-id", "--snooze"],
+    boolean: ["--comment"],
   });
+  if (words.length) throw new UsageError(`unexpected argument '${words[0]}'; pass the reply text with --message`);
   const base = rootOf(flags);
+  if (flags.comment && text(flags, "option") !== undefined) {
+    throw new UsageError("--comment cannot be combined with --option");
+  }
   const payload: Record<string, unknown> = { message: text(flags, "message") ?? "", turn_id: required(flags, "turn-id") };
   for (const [key, flag] of [["space", "space"], ["request_id", "request-id"], ["task_ref", "task"], ["receipt_ref", "receipt"], ["option", "option"], ["snooze_until", "snooze"]] as const) {
     if (text(flags, flag) !== undefined) payload[key] = text(flags, flag);
   }
+  if (flags.comment) payload.comment = true;
   printJson(await post(base, "/reply", payload, text(flags, "state-dir") ?? state));
   return 0;
 }
@@ -1470,7 +1480,7 @@ const MOVED: Record<string, string> = {
   backup: "service backup, service restore, service export or service rebuild",
   space: "service rebuild", "restore-spaces": "service rebuild",
   machines: "machine sync", reach: "machine reach", assistants: "machine reach --assistants",
-  "tell-assistant": "machine tell", roles: "role", reply: "question answer", receipts: "receipt list",
+  "tell-assistant": "machine tell", roles: "role", receipts: "receipt list",
 };
 
 /** A group that kept its name and gained an operation: the bare name is refused, the group is not. */
@@ -1495,6 +1505,7 @@ with it. Nothing follows the operation but its flags, and the one object the ope
 
 Collie's surface — the assistant's and the person's commands; skills/cli/SKILL.md teaches all of it
   task         add list show edit start status ready accept done rm config switch
+  reply        answer a Question with an option, or comment on one
   question     answer
   decision     retry deliver
   chat         turn
@@ -1572,6 +1583,7 @@ async function main(argv: string[]): Promise<number> {
     case "role": return roleCommand(homedir(), undefined, rest);
     case "intake": return intakeCommand(homedir(), undefined, rest);
     case "question": return questionCommand(homedir(), undefined, rest);
+    case "reply": return replyCommand(homedir(), undefined, rest);
     case "decision": return decisionCommand(homedir(), undefined, rest);
     case "chat": return chatCommand(homedir(), undefined, rest);
     case "service": return serviceCommand(homedir(), undefined, rest);
