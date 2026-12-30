@@ -277,6 +277,7 @@ class Chat extends View {
     this.wheelAt = 0;
     this.selection = null;
     this.lastSelection = null;
+    this.copyFocus = cx.focus_handle();
     // Its placeholder is drawn by composer(): it changes while a card asks ("Reply instead…").
     this.box = TextareaState.new({ placeholder: "" });
     this.box.set_rows(1);
@@ -3154,7 +3155,10 @@ class Chat extends View {
   selectableMarkdown(id, markdown, rowId, pre = "") {
     const view = TextView.markdown(id, markdown).selectable(true);
     if (String(pre).startsWith("m-")) return view;
-    return view.on_selection_change((selection) => this.noteSelection(rowId, selection));
+    return view.on_selection_change((selection) => {
+      this.noteSelection(rowId, selection);
+      if (typeof selection?.text === "string" && selection.text.trim()) this.copyFocus?.focus();
+    });
   }
 
   // A secondary press on a row: its words to the clipboard, or the text selected in it. This
@@ -3849,13 +3853,14 @@ class Chat extends View {
     // The box also comes back after a notice (opening, restarting): it gets the keyboard then too.
     const showsBox = Boolean(this.addr) && this.phase === "ready";
     // Focus moves only outside render: from a timer callback right after it.
-    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox)) { cx.timer.after(0, () => this.box.focus()); cx.timer.after(600, () => this.box.focus()); }
+    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox) && !this.copyFocus?.is_focused()) { cx.timer.after(0, () => this.box.focus()); cx.timer.after(600, () => this.box.focus()); }
     // The pane focused again (a command, a click on its header) can leave the box without the
     // keyboard: give it back, unless the person just pressed something inside the chat.
     // Not while the keyboard is somewhere else in the window that isn't a pane (#633): a thread's chat or the
     // Inbox's list and its search (shared "keyboard.holder", keyHolder()); Herdr still counts this pane as focused then.
     else if (paneFocused && showsBox && this.focused === false && Date.now() - (this.press?.at ?? 0) > 1500
       && !keysElsewhere(shared(KEY_HOLDER), this.areaKey())
+      && !this.copyFocus?.is_focused()
       && Date.now() - (this.refocusAt ?? 0) > 1000) {
       this.refocusAt = Date.now();
       cx.timer.after(0, () => this.box.focus());
@@ -3918,6 +3923,11 @@ class Chat extends View {
     if (st !== "working") this.stopping = false;
     this.lastWorking = st;
     const root = v_flex().id("chat").size_full().bg(t.background).text_color(t.foreground).text_size(13)
+      .track_focus(this.copyFocus)
+      .on_key_down((e, cx) => {
+        if (e.keystroke !== "cmd-c" && !(e.modifiers?.platform && e.key?.toLowerCase() === "c")) return;
+        if (this.copySettledSelection(cx)) cx.stop_propagation();
+      })
       .on_size_change((size, cx) => {
         if (Math.abs(size.width - this.width) > 1) this.width = size.width;
         this.height = size.height;

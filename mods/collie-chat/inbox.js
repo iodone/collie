@@ -401,6 +401,7 @@ class Inbox extends View {
 
   init(_props, cx) {
     this.view = _props?.view ?? props()?.view ?? "queue";
+    this.copyFocus = cx.focus_handle();
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
     this.filter = kept.includes(saved) ? saved : "all";
@@ -1094,7 +1095,10 @@ class Inbox extends View {
   // A selectable view in this Inbox block: remember its settled selection for right-click copy.
   selectableText(id, text) {
     return TextView.markdown(id, receiptMarkdown(text)).raw_html(false).selectable(true)
-      .on_selection_change((selection) => this.noteSelection(selection));
+      .on_selection_change((selection) => {
+        this.noteSelection(selection);
+        if (typeof selection?.text === "string" && selection.text.trim()) this.copyFocus?.focus();
+      });
   }
 
   noteSelection(selection) {
@@ -1253,6 +1257,11 @@ class Inbox extends View {
     else if (this.view === "accept-confirm") root = this.acceptConfirmView(t, cx);
     else root = this.queue(t);
     return root
+      .track_focus(this.copyFocus)
+      .on_key_down((e, cx) => {
+        if (e.keystroke !== "cmd-c" && !(e.modifiers?.platform && e.key?.toLowerCase() === "c")) return;
+        if (this.copySelection(cx)) cx.stop_propagation();
+      })
       .on_mouse_down("left", () => { this.selection = null; this.lastSelection = null; })
       .on_window_mouse_up("right", (e, cx) => { this.copySelection(cx); });
   }
