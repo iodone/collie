@@ -4,8 +4,8 @@
 import { View, div, svg } from "gpui-kit";
 import { TextView } from "gpui-base";
 import {
-  appHome, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, run,
-  setShared, shared, spaces, terminals, theme, checking,
+  appHome, closeOverlay, exec, focused, home, layout, openOverlay, panes, props, readTextFile, run,
+  setShared, shared, spaces, terminals, theme, writeTextFile, checking,
 } from "herdr";
 import {
   STAGE_WORD, taskTarget, taskAgents, liveRoles, attentionReason, workLabel, workSuggestions, replySuggestion, replyAction,
@@ -139,27 +139,53 @@ function backToInbox() {
 }
 
 // One layout block shows the selected driver or Role agent, including read-only history.
-// The item terminal block is `{ agent: "focused" }`: a live terminal needs only agent.focus and
-// the block selection. Sending the whole layout tree back through layout.set exceeds Herdr's
-// 16-level host argument nesting limit, so the live view never used layout.set.
-function showTerminal(agent = null, name = "Terminal") {
+// Writes are optimistic-concurrency checked so a concurrent layout edit is never overwritten.
+async function pointContent(content, cx) {
+  const path = `${appHome()}/layouts/${shared("layout")}.json`;
+  for (let i = 0; ; i++) {
+    const text = await readTextFile(path);
+    const tree = JSON.parse(text ?? "null"), body = find(tree, BODY);
+    if (!body) throw new Error("This layout has no item terminal.");
+    const node = { id: TERM, type: "block", content };
+    const at = body.children.findIndex((child) => child.id === TERM);
+    if (at < 0) body.children.push(node); else body.children[at] = node;
+    try { await writeTextFile(path, JSON.stringify(tree, null, 2), text); break; }
+    catch (e) { if (i >= 2) throw e; }
+  }
+  // The app loads a block when it is selected, so it has to be shown before the wait — waiting
+  // first asked for something nothing had asked the app to load yet, and every first click failed.
+  selectPage(TERM);
+  for (let i = 0; i < 30 && !shows(content); i++) {
+    await new Promise((done) => cx.timer.after(100, () => done()));
+  }
+  if (!shows(content)) throw new Error("Herdr didn't load the selected agent.");
+}
+
+/** Whether the item terminal already shows this content. The app fills a block's content out when
+ *  it loads it, so the terminal it names is what is compared — not the whole object. */
+function shows(content) {
+  const now = find(layout(), TERM)?.content;
+  return terminalOf(now) === terminalOf(content) && terminalOf(content) !== null;
+}
+
+function terminalOf(content) {
+  return content?.props?.terminal ?? content?.terminal ?? null;
+}
+
+async function showTerminal(cx, agent = null, name = "Terminal") {
   const address = agent?.address ?? item()?.target?.terminal ?? null;
   const finished = agent?.state === "finished";
   if (!address || (!finished && !isLive(address))) return;
   try {
+    const content = finished
+      ? { mod: "collie-chat", props: { terminal: address, thread: true, title: name, log: agentHistoryLog(agent) } }
+      : { terminal: address };
+    if (finished && !content.props.log) throw new Error("This terminal has no readable session history.");
     setShared("collie.item.agent", agent?.address ?? null);
-    if (finished) {
-      const log = agentHistoryLog(agent);
-      if (!log) throw new Error("This terminal has no readable session history.");
-      openOverlay({
-        mod: "collie-chat", kind: "dialog", width: 760, height: 0.85,
-        props: { terminal: address, thread: true, title: name, log },
-      });
-      return;
-    }
-    run("agent.focus", { terminal: address });
-    selectPage(TERM);
-    run("pane.focus", { terminal: address });
+    // Already showing this terminal: just select it. pointContent selects it itself.
+    if (shows(content)) selectPage(TERM);
+    else await pointContent(content, cx);
+    if (!finished) run("pane.focus", { terminal: address });
   } catch (e) {
     toast({ title: "Agent view didn't open", body: plainError(e), level: "error" });
   }
@@ -1185,10 +1211,10 @@ class Inbox extends View {
           else if (pick === "receipts") {
             setShared("collie.item.agent", null);
             selectPage(RECEIPTS);
-          } else if (pick === "terminal") cx.spawn(async (cx) => { showTerminal(); cx.notify(); });
+          } else if (pick === "terminal") cx.spawn(async (cx) => { await showTerminal(cx); cx.notify(); });
           else {
             const agent = helpers.find((item) => `agent:${item.address}` === pick);
-            if (agent && isLive(agent.address)) cx.spawn(async (cx) => { showTerminal(agent, roleTabName(agent, helpers)); cx.notify(); });
+            if (agent && isLive(agent.address)) cx.spawn(async (cx) => { await showTerminal(cx, agent, roleTabName(agent, helpers)); cx.notify(); });
           }
         }))));
   }
