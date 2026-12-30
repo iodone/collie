@@ -79,6 +79,11 @@ const real = (path: string): string => {
   try { return realpathSync(path); } catch { return resolve(path); }
 };
 
+/** A path with its symlinks resolved when it exists; one that cannot be resolved stays as it is. */
+const canonical = (path: string): string => {
+  try { return realpathSync(path); } catch { return path; }
+};
+
 /** What an artifact is filtered by, as columns. The artifact itself is the row's `data`. */
 function artifactOf(row: Record<string, any>): Json {
   return JSON.parse(row.data);
@@ -91,9 +96,10 @@ function rowOf(art: Json): (string | number | null)[] {
 /** A folder's slug in one artifact library: a slug another folder in that library already holds gets a
  *  short hash. */
 export function libraryPath(db: Database, library: string, folder: string, home: string): { slug: string } {
-  let slug = slugOf(folder, home);
+  const realPath = canonical(folder);
+  let slug = slugOf(realPath, canonical(home));
   const held = db.query("SELECT folder FROM artifacts WHERE library = ? AND slug = ? LIMIT 1").get(library, slug) as { folder: string } | null;
-  if (held && held.folder !== folder) slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
+  if (held && held.folder !== realPath) slug = `${slug}-${createHash("sha1").update(realPath).digest("hex").slice(0, 6)}`;
   return { slug };
 }
 
@@ -113,7 +119,7 @@ export function readLibrary(input: { db: Database; library: string; loc: Located
 
 /** One folder's artifacts in one library, in the order its list has them (newest first). */
 export function folderArtifacts(db: Database, library: string, folder: string): Json[] {
-  const rows = db.query("SELECT * FROM artifacts WHERE library = ? AND folder = ? ORDER BY position").all(library, folder) as Record<string, any>[];
+  const rows = db.query("SELECT * FROM artifacts WHERE library = ? AND folder = ? ORDER BY position").all(library, canonical(folder)) as Record<string, any>[];
   return rows.map(artifactOf);
 }
 
@@ -194,10 +200,11 @@ export async function spawn(file: string, args: string[], options: {
 
 /** One folder's list in one library, replaced whole in one transaction. */
 export function writeArtifacts(db: Database, library: string, folder: string, slug: string, artifacts: Json[]): void {
+  const realFolder = canonical(folder);
   db.transaction(() => {
-    db.run("DELETE FROM artifacts WHERE library = ? AND folder = ?", library, folder);
+    db.run("DELETE FROM artifacts WHERE library = ? AND folder = ?", library, realFolder);
     const insert = db.query("INSERT INTO artifacts (library, folder, id, slug, position, task, data) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    artifacts.forEach((art, position) => insert.run(library, folder, art.id, slug, position, ...rowOf(art), JSON.stringify({ ...art, folder })));
+    artifacts.forEach((art, position) => insert.run(library, realFolder, art.id, slug, position, ...rowOf(art), JSON.stringify({ ...art, folder: realFolder })));
   })();
 }
 

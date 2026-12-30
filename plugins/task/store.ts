@@ -26,6 +26,11 @@ export function storeRoot(dir: string | undefined, db: Database): StoreRoot {
   return { dir: dir ?? process.env.COLLIE_TASK_STORE ?? join(home, ".local", "share", "collie", "tasks"), home, db };
 }
 
+/** A folder path with symlinks resolved when it exists: /var and /private/var name one list. */
+function realFolder(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
+}
+
 /** The task folder for a path: a git repo's main checkout, or the folder itself. */
 export function locate(root: StoreRoot, path: string): Loc {
   const real = realpathSync(path.startsWith("~/") ? join(root.home, path.slice(2)) : path);
@@ -48,16 +53,19 @@ export function locate(root: StoreRoot, path: string): Loc {
 
 /** A folder's readable slug: folders in home drop the home part (~/dev/app -> dev-app, ~ -> home). */
 export function slugOf(root: StoreRoot, folder: string): string {
-  const rel = folder === root.home || folder.startsWith(`${root.home}/`) ? relative(root.home, folder) : folder;
+  const home = realFolder(root.home);
+  const real = realFolder(folder);
+  const rel = real === home || real.startsWith(`${home}/`) ? relative(home, real) : real;
   const base = rel === "." ? "home" : rel.replace(/^\/+/, "").replace(/\/+$/, "");
   return base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+/, "").replace(/-+$/, "") || "root";
 }
 
 /** The list's slug; two folders can share a slug ("a-b/c", "a/b-c"), so the second gets a hash. */
 export function storePath(root: StoreRoot, folder: string): { slug: string; path: string } {
-  let slug = slugOf(root, folder);
+  const real = realFolder(folder);
+  let slug = slugOf(root, real);
   const row = root.db.query("SELECT folder FROM task_lists WHERE slug = ?").get(slug) as { folder: string } | null;
-  if (row && row.folder !== folder) slug = `${slug}-${createHash("sha1").update(folder).digest("hex").slice(0, 6)}`;
+  if (row && row.folder !== real) slug = `${slug}-${createHash("sha1").update(real).digest("hex").slice(0, 6)}`;
   return { slug, path: slug };
 }
 
