@@ -245,6 +245,9 @@ describe("backfill, replay, pause and health", () => {
       expect(service.ledger.inputs).toHaveLength(1);
       expect(service.ledger.inputs[0].key).toContain("olap/miergo!2@2026-12-06T00:00:00.000Z");
       expect(service.sourceList().sources[0]).toMatchObject({ since, since_applied: since, backfill_pending: false });
+      expect(service.ingressView().activity.sources["miergo-mrs"]).toMatchObject({
+        since_applied: since, backfill_pending: false,
+      });
 
       // The next poll is due two minutes later and reads the steady-state lookback (5m), not since.
       clock = new Date("2026-12-07T12:02:00.000Z");

@@ -15,6 +15,9 @@ export type SourceActivity = {
   first_failure_at: string | null;
   /** Warnings from the most recent poll (e.g. a truncated replay window). */
   last_warnings: string[];
+  /** Set on the ingress view for a source with a configured `since`: applied or still pending. */
+  since_applied?: string | null;
+  backfill_pending?: boolean;
   /** Set on the ingress view when the source's one-time backfill was truncated. */
   since_warnings?: string[];
 };

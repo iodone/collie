@@ -107,13 +107,14 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const failures = Number(seen?.consecutive_failures ?? 0);
     const health = failures > 0 ? ` · failing ${failures}× since ${when(seen?.first_failure_at)}` : "";
     const pausedNote = source.paused ? " · paused" : "";
+    const sinceNote = !source.since ? "" : seen?.since_applied === source.since ? " · backfilled" : " · backfill pending";
     const warnings = [...new Set([
       ...(Array.isArray(seen?.since_warnings) ? seen.since_warnings : []),
       ...(Array.isArray(seen?.last_warnings) ? seen.last_warnings : []),
     ])];
     const status = `${seen
       ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
-      : "not polled yet"}${health}${pausedNote}`;
+      : "not polled yet"}${sinceNote}${health}${pausedNote}`;
     // The badge says a repository is there. An error is said once, in the line under the poll.
     const badge = !check ? "… 检查中" : check.ok ? "✓ 存在" : "";
     // The request URL says nothing a person needs: 401 Unauthorized is the whole cause.

@@ -280,7 +280,7 @@ Runner 配置（CLI、model、effort）在 Assistant / Driver 和每个 User Rol
 Collie 主动读的外部系统，页面按当前选中的 provider（`GitLab` / `GitHub`）过滤：顶部一张 **Connection** 卡，下面是 **Repositories**，每个仓库一行；页面没有 Space 下拉，Space 是每个仓库自己的。
 
 - **Connection**：`provider`（`gitlab` / `github`）、`api_base_url`、`token_ref`。`token_ref` 是 vault 里的名字（`collie secret list`），页面只写名字，**不显示也不回写 token 值**；service 读 vault。
-- **Repositories**：每行一个仓库，带 `Pause` / `Resume`、`Poll now`、删除、`Since` 回填窗口（Save 才写入，留空清除，只用于首次 poll）、`Replay`（since / until 窗口立即回放）、状态行（上次轮询 + 计数 + 连续失败次数与首次失败时间）与最近错误；每行有自己的 **Space** 选择器，只写这个仓库的 `space_map[repo]`，不改 source 的默认 Space。没有 Space 的仓库会写明「这个仓库的事件会被拒绝」。
+- **Repositories**：每行一个仓库，带 `Pause` / `Resume`、`Poll now`、删除、`Since` 回填窗口（Save 才写入，留空清除，只用于首次 poll；状态行会写 `backfill pending` 或 `backfilled`）、`Replay`（since / until 窗口立即回放）、状态行（上次轮询 + 计数 + 连续失败次数与首次失败时间）与最近错误；每行有自己的 **Space** 选择器，只写这个仓库的 `space_map[repo]`，不改 source 的默认 Space。没有 Space 的仓库会写明「这个仓库的事件会被拒绝」。
 - **Add repository**：输入框 + `+`；已经列出的、没有 connection 的、或被拒绝的写入会在按钮下方给出原因。
 - 页面只写 `every`（机器级轮询节奏）、connection 字段与每个仓库的 `space_map`；`kinds` / `states` / 默认 `space` / `repo_dirs`（**只声明不推断**）/ `include` / `exclude`（labels / authors / assignees / draft / bot；命中就不建 Case）留在 `sources.json` 里手写。
 - 没有任何 connection 时，页面给出引导：GitLab 只读 token（`read_api`）→ `collie secret set <name>` → 建 connection → 加仓库 → `Poll now`。

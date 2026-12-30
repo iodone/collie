@@ -847,7 +847,10 @@ export class CollieService {
         if (!record) continue;
         const polled = readPollState(this.db, name);
         const since = typeof source.since === "string" && source.since ? source.since : null;
-        if (since && polled.since_applied === since && polled.since_warnings?.length) {
+        if (!since) continue;
+        record.since_applied = polled.since_applied ?? null;
+        record.backfill_pending = polled.since_applied !== since;
+        if (polled.since_applied === since && polled.since_warnings?.length) {
           record.since_warnings = polled.since_warnings;
         }
       }

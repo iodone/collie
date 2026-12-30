@@ -791,6 +791,7 @@ describe("Settings › Connections", () => {
     expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
     expect(view.ingressState.sources["miergo-mrs"].since).toBe("2026-12-01T00:00:00.000Z");
     expect(view.sourceDirty.has("miergo-mrs")).toBe(false);
+    expect(texts().some((text) => typeof text === "string" && text.includes("backfill pending"))).toBe(true);
 
     // Pause writes the flag; the row says paused and offers Resume.
     await click("ingress-pause-miergo-mrs");
@@ -818,6 +819,7 @@ describe("Settings › Connections", () => {
     await tick();
     await click("ingress-poll-miergo-mrs");
     expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
+    expect(texts().some((text) => typeof text === "string" && text.includes(" · backfilled"))).toBe(true);
   });
 
   test("a failing source shows consecutive failures and when the first one started", async () => {
