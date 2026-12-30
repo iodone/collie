@@ -28,7 +28,9 @@ export const onStatus = () => status("onStatus");
 let textSeq = 0;
 // Clickable labels stay non-selectable until the pointer has been held (collie-chat arms this
 // after 400ms): a click must not drop a text caret, while holding enters text selection.
-let selectArmed = true;
+// A control label stays non-selectable (and keeps its parent's hand cursor) unless the owning
+// mod explicitly arms text selection with setSelectArmed(true).
+let selectArmed = false;
 export function setSelectArmed(value) { selectArmed = Boolean(value); }
 // One mod's pages share the clipboard target: a selection made in Inbox is copied through the
 // Chat pane's cmd-c handler when the focused pane is Chat.

@@ -86,6 +86,23 @@ describe("closing a Space", () => {
     ]);
   });
 
+  test("a prunable worktree is pruned instead of inspected as a missing directory", async () => {
+    state.space = repo();
+    state.calls = [];
+    state.results = {
+      "worktree list": {
+        code: 0,
+        stdout: "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/.worktrees/gone\nHEAD def\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n",
+        stderr: "",
+      },
+    };
+    await view().cleanup();
+    expect(state.calls.map((call) => call.join(" "))).toEqual([
+      "git -C /repo worktree list --porcelain",
+      "git -C /repo worktree prune",
+    ]);
+  });
+
   test("a worktree with uncommitted files stops the close", async () => {
     state.space = repo();
     state.calls = [];

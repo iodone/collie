@@ -37,7 +37,9 @@ export function projectSpaceWorktrees(spaceId, taskGroups, manual = [], machine 
 
 // Closing a Space removes its checkouts only after every one is known clean.
 export async function removeWorktrees(records, inspect) {
-  const checkouts = (Array.isArray(records) ? records : []).slice(1);
+  // A prunable record points at a checkout that is already gone: there is no status to read and
+  // no directory to remove. The Space close runs `git worktree prune` to drop the stale entry.
+  const checkouts = (Array.isArray(records) ? records : []).slice(1).filter((record) => record && !record.prunable);
   const errors = [];
   for (const record of checkouts) {
     const status = await inspect(record);
