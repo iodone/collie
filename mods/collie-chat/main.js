@@ -42,7 +42,7 @@ import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl } from "./cards.js";
 import { chatRequest } from "./core/chat-request.js";
 import * as strips from "./strips.js";
-import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./lib/ui.js";
+import { button, copyable, red, green, amber, H, RADIUS, TEXT, setSelectArmed, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
 import { KEY_HOLDER, holdKeys, keysElsewhere } from "./keyholder.js";
 import { SecretCards } from "./secret-card.js";
@@ -366,6 +366,8 @@ class Chat extends View {
     this.dflt = null;
     this.argv = null;
     this.press = null;
+    this.selectArmed = false;
+    setSelectArmed(false);
     this.views = {};
     this.myReacts = new Map();
     // Words written in the box while a card asked, which answered it: shown as the person's,
@@ -3012,8 +3014,8 @@ class Chat extends View {
             if (this.press?.dragged || Date.now() - (this.press?.at ?? 0) > 400) return;
             this.openTask(k.id, k, cx);
           })
-          .child(div().flex_none().font_medium().text_color(t.foreground).child(k.ref ?? `#${k.id}`))
-          .child(div().min_w(0).truncate().text_color(t.muted).child(k.title)))), 18, 3);
+          .child(copyable(k.ref ?? `#${k.id}`, { size: 11.5, color: t.foreground, control: true }))
+          .child(div().min_w(0).truncate().child(copyable(k.title, { size: 11.5, color: t.muted, control: true }))))), 18, 3);
       case "brief": {
         const open = this.opened.has(x.id);
         // Agent to agent, as a group chat (SHEP-12, SHEP-27): a message another agent sent ("Assistant on Mac mini ·
@@ -4055,7 +4057,28 @@ class Chat extends View {
         if (off != null && Math.abs(off - (this.scrollSeen ?? 0)) > 0.5) { this.scrollSeen = off; cx.notify(); }
       })
       // Where a press was, for the action buttons, row hit tests and drag vs click.
-      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
+      .on_mouse_down("left", (e, cx) => {
+        const wasArmed = this.selectArmed;
+        this.selectArmed = false;
+        setSelectArmed(false);
+        const press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false, released: false };
+        this.press = press;
+        this.selection = null;
+        this.lastSelection = null;
+        this.rightHandled = false;
+        holdKeys(this.areaKey());
+        this.pressWin = e.position;
+        this.keepIcons = null;
+        if (e.bounds) this.noteArea(e.bounds);
+        cx.timer.after(400, () => {
+          if (this.press !== press || press.released || press.dragged) return;
+          this.selectArmed = true;
+          setSelectArmed(true);
+          cx.notify();
+        });
+        if (wasArmed) cx.notify();
+      })
+      .on_mouse_up("left", () => { if (this.press) this.press.released = true; })
       // Files dropped anywhere on the chat go with the next message.
       .on_drop((e, cx) => { this.addFiles(attach.paths(e.paths ?? [])); this.saveSoon(cx); this.box.focus(); cx.notify(); });
 
