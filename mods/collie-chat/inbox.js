@@ -139,43 +139,27 @@ function backToInbox() {
 }
 
 // One layout block shows the selected driver or Role agent, including read-only history.
-// The app owns the layout file: a mod that writes it is overwritten by the app's own next save,
-// so the block never reaches the window. The tree goes back through layout.set, which applies as
-// soon as the call returns.
-function pointContent(content) {
-  const tree = JSON.parse(JSON.stringify(layout() ?? "null"));
-  const body = find(tree, BODY);
-  if (!body) throw new Error("This layout has no item terminal.");
-  const node = { id: TERM, type: "block", content };
-  const at = body.children.findIndex((child) => child.id === TERM);
-  if (at < 0) body.children.push(node); else body.children[at] = node;
-  run("layout.set", { layout: tree });
-}
-
-/** Whether the item terminal already shows this content. The terminal it names is what is
- *  compared, so a block whose content the app filled out still counts. */
-function shows(content) {
-  const now = find(layout(), TERM)?.content;
-  return terminalOf(now) === terminalOf(content) && terminalOf(content) !== null;
-}
-
-function terminalOf(content) {
-  return content?.props?.terminal ?? content?.terminal ?? null;
-}
-
+// The item terminal block is `{ agent: "focused" }`: a live terminal needs only agent.focus and
+// the block selection. Sending the whole layout tree back through layout.set exceeds Herdr's
+// 16-level host argument nesting limit, so the live view never used layout.set.
 function showTerminal(agent = null, name = "Terminal") {
   const address = agent?.address ?? item()?.target?.terminal ?? null;
   const finished = agent?.state === "finished";
   if (!address || (!finished && !isLive(address))) return;
   try {
-    const content = finished
-      ? { mod: "collie-chat", props: { terminal: address, thread: true, title: name, log: agentHistoryLog(agent) } }
-      : { terminal: address };
-    if (finished && !content.props.log) throw new Error("This terminal has no readable session history.");
     setShared("collie.item.agent", agent?.address ?? null);
-    if (!shows(content)) pointContent(content);
+    if (finished) {
+      const log = agentHistoryLog(agent);
+      if (!log) throw new Error("This terminal has no readable session history.");
+      openOverlay({
+        mod: "collie-chat", kind: "dialog", width: 760, height: 0.85,
+        props: { terminal: address, thread: true, title: name, log },
+      });
+      return;
+    }
+    run("agent.focus", { terminal: address });
     selectPage(TERM);
-    if (!finished) run("pane.focus", { terminal: address });
+    run("pane.focus", { terminal: address });
   } catch (e) {
     toast({ title: "Agent view didn't open", body: plainError(e), level: "error" });
   }
