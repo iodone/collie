@@ -272,14 +272,7 @@ bin/collie service check
 | 已从新版源码移除且未本地修改 | 备份后删除 |
 | 已被本地修改 | 保留，doctor 报红 |
 
-有 `.new` 时 doctor 不通过。逐文件比较并人工合并后，由人决定应用或丢弃：
-
-```sh
-bin/collie service install --apply-pending --yes    # 用 .new 替换未修改的目标；本地改过的文件保持原样
-bin/collie service install --discard-pending --yes  # 只删 .new，保留本地文件
-```
-
-安装器不会猜测合并结果。`--apply-pending` 只替换 hash 仍与 manifest 记录一致的目标文件；被本地修改过、或 `.new` 自身 hash 与 manifest 不符的文件保持原样，其 `.new` 被丢弃（之后 `update` 可重新生成）。`--discard-pending` 只删 `.new`，不碰目标文件。两者都由 `installed.collie.json` 驱动；应用前备份被替换的文件，应用后会重启本机 service，结束时运行 doctor，因此都不再报 pending update。
+有 `.new` 时 doctor 不通过。逐文件比较并人工合并后，再由人决定替换或删除 `.new`；安装器不会猜测合并结果。
 
 每次更新只写内容有变化的受管文件。manifest 记录每个目标相对隔离 HOME 的路径、SHA-256 和权限模式。
 
@@ -324,7 +317,7 @@ bin/collie-sync --check
 | 安装前报缺依赖 | `PATH`、herdr-app / herdr-core、Collie bundled mods 与 helpers 是否完整；不需要 Shepherdr `chat` add-on |
 | 报 unmanaged file differs | 确认文件归属；需要接管时显式加 `--adopt` |
 | doctor 报 modified | 文件已偏离 manifest；保留修改或人工恢复，不直接重跑覆盖 |
-| doctor 报 pending update | `collie service install --apply-pending --yes` 应用到未修改的目标，或 `--discard-pending --yes` 只删 `.new`；hash 与 manifest 不符的文件不会被覆盖 |
+| doctor 报 pending update | 处理对应 `.new`，不要删除原文件 |
 | update 报 source unavailable | 恢复 manifest 中的源码 checkout；不要另换来源静默更新 |
 | layout mod 缺失 | 重装 collie（layout 的 mod 都在 `addons.json` 的 `mods` 里），或先修复本包 layout 与 mod 的交付完整性 |
 | Accept 后未 Settled | 确认 Task 为 `ready`、Accept human Reply 已写入、service 成功执行 accept，且 linked asks 已由 final Reply 解决或被后续 ask Decision supersede；accept 不等待 merge 或其他 delivery |
