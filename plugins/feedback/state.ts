@@ -82,9 +82,9 @@ function osWords(): string {
   return `${name || osType()} (${process.arch})`;
 }
 
-/** `<cli> --version`'s first line, for claude or codex; else "". */
+/** `<cli> --version`'s first line, for a known agent CLI; else "". */
 function cliVersion(agent: string | null): string {
-  if (agent !== "claude" && agent !== "codex") return "";
+  if (!["claude", "codex", "omp", "pi"].includes(agent ?? "")) return "";
   try {
     const answer = spawnSync(agent, ["--version"], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
     return answer.status === 0 ? oneLine((answer.stdout ?? "").split("\n")[0], 60) : "";
@@ -95,8 +95,8 @@ function cliVersion(agent: string | null): string {
 
 /** What the issue says about the machine it was filed from. */
 export function environment(input: { agent?: string | null; surface?: string | null; appHome: string }): Json {
-  const agent = input.agent === "claude" || input.agent === "codex" ? input.agent : null;
-  const names: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+  const agent = ["claude", "codex", "omp", "pi"].includes(input.agent ?? "") ? input.agent! : null;
+  const names: Record<string, string> = { claude: "Claude Code", codex: "Codex", omp: "oh-my-pi", pi: "Pi" };
   const version = agent ? cliVersion(agent) : "";
   return {
     collie: collieVersion(input.appHome), os: osWords(),

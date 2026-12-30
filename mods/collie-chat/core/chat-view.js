@@ -47,7 +47,7 @@ export const WORDS = {
   agentEnded: "This agent has ended",
   taskEnded: "This task's agent has ended",
   unsupported: "No chat for this agent",
-  unsupportedBody: "Chat reads Claude Code's and Codex's own session logs. This agent works in its terminal only.",
+  unsupportedBody: "Chat reads the agent's own session log. This agent works in its terminal only.",
   notFound: "Can't find this conversation",
   notFoundBody: "Chat reads the agent's own session log, and Herdr can't tell which one this agent writes. Rather than show the wrong one, it shows none.",
   noAgent: "No agent to show",
@@ -218,7 +218,7 @@ export function sentTo(x, sender = (f) => f) {
 export function selfName({ assistant = false, task = null, kind = null } = {}) {
   if (assistant) return "Assistant";
   if (task) return roleName("driver", task);
-  return { claude: "Claude", codex: "Codex" }[kind] ?? "Agent";
+  return { claude: "Claude", codex: "Codex", omp: "oh-my-pi", pi: "Pi" }[kind] ?? "Agent";
 }
 
 // A name's initial for its avatar: a task ref's letters ("SHEP-4" → "S"), else its first letter.
@@ -342,14 +342,45 @@ function parentAddr(k) {
   return m && !p.includes("/") ? `${m}/${p}` : p;
 }
 
-const AGENTS = { codex: "Codex", claude: "Claude Code", "claude-code": "Claude Code", pi: "Pi" };
+const AGENTS = { codex: "Codex", claude: "Claude Code", "claude-code": "Claude Code", omp: "oh-my-pi", pi: "Pi" };
+const CLI_OF = { claude: "claude", "claude-code": "claude", codex: "codex", omp: "omp", "oh-my-pi": "omp", pi: "pi" };
+const CLI_VALUE = new Set([
+  "--add-dir", "--mcp-config", "--append-system-prompt", "--system-prompt", "--allowedTools", "--allowed-tools",
+  "--disallowedTools", "--disallowed-tools", "--agent", "--agents", "--plugin-dir", "--fallback-model",
+  "--output-format", "--input-format", "--name", "--setting-sources", "--betas", "--debug-file", "--settings",
+  "--permission-mode", "--model", "--effort", "--resume", "-r", "--session-id", "--session", "--fork",
+  "-c", "--config", "-m", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-C", "--cd",
+  "-i", "--image", "--enable", "--disable", "--local-provider", "--oss",
+  "--thinking", "--service-tier", "--approval-mode", "--provider", "--api-key", "--cwd", "--session-dir",
+  "--tools", "--skill", "--skills", "--agent-name", "--models", "--mode", "--smol", "--slow", "--plan",
+  "--preset", "--goal", "--prewalk-into", "--plan-yolo-into", "--provider-session-id", "--prompt-cache-key",
+  "--alias", "--max-time", "--warn-cost", "--max-cost", "--agent-dir", "-n", "-t", "--exclude-tools", "-xt",
+  "--extension", "-e", "--prompt-template", "--theme", "--use-theme", "--export", "--tui-mode",
+]);
+const SHELL_COMMAND = new Set(["-c", "-lc", "-ic", "-lic", "-ilc"]);
+// The CLI named anywhere in argv, skipping flag values: launch wraps the command in sh -c / a login shell.
+export function argvCli(argv) {
+  const words = (argv ?? []).map(String);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const base = word.split("/").pop() ?? "";
+    if (CLI_OF[base] && !(i > 0 && CLI_VALUE.has(words[i - 1]) && !word.startsWith("-"))) return CLI_OF[base];
+    if (SHELL_COMMAND.has(word) && i + 1 < words.length) {
+      const first = String(words[i + 1].trim().split(/\s+/)[0] ?? "").split("/").pop();
+      if (CLI_OF[first]) return CLI_OF[first];
+      i += 1;
+      continue;
+    }
+    if (CLI_VALUE.has(word)) i += 1;
+  }
+  return null;
+}
 // its CLI: its herdr.agent label, else what hc says runs in it, else its command's name
 export function subagentCli(k) {
   const a = k?.labels?.[LABELS.agent] ?? k?.agent ?? null;
-  if (a) return String(a).replace(/^claude-code$/, "claude");
+  if (a) return String(a).replace(/^claude-code$/, "claude").replace(/^oh-my-pi$/, "omp");
   const argv = k?.foreground?.argv ?? k?.argv ?? [];
-  const prog = argv.map((x) => String(x).split("/").pop()).find((x) => /^(claude|codex|pi)$/.test(x));
-  return prog ?? null;
+  return argvCli(argv);
 }
 
 // "Reviewer · Codex"

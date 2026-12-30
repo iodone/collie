@@ -8,7 +8,7 @@
 // from what runs now, one Restart button, said first to start a new conversation when it switches
 // agent. The chat does the restart.
 // Props (plain data from the chat; this mod reads nothing else about the agent):
-//   { pane, current: { agent, model, effort, fast, perm }, select?: { agent, model } (comes chosen), menus: { claude?, codex? }
+//   { pane, current: { agent, model, effort, fast, perm }, select?: { agent, model } (comes chosen), menus: { claude?, codex?, omp?, pi? }
 //     (agent.js menuFor), icons: { <agent>: { icon, tint } }, permDefault, offline (its machine's name
 //     when it can't be reached now: said by the Restart button), overlay }
 // The overlay is frameless and as tall as the menu at its tallest (the chat counts it with the
@@ -25,8 +25,8 @@ import { h_flex, v_flex, InputState, Input, VirtualListScrollHandle, v_virtual_l
 import { theme, props, setShared, closeOverlay, home, readTextFile, writeTextFile } from "herdr";
 import { modelSections, parsePicks, pickKey, withPin, withRecent, PICKS_FILE } from "./core/agents.js";
 
-const AGENTS = ["claude", "codex"];
-const LEVEL = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", none: "None" };
+const AGENTS = ["claude", "codex", "omp", "pi"];
+const LEVEL = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", auto: "Auto", none: "None" };
 // Sizes, as the chat counts them for the overlay's height (mods/collie-chat openPicker): the model list
 // scrolls past LIST; NOTE is a quiet line (an offline machine's; a new conversation's, two lines).
 export const ROW = 31, HEAD = 26, SEP = 9, SEG = 34, FOOT = 33, TABS = 34, SEARCH = 36, LIST = 8 * 31, NOTE = 20, STAR = 20;
@@ -118,7 +118,8 @@ class ModelMenu extends View {
     if (m.agent !== was.agent) {
       // Another agent: its own permission modes; full access stays full access.
       const full = was.perm === "bypassPermissions" || was.perm === "full";
-      next.perm = full ? (m.agent === "claude" ? "bypassPermissions" : "full") : this.p.permDefault?.[m.agent] ?? null;
+      const kept = full ? { claude: "bypassPermissions", codex: "full", omp: "full" }[m.agent] : null;
+      next.perm = kept ?? this.p.permDefault?.[m.agent] ?? null;
       next.fast = false;
     }
     this.sel = next;

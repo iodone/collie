@@ -21,10 +21,38 @@ export const CODEX = [
   ["mcp", "List MCP tools"], ["resume", "Resume another conversation"], ["fork", "Fork this conversation"],
   ["logout", "Sign out"], ["quit", "Exit Codex"],
 ];
+export const OMP = [
+  ["model", "Choose the model"], ["models", "List or search models"], ["thinking", "Set the thinking level"],
+  ["effort", "Set the effort level"], ["compact", "Summarize the conversation to free context"],
+  ["new", "Start a new conversation"], ["resume", "Resume another conversation"], ["fork", "Fork this conversation"],
+  ["clone", "Clone this conversation"], ["tree", "Show the conversation tree"], ["session", "Manage this session"],
+  ["sessions", "List sessions"], ["export", "Export the conversation"], ["import", "Import a conversation"],
+  ["settings", "Open settings"], ["config", "Open configuration"], ["login", "Sign in"], ["logout", "Sign out"],
+  ["quit", "Exit omp"], ["exit", "Exit omp"], ["reload", "Reload the session"], ["copy", "Copy the conversation"],
+  ["name", "Name this session"], ["usage", "Show usage"], ["mode", "Change the mode"], ["mcp", "Manage MCP servers"],
+  ["agent", "Manage agents"], ["approvals", "Choose what runs without asking"], ["clear", "Start a new conversation"],
+  ["context", "Show context use"], ["cost", "Show this session's cost"], ["fast", "Turn fast mode on or off"],
+  ["goal", "Start in goal mode"], ["help", "Show help"], ["init", "Write an AGENTS.md for this project"],
+  ["memory", "Edit memory files"], ["plan", "Enter plan mode"], ["status", "Show version, model and account"],
+  ["tools", "Manage tools"], ["skills", "Manage skills"],
+];
+export const PI = [
+  ["settings", "Open settings"], ["model", "Choose the model"], ["tree", "Show the conversation tree"],
+  ["thinking", "Set the thinking level"], ["scoped-models", "Choose models to cycle"], ["export", "Export the conversation"],
+  ["import", "Import a conversation"], ["share", "Share this conversation"], ["bug", "Report a bug"],
+  ["copy", "Copy the conversation"], ["name", "Name this session"], ["session", "Manage this session"],
+  ["changelog", "Show the changelog"], ["hotkeys", "Show keyboard shortcuts"], ["fork", "Fork this conversation"],
+  ["clone", "Clone this conversation"], ["trust", "Trust project files"], ["login", "Sign in"], ["logout", "Sign out"],
+  ["new", "Start a new conversation"], ["compact", "Summarize the conversation to free context"],
+  ["resume", "Resume another conversation"], ["reload", "Reload the session"], ["quit", "Exit pi"],
+];
+const LISTS = { claude: CLAUDE, codex: CODEX, omp: OMP, pi: PI };
 // Commands that open a menu in the CLI when given no arguments.
 export const MENU = {
   claude: new Set(["agents", "config", "doctor", "effort", "export", "hooks", "login", "mcp", "memory", "model", "permissions", "plugin", "resume", "rewind", "status", "theme", "usage"]),
   codex: new Set(["model", "approvals", "review", "mention", "resume", "fork", "status", "diff"]),
+  omp: new Set(["model", "models", "thinking", "effort", "compact", "resume", "fork", "clone", "tree", "session", "sessions", "export", "import", "settings", "config", "login", "logout", "usage", "mode", "mcp", "agent", "approvals", "clear", "context", "help", "init", "memory", "plan", "status", "tools", "skills"]),
+  pi: new Set(["settings", "model", "tree", "thinking", "scoped-models", "export", "import", "session", "fork", "clone", "login", "logout", "new", "compact", "resume", "reload"]),
 };
 
 // The person's own commands and skills, on the agent's machine: "name<TAB>description" lines.
@@ -47,7 +75,7 @@ export function scanned(stdout) {
 
 // Every command an agent knows, its CLI's first: [{ name, about }]. mine: the person's own (Claude Code only).
 export function commandList(kind, mine = []) {
-  const list = (kind === "codex" ? CODEX : CLAUDE).map(([name, about]) => ({ name, about }));
+  const list = (LISTS[kind] ?? CLAUDE).map(([name, about]) => ({ name, about }));
   if (kind !== "claude") return list;
   const seen = new Set(list.map((c) => c.name));
   return [...list, ...mine.filter((c) => !seen.has(c.name) && seen.add(c.name))];
@@ -72,6 +100,6 @@ export function opensMenu(kind, text) {
   if (!m) return null;
   if (MENU[kind]?.has(m[1])) return m[1];
   // The CLI completes a prefix to its first match ("/mo" runs /model).
-  const all = (kind === "codex" ? CODEX : CLAUDE).map(([n]) => n).filter((n) => n.startsWith(m[1]));
+  const all = (LISTS[kind] ?? CLAUDE).map(([n]) => n).filter((n) => n.startsWith(m[1]));
   return all.length && MENU[kind]?.has(all[0]) ? all[0] : null;
 }

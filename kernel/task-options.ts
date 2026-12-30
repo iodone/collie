@@ -5,19 +5,23 @@
 // should not drift.
 
 import { bare, settingsFor, settingsLayers } from "./settings.ts";
+import { effortChoices } from "../core/agents.js";
 
 export type Json = Record<string, any>;
 
-export const AGENTS: Record<string, string[]> = { claude: ["claude"], codex: ["codex", "--no-daemon"] };
+export const AGENTS: Record<string, string[]> = {
+  claude: ["claude"], codex: ["codex", "--no-daemon"], omp: ["omp"], pi: ["pi"],
+};
 /** What an agent CLI is called in words. */
-export const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+export const AGENT_NAMES: Record<string, string> = {
+  claude: "Claude Code", codex: "Codex", omp: "oh-my-pi", pi: "Pi",
+};
 
 const SET_KEYS: Record<string, string> = {
   agent: "agent", "task.agent": "agent", model: "model", "task.model": "model",
   effort: "effort", "task.effort": "effort", fast: "fast", "task.fast": "fast",
   perm: "perm", "task.perm": "perm", playbook: "playbook",
 };
-const EFFORTS = ["high", "low", "lowest", "max", "medium", "minimal", "none", "ultra", "xhigh"];
 export const PROOF_WORDS = "show verifiable proof in one recipe artifact: each proof with a one-line caption, real and from this work now, "
   + "plus a \"Not proven\" list; then say ready with --proof <its id>";
 
@@ -31,10 +35,11 @@ export function argvFor(pick: Json | null | undefined): string[] | null {
   if (!pick) return null;
   if (hasArgv(pick)) return pick.argv.map((item: unknown) => String(item));
   const agent = pick.agent;
+  const effort = pick.effort && effortChoices(agent).includes(String(pick.effort)) ? pick.effort : null;
   if (agent === "claude") {
     const argv = ["claude"];
     if (pick.model) argv.push("--model", pick.model);
-    if (pick.effort) argv.push("--effort", pick.effort);
+    if (effort) argv.push("--effort", effort);
     argv.push("--settings", `{"fastMode": ${pick.fast ? "true" : "false"}}`);
     const perm = pick.perm;
     if (perm === "bypassPermissions") argv.push("--dangerously-skip-permissions");
@@ -44,13 +49,32 @@ export function argvFor(pick: Json | null | undefined): string[] | null {
   if (agent === "codex") {
     const argv = ["codex", "--no-daemon"];
     if (pick.model) argv.push("-m", pick.model);
-    if (pick.effort) argv.push("-c", `model_reasoning_effort="${pick.effort}"`);
+    if (effort) argv.push("-c", `model_reasoning_effort="${effort}"`);
     // Always said, so Fast off wins over a service_tier in config.toml.
     argv.push("-c", `service_tier="${pick.fast ? "fast" : "default"}"`);
     const perm = pick.perm;
     if (perm === "full") argv.push("--dangerously-bypass-approvals-and-sandbox");
     else if (perm === "read-only") argv.push("-s", "read-only", "-a", "on-request");
     else if (perm) argv.push("-s", "workspace-write", "-a", "on-request");
+    return argv;
+  }
+  if (agent === "omp") {
+    const argv = ["omp"];
+    if (pick.model) argv.push(`--model=${pick.model}`);
+    if (effort) argv.push(`--thinking=${effort}`);
+    // Always said when a choice is given, so Fast off wins over omp's own settings.
+    if (pick.fast !== undefined) argv.push(`--service-tier=${pick.fast ? "priority" : "default"}`);
+    const perm = pick.perm;
+    if (perm === "full") argv.push("--auto-approve");
+    else if (perm === "auto") argv.push("--approval-mode=write");
+    else if (perm) argv.push("--approval-mode=always-ask");
+    return argv;
+  }
+  if (agent === "pi") {
+    const argv = ["pi"];
+    if (pick.model) argv.push("--model", pick.model);
+    if (effort) argv.push("--thinking", effort);
+    // pi has no permission mode and no fast service tier.
     return argv;
   }
   return agent ? [agent] : null;
@@ -69,12 +93,16 @@ export function agentArgv(key: string): string[] {
 export function argvModel(argv: string[]): { model: string | null; effort: string | null } {
   let model: string | null = null;
   let effort: string | null = null;
-  for (let i = 0; i < argv.length - 1; i++) {
+  for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const next = argv[i + 1];
-    if (flag === "--model" || flag === "-m") model = next;
-    else if (flag === "--effort") effort = next;
-    else if ((flag === "-c" || flag === "--config") && next.startsWith("model_reasoning_effort=")) {
+    const val = next !== undefined && !next.startsWith("-") ? next : undefined;
+    if ((flag === "--model" || flag === "-m") && val !== undefined) model = val;
+    else if (flag.startsWith("--model=")) model = flag.slice("--model=".length);
+    else if (flag === "--effort" && val !== undefined) effort = val;
+    else if (flag === "--thinking" && val !== undefined) effort = val;
+    else if (flag.startsWith("--thinking=")) effort = flag.slice("--thinking=".length);
+    else if ((flag === "-c" || flag === "--config") && next?.startsWith("model_reasoning_effort=")) {
       effort = next.split("=").slice(1).join("=").replace(/^["']/, "").replace(/["']$/, "");
     }
   }
@@ -130,8 +158,9 @@ export function setTask(task: Json, key: string, value: string): void {
     delete task[field];
     return;
   }
-  if (field === "effort" && !EFFORTS.includes(text.toLowerCase())) {
-    throw new Error(`effort is one of ${EFFORTS.join(", ")} (or default).`);
+  if (field === "effort") {
+    const allowed = effortChoices(task.agent);
+    if (!allowed.includes(text.toLowerCase())) throw new Error(`effort is one of ${allowed.join(", ")} (or default).`);
   }
   if (field === "fast") {
     if (!["true", "false"].includes(text.toLowerCase())) throw new Error("fast is true or false (or default).");
@@ -143,14 +172,27 @@ export function setTask(task: Json, key: string, value: string): void {
 
 /** Applies add / edit's driver flags, then any --set pairs. */
 export function setOpts(task: Json, flags: { agent?: string; model?: string; effort?: string; fast?: string; perm?: string; set?: string[] }): void {
+  const touched = new Set<string>();
   for (const flag of ["agent", "model", "effort", "fast", "perm"] as const) {
     const value = flags[flag];
-    if (value !== null && value !== undefined) setTask(task, flag, value);
+    if (value !== null && value !== undefined) { setTask(task, flag, value); touched.add(flag); }
   }
   for (const pair of flags.set ?? []) {
     if (!pair.includes("=")) throw new Error(`--set takes key=value, not ${JSON.stringify(pair)}.`);
     const index = pair.indexOf("=");
-    setTask(task, pair.slice(0, index), pair.slice(index + 1));
+    const key = pair.slice(0, index);
+    setTask(task, key, pair.slice(index + 1));
+    const field = SET_KEYS[key.trim().toLowerCase()];
+    if (field) touched.add(field);
+  }
+  if ((touched.has("agent") || touched.has("effort")) && task.agent && task.effort) {
+    const allowed = effortChoices(task.agent);
+    if (!allowed.includes(task.effort)) {
+      // Switching the CLI clears an effort inherited from the old CLI, as Settings does; an
+      // effort named in this command that the chosen CLI cannot run is still refused.
+      if (touched.has("effort")) throw new Error(`effort is one of ${allowed.join(", ")} for ${task.agent} (or default).`);
+      delete task.effort;
+    }
   }
 }
 

@@ -87,7 +87,7 @@ flowchart LR
 
 1. **入口处理**：validate（身份 = 对象 + 版本）→ 去重（同身份不同正文是**带 drift 的重复**，第一次的正文不被覆盖）→ relevance（source 声明的 `include` / `exclude` 命中就只发通知）→ attribute（多个 Space 候选就问，不取第一个）。
 2. **闸门**：预算、hops、stale、已有活跃 Task、guard、找不到仓库目录——命中时直接出结论，不调判断者。
-3. **判断者**：一次性 headless agent（`claude -p` / `codex exec`），每 Space 串行；输出按 `urn:collie:assistant-result:v1` 校验。没有判断者时走确定性兜底规则。
+3. **判断者**：一次性 headless agent（`claude -p` / `codex exec` / `omp -p` / `pi -p`），每 Space 串行；输出按 `urn:collie:assistant-result:v1` 校验。没有判断者时走确定性兜底规则。
 4. **执行结果**：spawn（`collie task add` + `start`）、续接、投递、noop；关 lane 带冷却，冷却内的更新只归并并记 owed，冷却过后补一次再判断。
 
 spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` + `Repository` / `Object` / `Acceptance` / `Proof` 四段），作为 `--prompt` 交给任务层，**不落盘**。

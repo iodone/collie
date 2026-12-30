@@ -59,6 +59,7 @@ flowchart LR
 ### 一个工作台看 Space、Agent 和文件
 
 - 每个 **Space** 是一个协作域，绑定你的上下文、Assistant 和 policy；一个 Space 下面可以挂多个 checkout / worktree。
+- Task agent、Assistant 和 role agent 都可以跑在 Claude Code、Codex、oh-my-pi（`omp`）或 Pi（`pi`）上。
 - 侧栏的 **Agents** 跟随当前 Space，显示原生 agent 状态，点击即可进入对应 tab。
 - 点击 worktree 只切换所属 Space 与视图上下文，不会偷偷创建 Terminal；需要时再显式 New / Open。
 - **Files / Changes** 共享同一个 selectedWorktree：浏览目录、只读预览、看未提交变更和 diff、提交。切 worktree 时两边同步更新。

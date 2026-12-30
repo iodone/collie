@@ -28,18 +28,37 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
-/** Claude's allow rules for this exact private path and the public service commands. */
-export function ownRules(browserPath?: string | null): string[] {
-  const rules = ["alert", "feedback"].map((verb) => `Bash(collie ${verb}:*)`);
-  rules.push(...[...PUBLIC_OWN, "show", "list"].map((verb) => `Bash(collie task ${verb}:*)`));
-  rules.push(...SECRET.map((verb) => `Bash(collie secret ${verb}:*)`));
-  if (browserPath && /^[\w@%+=:,./-]+$/.test(browserPath)) rules.push(`Bash(${browserPath}:*)`, "Bash(herdr-browser:*)");
-  return rules;
+/** Collie's own commands an agent may run without asking, as command prefixes. */
+export function ownCommands(browserPath?: string | null): string[] {
+  const out = ["alert", "feedback"].map((verb) => `collie ${verb}`);
+  out.push(...[...PUBLIC_OWN, "show", "list"].map((verb) => `collie task ${verb}`));
+  out.push(...SECRET.map((verb) => `collie secret ${verb}`));
+  if (browserPath && /^[\w@%+=:,./-]+$/.test(browserPath)) out.push(browserPath, "herdr-browser");
+  return out;
 }
 
-/** An agent's argv with Collie's own commands allowed (Claude Code and Codex). */
+/** Claude's allow rules for this exact private path and the public service commands. */
+export function ownRules(browserPath?: string | null): string[] {
+  return ownCommands(browserPath).map((command) => `Bash(${command}:*)`);
+}
+
+/** omp's config overlay that allows the same commands, in omp's bash.patterns form. */
+export function ompAllowConfig(browserPath?: string | null): string {
+  const lines = ["bash:", "  patterns:"];
+  for (const command of ownCommands(browserPath)) {
+    // omp's * spans spaces, so "command*" would also allow "commandXYZ"; match the bare command
+    // and the command followed by arguments instead.
+    lines.push(`    - match: ${JSON.stringify(command)}`, "      approval: allow");
+    lines.push(`    - match: ${JSON.stringify(`${command} *`)}`, "      approval: allow");
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** An agent's argv with Collie's own commands allowed (Claude Code, Codex and omp). */
 export function ownArgv(argv: string[], input: {
   entry: string; browserPath?: string | null;
+  /** omp's allow overlay; added as `--config=` when the caller has written it. */
+  ompConfig?: string | null;
   /** The settings file `--settings` may name instead of inline JSON, read by the caller. */
   readSettings?: (path: string) => unknown;
 }): string[] {
@@ -63,6 +82,11 @@ export function ownArgv(argv: string[], input: {
       }
     }
     return [...out.slice(0, 1), "--settings", jsonText({ permissions: { allow: rules } }), ...out.slice(1)];
+  }
+  if (key === "omp") {
+    const flag = input.ompConfig ? `--config=${input.ompConfig}` : null;
+    if (!flag || out.includes(flag)) return out;
+    return [...out.slice(0, 1), flag, ...out.slice(1)];
   }
   if (key === "codex") {
     // The entry is a program (it answers from the service): the hook runs it, not an interpreter.
@@ -105,6 +129,8 @@ export function resumeArgv(argv: string[], session: string): string[] | null {
   const key = agentKey(argv);
   if (key === "claude") return [...argv, "--resume", session];
   if (key === "codex") return [argv[0], "resume", ...argv.slice(1), session];
+  if (key === "omp") return [...argv, `--resume=${session}`];
+  if (key === "pi") return [...argv, "--session-id", session];
   return null;
 }
 

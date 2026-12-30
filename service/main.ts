@@ -11,7 +11,7 @@ import { humanInput, titleOf } from "../kernel/input.ts";
 import { assertRepodir, coordinate, recordOnlyRequest, systemQuestion, type CoordinateOptions, type AssistantResult } from "../kernel/assistant.ts";
 import { aboutOf, factRef, laneKeyFor, occurrenceKey, parseFactRef } from "../kernel/input-shape.ts";
 import { briefText } from "../kernel/brief.ts";
-import { argvFor } from "../core/agents.js";
+import { argvFor, effortChoices } from "../core/agents.js";
 import {
   spawnHerdrTask, waitForHerdrReceipt, herdrTaskSnapshot, type HerdrAgentOptions, type TaskRunner,
 } from "../plugins/agent/herdr.ts";
@@ -117,6 +117,45 @@ function taskRunStartedAt(view: Json | null): number | null {
   const times = [view.started_at, ...agents.map((agent: Json) => agent?.at)]
     .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   return times.length ? Math.max(...times) : null;
+}
+
+/** The CLI an Assistant layer resolves to on its own: the layer's own CLI, else the default. */
+function assistantLayerCli(assistant: Json, where: { layer: string; space?: string | null }): string {
+  if (where.layer === "everywhere") return String(assistant.everywhere?.assistant?.cli ?? "claude");
+  return String(resolveAssistant(assistant, where.space).value.cli ?? "claude");
+}
+
+/** Clear an Assistant effort the CLI in the written layer cannot run. Only the layer written is
+ *  touched; an effort inherited from another layer is left alone and dropped at runtime. */
+function clearAssistantEffort(assistant: Json, where: { layer: string; space?: string | null }): Json {
+  const own = where.layer === "space" ? assistant.spaces?.[where.space ?? ""]?.assistant : assistant.everywhere?.assistant;
+  if (!own || own.effort === undefined || own.effort === null) return assistant;
+  if (effortChoices(assistantLayerCli(assistant, where)).includes(String(own.effort))) return assistant;
+  return setAssistantRunner(assistant, where.layer === "space" ? { layer: "space", space: where.space ?? null } : { layer: "everywhere" }, { effort: null });
+}
+
+/** The agent a role layer resolves to on its own: the layer's own agent, else the default. */
+function roleLayerAgent(settings: Json, where: { layer: string; space?: string | null; machine?: string | null }, role: string): string {
+  if (where.layer === "everywhere") return String(settings.everywhere?.roles?.[role]?.agent ?? "claude");
+  const space = where.layer === "space" ? where.space ?? null : null;
+  return String(resolveRoleRunner(settings, { space, machine: where.machine ?? null }, role).value.agent ?? "claude");
+}
+
+/** Clear a role effort the agent in the written layer cannot run. Only the layer written is
+ *  touched; an effort inherited from another layer is left alone and dropped at runtime. */
+function clearRoleEffort(settings: Json, where: { layer: string; space?: string | null; machine?: string | null }, role: string): Json {
+  const runner = layerObject(settings, where as { layer: "everywhere" | "machine" | "space"; space?: string | null; machine?: string | null })?.roles?.[role];
+  if (!runner || runner.effort === undefined || runner.effort === null) return settings;
+  if (effortChoices(roleLayerAgent(settings, where, role)).includes(String(runner.effort))) return settings;
+  return setRoleRunner(settings, where as { layer: "everywhere" | "machine" | "space"; space?: string | null; machine?: string | null }, role, { effort: null });
+}
+
+/** A role runner as the runtime runs it: an effort the agent cannot run is dropped. */
+function runtimeRunner(settings: Json, target: { space?: string | null; machine?: string | null }, role: string): Json {
+  const runner = { ...resolveRoleRunner(settings, target, role).value };
+  const agent = String(runner.agent ?? "claude");
+  if (runner.effort && !effortChoices(agent).includes(String(runner.effort))) delete runner.effort;
+  return runner;
 }
 
 // The states a Task keeps no terminals in: its work has been reported, or finalized.
@@ -347,7 +386,13 @@ export class CollieService {
       }
       if (input.file === "assistant") {
         if (!input.key) throw new Error("a assistant setting needs a key");
-        const next = setAssistantRunner(this.#assistantSettings(), where, normalizeAssistantRunner({ [input.key]: input.value ?? null }));
+        const base = this.#assistantSettings();
+        const current = resolveAssistant(base, where.space).value;
+        const value = input.value ?? null;
+        const patch: Json = { [input.key]: value };
+        const cli = input.key === "cli" ? String(value ?? "") : (current.cli ?? "claude");
+        let next = setAssistantRunner(base, where, normalizeAssistantRunner(patch, cli));
+        if (input.key === "cli") next = clearAssistantEffort(next, where);
         this.#writeJson(this.#assistantPath(), next);
         void this.refreshSettingsSnapshot();
         return this.workspaceSettings(readBack);
@@ -365,7 +410,20 @@ export class CollieService {
         return this.machineSettings({ machine: layer === "machine" ? where.machine ?? undefined : undefined });
       } else if (input.kind === "role") {
         if (!input.role) throw new Error("a role setting needs a role");
-        this.#writeJson(this.#settingsPath(), setRoleRunner(settings, where, input.role, { [input.key ?? ""]: input.value ?? null }));
+        const key = input.key ?? "";
+        const value = input.value ?? null;
+        const current = resolveRoleRunner(settings, where, input.role).value;
+        const patch: Json = { [key]: value };
+        if (key === "agent" && value !== null && value !== "") {
+          if (!["claude", "codex", "omp", "pi"].includes(String(value))) throw new Error("agent must be claude, codex, omp or pi");
+        }
+        if (key === "effort" && value !== null && value !== "") {
+          const allowed = effortChoices(current.agent);
+          if (!allowed.includes(String(value))) throw new Error(`effort is one of ${allowed.join(", ")} (or default).`);
+        }
+        let next = setRoleRunner(settings, where, input.role, patch);
+        if (key === "agent") next = clearRoleEffort(next, where, input.role);
+        this.#writeJson(this.#settingsPath(), next);
       } else if (input.kind === "policy") {
         // The Assistant's standing instructions for this scope; an empty text deletes them.
         this.#writeJson(this.#settingsPath(), setPolicy(settings, where, input.value ?? null));
@@ -1507,7 +1565,7 @@ export class CollieService {
     const settings = this.#taskSettings();
     const roleCatalog = this.collaboration.roleCatalog();
     for (const role of roleCatalog.roles) {
-      const runner = resolveRoleRunner(settings, target, role.name).value;
+      const runner = runtimeRunner(settings, target, role.name);
       if (Object.keys(runner).length) (role as Json).runner = runner;
     }
     const skillPath = join(this.configDir, "skills", "cli", "SKILL.md");
@@ -1522,7 +1580,7 @@ export class CollieService {
         ? { ...action, spawn: { ...action.spawn, brief_text: brief } }
         : action),
     };
-    const driverProfile = resolveRoleRunner(settings, target, "driver").value;
+    const driverProfile = runtimeRunner(settings, target, "driver");
     // How the request that led here asked for the Task to be launched, when it did.
     const intent = (dispatch.input?.intent ?? {}) as { mode?: string; agent?: string; parent?: string };
     const rule = {

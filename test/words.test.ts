@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
   askingSentence, askReason, backgroundJobs, lastQuestion, lastWords, logReader, openTool, ownLine, ownWork, permissionWords, spoken,
 } from "../plugins/agent/words.ts";
@@ -108,5 +109,92 @@ describe("what an agent's log says about why its task waits", () => {
     const helper = live({ address: "t2", parent: "t1", status: { state: "working" }, labels: { "herdr.role": "reviewer", "herdr.task": "fold#1" } });
     expect(logReader({ task: task("plain"), now, home: dir, helpers: [helper] }).ownWork([live()])).toBe(false);
     expect(logReader({ task: task("no_question"), now, home: dir, helpers: [helper] }).ownWork([live()])).toBe(true);
+  });
+
+  test("a Claude user-line task notification ends its background job", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "collie-words-"));
+    try {
+      const log = join(tmp, "claude.jsonl");
+      const at = Date.parse("2026-12-01T10:05:00.000Z");
+      writeFileSync(log, [
+        { type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: "Command running in background with ID: abc123" }] } },
+        { type: "user", timestamp: "2026-12-01T10:05:00.000Z", message: { content: "<task-notification><task-id>abc123</task-id><status>completed</status></task-notification>" } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(backgroundJobs(log, at + 1000)).toEqual([{}, at]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  test("a Codex user_message task notification ends its background job", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "collie-words-"));
+    try {
+      const log = join(tmp, "codex.jsonl");
+      const at = Date.parse("2026-12-01T10:05:00.000Z");
+      writeFileSync(log, [
+        { type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: "Command running in background with ID: abc123" }] } },
+        { type: "event_msg", timestamp: "2026-12-01T10:05:00.000Z", payload: { type: "user_message", message: "<task-notification><task-id>abc123</task-id><status>completed</status></task-notification>" } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(backgroundJobs(log, at + 1000)).toEqual([{}, at]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  test("an assistant message carrying a task notification does not end its background job", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "collie-words-"));
+    try {
+      const log = join(tmp, "omp.jsonl");
+      const at = Date.parse("2026-12-01T10:00:00.000Z");
+      const start = { type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: [{ type: "tool_result", tool_use_id: "u1", content: "Command running in background with ID: abc123" }] } };
+      const notice = "<task-notification><task-id>abc123</task-id><status>completed</status></task-notification>";
+      writeFileSync(log, [
+        start,
+        { type: "message", timestamp: "2026-12-01T10:05:00.000Z", message: { role: "assistant", content: [{ type: "text", text: notice }] } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(backgroundJobs(log, at + 1000)).toEqual([{ abc123: at }, 0]);
+      // The user line of the same shape is the notice, and does end it.
+      writeFileSync(log, [
+        start,
+        { type: "message", timestamp: "2026-12-01T10:05:00.000Z", message: { role: "user", content: notice } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(backgroundJobs(log, at + 1000)).toEqual([{}, Date.parse("2026-12-01T10:05:00.000Z")]);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  test("a Claude user-line task notification after a question closes it", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "collie-words-"));
+    try {
+      const log = join(tmp, "claude.jsonl");
+      const entries = [
+        { type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: "go" } },
+        { type: "assistant", timestamp: "2026-12-01T10:01:00.000Z", message: { content: [{ type: "text", text: "Should I continue?" }] } },
+      ];
+      writeFileSync(log, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      const taskAt = (over: Json = {}) => task("claude", { agents: [{ address: "t1", agent: "claude", log }], ...over });
+      expect(lastQuestion(taskAt())).toContain("Should I continue?");
+      writeFileSync(log, [...entries,
+        { type: "user", timestamp: "2026-12-01T10:02:00.000Z", message: { content: "<task-notification><task-id>abc</task-id><status>completed</status></task-notification>" } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(lastQuestion(taskAt())).toBeNull();
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  test("omp and pi tool calls and message entries read as words", () => {
+    expect(permissionWords("bash", { command: "bun test" }, "/repo/collie")).toBe("Run: bun test");
+    expect(permissionWords("read", { path: "/repo/collie/a.ts" }, "/repo/collie")).toBe("Read a.ts");
+    expect(permissionWords("edit", { path: "/repo/collie/a.ts" }, "/repo/collie")).toBe("Edit a.ts");
+    expect(permissionWords("grep", { pattern: "TODO" }, "/repo/collie")).toBe("Search for TODO");
+    expect(permissionWords("web_search", { query: "collie" }, "/repo/collie")).toBe("Search the web: collie");
+    const tmp = mkdtempSync(join(tmpdir(), "collie-words-"));
+    try {
+      const log = join(tmp, "sess.jsonl");
+      writeFileSync(log, [
+        { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "bun test" } }] } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(askReason({ task: task("omp", { agents: [{ address: "t1", agent: "omp", at: now, log }] }), address: "t1" }))
+        .toBe("Run: bun test");
+      writeFileSync(log, [
+        { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "ask", arguments: { i: "Which branch?" } }] } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      expect(askReason({ task: task("omp", { agents: [{ address: "t1", agent: "omp", at: now, log }] }), address: "t1" }))
+        .toBe("Question for you");
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 });

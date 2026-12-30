@@ -8,6 +8,7 @@ import { CLEAN_ENV, shellQuote } from "../../kernel/launch-argv.ts";
 import { LABELS } from "../../kernel/labels.ts";
 import { skillBlock } from "../agent/skill.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
+import { sessionFile, sessionHeader, sessionOf } from "./sessions.ts";
 
 export type Json = Record<string, any>;
 
@@ -61,8 +62,13 @@ export function findLog(input: { app: string; pid: string; created: number; cwd:
     } catch { /* no session file */ }
   }
   if (!input.created) return null;
-  const roots = [join(home, ".claude", "projects"), join(home, ".codex", "sessions"),
-    join(home, ".pi", "agent", "sessions"), join(home, ".local", "share", "opencode")];
+  const ompRoot = join(home, ".omp", "agent", "sessions");
+  const piRoot = join(home, ".pi", "agent", "sessions");
+  // omp and pi keep their own sessions; a restart of one looks only at its own root, so a newer
+  // log from another agent in the same folder is never handed over as its session.
+  const roots = input.app === "omp" || input.app === "oh-my-pi" ? [ompRoot]
+    : input.app === "pi" ? [piRoot]
+    : [join(home, ".claude", "projects"), join(home, ".codex", "sessions"), ompRoot, piRoot, join(home, ".local", "share", "opencode")];
   const candidates: [number, string][] = [];
   for (const root of roots) {
     if (!existsSync(root)) continue;
@@ -73,7 +79,11 @@ export function findLog(input: { app: string; pid: string; created: number; cwd:
       try {
         const stat = statSync(path);
         if (!stat.isFile() || ![".jsonl", ".json"].includes(path.slice(path.lastIndexOf(".")))) continue;
-        if (stat.mtimeMs >= input.created / 1000 - 1 && readFileSync(path).includes(input.cwd)) candidates.push([stat.mtimeMs, path]);
+        const omppi = root === ompRoot || root === piRoot;
+        // omp/pi session folders also hold sidecar jsonl files (changes, subagent notes): only a
+        // `<name>_<id>.jsonl` session file is theirs.
+        if (omppi && !sessionFile(path, root === ompRoot ? "omp" : "pi")) continue;
+        if (stat.mtimeMs >= input.created / 1000 - 1 && (omppi ? sessionHeader(path) === input.cwd : readFileSync(path, "utf8").includes(input.cwd))) candidates.push([stat.mtimeMs, path]);
       } catch { /* not readable */ }
     }
   }
@@ -129,7 +139,10 @@ export async function restartAssistant(input: {
   mkdirSync(handoffDir, { recursive: true });
   const screen = join(handoffDir, `${old}-${Math.floor(now / 1000)}.txt`);
   writeFileSync(screen, await quietly(["read", old, "--lines", "400"]), "utf8");
-  const log = findLog({ app, pid, created, cwd, home });
+  // omp/pi: the process's own open session file first, so two agents in one folder never swap
+  // logs; then the newest session in its folder.
+  const own = (app === "omp" || app === "oh-my-pi" || app === "pi") && pid ? await sessionOf(pid, home) : null;
+  const log = own?.log && sessionHeader(own.log) === cwd ? own.log : findLog({ app, pid, created, cwd, home });
   const was = app || "the previous agent";
   let handoff = `You are taking over this tab from ${was} (${old}), which was restarted.`;
   if (log) handoff += ` Its session log is ${log}: read the recent part to pick up where it left off.`;

@@ -184,7 +184,10 @@ mock.module("herdr", () => ({
   }),
   settings: () => ({ dark: true }),
   notify: noop,
-  knownAgents: async () => [],
+  knownAgents: async () => [
+    { key: "claude", installed: true }, { key: "codex", installed: true },
+    { key: "omp", installed: true }, { key: "pi", installed: true },
+  ],
   shared: () => null,
   hc: async () => ({ code: 0, stdout: "{}", stderr: "" }),
 }));
@@ -1009,5 +1012,34 @@ describe("Settings › Connections", () => {
     const push = texts();
     expect(push.some((text) => typeof text === "string" && text.includes("还没有 app"))).toBe(true);
     expect(push.some((text) => typeof text === "string" && text.includes("通过 cli/http 请求 collie"))).toBe(true);
+  });
+
+  test("Assistant and Driver pages offer omp and pi with their own effort and permissions", async () => {
+    await click("collie-settings-tab-collaboration");
+    expect(byId("assistant-agent-claude", tree())).not.toBeNull();
+    expect(byId("assistant-agent-omp", tree())).not.toBeNull();
+    expect(byId("assistant-agent-pi", tree())).not.toBeNull();
+    // Claude's Assistant keeps its original three permission modes.
+    expect(byId("assistant-perm-auto", tree())).not.toBeNull();
+    expect(byId("assistant-perm-acceptEdits", tree())).not.toBeNull();
+    expect(byId("assistant-perm-plan", tree())).toBeNull();
+    expect(byId("assistant-perm-bypassPermissions", tree())).toBeNull();
+
+    await click("assistant-agent-omp");
+    expect(byId("assistant-effort-auto", tree())).not.toBeNull();
+    expect(byId("assistant-effort-persistent", tree())).not.toBeNull();
+    expect(byId("assistant-perm-full", tree())).not.toBeNull();
+
+    await click("assistant-agent-pi");
+    expect(byId("assistant-effort-max", tree())).not.toBeNull();
+    expect(byId("assistant-effort-persistent", tree())).toBeNull();
+    expect(byId("assistant-perm-auto", tree())).toBeNull();
+
+    await click("collie-settings-driver");
+    expect(byId("driver-agent-omp", tree())).not.toBeNull();
+    expect(byId("driver-agent-pi", tree())).not.toBeNull();
+    await click("driver-agent-pi");
+    expect(byId("driver-effort-off", tree())).not.toBeNull();
+    expect(byId("driver-effort-persistent", tree())).toBeNull();
   });
 });

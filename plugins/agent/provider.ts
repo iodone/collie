@@ -5,6 +5,7 @@
 // waiting can't fix) does it need them. Pure: the log's entries are passed in.
 
 import { fit } from "../../kernel/task-status.ts";
+import { injectedText } from "../../core/injected.js";
 
 export type Json = Record<string, any>;
 
@@ -64,11 +65,12 @@ export const NUDGE = "Your last turn was cut off by the model's provider ({}). "
   + "Carry on where you left off within your existing authorization.";
 export const NUDGE_MARK = "cut off by the model's provider";
 
-/** An assistant line's words (Claude Code's, or Codex's response item), or null for anything else. */
+/** An assistant line's words (Claude Code's, Codex's response item, or omp/pi's message), or null. */
 export function said(entry: Json): string | null {
   let message: Json | null = null;
   if (entry.type === "assistant" && !entry.isSidechain && !entry.isApiErrorMessage) message = entry.message ?? null;
   if (entry.type === "response_item" && entry.payload?.role === "assistant") message = entry.payload;
+  if (entry.type === "message" && entry.message?.role === "assistant") message = entry.message;
   if (message === null) return null;
   const parts = (message.content ?? []).filter((part: Json) => part && typeof part === "object" && ["text", "output_text"].includes(part.type))
     .map((part: Json) => part.text);
@@ -77,15 +79,19 @@ export function said(entry: Json): string | null {
 
 /** A line that is someone writing to the agent (not a tool's result): its words, else null. */
 export function fromPerson(entry: Json): string | null {
-  if (entry.type === "user" && !entry.isSidechain) {
+  let text: string | null = null;
+  let injected = false;
+  if ((entry.type === "user" && !entry.isSidechain) || (entry.type === "message" && entry.message?.role === "user")) {
     const content = entry.message?.content;
-    if (typeof content === "string") return content;
-    if (Array.isArray(content) && !content.some((part: Json) => part && typeof part === "object" && part.type === "tool_result")) {
-      return content.filter((part: Json) => part && typeof part === "object" && part.type === "text").map((part: Json) => part.text ?? "").join("\n");
+    if (typeof content === "string") text = content;
+    else if (Array.isArray(content) && !content.some((part: Json) => part && typeof part === "object" && part.type === "tool_result")) {
+      text = content.filter((part: Json) => part && typeof part === "object" && part.type === "text").map((part: Json) => part.text ?? "").join("\n");
     }
+    injected = entry.type === "message";
+  } else if (entry.type === "event_msg" && entry.payload?.type === "user_message") {
+    text = String(entry.payload.message ?? "");
   }
-  if (entry.type === "event_msg" && entry.payload?.type === "user_message") return String(entry.payload.message ?? "");
-  return null;
+  return text === null || (injected && injectedText(text)) ? null : text;
 }
 
 const stampMs = (stamp: unknown): number | null => {
@@ -112,6 +118,18 @@ export function providerCut(entries: Json[]): Json | null {
           id: entry.uuid || entry.timestamp || String(tries), text, ts: entry.timestamp,
           code: typeof entry.error === "string" ? entry.error : "",
           status: typeof entry.apiErrorStatus === "number" ? entry.apiErrorStatus : 0,
+        };
+      } else {
+        cut = null;
+      }
+    } else if (entry.type === "message" && entry.message?.role === "assistant") {
+      const msg = entry.message;
+      if (msg.stopReason === "error") {
+        tries += 1;
+        cut = {
+          id: entry.id || entry.timestamp || String(tries), text: String(msg.errorMessage ?? ""), ts: entry.timestamp,
+          code: typeof msg.errorType === "string" ? msg.errorType : "",
+          status: typeof msg.errorStatus === "number" ? msg.errorStatus : 0,
         };
       } else {
         cut = null;

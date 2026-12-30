@@ -9,10 +9,11 @@ import { BgJobs } from "./bg-jobs.js";
 
 export const PAGE = 200;
 export const KEEP = 2000;
-export const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex" };
+export const KINDS = { "claude-code": "claude", claude: "claude", codex: "codex", omp: "omp", "oh-my-pi": "omp", pi: "pi" };
 
-// The CLI a terminal runs, as the chat knows them ("claude", "codex"), else null.
-export const kindOf = (t) => KINDS[t?.status?.app] ?? KINDS[t?.foreground?.name] ?? null;
+// The CLI a terminal runs, as the chat knows them ("claude", "codex", "omp", "pi"), else null.
+const base = (name) => String(name ?? "").split("/").at(-1) ?? "";
+export const kindOf = (t) => KINDS[base(t?.status?.app)] ?? KINDS[base(t?.foreground?.name)] ?? null;
 
 export class ChatReader {
   constructor(io, addr) {
@@ -35,14 +36,14 @@ export class ChatReader {
     this.state = "finding"; // finding | pending (no log yet) | ready | none (not a chat agent) | missing
   }
 
-  log(args) { return this.io.sh(LOG, ["log", ...args], this.machine); }
+  log(args) { return this.io.sh(LOG, ["log", args[0], KINDS[this.kind] ?? this.kind ?? "", ...args.slice(1)], this.machine); }
 
   // An ended agent's own log (a finished task's last agent, as the Tasks panel opens it): read as it is, never
   // looked for again. -> this reader.
   fixed(path, kind) {
     this.reset();
     this.path = path;
-    this.kind = kind;
+    this.kind = KINDS[kind] ?? kind;
     this.pinned = true;
     return this;
   }

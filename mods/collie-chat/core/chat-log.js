@@ -3,15 +3,38 @@
 // Finding an agent's own session log and reading it as a conversation.
 // Claude Code: ~/.claude/sessions/<pid>.json names the session its process writes, so the
 // log is ~/.claude/projects/*/<sessionId>.jsonl. Codex keeps its rollout file open, so the
-// file is whatever rollout-*.jsonl its process (or a child) holds. Both are exact: no
-// guessing by folder or time, so two agents in one folder never get mixed up.
+// file is whatever rollout-*.jsonl its process (or a child) holds. omp and pi keep their
+// session files open too, and fall back to the newest session in their cwd's folder.
 
 // Prints the log's path on the agent's machine, or nothing. Args: kind, pid.
 import { codexQuestions } from "./asks.js";
+import { injectedText } from "./injected.js";
 
 export const FIND = `
 kind="$1"; pid="$2"
 kids() { for k in $(pgrep -P "$1" 2>/dev/null); do echo "$k"; kids "$k"; done; }
+openf() {
+  if [ -d "/proc/$1/fd" ]; then
+    for d in /proc/$1/fd/*; do readlink "$d" 2>/dev/null; done
+  else
+    lsof -p "$1" -Fn 2>/dev/null | sed -n 's/^n//p'
+  fi
+}
+cwdof() {
+  if [ -e "/proc/$1/cwd" ]; then readlink "/proc/$1/cwd" 2>/dev/null
+  else lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
+}
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
+started() {
+  e=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ')
+  [ -n "$e" ] || return 0
+  echo "$e" | awk -v now="$(date +%s)" -F'[-:]' '{
+    if (NF == 2) s = $1 * 60 + $2;
+    else if (NF == 3) s = $1 * 3600 + $2 * 60 + $3;
+    else s = $1 * 86400 + $2 * 3600 + $3 * 60 + $4;
+    print now - s;
+  }'
+}
 for p in "$pid" $(kids "$pid"); do
   if [ "$kind" = claude ]; then
     j="$HOME/.claude/sessions/$p.json"
@@ -21,14 +44,45 @@ for p in "$pid" $(kids "$pid"); do
     for f in "$HOME"/.claude/projects/*/"$id".jsonl; do [ -f "$f" ] && { echo "$f"; exit 0; }; done
     echo "pending"; exit 0
   else
-    if [ -d "/proc/$p/fd" ]; then
-      f=$(for d in /proc/$p/fd/*; do readlink "$d"; done 2>/dev/null | grep '/rollout-.*\\.jsonl$' | head -1)
-    else
-      f=$(lsof -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p' | grep '/rollout-.*\\.jsonl$' | head -1)
-    fi
+    case "$kind" in
+      codex) pat='/rollout-.*\\.jsonl$' ;;
+      omp) pat='/\\.omp/agent/sessions/.*\\/[^/]*_[^/]*\\.jsonl$' ;;
+      pi) pat='/\\.pi/agent/sessions/.*\\/[^/]*_[^/]*\\.jsonl$' ;;
+      *) pat='/rollout-.*\\.jsonl$' ;;
+    esac
+    f=$(openf "$p" | grep "$pat" | head -1)
     [ -n "$f" ] && { echo "$f"; exit 0; }
+    if [ "$kind" = omp ] || [ "$kind" = pi ]; then
+      cwd=$(cwdof "$p")
+      [ -n "$cwd" ] || continue
+      if [ "$kind" = omp ]; then
+        case "$cwd" in
+          "$HOME"/*) rel="\${cwd#"$HOME"/}"; dir="$HOME/.omp/agent/sessions/-$(printf '%s' "$rel" | tr '/:' '--')" ;;
+          "$HOME") dir="$HOME/.omp/agent/sessions/-" ;;
+          *) rel="\${cwd#/}"; dir="$HOME/.omp/agent/sessions/--$(printf '%s' "$rel" | tr '/:' '--')--" ;;
+        esac
+      else
+        abs="\${cwd#/}"
+        dir="$HOME/.pi/agent/sessions/--$(printf '%s' "$abs" | tr '/:' '--')--"
+      fi
+      start=$(started "$p")
+      [ -n "$start" ] || continue
+      newest=""; newest_m=0
+      for f in "$dir"/*.jsonl; do
+        [ -f "$f" ] || continue
+        m=$(mtime "$f"); [ -n "$m" ] || continue
+        if [ "$m" -lt $((start - 5)) ]; then continue; fi
+        header=$(head -20 "$f" 2>/dev/null | grep -E '"type"[[:space:]]*:[[:space:]]*"session"' | head -1 | sed 's/"cwd"[[:space:]]*:[[:space:]]*/"cwd":/g')
+        printf '%s' "$header" | grep -qF '"cwd":"'"$cwd"'"' || continue
+        if [ -z "$newest" ] || [ "$m" -gt "$newest_m" ]; then newest="$f"; newest_m="$m"; fi
+      done
+      [ -n "$newest" ] && { echo "$newest"; exit 0; }
+    fi
   fi
 done
+if [ "$kind" = omp ] || [ "$kind" = pi ]; then
+  if ps -p "$pid" >/dev/null 2>&1; then echo "pending"; exit 0; fi
+fi
 true`;
 
 // Reads a log on the agent's machine, sending back only what the chat shows. Each kept line
@@ -37,13 +91,20 @@ true`;
 // left a job running in the background), T a call too big to send (its tool name), N a
 // background job that ended ("<call id> <task id> <status>"). Lines the chat doesn't show
 // (bookkeeping, thinking, requests) stay.
-//   log tail <file> <from>            what was added since byte <from>: "T <size> <from> <end>"
-//   log page <file> <before> <want>   about <want> messages ending at byte <before> (or the
-//                                     last whole line), going back in growing chunks:
-//                                     "P <start> <end>" (start 0: the very start)
-//   log results <file> <offset>...    the first 64 KB of the lines at those offsets
+//   log tail <kind> <file> <from>            what was added since byte <from>: "T <size> <from> <end>"
+//   log page <kind> <file> <before> <want>   about <want> messages ending at byte <before> (or the
+//                                            last whole line), going back in growing chunks:
+//                                            "P <start> <end>" (start 0: the very start)
+//   log results <kind> <file> <offset>...    the first 64 KB of the lines at those offsets
+// kind is claude, codex, omp or pi, or "" to read any of them. The older shape
+// `log <mode> <file> ...` without kind is still accepted.
 export const LOG = String.raw`
-mode="$1"; f="$2"
+mode="$1"
+case "$2" in
+  */*|*.jsonl) kind=""; f="$2"; shift 2 ;;
+  *) if [ -f "$2" ] && [ ! -e "$3" ]; then kind=""; f="$2"; shift 2
+     else kind="$2"; f="$3"; shift 3; fi ;;
+esac
 [ -f "$f" ] || { echo "missing"; exit 0; }
 s=$(wc -c < "$f" | tr -d ' ')
 X='
@@ -53,8 +114,10 @@ BEGIN { pos = base; first = base; msgs = 0 }
   if (NR == 1 && skip) { first = pos; next }
   line = $0
   head = substr(line, 1, 400)
-  claude = index(head, "\"isSidechain\":false") && index(line, "\"type\":\"user\",\"message\"")
-  codex = index(head, "\"type\":\"response_item\"")
+  known = (kind == "claude" || kind == "codex" || kind == "omp" || kind == "pi")
+  claude = (!known || kind == "claude") && index(head, "\"isSidechain\":false") && index(line, "\"type\":\"user\",\"message\"")
+  codex = (!known || kind == "codex") && index(head, "\"type\":\"response_item\"")
+  omppi = (!known || kind == "omp" || kind == "pi") && (index(head, "\"type\":\"message\"") || index(head, "\"type\":\"model_change\"") || index(head, "\"type\":\"thinking_level_change\""))
   # A background job (a shell, a watcher, a helper) that ended: Claude Code notes it the moment it
   # ends, as a message queued for the agent (which may read it much later).
   if (index(head, "\"type\":\"queue-operation\",\"operation\":\"enqueue\"") && index(line, "<task-notification>") && index(line, "<status>")) {
@@ -68,10 +131,10 @@ BEGIN { pos = base; first = base; msgs = 0 }
     if (length(line) <= 262144) print off "\tJ\t" line
     next
   }
-  if ((claude && index(line, "\"tool_result\"")) || (codex && (index(head, "\"function_call_output\"") || index(head, "\"custom_tool_call_output\"")))) {
+  if ((claude && index(line, "\"tool_result\"")) || (codex && (index(head, "\"function_call_output\"") || index(head, "\"custom_tool_call_output\""))) || (omppi && index(line, "\"role\":\"toolResult\""))) {
     if (count) next
     ids = ""; t = line
-    while (match(t, /"(tool_use_id|call_id)":"[^"]*"/)) { m = substr(t, RSTART, RLENGTH); sub(/^"[a-z_]*":"/, "", m); sub(/"$/, "", m); ids = ids " " m; t = substr(t, RSTART + RLENGTH) }
+    while (match(t, /"(tool_use_id|call_id|toolCallId)":"[^"]*"/)) { m = substr(t, RSTART, RLENGTH); sub(/^"[A-Za-z_]*":"/, "", m); sub(/"$/, "", m); ids = ids " " m; t = substr(t, RSTART + RLENGTH) }
     # A helper (or job) launched to run on its own: its result came at once, it is not done yet.
     if (index(line, "Async agent launched") || index(line, "running in background")) ids = ids " ASYNC"
     # A shell or watcher left running in the background (or moved there mid-run): its task id.
@@ -98,13 +161,15 @@ BEGIN { pos = base; first = base; msgs = 0 }
     if (index(head, "\"task_complete\"") || index(head, "\"turn_aborted\"") || index(head, "\"token_count\"")) keep = 1
   } else if (index(head, "\"type\":\"turn_context\"")) {
     keep = 1
+  } else if (omppi) {
+    if (!index(line, "\"role\":\"system\"")) keep = 1
   }
   if (!keep) next
-  if (index(line, "\"type\":\"text\"") || index(line, "\"role\":\"user\",\"content\":\"") || index(head, "\"type\":\"message\"")) msgs++
+  if (index(line, "\"type\":\"text\"") || index(line, "\"role\":\"user\",\"content\":\"") || index(head, "\"type\":\"message\"") || (omppi && index(line, "\"type\":\"message\""))) msgs++
   if (count) next
   gsub(/"data":"[^"]*"/, "\"data\":\"\"", line)
   gsub(/"image_url":"data:[^"]*"/, "\"image_url\":\"\"", line)
-  big = (index(line, "\"tool_use\"") || index(head, "_call\"")) ? 32768 : 262144
+  big = (index(line, "\"tool_use\"") || index(head, "_call\"") || index(line, "\"type\":\"toolCall\"")) ? 32768 : 262144
   if (length(line) > big) {
     nm = ""
     if (match(line, /"name":"[^"]*"/)) nm = substr(line, RSTART + 8, RLENGTH - 9)
@@ -117,10 +182,10 @@ BEGIN { pos = base; first = base; msgs = 0 }
   print off "\tJ\t" line
 }
 END { if (first > pos) first = pos; print "#\t" first "\t" msgs }'
-range() { tail -c +$(($1 + 1)) "$f" | head -c $(($2 - $1)) | LC_ALL=C awk -v base="$1" -v skip="$3" -v count="$4" "$X"; }
+range() { tail -c +$(($1 + 1)) "$f" | head -c $(($2 - $1)) | LC_ALL=C awk -v base="$1" -v skip="$3" -v count="$4" -v kind="$kind" "$X"; }
 case "$mode" in
 tail)
-  o="$3"; [ "$s" -lt "$o" ] && o=0
+  o="$1"; [ "$s" -lt "$o" ] && o=0
   part=0
   if [ "$s" -gt "$o" ] && [ "$(tail -c +"$s" "$f" | head -c 1 | wc -l | tr -d ' ')" = 0 ]; then
     part=$(tail -c +$((o + 1)) "$f" | head -c $((s - o)) | LC_ALL=C awk 'END { print length($0) }')
@@ -130,7 +195,7 @@ tail)
   [ "$e" -gt "$o" ] && range "$o" "$e" 0 0
   ;;
 page)
-  e="$3"; want="$4"
+  e="$1"; want="$2"
   if [ "$e" -ge "$s" ]; then
     e="$s"
     if [ "$s" -gt 0 ] && [ "$(tail -c +"$s" "$f" | head -c 1 | wc -l | tr -d ' ')" = 0 ]; then
@@ -151,7 +216,6 @@ page)
   [ "$e" -gt "$a" ] && range "$a" "$e" 0 0
   ;;
 results)
-  shift 2
   for o in "$@"; do printf '\036%s\n' "$o"; tail -c +$((o + 1)) "$f" | head -c 65536 | head -n 1; done
   ;;
 esac
@@ -559,6 +623,43 @@ function codexStep(name, args) {
   return { kind: "tool", line: `Used ${name}`, doing: `Using ${name}` };
 }
 
+// An omp/pi tool call in words (lowercase tool names: read, bash, edit, write, ...).
+function ompStep(name, args) {
+  let a = args;
+  if (typeof a === "string") a = parse(a) ?? {};
+  a = a ?? {};
+  const key = String(name ?? "").toLowerCase();
+  const intent = clip(a.i ?? a.intent ?? a.description ?? "", 60);
+  const path = a.path ?? a.file_path ?? a.file ?? "";
+  const patchPath = !path && typeof a.input === "string" ? /^@@:(?:open|update|add|delete)\s+(.+)$/m.exec(a.input)?.[1] : null;
+  const p = path || patchPath || "";
+  const doing = (fallback) => intent || fallback;
+  switch (key) {
+    case "read": return { kind: "read", line: `Read ${short(p)}`, doing: doing(`Reading ${base(p)}`) };
+    case "edit": return { kind: "edit", line: `Edited ${short(p)}`, doing: doing(`Editing ${base(p)}`) };
+    case "write": return { kind: "edit", line: `Wrote ${short(p)}`, doing: doing(`Writing ${base(p)}`) };
+    case "bash": case "shell": {
+      const cmd = String(a.command ?? a.cmd ?? "");
+      const label = a.i ?? a.description ?? "";
+      const line = label ? `${label}: ${clip(cmd, 80)}` : `Ran ${clip(cmd, 80)}`;
+      const wait = waitWords(cmd, label);
+      return { kind: "run", line, doing: wait ?? doing(`Running ${cmdWords(cmd)}`), waiting: Boolean(wait), shell: { kind: "shell", label: label || cmdWords(cmd), cmd } };
+    }
+    case "grep": return { kind: "search", line: `Searched for “${clip(a.pattern, 50)}”`, doing: `Searching for “${clip(a.pattern, 40)}”` };
+    case "glob": case "find": return { kind: "search", line: `Looked for ${clip(a.pattern ?? a.glob ?? "", 60)}`, doing: `Looking for ${clip(a.pattern ?? a.glob ?? "", 40)}` };
+    case "ls": return { kind: "search", line: `Listed ${short(p)}`, doing: `Listing ${base(p)}` };
+    case "web_search": return { kind: "web", line: `Searched the web for “${clip(a.query, 60)}”`, doing: `Searching the web for “${clip(a.query, 40)}”` };
+    case "fetch": case "web_fetch": return { kind: "web", line: `Opened ${clip(a.url, 80)}`, doing: `Reading ${host(a.url)}` };
+    case "todo": return { kind: "plan", line: "Updated its plan", doing: doing("Planning") };
+    case "task": return { kind: "agent", line: `Asked a helper: ${clip(a.task ?? a.description ?? a.prompt ?? "", 70)}`, doing: doing("Waiting for a helper"), waiting: true };
+    case "wait": return { kind: "agent", line: "Waited for helpers", doing: "Waiting for helpers", waiting: true };
+    case "ask": return { kind: "tool", line: `Asked you: ${clip(a.i ?? a.html ?? "", 60)}`, doing: "Asking you something" };
+  }
+  const mcp = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(key);
+  if (mcp) return { kind: "tool", line: `Used ${mcp[1]}: ${mcp[2]}`, doing: `${mcp[2].replace(/[_-]+/g, " ")} (${mcp[1]})` };
+  return { kind: "tool", line: `Used ${name}`, doing: doing(`Using ${name}`) };
+}
+
 // The conversation in one log, built from LOG's records ({ off, kind, data }) in file order.
 // Items (ids come from byte offsets, so they stay the same when earlier pages are added):
 //   { kind: "user", id, text, from?, at, images, paths? }   { kind: "agent", id, text, at }
@@ -837,13 +938,19 @@ export class Conversation {
         // A call too big to send whole: its name and small fields ("file_path=…").
         const [name, ...fields] = r.data.split("\x1f");
         const input = Object.fromEntries(fields.map((f) => { const i = f.indexOf("="); let v = f.slice(i + 1); try { v = JSON.parse(`"${v.replace(/\\$/, "")}"`); } catch {} return [f.slice(0, i), v]; }));
-        if (name) this.step(`big${r.off}`, r.off, claudeStep(name, input) ?? { kind: "tool", line: `Used ${name}`, doing: "Working" });
+        if (name) this.step(`big${r.off}`, r.off, this.stepFor(name, input) ?? { kind: "tool", line: `Used ${name}`, doing: "Working" });
         continue;
       }
       const l = parse(r.data);
       if (!l || typeof l !== "object") continue;
-      if (this.kind === "codex") this.codex(l, r.off); else this.claude(l, r.off);
+      if (this.kind === "codex") this.codex(l, r.off);
+      else if (this.kind === "omp" || this.kind === "pi") this.omppi(l, r.off);
+      else this.claude(l, r.off);
     }
+  }
+
+  stepFor(name, input) {
+    return this.kind === "omp" || this.kind === "pi" ? ompStep(name, input) : claudeStep(name, input);
   }
 
   claude(l, off) {
@@ -988,6 +1095,54 @@ export class Conversation {
       this.doing = null;
     }
   }
+
+  // omp and pi share one session log format: model_change, thinking_level_change and
+  // message lines whose content blocks are thinking, text, toolCall and toolResult.
+  omppi(l, off) {
+    if (l.type === "model_change") {
+      const model = l.model ?? (l.provider && l.modelId ? `${l.provider}/${l.modelId}` : l.modelId ?? null);
+      this.meta = { ...this.meta, model: model ?? this.meta.model, at: time(l.timestamp) };
+      return;
+    }
+    if (l.type === "thinking_level_change") {
+      this.meta = { ...this.meta, effort: l.thinkingLevel ?? this.meta.effort, at: time(l.timestamp) };
+      return;
+    }
+    if (l.type !== "message") return;
+    const m = l.message ?? {};
+    if (m.role === "user") {
+      const text = typeof m.content === "string" ? m.content
+        : Array.isArray(m.content) ? m.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+      if (injectedText(text)) return;
+      const u = claudeUser(m.content);
+      if (u) this.user(`u${off}`, { ...u, at: time(l.timestamp) });
+      return;
+    }
+    if (m.role !== "assistant") return;
+    if (m.model && !this.meta.model) this.meta = { ...this.meta, model: m.model, at: time(l.timestamp) };
+    if (m.usage) {
+      const u = m.usage;
+      const used = u.totalTokens ?? ((u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
+      if (used) this.meta = { ...this.meta, used, at: time(l.timestamp) };
+    }
+    for (const [bi, b] of (Array.isArray(m.content) ? m.content : []).entries()) {
+      if (b?.type === "thinking") {
+        const thought = typeof b.thinking === "string" ? this.agentText(b.thinking) : "";
+        if (thought) this.push({ kind: "think", id: `t${off}.${bi}`, text: thought, at: time(l.timestamp) });
+      } else if (b?.type === "text") {
+        const said = this.agentText(b.text ?? "");
+        if (said) this.push({ kind: "agent", id: `a${off}.${bi}`, text: said, at: time(l.timestamp) });
+      } else if (b?.type === "toolCall") {
+        const cid = String(b.id ?? `c${off}.${bi}`);
+        const st = ompStep(String(b.name ?? ""), b.arguments ?? {});
+        if (st) {
+          if (st.shell) st.at = time(l.timestamp) || Date.now();
+          this.step(cid, off, st);
+          if (st.shell) this.sent(st.shell.cmd, off, time(l.timestamp));
+        }
+      }
+    }
+  }
 }
 
 // Turns LOG's output into its header line and records.
@@ -1012,7 +1167,9 @@ export function resultText(line, id) {
   const l = parse(line);
   if (l) {
     const c = l.message?.content;
-    if (Array.isArray(c)) {
+    if (l.message?.role === "toolResult") {
+      if (id == null || l.message.toolCallId === id) text = typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => x?.text ?? "").join("\n") : null;
+    } else if (Array.isArray(c)) {
       const b = c.find((x) => x?.type === "tool_result" && x.tool_use_id === id) ?? c.find((x) => x?.type === "tool_result");
       const v = b?.content;
       text = typeof v === "string" ? v : Array.isArray(v) ? v.map((x) => x?.text ?? "").join("\n") : null;

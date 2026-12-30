@@ -84,6 +84,7 @@ export class BgJobs {
 
   // Looks at the agent's processes (pid: its CLI's). -> true when what shows changed.
   async look(run, kind, pid, conv) {
+    if (!EVERY[kind]) return false;
     const before = this.sig(kind, conv);
     this.busy = true;
     this.at = Date.now();
@@ -113,6 +114,7 @@ export class BgJobs {
 
   // The jobs that run now, oldest first: { id, kind: "shell" | "monitor", label, cmd, at, task?, path?, pid? }.
   list(kind, conv) {
+    if (!EVERY[kind]) return [];
     const s = this.seen;
     if (kind === "codex") {
       if (!s?.procs) return [];
@@ -134,6 +136,7 @@ export class BgJobs {
 
   // Stops a job (one of list()'s). Its CLI then tells the agent it ended, as when it stops one itself.
   async stop(run, kind, pid, job) {
+    if (!EVERY[kind]) return false;
     const what = kind === "codex" ? job?.pid : job?.task;
     if (!what) return false;
     await run(JOBS, ["jobs", "stop", kind, String(pid), String(what)]);

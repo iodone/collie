@@ -59,6 +59,7 @@ flowchart LR
 ### One workbench for Spaces, Agents, and files
 
 - Each **Space** is a collaboration domain that binds your context, an Assistant, and a policy. A Space can own multiple checkouts and worktrees.
+- Task agents, the Assistant, and role agents can run on Claude Code, Codex, oh-my-pi (`omp`), or Pi (`pi`).
 - The **Agents** list follows the active Space, shows native agent status, and takes you to the matching tab when clicked.
 - Clicking a worktree only switches its Space and view context; it does not create a terminal behind your back. Use New / Open explicitly when you need one.
 - **Files / Changes** share the same selectedWorktree: browse directories, preview files read-only, inspect uncommitted changes and diffs, and commit. Switching worktrees refreshes both tabs together.

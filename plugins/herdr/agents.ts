@@ -56,8 +56,10 @@ export async function detail(run: RuntimeRunner, terminal: Json): Promise<Json> 
 export function subagentView(agent: Json): Json {
   const labels = agent.labels ?? {};
   const status = agent.status && typeof agent.status === "object" ? agent.status.state : agent.status;
-  const cli = labels[LABELS.agent]
-    ?? (String(agent.agent ?? "").includes("codex") ? "codex" : agent.agent ? "claude" : null);
+  const raw = labels[LABELS.agent] ?? agent.agent ?? null;
+  const base = raw == null ? "" : String(raw).split("/").at(-1)!;
+  const text = base === "claude-code" ? "claude" : base === "oh-my-pi" ? "omp" : base;
+  const cli = !text ? null : ["claude", "codex", "omp", "pi"].includes(text) ? text : text.includes("codex") ? "codex" : "claude";
   return {
     address: agent.address, parent: agent.parent ?? null, role: labels[LABELS.role] ?? "helper", agent: cli,
     name: agent.name ?? null,

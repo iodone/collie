@@ -77,8 +77,8 @@ function spaceName(s, h) {
   return at === h ? "Home" : String(at).replace(/\/+$/, "").split("/").pop();
 }
 
-// Chat reads Claude Code's and Codex's own session logs; other agents have no chat.
-const chatty = (p) => Boolean(p?.terminal) && (["claude-code", "codex"].includes(p.app) || ["claude", "codex"].includes(p.program?.key));
+// Chat reads Claude Code's, Codex's, omp's and pi's own session logs; other agents have no chat.
+const chatty = (p) => Boolean(p?.terminal) && (["claude-code", "codex", "omp", "oh-my-pi", "pi"].includes(p.app) || ["claude", "codex", "omp", "oh-my-pi", "pi"].includes(p.program?.key));
 
 const chatPanes = () => new Set(panes().filter((p) => p.mod === CHAT).map((p) => p.pane));
 // The chat pane showing a terminal, if one is open.

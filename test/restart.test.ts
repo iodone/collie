@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findLog, parseTemplate, restartAssistant, withoutSystemPrompt } from "../plugins/herdr/restart.ts";
@@ -38,7 +38,42 @@ describe("a assistant restart", () => {
       expect(findLog({ app: "claude-code", pid: "4242", created: NOW, cwd: "/repo", home })).toBe(join(home, ".claude", "projects", "p", "s-1.jsonl"));
       writeFileSync(join(home, ".claude", "projects", "p", "other.jsonl"), JSON.stringify({ cwd: "/repo" }));
       expect(findLog({ app: "codex", pid: "", created: NOW, cwd: "/repo", home })).toBe(join(home, ".claude", "projects", "p", "other.jsonl"));
+      const big = join(home, ".claude", "projects", "p", "big.jsonl");
+      writeFileSync(big, "x".repeat(70_000) + "\n" + JSON.stringify({ cwd: "/big/repo" }) + "\n");
+      expect(findLog({ app: "codex", pid: "", created: NOW, cwd: "/big/repo", home })).toBe(big);
       expect(findLog({ app: "codex", pid: "", created: 0, cwd: "/repo", home })).toBeNull();
+      // An omp session folder's sidecar files are not its session log, even when newer.
+      mkdirSync(join(home, ".omp", "agent", "sessions", "-repo"), { recursive: true });
+      const session = join(home, ".omp", "agent", "sessions", "-repo", "2026-12-01_0199_sess.jsonl");
+      writeFileSync(session, JSON.stringify({ type: "session", cwd: "/omp/repo" }));
+      utimesSync(session, new Date(NOW - 1000), new Date(NOW - 1000));
+      const changes = join(home, ".omp", "agent", "sessions", "-repo", "2026-12-01_0199_sess", "changes.jsonl");
+      mkdirSync(join(home, ".omp", "agent", "sessions", "-repo", "2026-12-01_0199_sess"), { recursive: true });
+      writeFileSync(changes, JSON.stringify({ type: "change", cwd: "/omp/repo" }));
+      utimesSync(changes, new Date(NOW), new Date(NOW));
+      expect(findLog({ app: "omp", pid: "", created: NOW - 5000, cwd: "/omp/repo", home })).toBe(session);
+      // A newer session whose header cwd merely starts with this folder's name is not this folder's.
+      const sibling = join(home, ".omp", "agent", "sessions", "-repo-shadow", "2026-12-01_0199_sib.jsonl");
+      mkdirSync(join(home, ".omp", "agent", "sessions", "-repo-shadow"), { recursive: true });
+      writeFileSync(sibling, JSON.stringify({ type: "session", cwd: "/omp/repo-shadow" }));
+      utimesSync(sibling, new Date(NOW), new Date(NOW));
+      expect(findLog({ app: "omp", pid: "", created: NOW - 5000, cwd: "/omp/repo", home })).toBe(session);
+      // omp and pi look only at their own roots: a newer log from another agent naming the same
+      // folder is not theirs.
+      const codex = join(home, ".codex", "sessions", "rollout.jsonl");
+      mkdirSync(join(home, ".codex", "sessions"), { recursive: true });
+      writeFileSync(codex, JSON.stringify({ cwd: "/omp/repo" }));
+      utimesSync(codex, new Date(NOW), new Date(NOW));
+      expect(findLog({ app: "omp", pid: "", created: NOW - 5000, cwd: "/omp/repo", home })).toBe(session);
+      expect(findLog({ app: "oh-my-pi", pid: "", created: NOW - 5000, cwd: "/omp/repo", home })).toBe(session);
+      mkdirSync(join(home, ".pi", "agent", "sessions", "--repo"), { recursive: true });
+      const pi = join(home, ".pi", "agent", "sessions", "--repo", "2026-12-01_0199_pi.jsonl");
+      writeFileSync(pi, JSON.stringify({ type: "session", cwd: "/pi/repo" }));
+      utimesSync(pi, new Date(NOW - 1000), new Date(NOW - 1000));
+      const ompNewer = join(home, ".omp", "agent", "sessions", "-repo", "2026-12-01_0199_new.jsonl");
+      writeFileSync(ompNewer, JSON.stringify({ type: "session", cwd: "/pi/repo" }));
+      utimesSync(ompNewer, new Date(NOW), new Date(NOW));
+      expect(findLog({ app: "pi", pid: "", created: NOW - 5000, cwd: "/pi/repo", home })).toBe(pi);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

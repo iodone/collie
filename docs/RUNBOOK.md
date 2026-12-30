@@ -21,7 +21,7 @@
 
 - herdr-app / herdr-core（hc）在 `PATH`；
 - `bun`、`git` 在 `PATH`；
-- 至少一个已登录的 CLI agent（Claude Code / Codex）；
+- 至少一个已登录的 CLI agent（Claude Code / Codex / oh-my-pi `omp` / Pi `pi`）；
 - collie 自带 `collie task` / `collie artifact`（service 自己回答），不要求安装 shepherdr 的 `tasks` / `chat` / `artifacts` add-on；
 - 运行期与测试都不需要解释器；
 - Inbox 使用独立 layout；条目 详情的 Terminal 用 herdr 的 terminal block，Receipts 用 collie 自有 Receipt 投影；Proof viewer 复用 `collie-artifacts` 的内部渲染实现。

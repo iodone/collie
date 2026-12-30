@@ -3,15 +3,19 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadProtocol } from "../../protocol/validate.mjs";
 import type { AssistantResult } from "../../kernel/assistant.ts";
+import { effortChoices } from "../../core/agents.js";
 import { skillBlock } from "./skill.ts";
+import { ensureOmpAllow, ompConfigPath } from "../../kernel/omp-allow.ts";
 
 type Json = Record<string, any>;
 const protocol = await loadProtocol(resolve(new URL("../../protocol", import.meta.url).pathname));
 
 export interface AssistantConfig {
-  cli: "claude" | "codex";
+  cli: "claude" | "codex" | "omp" | "pi";
   model?: string;
   effort?: string;
+  fast?: boolean;
+  perm?: string;
 }
 
 export interface AssistantRunnerInput {
@@ -27,23 +31,45 @@ export function assistantConfig(settings: Json, space: string): AssistantConfig 
   const everywhere = settings.everywhere?.assistant ?? {};
   const local = settings.spaces?.[space]?.assistant ?? {};
   const config = { ...everywhere, ...local };
-  if (!["claude", "codex"].includes(config.cli)) {
-    throw new Error(`space ${space} needs assistant.cli = claude or codex`);
+  if (!["claude", "codex", "omp", "pi"].includes(config.cli)) {
+    throw new Error(`space ${space} needs assistant.cli = claude, codex, omp or pi`);
   }
   return config as AssistantConfig;
 }
 
-export function assistantCliArgs(config: AssistantConfig): string[] {
+export function assistantCliArgs(config: AssistantConfig, ompConfig?: string | null): string[] {
   const model = config.model && config.model !== "default" ? config.model : null;
+  const effort = config.effort && effortChoices(config.cli).includes(config.effort) ? config.effort : null;
   if (config.cli === "codex") {
     return [
       "exec", "--json", "-",
       ...(model ? ["--model", model] : []),
-      ...(config.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(config.effort)}`] : []),
+      ...(effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
       ...(config.fast !== undefined ? ["-c", `service_tier=${JSON.stringify(config.fast ? "fast" : "default")}`] : []),
       ...(config.perm === "full" ? ["--dangerously-bypass-approvals-and-sandbox"]
         : config.perm === "read-only" ? ["-s", "read-only", "-a", "on-request"]
         : config.perm ? ["-s", "workspace-write", "-a", "on-request"] : []),
+    ];
+  }
+  if (config.cli === "omp") {
+    return [
+      // Bash (for `collie`), read only; no MCP servers, LSP, extensions or memory. JSON output
+      // is the CLI's own message events, so the result is parsed the same way as Codex's.
+      "-p", "--no-session", "--no-tools", "--tools=read,bash", "--no-skills", "--no-rules", "--mode=json",
+      ...(model ? [`--model=${model}`] : []),
+      ...(effort ? [`--thinking=${effort}`] : []),
+      ...(config.fast !== undefined ? [`--service-tier=${config.fast ? "priority" : "default"}`] : []),
+      ...(config.perm === "full" ? ["--auto-approve"]
+        : config.perm === "auto" ? ["--approval-mode=write"]
+        : config.perm ? ["--approval-mode=always-ask"] : []),
+      ...(ompConfig ? [`--config=${ompConfig}`] : []),
+    ];
+  }
+  if (config.cli === "pi") {
+    return [
+      "-p", "--no-session", "--no-skills", "--no-context-files", "--no-mcp", "--tools", "read,bash", "--mode", "json",
+      ...(model ? ["--model", model] : []),
+      ...(effort ? ["--thinking", effort] : []),
     ];
   }
   return [
@@ -53,7 +79,7 @@ export function assistantCliArgs(config: AssistantConfig): string[] {
     // the first call. The Assistant reads facts through `collie`, not through those servers.
     "--strict-mcp-config",
     ...(model ? ["--model", model] : []),
-    ...(config.effort ? ["--effort", config.effort] : []),
+    ...(effort ? ["--effort", effort] : []),
     ...(config.fast !== undefined ? ["--settings", JSON.stringify({ fastMode: Boolean(config.fast) })] : []),
     ...(config.perm === "bypassPermissions" ? ["--dangerously-skip-permissions"]
       : config.perm ? ["--permission-mode", config.perm === "manual" ? "default" : config.perm] : []),
@@ -66,7 +92,8 @@ function hasCompletedResult(output: string): boolean {
   });
   const complete = events.some((event) =>
     (event.type === "item.completed" && event.item?.type === "agent_message")
-    || event.type === "result");
+    || event.type === "result"
+    || (event.type === "message_end" && event.message?.role === "assistant"));
   if (!complete) return false;
   try { parseOutput(output); return true; } catch { return false; }
 }
@@ -114,6 +141,14 @@ function resultText(output: unknown): string {
     }
     for (const nested of [value.item, value.message, value.payload]) {
       if (nested && typeof nested === "object" && typeof nested.text === "string") return nested.text;
+    }
+    // omp/pi's message shape: { type: "message" | "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }
+    if ((value.type === "message" || value.type === "message_end") && value.message?.role === "assistant" && Array.isArray(value.message.content)) {
+      const text = value.message.content
+        .filter((part: Json) => part && typeof part === "object" && ["text", "output_text"].includes(part.type))
+        .map((part: Json) => part.text)
+        .filter(Boolean).join("\n").trim();
+      if (text) return text;
     }
   }
   throw new Error("assistant output has no AssistantResult text");
@@ -235,11 +270,12 @@ export async function runAssistant(
   const prompt = `${await readFile(job.instruction.role_prompt_ref, "utf8")}\n\n${skillBlock(job.instruction.cli_skill_ref)}只输出一个符合 ${job.instruction.output_contract} 的 AssistantResult JSON。\n${JSON.stringify(job)}\n\n输出必须包含 decision、request、message 三个键，用不到的写 null；decision.why 不超过 140 个字符。`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let output: string;
+  const ompConfig = config.cli === "omp" ? ensureOmpAllow(ompConfigPath(process.env)) : null;
   try {
     output = await Promise.race([
       (options.run ?? defaultRunner)({
         command: config.cli,
-        args: assistantCliArgs(config),
+        args: assistantCliArgs(config, ompConfig),
         input: prompt,
         timeoutMs,
         cwd: options.cwd,
