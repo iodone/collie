@@ -398,6 +398,11 @@ class Inbox extends View {
   init(_props, cx) {
     this.view = _props?.view ?? props()?.view ?? "queue";
     this.copyFocus = cx.focus_handle();
+    this.pressAt = 0;
+    this.pressPos = null;
+    this.pressDragged = false;
+    this.pressSelected = false;
+    this.selection = null;
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
     this.filter = kept.includes(saved) ? saved : "all";
@@ -1101,6 +1106,17 @@ class Inbox extends View {
   noteSelection(selection) {
     const text = typeof selection?.text === "string" ? selection.text : "";
     this.selection = text.trim() ? { text } : null;
+    if (this.selection && this.pressAt) this.pressSelected = true;
+  }
+
+  // A click triggers a row/tab/action only on a short press that did not move and did not select.
+  acceptsClick(_e) {
+    const refused = this.pressSelected || this.pressDragged
+      || (this.pressAt && Date.now() - this.pressAt > 400);
+    this.pressAt = 0;
+    this.pressDragged = false;
+    this.pressSelected = false;
+    return !refused;
   }
 
   copySelection(cx) {
@@ -1263,7 +1279,21 @@ class Inbox extends View {
     else root = this.queue(t);
     return root
       .track_focus(this.copyFocus)
-      .on_mouse_down("left", () => { this.copyFocus?.focus(); })
+      .on_mouse_down("left", (e) => {
+        this.copyFocus?.focus();
+        this.selection = null;
+        this.pressAt = Date.now();
+        this.pressPos = e?.position ?? null;
+        this.pressDragged = false;
+        this.pressSelected = false;
+      })
+      .on_window_mouse_move((e) => {
+        if (!this.pressAt || this.pressDragged || e?.pressed_button !== "left") return;
+        const a = this.pressPos, b = e.position;
+        if (!a || !b) return;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        if (dx * dx + dy * dy > 64) this.pressDragged = true;
+      })
       .on_key_down((e, cx) => {
         if (e.keystroke !== "cmd-c" && !(e.modifiers?.platform && e.key?.toLowerCase() === "c")) return;
         if (this.copySelection(cx)) cx.stop_propagation();
