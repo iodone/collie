@@ -193,7 +193,14 @@ class Tabs extends View {
         .cursor_pointer().hover(s => s.bg(on ? t.selected : t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: aliases.includes(active) ? active : id }); run("layout.show", { id: "panel" }); }
+          else {
+            run("layout.select", { stack: "panel-body", child: aliases.includes(active) ? active : id });
+            run("layout.show", { id: "panel" });
+            if (id === "collie") {
+              setShared("keyboard.holder", { who: "tasks", at: Date.now() });
+              setShared("tasks.focus", { view: "auto", at: Date.now() });
+            }
+          }
         }).child(svg(icon).size(14).flex_none())
         .when(roomy || on, el => el.child(label))
         .when(badge > 0, el => el.child(countBadge(need, ready, on ? t.selected : t.chrome)));

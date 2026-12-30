@@ -27,11 +27,10 @@ import { LABELS } from "./core/labels.js";
 
 // Every selectable word in Inbox goes through copyable(): its selection must reach the page
 // that owns the cmd-c handler, or the first copy on a freshly opened item finds nothing.
-const inboxViews = new Set();
+let renderingView = null;
 function copyable(value, options) {
-  return uiCopyable(value, options).on_selection_change((selection) => {
-    for (const view of inboxViews) view.noteSelection(selection);
-  });
+  const owner = renderingView;
+  return uiCopyable(value, options).on_selection_change((selection) => owner?.noteSelection(selection));
 }
 
 const v = () => div().flex().flex_col();
@@ -131,6 +130,12 @@ function threadOf(target, work) {
   };
 }
 
+const FOCUS_KEY = "tasks.focus";
+function focusInboxView(view) {
+  setShared(FOCUS_KEY, { view, at: Date.now() });
+  holdKeys("tasks");
+}
+
 function selectPage(child) {
   run("layout.select", { stack: "panel-body", child: STACK });
   run("layout.select", { stack: STACK, child: ITEM });
@@ -140,6 +145,7 @@ function selectPage(child) {
 
 function backToInbox() {
   run("layout.select", { stack: STACK, child: LIST });
+  focusInboxView("queue");
 }
 
 // One layout block shows the selected driver or Role agent, including read-only history.
@@ -189,7 +195,7 @@ async function showTerminal(cx, agent = null, name = "Terminal") {
     // Already showing this terminal: just select it. pointContent selects it itself.
     if (shows(content)) selectPage(TERM);
     else await pointContent(content, cx);
-    if (!finished) run("pane.focus", { terminal: address });
+    // Stay in Inbox: the Driver tab is a page in the panel, not a jump to the terminal's pane.
   } catch (e) {
     toast({ title: "Agent view didn't open", body: plainError(e), level: "error" });
   }
@@ -232,6 +238,7 @@ function openItem(work, target, receipt, _cx, showReceipt = false) {
     list: receipt ? [receipt] : [],
   });
   selectPage(showReceipt ? RECEIPTS : DETAIL);
+  focusInboxView("head");
 }
 
 /** The Inbox projection, or no snapshot when it is the same as at `hash` ("" the first read). */
@@ -416,9 +423,9 @@ class Inbox extends View {
     this.pressReleased = true;
     this.lastControlDownAt = 0;
     this.pressOnControl = false;
+    this.focusSeenAt = 0;
     this.selectArmed = false;
     setSelectArmed(false);
-    inboxViews.add(this);
     this.selection = null;
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
@@ -1133,6 +1140,15 @@ class Inbox extends View {
     }
   }
 
+  // A TextView under the pointer focuses itself after our root mouse-down handler; take the
+  // keyboard back to the Inbox page so Herdr never falls back to the focused terminal pane.
+  restoreFocus() {
+    if (this.pressRestored) return;
+    this.pressRestored = true;
+    holdKeys("tasks");
+    this.copyFocus?.focus();
+  }
+
   // A click triggers a row/tab/action only on a short press that did not move and did not select.
   acceptsClick(_e) {
     const refused = this.pressSelected || this.pressDragged
@@ -1293,6 +1309,16 @@ class Inbox extends View {
   }
 
   render(cx) {
+    renderingView = this;
+    const wantFocus = shared(FOCUS_KEY);
+    const targetView = wantFocus?.view === "auto"
+      ? (find(layout(), "collie")?.active === ITEM ? "head" : "queue")
+      : wantFocus?.view;
+    if (targetView === this.view && wantFocus?.at !== this.focusSeenAt) {
+      this.focusSeenAt = wantFocus.at;
+      holdKeys("tasks");
+      cx.timer.after(0, () => this.copyFocus?.focus());
+    }
     const t = theme();
     let root;
     if (this.view === "head") root = this.head(t, cx);
@@ -1308,13 +1334,14 @@ class Inbox extends View {
       .on_mouse_down("left", (e, cx) => {
         holdKeys("tasks");
         this.pressOnControl = Date.now() - (this.lastControlDownAt ?? 0) < 80;
-        this.copyFocus?.focus();
         this.selection = null;
         this.pressAt = Date.now();
         this.pressPos = e?.position ?? null;
         this.pressDragged = false;
         this.pressSelected = false;
         this.pressReleased = false;
+        this.pressRestored = false;
+        cx.timer.after(0, () => { if (!this.pressReleased) this.restoreFocus(); });
         const wasArmed = this.selectArmed;
         this.selectArmed = false;
         setSelectArmed(false);
@@ -1327,7 +1354,11 @@ class Inbox extends View {
         });
         if (wasArmed) cx.notify();
       })
-      .on_mouse_up("left", () => { this.pressReleased = true; })
+      .on_window_mouse_up("left", () => {
+        if (this.pressReleased) return;
+        this.pressReleased = true;
+        this.restoreFocus();
+      })
       .on_window_mouse_move((e) => {
         if (!this.pressAt || this.pressDragged || e?.pressed_button !== "left") return;
         const a = this.pressPos, b = e.position;
