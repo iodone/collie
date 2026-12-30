@@ -44,10 +44,10 @@ import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
-import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig, type IngressConfig } from "./ingress-config.ts";
-import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity, type SourceView } from "./activity.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig, type IngressConfig, type SourceConfig } from "./ingress-config.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity, type IngressActivity, type SourceActivity, type SourceView } from "./activity.ts";
 import { parseEvery, pollSource, pollWindowError, type Fetcher, type PollWindow } from "./poll.ts";
-import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
+import { readPollState, rememberSightings, writePollState, type PollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList as spaceListOf, writeSpaces, type SpaceRegistry } from "./spaces.ts";
 import { defaultRuntimeRunner, runtimeJson, type RuntimeRunner } from "../plugins/runtime/runner.ts";
@@ -127,6 +127,18 @@ function sameRepository(origin: string, expected: string): boolean {
     .split(/[/:]/).filter(Boolean).slice(-2).join("/").toLowerCase();
   const left = tail(origin);
   return left.length > 0 && left === tail(expected);
+}
+
+/** A source's view row: its stored health plus the backfill state of `since`. A disabled source
+ *  never polls, so its pending backfill is not reported. */
+function sourceViewRow(source: SourceConfig, record: SourceActivity | undefined, polled: PollState): SourceView {
+  const row: SourceView = { ...(record ?? emptySourceActivity()) };
+  const since = typeof source.since === "string" && source.since ? source.since : null;
+  if (!since || source.enabled === false) return row;
+  row.since_applied = polled.since_applied ?? null;
+  row.backfill_pending = polled.since_applied !== since;
+  if (polled.since_applied === since && polled.since_warnings?.length) row.since_warnings = polled.since_warnings;
+  return row;
 }
 
 export type WorkspaceConfig = { folder: string; cli?: string };
@@ -835,22 +847,14 @@ export class CollieService {
     return true;
   }
 
-  /** Every polled source's row as the pages see it: what polling saw plus the backfill state of
-   *  `since`. A source with `since` gets a row even before its first poll, so both views tell the
-   *  same backfill story. The stored activity is never rewritten for a view. */
-  #sourceActivityView(config: IngressConfig): Record<string, SourceView> {
-    const rows: Record<string, SourceView> = { ...readActivity(this.db).sources };
+  /** Every source row as the pages see it, built on one read of the stored activity. A source with
+   *  `since` gets a row even before its first poll, so both views tell the same backfill story. */
+  #sourceActivityView(config: IngressConfig, activity: IngressActivity, polled: (name: string) => PollState): Record<string, SourceView> {
+    const rows: Record<string, SourceView> = { ...activity.sources };
     for (const [name, source] of Object.entries(config.sources)) {
-      const since = typeof source.since === "string" && source.since ? source.since : null;
-      if (!since) continue;
-      const polled = readPollState(this.db, name);
-      rows[name] = {
-        ...(rows[name] ?? emptySourceActivity()),
-        since_applied: polled.since_applied ?? null,
-        backfill_pending: polled.since_applied !== since,
-        ...(polled.since_applied === since && polled.since_warnings?.length
-          ? { since_warnings: polled.since_warnings } : {}),
-      };
+      if (source.enabled === false) continue;
+      if (!(typeof source.since === "string" && source.since)) continue;
+      rows[name] = sourceViewRow(source, rows[name], polled(name));
     }
     return rows;
   }
@@ -865,7 +869,8 @@ export class CollieService {
         connections: config.connections, sources: config.sources, apps: config.apps,
         poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
         // A truncated one-time backfill stays visible on the source's row even after steady polls.
-        activity: { ...activity, sources: this.#sourceActivityView(config) }, listener: this.listener,
+        activity: { ...activity, sources: this.#sourceActivityView(config, activity, (name) => readPollState(this.db, name)) },
+        listener: this.listener,
       };
     } catch {
       return {
@@ -890,12 +895,20 @@ export class CollieService {
   /** Every source: what it reads, its one-time backfill window, whether it is paused, and its health. */
   sourceList(): Json {
     const config = loadIngressConfig(this.configDir);
-    const activity = this.#sourceActivityView(config);
+    const activity = readActivity(this.db);
+    const states = new Map<string, PollState>();
+    const polled = (name: string) => {
+      let state = states.get(name);
+      if (!state) { state = readPollState(this.db, name); states.set(name, state); }
+      return state;
+    };
+    const view = this.#sourceActivityView(config, activity, polled);
     return {
       sources: Object.entries(config.sources).map(([name, source]) => {
-        const polled = readPollState(this.db, name);
+        const state = polled(name);
         const since = typeof source.since === "string" && source.since ? source.since : null;
-        const backfill = Boolean(since) && polled.since_applied === since;
+        const active = source.enabled !== false;
+        const backfill = Boolean(since) && active && state.since_applied === since;
         return {
           name,
           connection: source.connection ?? null,
@@ -905,12 +918,12 @@ export class CollieService {
           space: source.space ?? null,
           space_map: source.space_map ?? {},
           since,
-          since_applied: polled.since_applied ?? null,
-          backfill_pending: Boolean(since) && polled.since_applied !== since,
-          since_warnings: backfill && polled.since_warnings?.length ? polled.since_warnings : [],
+          since_applied: state.since_applied ?? null,
+          backfill_pending: Boolean(since) && active && state.since_applied !== since,
+          since_warnings: backfill && state.since_warnings?.length ? state.since_warnings : [],
           paused: source.paused === true,
-          enabled: source.enabled !== false,
-          activity: activity[name] ?? null,
+          enabled: active,
+          activity: view[name] ?? null,
         };
       }),
     };

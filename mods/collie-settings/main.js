@@ -154,16 +154,19 @@ export default class InboxSettings extends View {
 
   saved() { return this.savedAt ? div().text_size(TEXT.label).text_color(theme().dim).child(copyable("Saved", { size: TEXT.label })) : null; }
 
-  /** Every write is a post to the service's API; the page re-reads when it has answered. */
-  write(payloads, cx) {
+  /** Every write is a post to the service's API; the page re-reads when it has answered.
+   *  `onError` gives a refused write to the row it came from instead of the page-level error. */
+  write(payloads, cx, onError) {
     cx.spawn(async (cx) => {
       try {
         for (const payload of Array.isArray(payloads) ? payloads : [payloads]) {
           await this.post("/settings/workspace/write", payload);
         }
         await this.readSnapshotState(cx);
+        if (onError) onError(null);
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        if (onError) onError(String(error?.message ?? error));
+        else this.error = String(error?.message ?? error);
         // An optimistic local change (Pause, a new row) must not outlive a refused write.
         try { await this.readSnapshotState(cx); } catch { /* keep the error */ }
       }
@@ -534,7 +537,8 @@ export default class InboxSettings extends View {
   }
 
   saveSource(name, patch, cx) {
-    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
+    this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx,
+      (message) => this.setSourceError(name, message));
   }
 
   /** A row's own error: shown next to the row that caused it, cleared when that action runs again. */
@@ -734,7 +738,8 @@ export default class InboxSettings extends View {
     const paused = !source.paused;
     this.ingressState = { ...this.ingressState, sources: { ...(this.ingressState.sources ?? {}), [name]: { ...source, paused } } };
     // Partial update: the service merges it, so another field changed since the snapshot stays.
-    this.saveIngress({ source: name, value: { paused } }, cx);
+    this.setSourceError(name, null);
+    this.saveIngress({ source: name, value: { paused } }, cx, (message) => this.setSourceError(name, message));
     cx.notify();
   }
 
@@ -784,8 +789,8 @@ export default class InboxSettings extends View {
 
   pullExamples(...args) { return pullExamples(this, ...args); }
 
-  saveIngress(patch, cx) {
-    this.write([{ kind: "ingress", ...patch }], cx);
+  saveIngress(patch, cx, onError) {
+    this.write([{ kind: "ingress", ...patch }], cx, onError);
   }
 
   removeSource(name, cx) {

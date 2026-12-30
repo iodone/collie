@@ -264,6 +264,26 @@ describe("backfill, replay, pause and health", () => {
     });
   });
 
+  test("a disabled source with since is not reported as a pending backfill", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since, enabled: false } },
+      }));
+      let reads = 0;
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        poll: { fetchItems: async () => { reads += 1; return [item]; } },
+      });
+
+      expect(service.sourceList().sources[0]).toMatchObject({ since, enabled: false, backfill_pending: false });
+      expect(service.ingressView().activity.sources["miergo-mrs"]).toBeUndefined();
+      expect((await service.pollSources()).polled).toEqual({});
+      expect(reads).toBe(0);
+    });
+  });
+
   test("an explicit poll window reads only [since, until] and leaves the source's since alone", async () => {
     await withVault(async (dir) => {
       const sourceSince = "2026-12-05T00:00:00.000Z";

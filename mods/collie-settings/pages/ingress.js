@@ -107,7 +107,9 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const failures = Number(seen?.consecutive_failures ?? 0);
     const health = failures > 0 ? ` · failing ${failures}× since ${when(seen?.first_failure_at)}` : "";
     const pausedNote = source.paused ? " · paused" : "";
-    const sinceNote = !source.since ? "" : seen?.since_applied === source.since ? " · backfilled" : " · backfill pending";
+    // A disabled source never polls, so its backfill is not pending.
+    const sinceNote = !source.since || source.enabled === false ? ""
+      : seen?.since_applied === source.since ? " · backfilled" : " · backfill pending";
     const warnings = [...new Set([
       ...(Array.isArray(seen?.since_warnings) ? seen.since_warnings : []),
       ...(Array.isArray(seen?.last_warnings) ? seen.last_warnings : []),

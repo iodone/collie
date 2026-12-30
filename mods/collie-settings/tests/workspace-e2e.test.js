@@ -801,6 +801,17 @@ describe("Settings › Connections", () => {
     expect(texts()).toContain("Resume");
     expect(texts().some((text) => typeof text === "string" && text.includes("paused"))).toBe(true);
 
+    // A refused Pause write lands on the row, not the page bottom, and the toggle rolls back.
+    const realWrite = service.writeWorkspaceSetting.bind(service);
+    service.writeWorkspaceSetting = async () => { throw new Error("refused for the test"); };
+    await click("ingress-pause-miergo-mrs");
+    service.writeWorkspaceSetting = realWrite;
+    expect(view.error ?? null).toBeNull();
+    expect(view.sourceErrors["miergo-mrs"]).toContain("refused for the test");
+    expect(texts().some((text) => typeof text === "string" && text.includes("refused for the test"))).toBe(true);
+    expect(view.ingressState.sources["miergo-mrs"].paused).toBe(true);
+    expect(texts()).toContain("Resume");
+
     // Replay posts the explicit window; Poll now without a window does not carry one.
     view.sourceInputs["miergo-mrs"].replaySince.set_value("2026-12-01T00:00:00.000Z");
     view.sourceInputs["miergo-mrs"].replayUntil.set_value("2026-12-02T00:00:00.000Z");
