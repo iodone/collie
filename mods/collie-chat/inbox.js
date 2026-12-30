@@ -21,7 +21,7 @@ import { openViewer } from "./lib/artview.js";
 import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, plainError, segmented, toast } from "./lib/ui.js";
+import { RADIUS, TEXT, copyable, plainError, segmented, toast } from "./lib/ui.js";
 import { LABELS } from "./core/labels.js";
 
 const v = () => div().flex().flex_col();
@@ -598,11 +598,11 @@ class Inbox extends View {
       })
       .child(v().flex_1().min_w(0).gap(4)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
-          .child(div().flex_none().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
-          .child(div().flex_none().text_color(t.dim).child(this.receiptTime(receipt)))
-          .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(div().text_color(t.accent).child("Proof"))))
-        .child(div().min_w(0).truncate().text_size(13).font_medium().child(receiptTitle(receipt)))
-        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(receipt.task?.id ?? "")));
+          .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true }))
+          .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim }))
+          .when(Boolean(receiptProofRefs(receipt).length), (el) => el.child(copyable("Proof", { size: TEXT.label, color: t.accent }))))
+        .child(div().min_w(0).truncate().text_size(13).font_medium().child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground })))
+        .child(div().min_w(0).truncate().text_size(TEXT.label).text_color(t.muted).child(copyable(receipt.task?.id ?? "", { size: TEXT.label, color: t.muted }))));
   }
 
   receiptsPanelView(t) {
@@ -610,11 +610,11 @@ class Inbox extends View {
     return v().id("receipts-panel").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(v().flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
         .children((p.list ?? []).map((r) => this.receiptPanelRow(t, r)))
-        .when(p.loading, (el) => el.child(div().p(18).text_center().text_color(t.dim).child("Looking for receipts…")))
-        .when(p.error, (el) => el.child(div().p(18).text_color(t.ansi1).child(p.error)))
+        .when(p.loading, (el) => el.child(div().p(18).text_center().child(copyable("Looking for receipts…", { size: TEXT.label, color: t.dim }))))
+        .when(p.error, (el) => el.child(div().p(18).child(copyable(p.error, { size: TEXT.label, color: t.ansi1 }))))
         .when(!p.loading && !p.error && !(p.list ?? []).length, (el) => el.child(v().items_center().justify_center().p(24).gap(6)
-          .child(div().text_size(TEXT.title).text_color(t.muted).child("No receipts yet"))
-          .child(div().text_size(TEXT.label).text_color(t.dim).child("Task delivery records appear here after ready.")))));
+          .child(copyable("No receipts yet", { size: TEXT.title, color: t.muted }))
+          .child(copyable("Task delivery records appear here after ready.", { size: TEXT.label, color: t.dim })))));
   }
 
   // The shown item's durable Receipts; no terminal logs or helper output are inferred.
@@ -723,15 +723,16 @@ class Inbox extends View {
         .child(h().w(14).h(20).items_center().justify_center()
           .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
         .when(Boolean(left), (el) => el.child(h().w(14).h(16).items_center().justify_center().whitespace_nowrap()
-          .font_family(ID_FONT).text_size(11).font_semibold().text_color(t.ansi3).child(left))))
+          .font_family(ID_FONT).text_size(11).font_semibold().text_color(t.ansi3).child(copyable(left, { size: 11, color: t.ansi3, mono: true })))))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(20).min_w(0).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground).child(title)))
+          .child(div().flex_1().min_w(0).truncate().text_color(stage === "settled" ? t.muted : t.foreground)
+            .child(copyable(title, { size: 13, color: stage === "settled" ? t.muted : t.foreground }))))
         .child(h().h(18).min_w(0).gap(6).items_center().text_size(12)
-          .child(div().flex_none().font_family(ID_FONT).text_size(11).text_color(t.dim).child(itemRef(work, target)))
+          .child(copyable(itemRef(work, target), { size: 11, color: t.dim, mono: true }))
           .child(stateChip(t, work, target))
-          .when(Boolean(target?.playbook), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(target.playbook)))
-          .when(Boolean(origin), (el) => el.child(div().flex_none().text_color(t.dim).child(`${origin}${occurrences}`)))
+          .when(Boolean(target?.playbook), (el) => el.child(copyable(target.playbook, { size: 11, color: t.dim })))
+          .when(Boolean(origin), (el) => el.child(copyable(`${origin}${occurrences}`, { size: 12, color: t.dim })))
           .when(Boolean(reason), (el) => el.child(div().id(`inbox-reason-${work.id}`).h(18).flex_shrink_1().min_w(0).overflow_hidden()
             .text_color(t.muted)          .child(this.selectableText(`inbox-reason-text-${work.id}`, reason))))))
       .child(this.rowMenu(work, target, receipt, t));
@@ -753,9 +754,9 @@ class Inbox extends View {
       .child(h().w(14).h(14).flex_none().items_center().justify_center()
         .child(svg(`mods/collie-chrome/chevron-${shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim)))
       .child(h().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).truncate().when(top, (el) => el.text_size(TEXT.body).font_semibold().text_color(t.foreground))
-          .when(!top, (el) => el.font_medium().text_color(t.muted)).child(label))
-        .when(count > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(String(count)))));
+        .child(div().min_w(0).truncate()
+          .child(copyable(label, { size: top ? TEXT.body : TEXT.label, color: top ? t.foreground : t.muted })))
+        .when(count > 0, (el) => el.child(copyable(String(count), { size: TEXT.label, color: t.dim }))));
   }
 
   // Render a bounded Settled history; large Markdown rows otherwise exceed the render budget.
@@ -873,10 +874,10 @@ class Inbox extends View {
         .text_size(TEXT.label).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((e, cx) => { cx.stop_propagation(); backToInbox(); cx.notify(); })
         .child(svg("mods/collie-chrome/chevron-left.svg").size(14).flex_none())
-        .child("Inbox"))
+        .child(copyable("Inbox", { size: TEXT.label, color: t.muted })))
       .child(div().flex_1())
       .when(Boolean(target?.base_set && target?.base), (el) => el.child(div().id("collie-thread-base").flex_none().max_w(160).truncate().pr(4)
-        .text_size(TEXT.label).text_color(t.muted).child(`→ ${target.base}`)));
+        .text_size(TEXT.label).text_color(t.muted).child(copyable(`→ ${target.base}`, { size: TEXT.label, color: t.muted }))));
   }
 
   // What the worker says it is doing (collie task status), with the minutes it said are left, as
@@ -899,8 +900,8 @@ class Inbox extends View {
     const end = paused ? (pct != null ? `${pct}%` : null) : (left ? `~${left}` : null);
     return h().id("collie-thread-report").w_full().min_w(0).gap(4).items_center().text_size(TEXT.label)
       .text_color(paused ? t.dim : t.muted)
-      .child(div().min_w(0).truncate().child(text))
-      .when(Boolean(end), (el) => el.child(div().flex_none().text_color(t.dim).child(`· ${end}`)));
+      .child(div().min_w(0).truncate().child(copyable(text, { size: TEXT.label, color: paused ? t.dim : t.muted })))
+      .when(Boolean(end), (el) => el.child(copyable(`· ${end}`, { size: TEXT.label, color: t.dim })));
   }
 
   // The item as shepherdr draws a task: its dot (the list's) beside the id and title; under them
@@ -917,9 +918,10 @@ class Inbox extends View {
         .child(taskDot(stage === "needs" ? (need === "ready" ? "ready" : "needs") : stage, { pct, halo: stage === "needs" && need !== "ready" })))
       .child(v().flex_1().min_w(0).gap(2)
         .child(h().h(22).min_w(0).gap(8).items_center()
-          .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.dim).child(itemRef(work, target)))
+          .child(copyable(itemRef(work, target), { size: TEXT.label, color: t.dim, mono: true }))
           .child(div().id("collie-thread-title").flex_1().min_w(0).truncate().text_size(TEXT.title).font_medium().cursor_pointer()
-            .on_click((e, cx) => { cx.stop_propagation(); copyTaskTitle(title, cx); cx.notify(); }).child(title)))
+            .on_click((e, cx) => { cx.stop_propagation(); copyTaskTitle(title, cx); cx.notify(); })
+            .child(copyable(title, { size: TEXT.title, color: t.foreground }))))
         .child(h().h(16).min_w(0).items_center()
           .child(div().flex_1().min_w(0).when(Boolean(report), (el) => el.child(report)))));
   }
@@ -974,10 +976,11 @@ class Inbox extends View {
       .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); cx.notify(); })
       .child(v().flex_1().min_w(0).gap(5)
         .child(h().min_w(0).gap(8).items_center().text_size(TEXT.label)
-          .child(div().flex_none().font_family(ID_FONT).text_color(t.muted).child(receiptLabel(receipt)))
-          .child(div().flex_none().text_color(t.dim).child(this.receiptTime(receipt)))
-          .when(Boolean(refs.length), (el) => el.child(div().flex_none().text_color(t.accent).child("Proof"))))
-        .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(receiptTitle(receipt)))
+          .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true }))
+          .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim }))
+          .when(Boolean(refs.length), (el) => el.child(copyable("Proof", { size: TEXT.label, color: t.accent }))))
+        .child(div().min_w(0).text_size(14).font_medium().text_color(t.foreground)
+          .child(copyable(receiptTitle(receipt), { size: 14, color: t.foreground })))
         .when(Boolean(receipt.details), (el) => el.child(div().min_w(0).text_size(TEXT.label).text_color(t.muted)
           .child(this.selectableText(`item-receipt-preview-${receipt.id}`, receipt.details)))));
   }
@@ -1116,7 +1119,7 @@ class Inbox extends View {
   detailRow(t, id, label, value) {
     if (value === null || value === undefined || value === "") return null;
     return h().id(`item-detail-${id}`).w_full().min_w(0).gap(12).items_start()
-      .child(div().w(88).flex_none().text_size(TEXT.label).text_color(t.dim).child(label))
+      .child(copyable(label, { size: TEXT.label, color: t.dim }))
       .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground)
         .child(this.selectableText(`item-detail-text-${id}`, value)));
   }
@@ -1125,14 +1128,14 @@ class Inbox extends View {
     const list = shared("tasks.thread.receipts")?.list;
     if (!Array.isArray(list) || !list.length) return null;
     return v().id("item-delivery-history").flex_none().gap(6)
-      .child(div().text_size(TEXT.label).font_semibold().text_color(t.muted).child("Delivery history"))
+      .child(copyable("Delivery history", { size: TEXT.label, color: t.muted }))
       .children(list.map((receipt) => h().id(`item-timeline-${receipt.id}`).w_full().min_w(0).gap(8).items_start()
         .rounded(RADIUS.control).px(8).py(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((e, cx) => { cx.stop_propagation(); setShared("tasks.thread.receipt", receipt); selectPage(RECEIPTS); })
-        .child(div().flex_none().font_family(ID_FONT).text_size(TEXT.label).text_color(t.muted).child(receiptLabel(receipt)))
-        .child(div().flex_none().text_size(TEXT.label).text_color(t.dim).child(this.receiptTime(receipt)))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(receiptTitle(receipt)))
-        .when(Boolean(receiptProofRefs(receipt).length || receipt.proof?.id), (el) => el.child(div().flex_none().text_size(TEXT.label).text_color(t.accent).child("Proof")))));
+        .child(copyable(receiptLabel(receipt), { size: TEXT.label, color: t.muted, mono: true }))
+        .child(copyable(this.receiptTime(receipt), { size: TEXT.label, color: t.dim }))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(copyable(receiptTitle(receipt), { size: 13, color: t.foreground })))
+        .when(Boolean(receiptProofRefs(receipt).length || receipt.proof?.id), (el) => el.child(copyable("Proof", { size: TEXT.label, color: t.accent })))));
   }
 
   detailView(t) {
