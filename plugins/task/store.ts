@@ -65,7 +65,7 @@ export function storePath(root: StoreRoot, folder: string): { slug: string; path
   const real = realFolder(folder);
   let slug = slugOf(root, real);
   const row = root.db.query("SELECT folder FROM task_lists WHERE slug = ?").get(slug) as { folder: string } | null;
-  if (row && row.folder !== real) slug = `${slug}-${createHash("sha1").update(real).digest("hex").slice(0, 6)}`;
+  if (row && realFolder(row.folder) !== real) slug = `${slug}-${createHash("sha1").update(real).digest("hex").slice(0, 6)}`;
   return { slug, path: slug };
 }
 
@@ -165,14 +165,15 @@ export type Store = {
  * save over a read that is no longer current is refused.
  */
 export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
-  const { slug, path } = storePath(root, loc.folder);
+  const folder = realFolder(loc.folder);
+  const { slug, path } = storePath(root, folder);
   const existing = root.db.query("SELECT list_id, folder, slug FROM task_lists WHERE slug = ?").get(slug) as { list_id: number; folder: string; slug: string } | null;
   const raw = readList(root, slug);
   const data = (raw ?? {}) as StoreData;
   // What this open read, so a save can refuse to land over someone else's change.
   let seen = write ? JSON.stringify(raw ?? null) : null;
   data.version ??= 1;
-  data.folder = loc.folder;
+  data.folder = folder;
   data.kind = loc.kind;
   data.name = loc.name;
   let dirty = false;
@@ -205,9 +206,9 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       const { automations, tasks, folder: _folder, slug: _slug, prefix, next, ...rest } = data as Json;
       const listId = (existing?.list_id
         ?? Number(root.db.query("INSERT INTO task_lists (folder, slug, prefix, next, data) VALUES (?, ?, ?, ?, ?) RETURNING list_id")
-          .get(loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
+          .get(folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest)).list_id));
       root.db.run("UPDATE task_lists SET folder = ?, slug = ?, prefix = ?, next = ?, data = ? WHERE list_id = ?",
-        loc.folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
+        folder, slug, prefix ?? "", next ?? 1, JSON.stringify(rest), listId);
       // The list's automations are rows of their own, replaced whole with the list.
       root.db.run("DELETE FROM automations WHERE list_id = ?", listId);
       const insertAutomation = root.db.query("INSERT INTO automations (list_id, position, id, data) VALUES (?, ?, ?, ?)");
@@ -222,7 +223,7 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
       dirty = false;
   };
   return {
-    loc, slug, path, data, write, newPrefix,
+    loc: { ...loc, folder }, slug, path, data, write, newPrefix,
     get dirty() { return dirty; },
     set dirty(value: boolean) { dirty = value; },
     key: (task) => `${slug}#${task.id}`,

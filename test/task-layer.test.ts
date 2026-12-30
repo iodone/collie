@@ -102,6 +102,27 @@ describe("ported store", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("opening a symlinked folder stores and reads it as its real path", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const alias = join(dir, "alias");
+      symlinkSync(folder, alias);
+      const loc = { ...locate(root, folder), folder: alias };
+      const first = openStore(root, loc);
+      first.data.tasks.push(task());
+      first.dirty = true;
+      first.close(true);
+      expect(first.loc.folder).toBe(folder);
+      expect(listOf(root, folder).folder).toBe(folder);
+      const second = openStore(root, loc);
+      expect(second.slug).toBe(storePath(root, folder).slug);
+      expect(second.data.tasks).toHaveLength(1);
+      second.close(false);
+      root.db.run("UPDATE task_lists SET folder = ? WHERE slug = ?", alias, storePath(root, folder).slug);
+      expect(storePath(root, folder).slug).toBe(slugOf(root, folder));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a list whose slug changed is corrected and saved", () => {
     const { root, folder, dir } = sandbox();
     try {
