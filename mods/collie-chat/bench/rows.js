@@ -94,10 +94,10 @@ for (let round = 0; round < rounds && chat.prepareSizes; round++) {
 }
 const reads = (chat.heightReads ?? 0) - heightReadsBefore;
 const hits = (chat.heightHits ?? 0) - heightHitsBefore;
-console.log(JSON.stringify({ rows: rows.length, rounds,
+process.stdout.write(`${JSON.stringify({ rows: rows.length, rounds,
   coldRowsMs: Number(average(cold).toFixed(3)), cachedRowsMs: Number(average(warm).toFixed(3)),
   cachedFrameMs: Number(average(frame).toFixed(3)), rowCacheEntries: chat.rowsCache ? 1 : 0,
   rowCacheHits: chat.rowCacheHits ?? 0, heightCacheEntries: chat.heights?.size ?? 0,
   heightCacheHitRate: reads ? Number((hits / reads).toFixed(3)) : null,
   streamingFrameMs: streaming.length ? Number(average(streaming).toFixed(3)) : null,
-  totalHeight: chat.totalHeight ?? null }, null, 2));
+  totalHeight: chat.totalHeight ?? null }, null, 2)}\n`);

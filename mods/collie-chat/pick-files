@@ -324,7 +324,7 @@ const open = call([
     ["multiple", { sig: "b", value: true }],
     ["accept_label", { sig: "s", value: "Attach" }],
   ],
-])).catch((error) => { console.error(String(error.message ?? error)); process.exit(1); });
+])).catch((error) => { process.stderr.write(`${String(error.message ?? error)}\n`); process.exit(1); });
 await Promise.race([open, closed]);
 
 const response = await Promise.race([
@@ -353,4 +353,4 @@ if (code === 0) {
   }
 }
 socket.end();
-if (chosen.length) console.log(chosen.join("\n"));
+if (chosen.length) process.stdout.write(`${chosen.join("\n")}\n`);

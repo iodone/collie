@@ -19,7 +19,7 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # A JSON answer on stdin, one field out: `json <expression over d>`.
-json() { bun --eval 'const d = JSON.parse(await Bun.stdin.text()); console.log(eval(process.argv[1]));' "$1"; }
+json() { bun --eval 'const d = JSON.parse(await Bun.stdin.text()); process.stdout.write(`${JSON.stringify(eval(process.argv[1]))}\n`);' "$1"; }
 
 # The one HTTP API on a free port; the CLI finds it through api.json, which the service writes
 # once it listens — the way the service itself does.
@@ -92,7 +92,7 @@ seedList(root, folder, {
     { address: 't92', role: 'helper' },
   ] }],
 });
-console.log(storePath(root, folder).slug);
+process.stdout.write(`${storePath(root, folder).slug}\n`);
 db.close();
 ")
 mkdir -p "$TMP/bin"

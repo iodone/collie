@@ -655,8 +655,19 @@ async function feedbackCommand(root: string, args: string[]): Promise<number> {
 // ---- logs: one sink under <state>/logs ------------------------------------------------------
 
 const LOG_FILE_RE = /\.jsonl(?:\.\d+)?$/;
+const LOG_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LOG_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const LOG_INCOMING_MAX = 500;
 const LOG_LEVELS = ["debug", "info", "warn", "error", "fatal"];
+
+function logDateKey(value: unknown = Date.now()): string {
+  let at = Number.NaN;
+  if (value instanceof Date) at = value.getTime();
+  else if (typeof value === "number") at = value;
+  else if (typeof value === "string") at = Date.parse(value);
+  if (!Number.isFinite(at)) at = Date.now();
+  return new Date(at + LOG_TZ_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 function logWindow(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
@@ -847,11 +858,28 @@ function readLogRecords(dir: string, since: number | undefined): Record<string, 
       take(record);
     }
   };
-  let names: string[] = [];
-  try { names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { /* no logs dir yet */ }
-  for (const name of names) {
+  const sinceDate = since !== undefined ? logDateKey(since) : null;
+  const files: string[] = [];
+  let dates: string[] = [];
+  try {
+    dates = readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && LOG_DAY_RE.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+  } catch { /* no logs dir yet */ }
+  for (const date of dates) {
+    if (sinceDate && date < sinceDate) continue;
+    let names: string[] = [];
+    try { names = readdirSync(join(dir, date)).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { continue; }
+    for (const name of names) files.push(join(dir, date, name));
+  }
+  // Flat files are read too so an unmigrated sink still answers the same query.
+  try {
+    for (const name of readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort()) files.push(join(dir, name));
+  } catch { /* no legacy files */ }
+  for (const file of files) {
     let textValue = "";
-    try { textValue = readFileSync(join(dir, name), "utf8"); } catch { continue; }
+    try { textValue = readFileSync(file, "utf8"); } catch { continue; }
     takeLines(textValue);
   }
   // Records spooled while the service was down are still the person's logs: include them even
@@ -1403,11 +1431,16 @@ async function logCommand(root: string, state: string | undefined, args: string[
     let destination: "service" | "incoming" = "service";
     let files: string[] | null = null;
     try {
-      const base = apiBase(rootDir, text(flags, "state-dir") ?? state);
+      const { base, adminKey } = apiAddress(rootDir, text(flags, "state-dir") ?? state);
       let response: Response;
       try {
         response = await fetch(`${base}/log/write`, {
-          method: "POST", headers: { connection: "close", "content-type": "application/json" },
+          method: "POST",
+          headers: {
+            connection: "close",
+            "content-type": "application/json",
+            ...(adminKey ? { authorization: `Bearer ${adminKey}` } : {}),
+          },
           body: JSON.stringify({ records: prepared }),
         });
       } catch (error) {

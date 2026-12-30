@@ -172,7 +172,8 @@ describe("the installer", () => {
         env: { HOME: home, PATH: sandboxPath(), [key]: state },
       });
       expect(result.code).toBe(0);
-      expect(result.out).toContain(`logs: ${join(state, "logs/service.jsonl")}`);
+      const day = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      expect(result.out).toContain(`logs: ${join(state, "logs", day, "{service,crashes,mod-*}.jsonl")}`);
     }
   }, 30_000);
 
@@ -330,7 +331,10 @@ describe("the installer", () => {
     child.kill();
     const err = early ? early.err : await new Response(child.stderr).text();
     if (early) throw new Error(`service exited early (${child.exitCode})\n${early.out}\n${early.err}`);
-    expect(err).toContain("collie service ready");
+    expect(err).toBe("");
+    const day = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const logText = readFileSync(join(state, "logs", day, "service.jsonl"), "utf8");
+    expect(logText).toContain("\"event\":\"service.ready\"");
     expect(isDir(join(state, "incoming"))).toBe(true);
     // It says where it listens, and the address is one it was given.
     const apiPath = join(state, "api.json");

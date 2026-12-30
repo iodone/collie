@@ -4,7 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildRecord, fingerprintOf, normalizeError, normalizeMessage, stripAnsi } from "../core/log.js";
 import {
-  appendRecord, crashGroups, createLogger, installCrashHandlers, mergeIncoming, readRecords, rotateLogs, writeIncoming,
+  appendRecord, crashGroups, createLogger, currentLogFile, dayLogDir, installCrashHandlers, logDateKey, mergeIncoming,
+  migrateLegacyLogs, pruneLogs, readRecords, rotateLogs, writeIncoming,
 } from "../service/log.ts";
 import { CollieService, resolveStateDir } from "../service/main.ts";
 import { serveApi } from "./support/api.ts";
@@ -401,7 +402,8 @@ describe("the service log sink", () => {
     log.record({ source: "mod:collie-chat", event: "chat.opened", space: "sp1" });
     log.crash("uncaughtException", stackError("kaboom", "/srv/collie/service/main.ts", 9));
 
-    const dir = join(stateDir, "logs");
+    const dir = dayLogDir(stateDir, "2026-02-01");
+    expect(readdirSync(join(stateDir, "logs")).sort()).toEqual(["2026-02-01"]);
     expect(readdirSync(dir).sort()).toEqual(["crashes.jsonl", "mod-collie-chat.jsonl", "service.jsonl"]);
     const service = lines(readFileSync(join(dir, "service.jsonl"), "utf8"));
     expect(service[0]).toMatchObject({ source: "service", event: "service.started", level: "info", msg: "up" });
@@ -443,8 +445,9 @@ describe("the service log sink", () => {
     const stateDir = scratch();
     const log = createLogger(stateDir, FIXED);
     for (let index = 0; index < 6; index += 1) log.info(`event.${index}`, { msg: "x".repeat(80) });
-    expect(rotateLogs(stateDir, 120)).toEqual(["service.jsonl"]);
-    expect(existsSync(join(stateDir, "logs", "service.jsonl.1"))).toBe(true);
+    const day = logDateKey();
+    expect(rotateLogs(stateDir, 120)).toEqual([`${day}/service.jsonl`]);
+    expect(existsSync(join(dayLogDir(stateDir, day), "service.jsonl.1"))).toBe(true);
     const records = readRecords(stateDir);
     expect(records.map((record) => record.event)).toEqual(["event.0", "event.1", "event.2", "event.3", "event.4", "event.5"]);
     expect(readRecords(stateDir, { since: Date.parse("2100-01-01T00:00:00Z") })).toEqual([]);
@@ -528,11 +531,16 @@ describe("CollieService log integration", () => {
         },
       },
     });
-    expect(service.writeLog({ records: [
+    const written = service.writeLog({ records: [
       { source: "mod:collie-chat", event: "chat.opened", space: "sp1", msg: "\u001b[31mhi\u001b[0m" },
       { event: "service.ping" },
-    ] })).toEqual({ written: 2, files: ["mod-collie-chat.jsonl", "service.jsonl"] });
-    expect((await service.status()).logs).toBe(join(stateDir, "logs", "service.jsonl"));
+    ] });
+    expect(written).toMatchObject({ written: 2 });
+    expect(written.files).toEqual([
+      `${logDateKey()}/mod-collie-chat.jsonl`,
+      `${logDateKey()}/service.jsonl`,
+    ]);
+    expect((await service.status()).logs).toBe(currentLogFile(stateDir));
 
     expect(await service.selfCheck()).toEqual({ errors: 2, recorded: 2 });
     expect(await service.selfCheck()).toEqual({ errors: 2, recorded: 2 });
@@ -577,11 +585,31 @@ describe("CollieService log integration", () => {
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
     ]);
     expect(code).toBe(1);
-    expect(err).toContain("collie service failed to start");
+    expect(err).toBe("");
     expect(out).toBe("");
     const crashes = readRecords(stateDir).filter((record) => record.source === "crash");
     expect(crashes).toHaveLength(1);
     expect(crashes[0]).toMatchObject({ event: "startup_failed", level: "fatal", error_class: "SyntaxError" });
+  });
+
+  test("the service runner turns raw child stderr/stdout into the unified sink", async () => {
+    const stateDir = scratch();
+    const entry = join(scratch(), "entry.js");
+    writeFileSync(entry, 'process.stdout.write("boot out\\n"); process.stderr.write("boot err\\n"); process.exit(2);\n');
+    const child = Bun.spawn([process.execPath, join(REPO, "service", "runner.ts")], {
+      env: { ...process.env, HERDR_INBOX_STATE: stateDir, COLLIE_SERVICE_ENTRY: entry },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect(code).toBe(2);
+    expect(out).toBe("");
+    expect(err).toBe("");
+    const records = readRecords(stateDir);
+    expect(records.find((record) => record.event === "service.raw_stdout")?.msg).toBe("boot out");
+    expect(records.find((record) => record.event === "service.raw_stderr")?.msg).toBe("boot err");
+    expect(records.find((record) => record.event === "service.exited")?.level).toBe("fatal");
   });
 
   test("the service tick merges incoming files and rotates over the cap", async () => {
@@ -592,14 +620,50 @@ describe("CollieService log integration", () => {
       runtime: { run: async () => "{}" },
     });
     mkdirSync(join(stateDir, "logs"), { recursive: true });
-    writeFileSync(join(stateDir, "logs", "service.jsonl"), `${JSON.stringify({ ts: "2026-01-01T00:00:00.000Z", level: "info", event: "old", source: "service", msg: "y".repeat(300) })}\n`);
+    const ts = new Date().toISOString();
+    const day = logDateKey(ts);
+    writeFileSync(join(stateDir, "logs", "service.jsonl"), `${JSON.stringify({ ts, level: "info", event: "old", source: "service", msg: "y".repeat(300) })}\n`);
     writeIncoming(stateDir, { source: "mod:collie-files", event: "files.open", version: "1.2.3" });
 
     await service.tickTasks();
 
-    expect(existsSync(join(stateDir, "logs", "service.jsonl.1"))).toBe(true);
+    expect(existsSync(join(dayLogDir(stateDir, day), "service.jsonl.1"))).toBe(true);
+    expect(existsSync(join(stateDir, "logs", "service.jsonl"))).toBe(false);
     expect(readdirSync(join(stateDir, "logs", "incoming"))).toEqual([]);
     expect(readRecords(stateDir).some((record) => record.source === "mod:collie-files" && record.event === "files.open")).toBe(true);
+  });
+
+  test("UTC+8 day boundaries, retention and total cap", () => {
+    const stateDir = scratch();
+    const before = createLogger(stateDir, { ...FIXED, now: () => new Date("2026-01-01T15:59:59.999Z") });
+    before.info("late.local.day");
+    const after = createLogger(stateDir, { ...FIXED, now: () => new Date("2026-01-01T16:00:00.000Z") });
+    after.info("next.local.day");
+    expect(existsSync(join(dayLogDir(stateDir, "2026-01-01"), "service.jsonl"))).toBe(true);
+    expect(existsSync(join(dayLogDir(stateDir, "2026-01-02"), "service.jsonl"))).toBe(true);
+
+    mkdirSync(dayLogDir(stateDir, "2026-01-10"), { recursive: true });
+    writeFileSync(join(dayLogDir(stateDir, "2026-01-10"), "service.jsonl"), "x".repeat(200));
+    expect(pruneLogs(stateDir, { now: Date.parse("2026-01-30T00:00:00.000Z"), keepDays: 14, totalBytes: 100 }))
+      .toContain("2026-01-02");
+    expect(existsSync(dayLogDir(stateDir, "2026-01-30"))).toBe(false);
+    expect(existsSync(dayLogDir(stateDir, "2026-01-17"))).toBe(false);
+    expect(existsSync(dayLogDir(stateDir, "2026-01-10"))).toBe(false);
+  });
+
+  test("migrates legacy flat jsonl, service.log and settings-page.log", () => {
+    const stateDir = scratch();
+    const logs = join(stateDir, "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "service.jsonl"), `${JSON.stringify({ ts: "2026-01-01T00:00:00.000Z", level: "info", event: "legacy.flat", source: "service" })}\n`);
+    writeFileSync(join(stateDir, "service.log"), "old raw stderr\n");
+    writeFileSync(join(stateDir, "settings-page.log"), "legacy\n");
+    const result = migrateLegacyLogs(stateDir);
+    expect(result.removed).toEqual(["service.jsonl", "service.log", "settings-page.log"]);
+    expect(existsSync(join(stateDir, "service.log"))).toBe(false);
+    expect(existsSync(join(stateDir, "settings-page.log"))).toBe(false);
+    expect(readRecords(stateDir).map((record) => record.event)).toContain("legacy.flat");
+    expect(readRecords(stateDir).map((record) => record.event)).toContain("service.legacy_stdout");
   });
 });
 
