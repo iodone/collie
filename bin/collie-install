@@ -314,6 +314,20 @@ function layoutDigest(path: string): string | null {
   }
 }
 
+/** What the manifest records for a target: a layout's structure digest, or any other file's hash. */
+function fileDigest(path: string, rel: string): string | null {
+  if (isLayout(rel)) return layoutDigest(path);
+  return isFile(path) ? sha256(path) : null;
+}
+
+type PendingRecord = { sha256: string; mode: number };
+
+/** The manifest's hash for the file at a target: a layout's structure digest, or any other file's hash. */
+function pendingReference(manifest: any, rel: string): string | undefined {
+  if (isLayout(rel)) return typeof manifest.layouts?.[rel] === "string" ? manifest.layouts[rel] : undefined;
+  return typeof manifest.files?.[rel] === "string" ? manifest.files[rel] : undefined;
+}
+
 function buildPlan(root: string, source: string, adopt: boolean): { old: any; plans: Plan[] } {
   const old = loadManifest(root);
   const files = sourceFiles(source);
@@ -611,7 +625,10 @@ async function serviceHealth(root: string, options: { ignoreTask?: boolean } = {
 
 // ---- the commands --------------------------------------------------------------------------------
 
-type Args = { root: string; dryRun: boolean; yes: boolean; adopt: boolean; keys: string };
+type Args = {
+  root: string; dryRun: boolean; yes: boolean; adopt: boolean; keys: string;
+  applyPending: boolean; discardPending: boolean;
+};
 
 const realRoot = (root: string): string => {
   const asked = root.startsWith("~") ? join(homedir(), root.slice(1)) : root;
@@ -625,6 +642,7 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
   const errors = dependencyErrors(root, source);
   if (errors.length) throw new InstallError(`dependency check failed:\n  ${errors.join("\n  ")}`);
   const { old, plans } = buildPlan(root, source, args.adopt);
+  const oldLayouts: Record<string, string> = old.layouts ?? {};
   const keys = await keyPlan(root, source, args.keys, args.yes);
   out(`source: ${source}\nroot:   ${root}`);
   printPlan(root, plans);
@@ -639,6 +657,7 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
     schema: 1, name: NAME, version: readJson(join(source, "addons.json")).version ?? "0.0.0",
     source, files: {}, modes: {}, layouts: {}, owned_keys: keys.owned,
   };
+  const pending: Record<string, PendingRecord> = {};
   for (const item of plans) {
     const rel = item.rel;
     const target = targetPath(root, rel);
@@ -655,6 +674,16 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
     }
     const origin = item.source as string;
     const mode = statSync(origin).mode & 0o777;
+    if (item.action === "modified") {
+      // The target keeps the hash of what Collie last wrote to it, so uninstall still knows the
+      // person's copy was modified. The incoming file waits as `.new`, recorded in `pending`.
+      manifest.files[rel] = old.files[rel];
+      manifest.modes[rel] = old.modes?.[rel] ?? (statSync(target).mode & 0o777);
+      if (oldLayouts[rel]) manifest.layouts[rel] = oldLayouts[rel];
+      pending[rel] = { sha256: item.sha256, mode };
+      atomicWrite(`${target}.new`, readFileSync(origin), mode);
+      continue;
+    }
     manifest.files[rel] = item.sha256;
     manifest.modes[rel] = mode;
     if (isLayout(rel)) {
@@ -662,23 +691,24 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
       if (digest) manifest.layouts[rel] = digest;
     }
     if (["replace", "adopt", "remove"].includes(item.action)) backups.save(root, rel);
-    if (item.action === "modified") atomicWrite(`${target}.new`, readFileSync(origin), mode);
-    else if (item.action !== "unchanged") atomicWrite(target, readFileSync(origin), mode);
+    if (item.action !== "unchanged") atomicWrite(target, readFileSync(origin), mode);
     else if ((statSync(target).mode & 0o777) !== mode) chmodSync(target, mode);
   }
-  // A stub the host app owns is never planned; a `.new` an earlier update left beside one is
-  // Collie's own leftover, so it goes.
+  // A `.new` beside a file that is now current (or beside a host-owned stub) is a leftover. A
+  // stale-modified file keeps its `.new` for --apply-pending / --discard-pending to resolve.
+  const planAction = new Map(plans.map((plan) => [plan.rel, plan.action]));
   for (const rel of Object.keys(old.files ?? {})) {
-    if (!hostGenerated(rel)) continue;
-    const pending = `${targetPath(root, rel)}.new`;
-    if (existsSync(pending)) unlinkSync(pending);
+    if (rel in pending) continue;
+    const action = planAction.get(rel);
+    const leftover = `${targetPath(root, rel)}.new`;
+    if (action === "stale-modified") {
+      const record = old.pending?.[rel];
+      if (record && existsSync(leftover)) pending[rel] = record;
+      continue;
+    }
+    if (existsSync(leftover)) unlinkSync(leftover);
   }
-  // Nothing is pending beside a file that already is what the source holds.
-  for (const item of plans) {
-    if (item.action !== "unchanged") continue;
-    const pending = `${targetPath(root, item.rel)}.new`;
-    if (existsSync(pending)) unlinkSync(pending);
-  }
+  if (Object.keys(pending).length) manifest.pending = pending;
   if (keys.changed) {
     backups.save(root, `${APP}/keys.json`);
     writeJson(join(appRoot(root), "keys.json"), keys.merged);
@@ -705,6 +735,109 @@ async function update(args: Args): Promise<number> {
   const source = installed.source;
   if (!source || !isDir(source)) throw new InstallError(`original source checkout is unavailable: ${JSON.stringify(source)}`);
   return install(args, source);
+}
+
+/** Apply or discard the `.new` files an update left behind, driven only by the manifest. */
+async function pendingUpdates(args: Args, action: "apply" | "discard"): Promise<number> {
+  const root = realRoot(args.root);
+  validateRoot(root);
+  const manifest = loadManifest(root, true);
+  const records: Record<string, PendingRecord> = { ...(manifest.pending ?? {}) };
+  const rels = new Set([...Object.keys(manifest.files ?? {}), ...Object.keys(records)]);
+  const items: { rel: string; target: string; incoming: string; record: PendingRecord | null }[] = [];
+  const leftovers: string[] = [];
+  let recordsChanged = false;
+  for (const rel of [...rels].sort()) {
+    const target = targetPath(root, rel);
+    const incoming = `${target}.new`;
+    if (!existsSync(incoming)) {
+      if (rel in records) {
+        delete records[rel];
+        recordsChanged = true;
+      }
+      continue;
+    }
+    if (hostGenerated(rel)) {
+      leftovers.push(incoming);
+      if (rel in records) {
+        delete records[rel];
+        recordsChanged = true;
+      }
+      continue;
+    }
+    items.push({ rel, target, incoming, record: records[rel] ?? null });
+  }
+  if (!items.length && !leftovers.length && !recordsChanged) {
+    out("no pending updates");
+    return 0;
+  }
+  type Decision = { item: (typeof items)[number]; apply: boolean; reason: "target" | "incoming" | "discard" };
+  const decisions: Decision[] = items.map((item) => {
+    if (action === "discard") return { item, apply: false, reason: "discard" };
+    const reference = pendingReference(manifest, item.rel);
+    const exists = existsSync(item.target);
+    const current = exists ? fileDigest(item.target, item.rel) : null;
+    const targetMatches = !exists || (current !== null && reference !== undefined && current === reference);
+    const incomingMatches = item.record !== null && sha256(item.incoming) === item.record.sha256;
+    if (targetMatches && incomingMatches) return { item, apply: true, reason: "target" };
+    return { item, apply: false, reason: targetMatches ? "incoming" : "target" };
+  });
+  const describe = (decision: Decision): string[] => {
+    const { item } = decision;
+    if (action === "discard") return [`discard pending ${item.incoming}`];
+    if (decision.apply) return [`apply pending   ${item.target}`];
+    if (decision.reason === "incoming") {
+      const why = item.record ? "hash differs from manifest" : "not recorded in manifest";
+      return [`discard pending ${item.incoming} (${why})`];
+    }
+    return [`keep modified   ${item.target}`, `remove pending  ${item.incoming}`];
+  };
+  if (args.dryRun) {
+    for (const decision of decisions) for (const line of describe(decision)) out(line);
+    for (const leftover of leftovers) out(`remove pending  ${leftover}`);
+    out("dry-run: no files changed");
+    return 0;
+  }
+  if (items.length || leftovers.length) {
+    const verb = action === "discard" ? "Discard" : "Resolve";
+    await confirm(`${verb} ${items.length + leftovers.length} pending update(s)?`, args.yes);
+  }
+  const backups = new Backups(root, false);
+  let applied = 0;
+  for (const decision of decisions) {
+    const { item } = decision;
+    for (const line of describe(decision)) out(line);
+    if (action === "apply" && decision.apply) {
+      const incomingHash = sha256(item.incoming);
+      const mode = item.record?.mode ?? (statSync(item.incoming).mode & 0o777);
+      if (isFile(item.target)) backups.save(root, item.rel);
+      atomicWrite(item.target, readFileSync(item.incoming), mode);
+      manifest.files[item.rel] = incomingHash;
+      manifest.modes ??= {};
+      manifest.modes[item.rel] = mode;
+      if (isLayout(item.rel)) {
+        manifest.layouts ??= {};
+        const digest = layoutDigest(item.target);
+        if (digest) manifest.layouts[item.rel] = digest;
+      }
+      applied++;
+    }
+    unlinkSync(item.incoming);
+    delete records[item.rel];
+  }
+  for (const leftover of leftovers) {
+    out(`remove pending  ${leftover}`);
+    unlinkSync(leftover);
+  }
+  if (Object.keys(records).length) manifest.pending = records;
+  else delete manifest.pending;
+  if (existsSync(manifestPath(root))) backups.save(root, relative(root, manifestPath(root)));
+  writeJson(manifestPath(root), manifest);
+  if (action === "apply" && applied && root === homedir() && existsSync(unitPath(root))) {
+    out("service: restarting with the installed code");
+    if (await serviceControl(root, "start")) out("service: could not restart it; run `collie service start`");
+  }
+  return doctor(args);
 }
 
 async function doctor(args: Args): Promise<number> {
@@ -746,7 +879,18 @@ async function doctor(args: Args): Promise<number> {
     if (hostGenerated(rel)) continue;
     const expected = manifest.files[rel];
     const path = targetPath(root, rel);
-    const pending = `${path}.new`;
+    const pendingPath = `${path}.new`;
+    if (existsSync(pendingPath)) {
+      // The pending update is the reason to review this file; also say whether the target drifted
+      // from what the manifest recorded as installed.
+      const reference = pendingReference(manifest, rel);
+      const current = fileDigest(path, rel);
+      if (!existsSync(path)) check(false, `missing ${path}`);
+      else if (current === null || reference === undefined || current !== reference) check(false, `modified ${path}`);
+      else check(true, rel);
+      check(false, `pending update requires review: ${pendingPath}`);
+      continue;
+    }
     if (!isFile(path)) {
       check(false, `missing ${path}`);
     } else if (rel.startsWith(".config/herdr-app/layouts/")) {
@@ -755,14 +899,11 @@ async function doctor(args: Args): Promise<number> {
       const authoredPath = join(source, rel.replace(".config/herdr-app/", ""));
       const layoutOk = isFile(authoredPath) && sameLayout(path, authoredPath);
       check(layoutOk, `layout structure ${rel}`);
-      if (existsSync(pending) && !layoutOk) check(false, `pending update requires review: ${pending}`);
-      continue;
     } else if (sha256(path) !== expected) {
       check(false, `modified ${path}`);
     } else {
       check(true, rel);
     }
-    if (existsSync(pending)) check(false, `pending update requires review: ${pending}`);
   }
   for (const [rel, mode] of Object.entries((manifest.modes ?? {}) as Record<string, number>)) {
     const path = targetPath(root, rel);
@@ -827,6 +968,12 @@ async function uninstall(args: Args): Promise<number> {
       if (!sameAuthored) {
         out(`keep modified   ${path}`);
         remaining[rel] = expected;
+        // Collie wrote `.new`; it goes even though the person's file stays.
+        const pending = `${path}.new`;
+        if (existsSync(pending)) {
+          out(`remove pending  ${pending}`);
+          if (!args.dryRun) unlinkSync(pending);
+        }
         continue;
       }
     }
@@ -864,6 +1011,7 @@ async function uninstall(args: Args): Promise<number> {
     manifest.modes = Object.fromEntries(Object.entries(manifest.modes ?? {}).filter(([key]) => key in remaining));
     if (manifest.layouts) manifest.layouts = Object.fromEntries(Object.entries(manifest.layouts as Record<string, string>).filter(([key]) => key in remaining));
     manifest.owned_keys = {};
+    delete manifest.pending;
     writeJson(manifestPath(root), manifest);
     out("modified files remain; backups and state were not removed");
   } else {
@@ -949,7 +1097,8 @@ function delegate(argv: string[]): number {
 
 // ---- the command line ----------------------------------------------------------------------------
 
-const USAGE = `usage: collie-install [-h] {install,update,doctor,status,uninstall,service} ...`;
+const USAGE = `usage: collie-install [-h] {install,update,doctor,status,uninstall,service} ...
+       collie-install install|update [--apply-pending | --discard-pending] [--dry-run] [--yes] [--root DIR]`;
 
 function parse(argv: string[]): { command: string; rest: string[]; flags: Record<string, string | true> } {
   const flags: Record<string, string | true> = {};
@@ -971,10 +1120,16 @@ async function main(argv: string[]): Promise<number> {
     yes: flags.yes === true,
     adopt: flags.adopt === true,
     keys: typeof flags.keys === "string" ? flags.keys : "ask",
+    applyPending: flags["apply-pending"] === true,
+    discardPending: flags["discard-pending"] === true,
   };
   switch (command) {
-    case "install": return install(args);
-    case "update": return update(args);
+    case "install":
+    case "update":
+      if (args.applyPending && args.discardPending) throw new InstallError("choose either --apply-pending or --discard-pending");
+      if (args.applyPending) return pendingUpdates(args, "apply");
+      if (args.discardPending) return pendingUpdates(args, "discard");
+      return command === "install" ? install(args) : update(args);
     case "doctor": return doctor(args);
     case "uninstall": return uninstall(args);
     case "service":
